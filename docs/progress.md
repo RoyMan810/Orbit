@@ -9,13 +9,20 @@
 ## Сделано
 - 2026-12-09. Подготовка репозитория (ветка `chore/bootstrap`): субагенты в .claude/agents/, CLAUDE.md, .gitignore, .env.example, SECURITY.md, ESLint + Vitest + secretlint, git-хук pre-commit (.githooks), CI (.github/workflows/ci.yml: lint, test, npm audit).
 
+- 2026-12-09. План M0 согласован (ветка `docs/m0`). ADR docs/adr/0001-stack.md написан.
+
 ## В работе
-- План M0: ждёт согласования заказчиком.
+- М0, волна 1 (researcher): П1; П2+П10+П11; П3; П4. Затем волна 2: П5+П12; П6; П7; П8. Волна 3: П9.
+- После волн: docs/m0/stand.md (что проверить на VM), затем прототип, ревью, report.md, spec-change-requests.md.
+
+## Ждёт заказчика
+- Установить и авторизовать gh, после этого PR `chore/bootstrap` → main.
+- Стенд из 5 VM (точные требования будут в docs/m0/stand.md).
+- Перезапустить сессию Claude Code: агенты из .claude/agents/ подхватываются только при старте. До этого researcher запускается как general-purpose на Sonnet с тем же промптом.
 
 ## Решения
 - Инструменты: npm, ESLint (typescript-eslint), Vitest, secretlint. Pre-commit на Node без Python: `npm install` выставляет `core.hooksPath=.githooks`.
 - Сканирование секретов одним инструментом (secretlint) и в pre-commit, и в CI.
 
 ## Открытые вопросы
-- На машине разработки нет Docker: локальный стенд для М0 недоступен, нужен Docker Desktop или стенд VM от заказчика.
-- Нет `gh`: PR открываются через веб-интерфейс GitHub или после установки gh.
+- Локального Docker нет. Решение заказчика: все проверки на стенде делаются на VM.
