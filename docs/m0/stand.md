@@ -6,47 +6,69 @@
 
 ### 1.1. VM
 
+**Платформа (решение заказчика, 09.12.2026): VirtualBox** на рабочей машине заказчика (Ryzen 5 5600, 12 потоков, 32 ГБ RAM). Все VM вместе требуют около 12 vCPU и 19 ГБ RAM, поэтому main урезается до 6 ГБ, а `deb` включается только в фазе G. На хосте активен Hyper-V (`HypervisorPresent: True`), поэтому VirtualBox работает поверх него: VM медленнее, а маскирование CPUID может не действовать (см. «ctl без AVX»).
+
 Все Ubuntu 24.04 amd64. Размеры, кроме ctl, в отчётах не указаны: это предложение, не требование из отчётов. Для ctl «2 vCPU / 4 ГБ» названо в П7 как допущение ТЗ, до стенда не подтверждённое. Замер ресурсов Core + FerretDB + Postgres входит в проверки (С-П7-9).
 
 | VM | Роль | CPU / RAM / диск (предложение) | Что ставим |
 |---|---|---|---|
 | ctl | Komodo Core 2.3.4 + FerretDB + Postgres-DocumentDB, Gatus 5.38.0, Caddy, Orbit-прототип (приёмник webhook) | 2 vCPU / 4 ГБ / 40 ГБ; **без AVX** | Docker 28 |
-| main | Remnawave panel 3.4.11, Subscription Page, Bedolaga бот 5.3.0 + кабинет 1.83.0 (+ postgres:18-alpine, redis:7-alpine) | 4 vCPU / 8 ГБ / 60 ГБ | Docker 28, Periphery |
+| main | Remnawave panel 3.4.11, Subscription Page, Bedolaga бот 5.3.0 + кабинет 1.83.0 (+ postgres:18-alpine, redis:7-alpine) | 4 vCPU / 6 ГБ / 60 ГБ | Docker 28, Periphery |
 | node1 | нода Remnawave, вход каскада | 2 vCPU / 2 ГБ / 20 ГБ | Docker 28, Periphery |
 | node2 | нода Remnawave, выход каскада; позже П9 (Ubuntu, Docker 28 затем 29) | 2 vCPU / 2 ГБ / 20 ГБ | Docker 28, Periphery |
-| mon | вторая точка наблюдения, sing-box проба; внешний хост для проверки портов в П9 | 1 vCPU / 1 ГБ / 10 ГБ | Docker 28, Periphery |
+| mon | вторая точка наблюдения, проба (Xray-core, CR-2); внешний хост для проверки портов в П9 | 1 vCPU / 1 ГБ / 10 ГБ | Docker 28, Periphery |
 | deb (временная, только П9-9) | Debian 13 | 1 vCPU / 1-2 ГБ / 10 ГБ | Docker 28 |
 
 Debian 13 (П9): лучше отдельная временная VM `deb` (шестая). Если шестой нельзя, переустановить на Debian 13 одну из VM после всех остальных проверок, лучше mon. Тогда внешний хост для проверок портов в П9 понадобится другой (отчёт требует «внешний хост для проверки портов»).
 
 **ctl без AVX** (П7, раздел «Что проверить на стенде», п. 1-2):
-- QEMU/KVM: `-cpu qemu64` (без AVX) или `-cpu Nehalem` (x86-64-v2, без AVX); для сравнения `-cpu Haswell`. libvirt: `<cpu mode='custom'><model>Nehalem</model></cpu>`. Proxmox: тип процессора `kvm64`. Не использовать `host` / `host-passthrough`.
+- VirtualBox (основной вариант стенда), при выключенной VM:
+  `VBoxManage setextradata ctl VBoxInternal/CPUM/IsaExts/AVX 0` и `VBoxManage setextradata ctl VBoxInternal/CPUM/IsaExts/AVX2 0`. Для контрольного прогона с AVX удалить эти ключи (`setextradata ctl <ключ>` без значения). Действует ли маскирование поверх Hyper-V, не подтверждено. Если в госте AVX остаётся виден, есть два пути: отключить Hyper-V (`bcdedit /set hypervisorlaunchtype off`, перезагрузка; WSL2 и Docker Desktop перестанут работать) или вынести ctl на VPS с CPU без AVX.
+- QEMU/KVM (если стенд будет не в VirtualBox): `-cpu qemu64` (без AVX) или `-cpu Nehalem` (x86-64-v2, без AVX); для сравнения `-cpu Haswell`. libvirt: `<cpu mode='custom'><model>Nehalem</model></cpu>`. Proxmox: тип процессора `kvm64`. Не использовать `host` / `host-passthrough`.
 - Проверка внутри VM: `grep -o -w -E 'avx|avx2' /proc/cpuinfo | sort -u` (пусто = нет AVX); `lscpu | grep -i flags`.
-- Для контрольного прогона нужна возможность сменить модель CPU у ctl на Haswell (перезапуск VM) или вторая VM с AVX.
+- Для контрольного прогона нужна возможность вернуть AVX у ctl (перезапуск VM) или вторая VM с AVX.
 
 ### 1.2. Сеть
 
-- У каждой VM публичные IPv4 и IPv6 (IPv6 нужен для П9-3, П9-5 и проверки A/AAAA).
-- Входящие, которые провайдер не должен фильтровать:
-  - ctl: 443/tcp (Caddy: UI Komodo, `/ws/periphery`, приёмники webhook Orbit); 80/tcp для выпуска сертификата Caddy (в отчётах не обсуждается, предположение).
-  - main: 443/tcp (панель, Subscription Page, webhook Telegram-бота, `/api/*` кабинета; для Telegram webhook нужен публичный HTTPS, П5-1).
-  - node1, node2: порты inbound из профиля (VLESS TCP+REALITY, VLESS XHTTP только для проверки, Hysteria 2 это UDP) и порт управления ноды (`NODE_PORT`, значение не подтверждено в П3).
-  - Все VM: SSH (порт читать из `sshd -T`, не предполагать 22). Порт 8120 Periphery нужен только в запасном inbound-режиме П11.
-  - mon: любые порты, нужные как внешней точке для `nc -6 -zv` (П9-3).
-- Исходящие: GitHub, ghcr.io, Docker Hub, api.telegram.org, ghcr.io token endpoint.
-- Агенты Periphery подключаются к Core сами (outbound, WebSocket на 443), входящих портов на них для Komodo не нужно.
+Стенд в VirtualBox стоит за NAT, публичных адресов у VM нет. У каждой VM два адаптера:
+
+| Адаптер | Режим VirtualBox | Зачем |
+|---|---|---|
+| 1 | NAT Network `orbit-lab` (например, 10.10.0.0/24), DHCP выключен, адреса статические; IPv6 включён (`VBoxManage natnetwork modify --netname orbit-lab --ipv6 on`) | Связь VM между собой по IPv4 и IPv6, исходящий интернет |
+| 2 | Host-only (например, 192.168.56.0/24) | SSH оркестратора с хоста заказчика на все VM |
+
+- Внутри `orbit-lab` открыты все порты между VM, поэтому «внешняя» проверка портов делается с mon. Это закрывает П9-3, П9-5 и проверки UFW для IPv4 и IPv6 внутри стенда.
+- Порты, которые используют проверки (внутри `orbit-lab`):
+  - ctl: 443/tcp (Caddy: UI Komodo, `/ws/periphery`, приёмники событий Orbit).
+  - main: 443/tcp (панель, Subscription Page, `/api/*` кабинета).
+  - node1, node2: порты inbound из профиля (VLESS TCP+REALITY, VLESS XHTTP, Hysteria 2 по UDP) и порт управления ноды (`NODE_PORT`, значение в П3 не подтверждено).
+  - Все VM: SSH (порт брать из `sshd -T`, не считать, что это 22). Порт 8120 Periphery нужен только в запасном режиме П11, где агент принимает входящие подключения.
+- Исходящие через NAT: GitHub, ghcr.io (с его token endpoint), Docker Hub, api.telegram.org. Бэкапы в Telegram (П8-7) и уведомления работают, потому что это исходящие запросы.
+- Агенты Periphery подключаются к Core сами (исходящий WebSocket на 443), поэтому входящие порты на серверах для Komodo не нужны.
+- IPv6 в интернет зависит от провайдера заказчика и для проверок не нужен.
+
+**Что в VirtualBox не проверить** (нужен публичный адрес):
+
+| Проверка | Почему | Как закрываем |
+|---|---|---|
+| С-П5-1 (путь Telegram-webhook бота) | Telegram шлёт webhook только на публичный HTTPS с доверенным сертификатом | На стенде бот работает в режиме polling. С-П5-1 помечается «не проверено» и переносится на приёмку A3 (или на один тестовый VPS, если заказчик его даст) |
+| Выпуск сертификатов Let's Encrypt через Caddy | Нужен входящий 80/443 из интернета | На стенде `tls internal` (собственный CA Caddy). Корневой сертификат Caddy ставится в доверенные на всех VM. Выпуск LE проверяется при приёмке A3 |
+
+Новая проверка из-за `tls internal`: **С-СТ-1** (ctl, все VM). Periphery подключается к `wss://komodo.lab.internal/ws/periphery`, когда сертификат выпущен внутренним CA Caddy, а корневой сертификат добавлен в системное хранилище VM. Ожидаемый результат не указан в отчётах. Если агент не доверяет системному хранилищу, документируем это как ограничение стенда.
 
 ### 1.3. DNS
 
-Тестовая зона заказчика `<test>` (имена предложены, привязка к отчётам косвенная). На каждое имя запись A и AAAA.
+Публичная зона не нужна. Имена в зоне `lab.internal` (`.internal` зарезервирован для частных сетей) прописываются в `/etc/hosts` на каждой VM и на хосте заказчика, с IPv4 и IPv6 из `orbit-lab`. Имена предложены оркестратором, привязка к отчётам косвенная.
 
 | Имя | Куда | Зачем |
 |---|---|---|
-| `komodo.<test>` | ctl | Core UI/API, `/ws/periphery` (П11), приёмник alerter (П10), TLS Caddy |
-| `panel.<test>` | main | панель Remnawave, `/api/sub/*`, `SUB_PUBLIC_DOMAIN` (П3) |
-| `sub.<test>` | main | Subscription Page (П3-10) |
-| `bot.<test>` | main | webhook бота и `/api/*` кабинета на одном домене (П5-1, П5-6); кабинет можно на нём же по `/` |
-| `n1.<test>`, `n2.<test>` | node1, node2 | адреса нод в `POST /api/nodes` |
+| `komodo.lab.internal` | ctl | Core UI/API, `/ws/periphery` (П11), приёмник alerter (П10), TLS Caddy (`tls internal`) |
+| `panel.lab.internal` | main | панель Remnawave, `/api/sub/*`, `SUB_PUBLIC_DOMAIN` (П3) |
+| `sub.lab.internal` | main | Subscription Page (П3-10) |
+| `bot.lab.internal` | main | `/api/*` кабинета (П5-6); webhook бота на стенде не используется, бот в режиме polling |
+| `n1.lab.internal`, `n2.lab.internal` | node1, node2 | адреса нод в `POST /api/nodes` |
+
+Docker-контейнерам, которым нужны эти имена (например, бот ходит в панель), они передаются через `extra_hosts` в compose стенда.
 
 ### 1.4. Telegram
 
@@ -74,7 +96,7 @@ Debian 13 (П9): лучше отдельная временная VM `deb` (ше
 
 ## 2. Порядок развёртывания (один проход)
 
-0. Заказчик создаёт VM, DNS, бота; ctl с CPU без AVX. Снимки (snapshot) всех VM «чистая ОС».
+0. Заказчик ставит VirtualBox, создаёт NAT Network `orbit-lab` и host-only сеть, VM, тестового бота; ctl без AVX (п. 1.1). Оркестратор прописывает `/etc/hosts` (п. 1.3). Снимки всех VM «чистая ОС».
 1. Все VM: Ubuntu 24.04, Docker 28, SSH. Записать версии (`docker info`, `ufw --version`).
 2. **Ворота ctl:** поднять официальный `ferretdb.compose.yaml` с зафиксированными тегами на ctl без AVX (П7-1…4). Не прошло: дальше Core ставим на MongoDB с AVX (запасной вариант П7), остальной стенд идёт без изменений.
 3. ctl: Caddy перед Core на 443 (П11); создать админа Komodo, включить `local_auth`; создать onboarding key.
@@ -82,7 +104,7 @@ Debian 13 (П9): лучше отдельная временная VM `deb` (ше
 5. ctl: Komodo API, вход, alerter, права (П1-3…7, П2, П10).
 6. main: панель Remnawave 3.4.11, затем админ и токен API (П3), Subscription Page, затем стек Bedolaga (П5). Параллельно П12.
 7. node1, node2: ноды Remnawave, профиль с inbound VLESS TCP+REALITY, VLESS XHTTP (для проверки), Hysteria 2; каскад node1→node2; пользователь monitor (П3).
-8. mon: sing-box проба по подписке monitor (П6).
+8. mon: проба Xray-core по подписке monitor (П6, CR-2); sing-box только если Hysteria 2 в Xray не заработает.
 9. main: «принятие» работающего compose-проекта (П1-1, П1-2); бэкап (П8).
 10. ctl: Gatus с приёмником webhook (П4); Orbit-заглушка принимает alerter Komodo и Gatus.
 11. Опасная фаза в конце, со снимками: бэкап/восстановление Core (П7-5…8), П9 (UFW, Docker 29, Debian 13).
@@ -150,7 +172,7 @@ Debian 13 (П9): лучше отдельная временная VM `deb` (ше
 | С-П3-9 | П3-5: формат подписки | main | `GET /api/sub/<shortUuid>`, `/singbox`, `/json`; есть ли Hysteria 2 в sing-box JSON; без User-Agent; `disableSubscriptionAccessByPath` | не указан | формат пробы (см. С-П6-1); иначе URL вручную |
 | С-П3-10 | П3-6: `SUB_PUBLIC_DOMAIN` | main | без Subscription Page и после включения; `CUSTOM_SUB_PREFIX` | не указан | сборка URL подписки |
 | С-П3-11 | П3-8: версии контракта | main | какая версия `@remnawave/backend-contract` соответствует панели 3.4.11 | не указан | пара версий в compat.yaml |
-| С-П5-1 | П5-2: путь Telegram-webhook | main | `BOT_RUN_MODE=webhook`, `WEBHOOK_URL`; `getWebhookInfo`; запрос с неверным/верным `X-Telegram-Bot-Api-Secret-Token` | не указан | подтверждено: expose 8080 `webhook`. Нет: `WEBHOOK_PATH`/`WEBHOOK_URL` вручную |
+| С-П5-1 | П5-2: путь Telegram-webhook | main | `BOT_RUN_MODE=webhook`, `WEBHOOK_URL`; `getWebhookInfo`; запрос с неверным/верным `X-Telegram-Bot-Api-Secret-Token` | не указан | подтверждено: expose 8080 `webhook`. Нет: `WEBHOOK_PATH`/`WEBHOOK_URL` вручную. **В VirtualBox не выполняется** (нет публичного HTTPS, п. 1.2): переносится на приёмку A3 или тестовый VPS |
 | С-П5-2 | П5-2: `WEB_API_ENABLED` | main | нужен ли `true` для webhook и кабинета | не указан | шаблон переменных |
 | С-П5-3 | П5-3: Alembic | main | время на пустой БД; обновление v5.2.1→v5.3.0; поведение при падении | не указан | порядок «бэкап + старт нового образа» |
 | С-П5-4 | П5-6: digest и теги | main | запрос к ghcr с анонимным токеном; digest бота и кабинета; список тегов кабинета | не указан | закрепление по digest |
@@ -164,6 +186,8 @@ Debian 13 (П9): лучше отдельная временная VM `deb` (ше
 | С-П12-6 | П12: лимит Docker Hub API | ctl | запросы тегов | раз в сутки не критично | периодичность опроса |
 
 ### Фаза E. node1, node2, mon: каскад и проба (П6)
+
+> После решения заказчика (CR-2, 09.12.2026) основной клиент пробы Xray-core v26.11.9. Строки ниже, написанные для sing-box, выполняются сначала для Xray (VLESS TCP+REALITY, VLESS XHTTP, Hysteria 2; формат подписки Xray JSON `/api/sub/<shortUuid>/json` или `v2ray-json`, проверить, какой отдаёт рабочий конфиг). Для sing-box остаются только проверка Hysteria 2 (запасной вариант) и подтверждение отказа на XHTTP.
 
 | ID | Проверка | VM | Шаги | Ожидаемо | Решает |
 |---|---|---|---|---|---|
@@ -222,20 +246,21 @@ Debian 13 (П9): лучше отдельная временная VM `deb` (ше
 
 ### 4.1. Предоставить
 
-- 5 VM Ubuntu 24.04 amd64 (+ временная Debian 13 или согласие переустановить одну из VM); консоль провайдера/гипервизора (VNC/serial) на каждую; снимки (snapshots).
-- Для ctl: возможность выбрать CPU без AVX (`qemu64`/`Nehalem`/`kvm64`) и вернуть Haswell для сравнения.
-- Публичные IPv4 и IPv6 на всех VM, открытые порты по п. 1.2; SSH-доступ с ключом, IPv4 и IPv6 администратора (для правил UFW).
-- DNS: тестовая зона и права на A/AAAA по п. 1.3.
+- VirtualBox на хосте заказчика: 6 VM (5 Ubuntu 24.04 amd64 и временная Debian 13), сети по п. 1.2. Консоль окна VM заменяет консоль провайдера. Снимки VirtualBox.
+- Для ctl: AVX скрыт ключами `setextradata` (п. 1.1), и это подтверждено командой `grep` в госте. Если не скрывается, заказчик решает: отключить Hyper-V или вынести ctl на VPS.
+- SSH-доступ оркестратора по ключу через host-only сеть. Публичный ключ оркестратор сгенерирует сам и передаст заказчику. Адрес «администратора» для правил UFW: адрес хоста в host-only сети.
+- DNS не нужен: `/etc/hosts` по п. 1.3.
+- Необязательно: один тестовый VPS с публичным адресом для С-П5-1 и выпуска Let's Encrypt (иначе это проверяется на приёмке A3).
 - Telegram: токен тестового бота, id закрытого чата, ID администратора.
 - Файл ~120 МБ (П8-7); два ключа age (`age1...` и `age1pq...`).
-- Профиль Remnawave: inbound VLESS TCP+REALITY, VLESS XHTTP (только для проверки отказа sing-box), Hysteria 2; каскад node1→node2.
+- Профиль Remnawave: inbound VLESS TCP+REALITY, VLESS XHTTP (проверка Xray и отказа sing-box), Hysteria 2; каскад node1→node2.
 - Пользователи Komodo: один с TOTP, один с passkey (П2); по желанию OIDC-провайдер (С-П2-7).
-- Внешний хост для проверки портов по IPv4/IPv6 (mon или другой).
+- Внешний хост для проверки портов по IPv4/IPv6: mon внутри `orbit-lab`.
 - Необязательно: токен GitHub для замера лимита (С-П12-5).
 
 ### 4.2. Опасно
 
-- **Сброс/включение UFW (П9): только на VM стенда, с консольным доступом провайдера на случай потери SSH.** Таймер отката ставить до `enable`; на ctl и main UFW не включать до конца фазы G (оборвёт агентов и панель).
+- **Сброс/включение UFW (П9): только на VM стенда, с консолью VirtualBox на случай потери SSH.** Таймер отката ставить до `enable`; на ctl и main UFW не включать до конца фазы G (оборвёт агентов и панель).
 - Фаза G выполняется после всех остальных, на снимке. Перезагрузки, `systemctl stop periphery`, `systemctl restart docker`, `caddy reload` рвут связь агентов.
 - Восстановление БД Komodo не очищает целевую БД: restore только в пустую, отдельный compose-проект, не в рабочую БД ctl.
 - `ResourceSync` с `delete=true` и `DestroyStack` удаляют ресурсы: только на тестовом каталоге.
