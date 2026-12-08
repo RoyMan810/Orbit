@@ -7,22 +7,32 @@
 К M1 не переходить без подтверждения заказчика.
 
 ## Сделано
-- 2026-12-09. Подготовка репозитория (ветка `chore/bootstrap`): субагенты в .claude/agents/, CLAUDE.md, .gitignore, .env.example, SECURITY.md, ESLint + Vitest + secretlint, git-хук pre-commit (.githooks), CI (.github/workflows/ci.yml: lint, test, npm audit).
-
-- 2026-12-09. План M0 согласован (ветка `docs/m0`). ADR docs/adr/0001-stack.md написан.
+- 2026-12-09. Подготовка репозитория (ветка `chore/bootstrap`, 3 коммита): субагенты в .claude/agents/, CLAUDE.md, .gitignore, .gitattributes, .env.example, SECURITY.md, ESLint + Vitest + secretlint, git-хук .githooks/pre-commit, CI (lint, test, npm audit).
+- 2026-12-09. План M0 согласован. Ветка `docs/m0` (от `chore/bootstrap`):
+  - docs/adr/0001-stack.md;
+  - docs/m0/П1.md … П12.md (проверки по документации и исходникам);
+  - docs/m0/stand.md (92 проверки на стенде в 7 фазах);
+  - ревью пакета (Opus): 8 ключевых утверждений сверены с кодом, все верны; важные замечания исправлены;
+  - предварительные docs/m0/report.md и docs/spec-change-requests.md (CR-1…CR-8).
 
 ## В работе
-- М0, волна 1 (researcher): П1; П2+П10+П11; П3; П4. Затем волна 2: П5+П12; П6; П7; П8. Волна 3: П9.
-- После волн: docs/m0/stand.md (что проверить на VM), затем прототип, ревью, report.md, spec-change-requests.md.
+- Ждём стенд. Затем: фазы A–F по stand.md, прототип API Komodo и Remnawave (implementer, `prototypes/m0/`), фаза G после подтверждения заказчика, итоговые report.md и CR.
 
 ## Ждёт заказчика
-- Установить и авторизовать gh, после этого PR `chore/bootstrap` → main.
-- Стенд из 5 VM (точные требования будут в docs/m0/stand.md).
-- Перезапустить сессию Claude Code: агенты из .claude/agents/ подхватываются только при старте. До этого researcher запускается как general-purpose на Sonnet с тем же промптом.
+- Установить и авторизовать gh, затем PR `chore/bootstrap` → main, после него PR `docs/m0`.
+- Стенд: 6 VM (5 + временная Debian 13) по docs/m0/stand.md, раздел 1 и 4.1; SSH-ключ доступа для оркестратора; DNS; тестовый бот.
+- Согласовать CR-3…CR-7 (CR-1 и CR-2 согласованы).
 
 ## Решения
 - Инструменты: npm, ESLint (typescript-eslint), Vitest, secretlint. Pre-commit на Node без Python: `npm install` выставляет `core.hooksPath=.githooks`.
-- Сканирование секретов одним инструментом (secretlint) и в pre-commit, и в CI.
+- Стенд только на VM (локального Docker нет).
+- 2026-12-09, заказчик: первого админа Remnawave и токен создаёт Orbit через API (CR-1).
+- 2026-12-09, заказчик: клиент пробы Xray-core; sing-box только для Hysteria 2, если Xray с ней не справится (CR-2).
+- 2026-12-09, заказчик: доступ к стенду по SSH-ключу, шестая VM с Debian 13. Фаза G (опасная) только после подтверждения и снимков.
 
 ## Открытые вопросы
-- Локального Docker нет. Решение заказчика: все проверки на стенде делаются на VM.
+- П2: TOTP Komodo через API и лимит логинов на IP (CR-8, решит стенд).
+- П1: пересоздаёт ли Komodo контейнеры при принятии существующего compose-проекта (главный риск F6).
+- П7: работа FerretDB без AVX (ворота стенда).
+- Мелкие замечания ревью, не исправленные: словарь статусов в П6/П7/П8, закрепить setup-periphery.py на теге v2.3.4 (П11), источник issue #59 в П7, `_id` как `$oid` в П10.
+- Researcher читал страницы через пересказ WebFetch: цитаты, кроме сверенных ревьюером, не дословные.
