@@ -49,6 +49,7 @@ sudo ./installer/install.sh \
 | Komodo | `127.0.0.1:9120:9120` вместо `9120:9120` | R3: наружу только через nginx |
 | Komodo | случайные пароль БД, JWT, webhook; `KOMODO_HOST`; `KOMODO_DISABLE_USER_REGISTRATION=true`; `KOMODO_INIT_ADMIN_USERNAME=orbit-bootstrap`; первый сервер = hostname | заглушки официального файла небезопасны; Orbit входит служебной учёткой |
 | nginx | `network_mode: host`, конфиг каталогом, свой `nginx.conf` (`-c /etc/nginx/orbit/nginx.conf`), образ по digest | R3 (один ingress в host-сети); `worker_shutdown_timeout` задаётся только в main-контексте (M0, С-N-3) |
+| nginx, сайт Komodo | интерфейс Komodo только с адресов администратора, `/ws/periphery` открыт всем | адреса серверов заранее неизвестны, агент проверяется своей парой ключей; входящий 443 по адресам серверов режет UFW (ТЗ 11, M4); обход по пути проверен в M0 (С-П11-5) |
 | Gatus | образ по digest тега `stable`, порт `127.0.0.1:8081` | R3 |
 | acme.sh | образ по digest, `--server letsencrypt` явно | по умолчанию у acme.sh ZeroSSL |
 | Orbit | кэш проверки сессии 30 с | ТЗ 17 говорит о проверке через GET /user; без кэша каждый запрос консоли ходил бы в Komodo |
