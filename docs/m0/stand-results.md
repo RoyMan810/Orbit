@@ -155,3 +155,31 @@ main: панель `remnawave/backend:3.4.11` (compose `docker-compose-prod.yml`
 | плюс `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Real-IP` (и `Upgrade`/`Connection` для WebSocket) | все 200; WebSocket `/api/node-ssh/ws` доходит до панели (401 без авторизации) |
 
 Вывод: шаблон `ingress-nginx` для Remnawave обязан ставить `X-Forwarded-For` и `X-Forwarded-Proto` (Caddy ставит их сам). Проверка шаблона на стенде должна включать запрос к `/api/auth/status` через nginx.
+
+### Фаза D, переустановка main по официальной документации (решение заказчика 13.12.2026)
+
+Заказчик: компоненты ставятся по официальной документации проектов. Прежняя установка main (свои каталоги, Caddy и nginx в host-сети, свой compose бота) снесена вместе с тестовыми данными, затем установка повторена шаг в шаг. Источники: исходники docs.rw (`remnawave/panel`, `docs/install/{remnawave-panel,reverse-proxies/nginx,subscription-page/bundled,remnawave-node}.md`), исходники docs.bedolagam.ru (`BEDOLAGA-DEV/docs`, `getting-started/{quickstart,docker-deployment}.mdx`; сайт docs.bedolagam.ru со стенда и через загрузчик не открылся, таймаут).
+
+| Компонент | Как по документации | Отклонения стенда |
+|---|---|---|
+| Панель | `/opt/remnawave`, compose и `.env` из `docker-compose-prod.yml`/`.env.sample`, секреты `openssl rand -hex 64`, пароль postgres `-hex 24`, `docker compose up -d` | файлы из тега 3.4.11 вместо `refs/heads/main`, образ `:3.4.11` вместо `:3` |
+| nginx | `/opt/remnawave/nginx`, контейнер `remnawave-nginx` (`nginx:1.30`) в `remnawave-network`, `0.0.0.0:443`, `nginx.conf` из документации без правок (кроме имён), сертификаты `fullchain.pem`/`privkey.key` и `subdomain_*` | самоподписанные сертификаты вместо acme.sh (нет публичного адреса) |
+| Ноды | `/opt/remnanode`, compose из примера, `NODE_PORT=2222`, `SECRET_KEY="…"` в `environment` | образ `:3.4.6` вместо `latest`; compose написан по примеру, а не скопирован кнопкой из интерфейса (ноды создаёт API) |
+| Subscription Page | bundled: `/opt/remnawave/subscription`, `SUB_PUBLIC_DOMAIN=<поддомен>` без префикса, `.env` из трёх строк | образ `:8.0.1` вместо `latest` |
+| Bedolaga | `git clone`, каталоги `logs`/`data` с владельцем 1000, `cp .env.example .env`, минимальные переменные, вариант 2 «на одном сервере с панелью» (`docker-compose.local.yml`, `REMNAWAVE_API_URL=http://remnawave:3000`), сборка `up -d --build` | клон тега `v5.3.0` вместо ветки; закомментированы 9 строк `.env.example` (см. ниже) |
+
+Результаты после переустановки: регистрация админа, токены, профиль, сквад, хосты, monitor, обе ноды через API заново за один прогон (ноды `isConnected` за 45 с вместе с выпуском ключей); подписка через Subscription Page `/`, `/json`, `/singbox` → 200; `/api/sub/` панели → 200; запрос к неизвестному домену → TLS отклонён (`ssl_reject_handshake`).
+
+| ID | Итог | Доказательство |
+|---|---|---|
+| С-П5-2 | частично | в режиме polling `WEB_API_ENABLED` не нужен (по умолчанию `false`, бот работает); для webhook не проверялось (С-П5-1 вне VirtualBox) |
+| С-П5-3 | подтверждено частично | Alembic на пустой БД: «Миграция завершена успешно» за 2,54 с при старте контейнера. Обновление v5.2.1→v5.3.0 не проверялось |
+| С-П5-4 | частично | образ ghcr `remnawave-bedolaga-telegram-bot:v5.3.0` существует, digest `sha256:5b2eeee7…9b7d`; **официальная установка образ не скачивает, а собирает из исходников** (`build: .`, `make up` = `up -d --build`, 111 с на VM) |
+| С-П5-5 | подтверждено | бот с панелью 3.4.11: `REMNAWAVE_AUTH_TYPE=api_key` и API-токен со scopes, «Синхронизация серверов из RemnaWave — Готово», 403 в журнале панели нет. Бот сам ставит `X-Forwarded-For/Proto` и для адреса в Docker-сети ходит в `http://remnawave:3000` напрямую. Полнота набора scopes для всех функций бота не проверена |
+
+Находки:
+- **`.env.example` Bedolaga v5.3.0 в официальном порядке «скопировать и заполнить минимум» не запускается**: 9 числовых переменных пустые или с заглушкой (`MULENPAY_SHOP_ID=<ID магазина>`, `ADMIN_REPORTS_TOPIC_ID=` и др.), бот падает на проверке настроек (pydantic, 9 ошибок `int_parsing`). Шаблон Orbit должен генерировать `.env` бота сам, а не копировать пример.
+- `docker-compose.local.yml` из тега отличается от примера на сайте: порт 8080 на `127.0.0.1` (на сайте `0.0.0.0`), сеть `remnawave-network` без `external: true` (Compose предупреждает, но подключает).
+- Бот проверяет обновления по старому репозиторию `fr1ngg/remnawave-bedolaga-telegram-bot` (для П12).
+- `chat not found` при стартовом уведомлении: пока администратор не написал боту `/start`, бот не может ему писать.
+- **DNS стенда**: VM получают DNS хоста `198.18.0.2`, который отвечает адресом на любое имя (несуществующее → `198.18.3.85`). Из-за этого nginx, запущенный раньше Subscription Page, закешировал внешний адрес вместо контейнера (502 до перезапуска nginx, как и требует документация). Проверки, ожидающие ошибку DNS, на стенде дадут ложный результат.
