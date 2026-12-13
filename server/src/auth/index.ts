@@ -1,0 +1,248 @@
+import { randomBytes } from 'node:crypto';
+import fastifyCookie from '@fastify/cookie';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { KomodoError } from '../komodo/client.ts';
+import * as komodoAuth from '../komodo/auth.ts';
+import { getUser } from '../komodo/client.ts';
+
+/** Вызовы Komodo, подменяемые в тестах. */
+export interface KomodoDeps {
+  loginLocalUser: typeof komodoAuth.loginLocalUser;
+  completeTotpLogin: typeof komodoAuth.completeTotpLogin;
+  getUser: typeof getUser;
+}
+export const defaultKomodo: KomodoDeps = {
+  loginLocalUser: komodoAuth.loginLocalUser,
+  completeTotpLogin: komodoAuth.completeTotpLogin,
+  getUser,
+};
+
+const TOTP_TTL_MS = 180_000; // ТЗ 17: cookie Komodo в сессии не дольше 180 с
+const MAX_FAILS = 5;
+const FAIL_WINDOW_MS = 15 * 60_000;
+// Кэш проверки через GET /user: иначе каждый запрос консоли ходил бы в Komodo.
+const CHECK_TTL_MS = 30_000;
+
+const cookieOpts = { httpOnly: true, secure: true, sameSite: 'strict', path: '/' } as const;
+
+// shortcut: сессии и счётчики неудач в памяти процесса, теряются при перезапуске Orbit
+// (JWT Komodo нельзя писать в SQLite и логи, ТЗ 17); счётчики чистятся таймером раз в минуту.
+export interface Session { username: string; jwt: string; checkedAt: number }
+interface Pending { cookie: string; username: string; expires: number }
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Сессия вошедшего пользователя; задана на всех защищённых /api/* маршрутах. */
+    session?: Session;
+  }
+}
+
+/** Открытые без сессии маршруты (шаблоны Fastify, не сырой URL: путь раскодируется роутером). */
+const PUBLIC_ROUTES = new Set(['/api/health', '/api/auth/login', '/api/auth/totp', '/api/auth/logout', '/api/auth/me']);
+const SETUP_ROUTES = new Set([
+  '/api/setup/start', '/api/setup/state', '/api/setup/addresses', '/api/setup/admin', '/api/setup/admin/totp',
+  '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/complete',
+]);
+/** Шаблон маршрута ('' для неизвестных; для SPA/статики это шаблон-подстановка). */
+export const routeOf = (request: FastifyRequest): string => request.routeOptions?.url ?? '';
+/** Раскодированный путь: неизвестные маршруты и статика под /api/ не должны проходить без сессии. */
+const decodedPath = (request: FastifyRequest): string => {
+  const path = request.url.split('?')[0];
+  try { return decodeURIComponent(path); } catch { return path; }
+};
+const isApi = (request: FastifyRequest) => routeOf(request).startsWith('/api/') || decodedPath(request).startsWith('/api/');
+
+export interface AuthHandle {
+  /** JWT любой живой сессии администратора или null (для фоновых задач). */
+  anyJwt(): string | null;
+  /** Вызывается после успешного входа. */
+  onLogin: ((jwt: string) => void)[];
+}
+
+export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps, orbitDomain = ''): Promise<AuthHandle> {
+  const handle: AuthHandle = { anyJwt: () => sessions.values().next().value?.jwt ?? null, onLogin: [] };
+  await app.register(fastifyCookie);
+  const sessions = new Map<string, Session>();
+  const pendings = new Map<string, Pending>();
+  const fails = new Map<string, number[]>();
+  const newId = () => randomBytes(32).toString('hex');
+
+  /**
+   * Синхронно проверяет лимит и засчитывает попытку ДО вызова Komodo, иначе параллельные
+   * запросы обходят лимит. Возвращает метку попытки или секунды ожидания при блокировке.
+   */
+  const reserve = (keys: string[]): { ts: number } | { wait: number } => {
+    const now = Date.now();
+    let wait = 0;
+    for (const k of keys) {
+      const recent = (fails.get(k) ?? []).filter((t) => now - t < FAIL_WINDOW_MS);
+      if (recent.length) fails.set(k, recent);
+      else fails.delete(k);
+      if (recent.length >= MAX_FAILS) wait = Math.max(wait, Math.ceil((recent[0] + FAIL_WINDOW_MS - now) / 1000));
+    }
+    if (wait) return { wait };
+    for (const k of keys) fails.set(k, [...(fails.get(k) ?? []), now]);
+    return { ts: now };
+  };
+  /** Снимает попытку: вход удался или ответ Komodo не является неудачей входа. */
+  const release = (keys: string[], ts: number) => {
+    for (const k of keys) {
+      const arr = fails.get(k) ?? [];
+      const i = arr.indexOf(ts);
+      if (i >= 0) arr.splice(i, 1);
+      if (!arr.length) fails.delete(k);
+    }
+  };
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const [k, arr] of fails) {
+      const recent = arr.filter((t) => now - t < FAIL_WINDOW_MS);
+      if (recent.length) fails.set(k, recent);
+      else fails.delete(k);
+    }
+  }, 60_000);
+  sweep.unref();
+  app.addHook('onClose', async () => clearInterval(sweep));
+  const keysOf = (ip: string, username: string) => [`ip:${ip}`, `user:${username.toLowerCase()}`];
+
+  const startSession = (reply: FastifyReply, username: string, jwt: string) => {
+    const id = newId();
+    sessions.set(id, { username, jwt, checkedAt: Date.now() });
+    for (const cb of handle.onLogin) cb(jwt);
+    reply.setCookie('orbit_session', id, cookieOpts).clearCookie('orbit_login', { path: '/' });
+  };
+
+  /** Сессия запроса или null; сессия, не прошедшая getUser, удаляется. */
+  async function authenticate(request: FastifyRequest): Promise<Session | null> {
+    const id = request.cookies.orbit_session;
+    const s = id ? sessions.get(id) : undefined;
+    if (!id || !s) return null;
+    if (Date.now() - s.checkedAt > CHECK_TTL_MS) {
+      const user = await komodo.getUser(komodoUrl, s.jwt);
+      if (!user) {
+        sessions.delete(id);
+        return null;
+      }
+      s.checkedAt = Date.now();
+    }
+    return s;
+  }
+
+  if (!orbitDomain) app.log.warn('ORBIT_DOMAIN не задан: проверка Origin отключена (допустимо только в dev)');
+  app.addHook('onRequest', async (request, reply) => {
+    // CSRF: изменяющие запросы к /api/* только со страницы Orbit
+    if (orbitDomain && isApi(request) && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
+      && request.headers.origin !== `https://${orbitDomain}`) {
+      return reply.code(403).send({ error: 'bad_origin' });
+    }
+  });
+  app.addHook('onRequest', async (request, reply) => {
+    const route = routeOf(request);
+    if (!isApi(request) || PUBLIC_ROUTES.has(route) || SETUP_ROUTES.has(route)) return;
+    const session = await authenticate(request);
+    if (!session) return reply.code(401).send({ error: 'unauthorized' });
+    request.session = session;
+  });
+
+  const komodoFailure = (request: FastifyRequest, reply: FastifyReply, e: unknown) => {
+    if (e instanceof KomodoError && e.status === 429) {
+      return reply.code(429).send({ error: 'komodo_rate_limited', message: 'Komodo временно ограничил вход' });
+    }
+    request.log.error({ err: e instanceof Error ? e.message : String(e) }, 'login: Komodo недоступен или отклонил запрос');
+    return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo недоступен или отклонил запрос' });
+  };
+
+  const tooMany = (reply: FastifyReply, wait: number) =>
+    reply.code(429).header('Retry-After', wait).send({ error: 'too_many_attempts', retryAfter: wait });
+
+  app.post<{ Body: { username: string; password: string } }>(
+    '/api/auth/login',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['username', 'password'],
+          additionalProperties: false,
+          properties: {
+            username: { type: 'string', minLength: 1, maxLength: 256 },
+            password: { type: 'string', minLength: 1, maxLength: 1024 },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { username, password } = request.body;
+      const keys = keysOf(request.ip, username);
+      const slot = reserve(keys);
+      if ('wait' in slot) return tooMany(reply, slot.wait);
+      try {
+        const res = await komodo.loginLocalUser(komodoUrl, username, password);
+        release(keys, slot.ts);
+        if (res.type === 'jwt') {
+          startSession(reply, username, res.jwt);
+          return { ok: true };
+        }
+        const id = newId();
+        pendings.set(id, { cookie: res.cookie, username, expires: Date.now() + TOTP_TTL_MS });
+        setTimeout(() => pendings.delete(id), TOTP_TTL_MS).unref(); // ТЗ 17: cookie Komodo не дольше 180 с
+        reply.setCookie('orbit_login', id, { ...cookieOpts, maxAge: TOTP_TTL_MS / 1000 });
+        return { totp: true };
+      } catch (e) {
+        if (e instanceof KomodoError && e.status === 401) {
+          return reply.code(401).send({ error: 'invalid_credentials' }); // попытка остаётся засчитанной
+        }
+        release(keys, slot.ts);
+        return komodoFailure(request, reply, e);
+      }
+    },
+  );
+
+  app.post<{ Body: { code: string } }>(
+    '/api/auth/totp',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['code'],
+          additionalProperties: false,
+          properties: { code: { type: 'string', minLength: 1, maxLength: 64 } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const id = request.cookies.orbit_login;
+      const p = id ? pendings.get(id) : undefined;
+      if (id) pendings.delete(id); // один шаг = одна попытка, при любом исходе
+      if (!p || p.expires <= Date.now()) {
+        return reply.clearCookie('orbit_login', { path: '/' }).code(401).send({ restart: true });
+      }
+      const keys = keysOf(request.ip, p.username);
+      const slot = reserve(keys);
+      if ('wait' in slot) return tooMany(reply, slot.wait);
+      try {
+        const jwt = await komodo.completeTotpLogin(komodoUrl, p.cookie, request.body.code);
+        release(keys, slot.ts);
+        startSession(reply, p.username, jwt);
+        return { ok: true };
+      } catch (e) {
+        if (e instanceof KomodoError && e.status === 401) {
+          return reply.clearCookie('orbit_login', { path: '/' }).code(401).send({ restart: true });
+        }
+        release(keys, slot.ts);
+        return komodoFailure(request, reply, e);
+      }
+    },
+  );
+
+  app.post('/api/auth/logout', async (request, reply) => {
+    const id = request.cookies.orbit_session;
+    if (id) sessions.delete(id);
+    return reply.clearCookie('orbit_session', { path: '/' }).send({ ok: true });
+  });
+
+  app.get('/api/auth/me', async (request, reply) => {
+    const s = await authenticate(request);
+    return s ? { username: s.username } : reply.code(401).send({ error: 'unauthorized' });
+  });
+  return handle;
+}

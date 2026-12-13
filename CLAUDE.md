@@ -33,9 +33,9 @@ docs/          ТЗ, progress.md, stand.md, adr/, m0/ (архив проверо
 - `npm run lint` ESLint + secretlint
 - `npm run typecheck` tsc (strict, erasableSyntaxOnly: без parameter properties, enum, namespace)
 - `npm test` Vitest
-- Сборка появится в M1 (`npm run build`).
+- `npm run build` сборка console (Vite); `npm run dev:server` и `npm run dev:console` (в двух терминалах); `npm start` запуск сервера (Node 26 исполняет .ts напрямую).
 
-Node 22+, TypeScript, React, SQLite (ADR docs/adr/0001-stack.md).
+Node 26+, TypeScript, React, SQLite (ADR docs/adr/0001-stack.md).
 
 ## Правила
 - Документация и комментарии на русском, код и идентификаторы на английском.

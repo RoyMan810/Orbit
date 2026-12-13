@@ -12,3 +12,5 @@ coverage/
 .claude/worktrees/
 .DS_Store
 Thumbs.db
+data/
+*.db-*

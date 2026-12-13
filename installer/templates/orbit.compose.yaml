@@ -1,0 +1,65 @@
+# Orbit, Gatus, nginx и acme.sh контроллера. Создаётся установщиком (installer/install.sh).
+# nginx входит в профиль "ingress" (при занятых портах 80/443 не запускается), acme в профиль "acme" (только при выпуске через ACME).
+
+services:
+  orbit:
+    image: @@ORBIT_IMAGE@@
+    restart: unless-stopped
+    # Orbit: host-сеть, чтобы nginx шёл на 127.0.0.1 и Orbit видел сосед 127.0.0.1 (trustProxy); публикация портов не нужна
+    network_mode: host
+    user: "10001:10001"
+    # Orbit: домен Komodo резолвится в loopback, иначе запрос уходит на публичный адрес и режется allow-списком; на nginx разрешён 127.0.0.1
+    extra_hosts:
+      - "@@KOMODO_DOMAIN@@:127.0.0.1"
+    environment:
+@@ORBIT_CA_ENV@@
+      ORBIT_LISTEN_HOST: 127.0.0.1
+      ORBIT_PORT: "8080"
+      ORBIT_DATA_DIR: /data
+      ORBIT_CONSOLE_DIR: /app/console/dist
+      KOMODO_URL: https://@@KOMODO_DOMAIN@@
+      ORBIT_DOMAIN: @@ORBIT_DOMAIN@@
+      ORBIT_ADMIN_ALLOW: "@@ADMIN_ALLOW@@"
+      ORBIT_SECRETS_DIR: /secrets
+    volumes:
+      - ./data:/data
+      # Orbit: на запись, мастер пишет ключ служебного пользователя и удаляет одноразовые файлы
+      - ./secrets:/secrets
+@@ORBIT_CA_VOLUME@@
+
+  gatus:
+    # Orbit: образ закреплён по digest (в README Gatus только плавающий тег stable)
+    image: ghcr.io/twin/gatus:stable@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415
+    restart: unless-stopped
+    ports:
+      # R3: только 127.0.0.1; ingress в M1 Gatus не публикует
+      - 127.0.0.1:8081:8080
+    volumes:
+      - ./gatus/config.yaml:/config/config.yaml:ro
+
+  nginx:
+    profiles: ["ingress"]
+    container_name: orbit-nginx
+    # Orbit: закреплён по digest (тег 1.30.9)
+    image: nginx:1.30.9@sha256:b179244a74b5b647730df8d34d15de47fc5bcdc670b698b7a4f5599b0fcff5dc
+    restart: unless-stopped
+    # Orbit: host-сеть, один ingress на сервер (R3); службы за ним только на 127.0.0.1
+    network_mode: host
+    # Orbit: конфигурация каталогом и свой nginx.conf ради worker_shutdown_timeout (main-контекст)
+    command: ["nginx", "-c", "/etc/nginx/orbit/nginx.conf", "-g", "daemon off;"]
+    volumes:
+      - ./nginx/conf:/etc/nginx/orbit:ro
+      - ./nginx/certs:/etc/nginx/certs:ro
+      - ./nginx/webroot:/var/www/acme:ro
+
+  acme:
+    profiles: ["acme"]
+    container_name: orbit-acme
+    # Orbit: закреплён по digest
+    image: ghcr.io/acmesh-official/acme.sh:latest@sha256:d8a64b9bc7e1b830c76d129219d0b52572ee9994ec7d6ddd1508c94b6ba84b1b
+    restart: unless-stopped
+    command: daemon
+    volumes:
+      - ./acme:/acme.sh
+      - ./nginx/webroot:/webroot
+      - ./nginx/certs:/certs

@@ -1,0 +1,14 @@
+.git
+.claude
+node_modules
+**/node_modules
+**/dist
+coverage
+docs
+prototypes
+installer
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.db

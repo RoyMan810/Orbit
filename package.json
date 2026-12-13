@@ -3,21 +3,29 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=26"
   },
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
+    "build": "npm run build -w console",
+    "dev:server": "node --watch server/src/main.ts",
+    "dev:console": "npm run dev -w console",
+    "start": "node server/src/main.ts",
     "lint": "eslint . && secretlint \"**/*\"",
     "test": "vitest run --passWithNoTests --exclude \".claude/**\"",
-    "typecheck": "tsc -p ."
+    "typecheck": "tsc -p . && tsc -p console"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/node": "^22.20.8",
+    "@types/node": "^26.6.12",
     "eslint": "^10.16.0",
     "secretlint": "^14.1.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.75.0",
     "vitest": "^5.1.2"
-  }
+  },
+  "workspaces": [
+    "server",
+    "console"
+  ]
 }

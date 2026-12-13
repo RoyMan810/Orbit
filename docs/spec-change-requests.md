@@ -25,5 +25,8 @@
 | CR | Суть | Версия ТЗ |
 | --- | --- | --- |
 | CR-1…CR-14 | Итоги этапа M0 (список в «Истории изменений» ТЗ) | 1.1 (13.12.2026) |
+| CR-15 | acme.sh, HTTP-01 и DNS-01, порт 80 контроллера для HTTP-01 | 1.2 (13.12.2026) |
+| CR-16 | Свой сертификат вместо ACME, домены в команде установки | 1.2 (13.12.2026) |
+| CR-17 | Отдельные домены Orbit и Komodo | 1.2 (13.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. Следующий номер: CR-15.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. Следующий номер: CR-18.

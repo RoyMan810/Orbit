@@ -9,7 +9,13 @@
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["prototypes/**/*.ts"]
+  "include": [
+    "prototypes/**/*.ts",
+    "server/**/*.ts",
+    "installer/**/*.ts"
+  ]
 }
