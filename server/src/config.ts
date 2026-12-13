@@ -5,6 +5,8 @@ export interface Config {
   port: number;
   dataDir: string;
   consoleDir: string;
+  /** https://KOMODO_HOST */
+  komodoUrl: string;
 }
 
 // Конфиг из окружения; при ошибке бросает понятное исключение.
@@ -15,7 +17,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`ORBIT_PORT: ожидается целое 1..65535, получено "${rawPort}"`);
   }
   const host = env.ORBIT_LISTEN_HOST || '127.0.0.1';
+  const komodoUrl = (env.KOMODO_URL ?? '').replace(/\/+$/, '');
+  if (!komodoUrl.startsWith('https://')) throw new Error('KOMODO_URL: обязателен, только https://KOMODO_HOST');
   return {
+    komodoUrl,
     host,
     port,
     dataDir: resolve(env.ORBIT_DATA_DIR || './data'),

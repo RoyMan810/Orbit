@@ -2,17 +2,20 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import type { Config } from './config.ts';
 import { openDb, type Db } from './db/index.ts';
+import { defaultKomodo, registerAuth, type KomodoDeps } from './auth/index.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
-export async function buildApp(config: Config, db: Db = openDb(config.dataDir)) {
+export async function buildApp(config: Config, db: Db = openDb(config.dataDir), komodo: KomodoDeps = defaultKomodo) {
   // nginx в host-сети: доверяем X-Forwarded-For только от 127.0.0.1.
   const app = Fastify({ trustProxy: '127.0.0.1' });
 
   markInterruptedProcedures(db);
   app.addHook('onClose', async () => db.close());
 
+  // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
+  await registerAuth(app, config.komodoUrl, komodo);
+
   app.get('/api/health', async () => ({ status: 'ok' }));
-  // shortcut: маршрут без авторизации, в T4 становится защищённым.
   app.get('/api/journal', async () => listJournal(db));
 
   await app.register(fastifyStatic, { root: config.consoleDir });
