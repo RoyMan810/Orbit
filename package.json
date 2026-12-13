@@ -8,7 +8,7 @@
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
     "lint": "eslint . && secretlint \"**/*\"",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests --exclude \".claude/**\""
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
