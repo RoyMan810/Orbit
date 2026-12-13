@@ -49,14 +49,18 @@ export async function completeTotpLogin(baseUrl: string, cookie: string, code: s
   return data.data.jwt;
 }
 
-// TODO(не подтверждено): тело запроса BeginTotpEnrollment (здесь пустой объект).
-export async function beginTotpEnrollment(baseUrl: string, jwt: string): Promise<{ uri: string; png: string }> {
+// Проверено на стенде (docs/m1/stand-results.md): тело {}, ответ {uri, png} и cookie `id` (Max-Age 180),
+// в которой Komodo держит ожидающее подключение; без неё ConfirmTotpEnrollment отвечает 401.
+export async function beginTotpEnrollment(baseUrl: string, jwt: string): Promise<{ uri: string; png: string; cookie: string }> {
   const res = await postJson(baseUrl, '/auth/manage/BeginTotpEnrollment', {}, authHeaders({ type: 'jwt', jwt }));
-  return (await res.json()) as { uri: string; png: string };
+  const cookie = parseIdCookie(res);
+  if (!cookie) throw new Error('Komodo: BeginTotpEnrollment без cookie id');
+  const data = (await res.json()) as { uri: string; png: string };
+  return { uri: data.uri, png: data.png, cookie };
 }
 
-/** Возвращает коды восстановления (на стенде 10 штук). TODO(не подтверждено): имя поля ответа. */
-export async function confirmTotpEnrollment(baseUrl: string, jwt: string, code: string): Promise<{ recovery_codes: string[] }> {
-  const res = await postJson(baseUrl, '/auth/manage/ConfirmTotpEnrollment', { code }, authHeaders({ type: 'jwt', jwt }));
+/** Возвращает коды восстановления: на стенде поле `recovery_codes`, 10 кодов. */
+export async function confirmTotpEnrollment(baseUrl: string, jwt: string, cookie: string, code: string): Promise<{ recovery_codes: string[] }> {
+  const res = await postJson(baseUrl, '/auth/manage/ConfirmTotpEnrollment', { code }, { ...authHeaders({ type: 'jwt', jwt }), Cookie: `id=${cookie}` });
   return (await res.json()) as { recovery_codes: string[] };
 }

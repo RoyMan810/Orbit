@@ -31,3 +31,4 @@ orbit-ctl откатан на `lab-base` (Ubuntu 24.04.5, сеть и SSH, Docke
 | `extra_hosts` при `network_mode: host` | Работает: в контейнере Orbit `komodo.lab.internal` указывает на 127.0.0.1 |
 | TLS Orbit → Komodo | `fetch` из контейнера Orbit к `https://komodo.lab.internal` проходит с `NODE_EXTRA_CA_CERTS` (401 без ключа, как и ожидалось) |
 | Доступ | Сайт Komodo с 127.0.0.1 отвечает 200. Сайт Orbit с адреса, которого нет в списке администратора, отвечает 403 |
+| Подключение TOTP | `BeginTotpEnrollment` (тело `{}`) отвечает `{uri, png}` и ставит cookie `id` (`HttpOnly; Secure; SameSite=Lax; Max-Age=180`). `ConfirmTotpEnrollment {code}` без этой cookie отвечает 401, с ней 200 `{recovery_codes: [10 кодов]}`. **Ошибка M1, найдена на стенде:** клиент не передавал cookie, и мастер не принимал ни одного кода. Исправлено |

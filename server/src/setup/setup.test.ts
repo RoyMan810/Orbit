@@ -43,7 +43,7 @@ beforeEach(async () => {
   wiz = {
     loginLocalUser: vi.fn(async (_u: string, name: string) => ({ type: 'jwt', jwt: `JWT-${name}` })),
     completeTotpLogin: vi.fn().mockResolvedValue('JWT-totp'),
-    beginTotpEnrollment: vi.fn().mockResolvedValue({ uri: 'otpauth://x', png: 'PNG' }),
+    beginTotpEnrollment: vi.fn().mockResolvedValue({ uri: 'otpauth://x', png: 'PNG', cookie: 'enroll' }),
     confirmTotpEnrollment: vi.fn().mockResolvedValue({ recovery_codes: ['rc1', 'rc2'] }),
     fetch: vi.fn().mockResolvedValue(new Response('{"ok":true}', { status: 200 })),
   };
@@ -136,6 +136,8 @@ describe('шаг 2', () => {
     const again = await post('/api/setup/admin/totp', { code: '123456' });
     expect(again.json().recoveryCodes).toEqual(['rc1', 'rc2']);
     expect(wiz.confirmTotpEnrollment).toHaveBeenCalledTimes(1);
+    // cookie подключения из BeginTotpEnrollment передаётся в подтверждение (без неё Komodo отвечает 401, стенд)
+    expect(wiz.confirmTotpEnrollment.mock.calls[0][2]).toBe('enroll');
     expect(client.createApiKeyForServiceUser).toHaveBeenCalledTimes(1);
   });
 

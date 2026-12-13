@@ -73,6 +73,8 @@ interface SetupSession {
   recoveryCodes?: string[];
   /** cookie Komodo второго шага входа при повторном входе. */
   loginCookie?: string;
+  /** cookie `id` подключения TOTP из BeginTotpEnrollment (Komodo держит её 180 с) */
+  enrollCookie?: string;
   telegram?: { token: string; chat_id: string; topic_id?: number };
 }
 
@@ -210,6 +212,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         s.adminJwt = res.jwt;
         s.username = username;
         s.totpDone = false;
+        s.enrollCookie = totp.cookie;
         return { uri: totp.uri, png: totp.png };
       } catch (e) {
         request.log.error({ step, status: e instanceof KomodoError ? e.status : undefined }, 'мастер: шаг 2');
@@ -229,7 +232,8 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
       let step = 'подтверждение TOTP';
       try {
         if (!s.totpDone) {
-          const r = await deps.confirmTotpEnrollment(url, s.adminJwt, request.body.code.trim());
+          if (!s.enrollCookie) return err(reply, 409, 'no_admin_step', 'Подключение TOTP истекло: введите имя и пароль ещё раз.');
+          const r = await deps.confirmTotpEnrollment(url, s.adminJwt, s.enrollCookie, request.body.code.trim());
           s.totpDone = true;
           s.recoveryCodes = r.recovery_codes;
         }
