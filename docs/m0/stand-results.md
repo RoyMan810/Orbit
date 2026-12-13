@@ -24,3 +24,28 @@ Compose: официальный `compose/ferretdb.compose.yaml` и `compose.env`
 - Ключ Core выводится в лог при старте (`Public Key: …`), это публичный ключ, не секрет.
 
 Секреты стенда лежат только на ctl в `~/komodo/compose.env` (права 600).
+
+## Фаза B. Агенты за Caddy на одном домене (П11)
+
+Caddy v2.11.9 (`caddy:2`) в сети `komodo_default` на ctl, `komodo.lab.internal { tls internal; reverse_proxy core:9120 }`, порты 80/443. Корневой сертификат Caddy добавлен в системное хранилище на main, node1, node2, mon (`/usr/local/share/ca-certificates`, `update-ca-certificates`). Periphery v2.3.4 как служба systemd, установка:
+`setup-periphery.py --version v2.3.4 --config-url …/v2.3.4/config/periphery.config.toml --core-address https://komodo.lab.internal --connect-as <host> --onboarding-key O_…` (скрипт из тега v2.3.4).
+
+| ID | Итог | Доказательство |
+|---|---|---|
+| С-П11-1 | **подтверждено** | 4 агента подключились к `wss://komodo.lab.internal/ws/periphery?server=<host>` через 443, в журнале Caddy `GET /ws/periphery` → 101; в Core `ListServers`: ctl, main, node1, node2, mon = `Ok`. Отдельный порт агентов не нужен |
+| С-СТ-1 | подтверждено | Periphery принимает сертификат `tls internal`, если корень Caddy лежит в системном хранилище ОС; `core_tls_insecure_skip_verify` не понадобился |
+| С-П11-2 | подтверждено | один `reverse_proxy` без доп. настроек: `/ws/update` → 101, агенты → 101, UI → 200 |
+| С-П11-3 | подтверждено | `header_up Host` не нужен (Core в Docker-сети, обращение по имени сервиса `core:9120`) |
+| С-П11-4 | подтверждено | без `stream_close_delay`: `caddy reload` рвёт соединение агента, повторный вход через ~0,1 с. С `stream_close_delay 5m` reload проходит без разрыва. Перезапуск контейнера Caddy: разрыв, повторный вход через ~5 с (`tls handshake eof`, затем цикл повторов) |
+| С-П11-5 | **частично** | обход `/ws/periphery` при защищённом UI работает (агент подключился). Но `basic_auth` несовместим с Komodo: клиент Komodo шлёт JWT в заголовке `Authorization`, Caddy отвечает 401; Basic-заголовок Core пытается разобрать как свои учётные данные (500 «Invalid user credentials»). Защита UI на уровне Caddy только через forward_auth на cookie или ограничение по IP |
+| С-П11-6 | подтверждено | Core слушает `http://[::]:9120` (журнал старта), `KOMODO_HOST` задаётся в compose.env |
+| С-П11-7 | подтверждено | onboarding key удалён в Core (`DeleteOnboardingKey`, `ListOnboardingKeys` = `[]`), перезапуск Periphery на mon и node2: вход по своей паре ключей |
+| С-П7-9 | частично | с 5 агентами в простое: core 49 МБ, ferretdb 33 МБ, postgres 72 МБ, caddy 14 МБ, CPU < 1 % |
+
+Находки:
+- **`setup-periphery.py` не фиксирует версию сам.** Даже из тега v2.3.4 он по умолчанию качает бинарник последнего релиза (`api.github.com/.../releases/latest`) и шаблон конфигурации из ветки `main`. Для воспроизводимой установки Orbit обязан передавать `--version` и `--config-url`.
+- Скрипт не включает автозапуск (`systemctl enable periphery` нужно выполнить отдельно).
+- **Onboarding key остаётся в `/etc/komodo/periphery.config.toml` с правами 644** после регистрации. Orbit должен выпускать ключ с коротким `expires` и удалять его в Core после подключения сервера (и/или убирать строку из конфигурации).
+- Агент хранит ключи в `/etc/komodo/keys/` (600): `periphery.key`, `periphery.pub`, `core.pub`.
+- Однофайловый bind-mount Caddyfile ломается при замене файла (`sed -i` меняет inode, контейнер видит старый файл, reload пишет «config is unchanged»). В шаблоне монтировать каталог конфигурации.
+- Запросы `CreateOnboardingKey` (только админ; поля `name`, `expires`, `tags`, `privileged`, `copy_server`, `create_builder`; ответ `private_key` с префиксом `O_`), `DeleteOnboardingKey` (по `public_key`), `ListOnboardingKeys`: сверены с типами `komodo_client` 2.3.2 и вызваны на стенде.
