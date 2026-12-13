@@ -271,3 +271,97 @@ main: `offen/docker-volume-backup:v2.51.0` (последний тег), разо
 - в образ добавить `curl` (Telegram) и docker-cli (дамп через `docker exec`), части по 45 МиБ;
 - ключи age только X25519 (`-pq=false`), в интерфейсе Orbit проверять префикс `age1` без `pq`;
 - после запуска проверять наличие нового файла, а не только код выхода.
+
+## Фаза G, часть 1: бэкап и восстановление Komodo (П7-3, П7-4)
+
+Перед фазой: снимки `pre-G` всех пяти VM (VM выключены на время снимка, 13.12.2026).
+
+### С-П7-5. Бэкап БД Komodo на FerretDB
+
+- Procedure `Backup Core Database` (создаётся при установке, расписание ежедневно 01:00) через `execute/RunProcedure`: каталог `/etc/komodo/backups/2026-12-13_04-04-15/` с gzip-файлом на коллекцию (`Server.gz`, `Stack.gz`, `Variable.gz`, `ImageRegistryAccount.gz`, `ApiKey.gz`, `User.gz` и др.), `Stats.gz` отдельно в корне. Ночной запуск 01:00 тоже отработал.
+- `km database backup -y` образом `ghcr.io/moghtech/komodo-cli:2.3.4` в сети `komodo_default` (`KOMODO_DATABASE_ADDRESS=ferretdb:27017`, логин и пароль из `compose.env`, `KOMODO_DATABASE_DB_NAME=komodo`): «Finished backing up database ✅», 1 с, Stats 3340 записей. **На FerretDB 2.7.0 бэкап работает.**
+- Права: каталоги `drwxr-xr-x root`, файлы `-rw-r--r-- root`: дамп читает любой пользователь сервера.
+
+### С-П7-7. Секреты в дампе
+
+- Значение секретной Variable (`is_secret: true`) и токен аккаунта реестра лежат в `Variable.gz` и `ImageRegistryAccount.gz` **открытым текстом** (`zcat | grep` нашёл метки).
+- Пароли пользователей и секреты ключей API: bcrypt (`$2b$10…`). Ключи Core/Periphery в дамп не входят (лежат в томе `keys`).
+- Вывод для 14.1: бэкап БД Komodo содержит секреты в открытом виде, его нужно шифровать (age, П8) и не оставлять с правами 644; ключи из тома `keys` и `compose.env` бэкапить отдельно (тоже шифрованно).
+
+### С-П7-6. Восстановление
+
+- Второй проект compose `komodor` (те же образы, пустые тома, Core на `127.0.0.1:9121`). `km database restore -y` с `KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017`, `..._USERNAME/PASSWORD/DB_NAME`: «Finished restoring database ✅» (берёт последнюю папку).
+- Core на восстановленной БД: вход admin старым паролем; серверов 5, стеков 3, Variables 2 (секретная с исходным значением), Alerter 1, Procedures 3, аккаунтов реестра 1, совпадает с исходным Core.
+- Восстановление в непустую БД: записи из бэкапа перезаписываются (изменённое значение вернулось), записи, которых нет в бэкапе, остаются (`EXTRA_AFTER_BACKUP`). Ошибок нет. **Восстанавливать только в пустую БД**, иначе смесь состояний без предупреждения.
+
+### С-П7-8. Core на новом месте
+
+Выполнено на ctl: исходный Core остановлен, восстановленный подключён в сеть `komodo_default` с алиасом `core`, nginx перезагружен. Адрес для агентов прежний (`https://komodo.lab.internal`), как при переезде с переносом DNS. На отдельную VM не переносили.
+
+- (б) Без тома `keys` (Core сгенерировал новый ключ): все агенты `NotOk`, в журнале агента «Periphery failed to validate Core public key: Ensure public key matches one of the 'core_public_keys'…». Агент запомнил ключ Core при первом подключении (`/etc/komodo/keys/core.pub`). Восстановление без ключей = повторное подключение каждого сервера.
+- (а) С копией тома `keys` (`core.key`, `core.pub`; `compose.env` тот же): 4 агента `Ok` за 60 с, node2 после перезагрузки VM (не связано, см. ниже) тоже `Ok`; стеки видны с прежними состояниями.
+- Вывод: состав бэкапа контроллера = дамп БД + том `keys` + `compose.env`. Все три обязательны.
+- После проверки исходный Core возвращён, 5 агентов `Ok` за 15 с; проект `komodor` удалён с томами, тестовая Variable удалена.
+
+Попутно: node2 после выключения для снимка завис при загрузке в initramfs («Loading essential drivers»), помог жёсткий сброс VM. Особенность стенда, к Komodo не относится.
+
+## Фаза G, часть 2: UFW и Docker на node2 (П9)
+
+Стенд: node2 (Ubuntu 24.04, ufw 0.36.2, Docker 28.5.2, затем 29.10.2), внешняя точка mon (10.10.0.30, v4 и v6), ADMIN_IP = 192.168.56.1 (хост в host-only). Тестовые службы: `g-host` (busybox httpd, host-сеть, 8081), `g-pub` (nginx, `-p 8082:80`), `g-local` (nginx, `-p 127.0.0.1:8083:80`).
+
+### С-П9-2. Комментарии
+- `ufw allow 443/tcp comment 'orbit:test'` создаёт правила v4 и v6. В `/etc/ufw/user.rules` и `user6.rules` комментарий хранится в hex: `### tuple ### allow tcp 443 0.0.0.0/0 any 0.0.0.0/0 in comment=6f726269743a74657374`. `ufw status numbered` и `ufw show added` показывают его текстом (`# orbit:test`). Метки `orbit:*` пригодны для учёта своих правил.
+
+### С-П9-1. Таймер отката
+- Через Komodo `terminal/execute`: `systemd-run --on-active=60s --unit=t1 --collect …`, затем в той же команде `systemctl stop periphery`. Terminal вернул код 143 (сессия убита вместе с агентом), таймер сработал через 60 с при остановленном агенте, юнит удалился сам (`--collect`).
+- Transient-таймер не переживает перезагрузку (проверено отдельным `systemd-run --on-active=600s` перед reboot: после загрузки его нет). Если сервер перезагрузится до срабатывания, отката не будет, но и правила UFW после перезагрузки те же, что применены.
+
+### С-П9-10. Включение без потери SSH
+- Порядок: `systemd-run --on-active=120s --unit=orbit-ufw-rollback --collect /usr/sbin/ufw --force disable`; `ufw default deny incoming`; `ufw default allow outgoing`; `ufw allow from <ADMIN_IP> to any port 22 proto tcp comment 'orbit:ssh'`; `ufw --force enable`; новая SSH-сессия прошла; `systemctl stop orbit-ufw-rollback.timer`.
+- Намеренная ошибка (правило на порт 2200 вместо 22, правило 22 удалено, таймер 60 с): новая сессия сразу «Connection timed out», через ~60 с таймер выполнил `ufw --force disable`, доступ вернулся (`Status: inactive`).
+- Побочный эффект `deny incoming` на ноде: в журнале `[UFW BLOCK] SRC=10.10.0.11 DPT=2222` (панель → NODE_PORT). R3 должен открывать NODE_PORT только с адреса панели, inbound-порты и мост каскада до включения.
+
+### С-П9-11. Docker не сбрасывается
+- Пустая `DOCKER-USER` до и после `ufw --force enable`. С правилом в `DOCKER-USER`: правило на месте после `ufw reload`, `ufw disable` + `enable`, `systemctl restart docker`. `MANAGE_BUILTINS=no` (по умолчанию).
+
+### С-П9-3, С-П9-4. IPv6 и host-сеть
+| Порт | UFW: deny, правил нет | `ufw allow 8081/tcp` | `allow from 10.10.0.30` |
+|---|---|---|---|
+| 8081 host-сеть v4 / v6 | закрыт / закрыт | открыт / открыт | открыт / **закрыт** |
+- Службы в host-сети UFW контролирует по обоим протоколам; правило с IPv4-адресом источника v6 не открывает (`IPV6=yes`).
+
+### С-П9-5, С-П9-6. Обход UFW опубликованными портами
+| | v4 с mon | v6 с mon |
+|---|---|---|
+| `-p 8082:80`, Docker без IPv6 | **200 (обход)** | закрыт (v6 обслуживает docker-proxy, проходит через INPUT/UFW) |
+| `-p 8082:80`, Docker с `"ipv6": true` | **200** | **200 (обход)** |
+| `-p 127.0.0.1:8083:80` | закрыт | закрыт |
+- Обнаружение: `docker inspect` `HostConfig.PortBindings` даёт `HostIp: ""` для «на всех адресах» и `127.0.0.1` для локального; `NetworkSettings.Ports` разворачивает пустой адрес в `0.0.0.0` и `::`. В `iptables -t nat -S DOCKER` DNAT для 8082 без `-d`, для 8083 с `-d 127.0.0.1/32`.
+
+### С-П9-7. DOCKER-USER
+- **Правило из плана стенда ошибочно.** `-I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8082 ! -s <ADMIN_IP> -j DROP` режет и ответы контейнера самому админу: SYN-ACK идёт через FORWARD с источником 172.17.0.2 (tcpdump: SYN-ACK на docker0 есть, на enp0s8 нет). Админ получал таймаут.
+- Правильно: `-I DOCKER-USER -p tcp -m conntrack --ctorigdstport 8082 ! --ctorigsrc <ADMIN_IP> -j DROP` (и аналог в `ip6tables`). Админ 200, mon закрыт по v4 и v6.
+- Устойчивость: правило переживает `ufw reload`, `ufw disable/enable`, `systemctl restart docker`; **не переживает перезагрузку**. Сохранение через блок `*filter :DOCKER-USER - [0:0] -A DOCKER-USER … COMMIT` в конце `/etc/ufw/after.rules` (`ufw reload`): после перезагрузки правило на месте, админ 200, mon закрыт. Для IPv6 нужен такой же блок в `after6.rules`.
+- Попутно: контейнеры без `restart:` после `systemctl restart docker` и перезагрузки не поднимаются, а DNAT-правило исчезает вместе с ними.
+
+### Обратный прокси nginx вместо DOCKER-USER (предложение заказчика)
+- Служба опубликована только на `127.0.0.1:8083`; nginx в **host-сети** на 8084 с `allow 192.168.56.1; deny all; proxy_pass http://127.0.0.1:8083`; `ufw allow 8084/tcp`.
+- Результат: ADMIN_IP 200; mon 403 по v4 и v6; 8083 снаружи недоступен никому; в журнале nginx реальные адреса клиентов (`10.10.0.30`, `fd17:…:30`, `192.168.56.1`).
+- nginx в bridge-сети с `-p 8085:8085` при тех же UFW-правилах открыт mon по IPv4 (обход). Условие варианта: обратный прокси сам в host-сети, службы за ним только на `127.0.0.1` (или без публикации).
+- Ограничение по IP можно ставить на двух уровнях: `allow/deny` в nginx (ответ 403) и `ufw allow from <IP> to any port 8084` (соединение не устанавливается).
+
+### С-П9-8. Docker 29 с `firewall-backend: nftables`
+- Docker 29.10.2 из официального репозитория, `daemon.json`: `"firewall-backend": "nftables"`. `docker info`: `FirewallBackend.Driver=nftables`. Таблицы `ip/ip6 docker-bridges`; переход из FORWARD в `DOCKER-USER` не создаётся, правило в `DOCKER-USER` не действует (как в документации).
+- **После перезагрузки демон не стартовал**: «IPv4 forwarding is disabled … set sysctl net.ipv4.ip_forward=1». С бэкендом nftables Docker сам forwarding не включает (документация: «You may also need to modify IP forwarding»). Все контейнеры сервера, включая remnanode, не поднялись. Лечится `/etc/sysctl.d/…: net.ipv4.ip_forward=1, net.ipv6.conf.all.forwarding=1`.
+- С UFW (`deny routed`, политика FORWARD DROP) опубликованный порт закрыт для всех, включая админа: пересылаемый трафик проходит и через FORWARD UFW. Открывается `ufw route allow proto tcp from <IP> to any port 80` (порт **контейнера**, не опубликованный). То есть в режиме nftables обхода UFW нет, но и публикация без `ufw route` не работает.
+
+### R3 на реальных стеках: nginx в host-сети (main, ctl)
+
+Аудит публикаций (`docker inspect HostConfig.PortBindings`):
+- main (Remnawave и Bedolaga по официальной документации): панель 3000/3001, Subscription Page 3010, БД 6767, бот 8080 опубликованы только на `127.0.0.1`. Исключение: `remnawave-nginx` из docs.rw в bridge-сети `remnawave-network` с `'0.0.0.0:443:443'`, то есть 443 открыт в обход UFW, ограничить доступ к панели правилом UFW нельзя.
+- ctl: Komodo Core из официального compose `9120:9120` (все адреса); мой nginx стенда `443` (все адреса); Gatus `127.0.0.1:8080`.
+
+Проверка варианта заказчика на main: `remnawave-nginx` с `network_mode: host`, в `nginx.conf` upstream `127.0.0.1:3000` и `127.0.0.1:3010` вместо имён контейнеров, остальное как в docs.rw (оригиналы сохранены как `*.orig`).
+- Без UFW: панель 200 с хоста и с mon (v4, v6); подписка 200 с клиентским User-Agent (`Xray-core`, `v2rayN/7.0`). С браузерным User-Agent Subscription Page закрывает соединение («Webpage access is not allowed by Remnawave's SRR»), nginx отвечает 502: это поведение приложения, не сети.
+- UFW `deny incoming`, `allow from 192.168.56.1 to any port 443`: хост 200, mon по v4 и v6 не соединяется. То есть доступ к панели ограничивается обычным правилом UFW.
+- Вывод: R3 выполним для стека Remnawave ценой двух правок официального compose nginx (host-сеть и адреса upstream). Для Komodo Core нужна публикация `127.0.0.1:9120:9120` вместо `9120:9120`.
