@@ -20,7 +20,7 @@ export async function buildApp(
   app.addHook('onClose', async () => db.close());
 
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
-  await registerAuth(app, config.komodoUrl, komodo);
+  await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain);
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
