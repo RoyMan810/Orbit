@@ -27,8 +27,15 @@ const cookieOpts = { httpOnly: true, secure: true, sameSite: 'strict', path: '/'
 
 // shortcut: сессии и счётчики неудач в памяти процесса, теряются при перезапуске Orbit
 // (JWT Komodo нельзя писать в SQLite и логи, ТЗ 17); счётчики чистятся только при обращении к ключу.
-interface Session { username: string; jwt: string; checkedAt: number }
+export interface Session { username: string; jwt: string; checkedAt: number }
 interface Pending { cookie: string; username: string; expires: number }
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** Сессия вошедшего пользователя; задана на всех защищённых /api/* маршрутах. */
+    session?: Session;
+  }
+}
 
 export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps) {
   await app.register(fastifyCookie);
@@ -76,7 +83,9 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   app.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0];
     if (!path.startsWith('/api/') || path === '/api/health' || /^\/api\/(auth|setup)(\/|$)/.test(path)) return;
-    if (!(await authenticate(request))) return reply.code(401).send({ error: 'unauthorized' });
+    const session = await authenticate(request);
+    if (!session) return reply.code(401).send({ error: 'unauthorized' });
+    request.session = session;
   });
 
   const tooMany = (reply: FastifyReply, wait: number) =>

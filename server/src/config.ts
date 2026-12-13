@@ -7,6 +7,8 @@ export interface Config {
   consoleDir: string;
   /** https://KOMODO_HOST */
   komodoUrl: string;
+  /** Адрес Komodo для агентов (https://<домен Komodo>); по умолчанию равен komodoUrl. */
+  komodoPublicUrl: string;
 }
 
 // Конфиг из окружения; при ошибке бросает понятное исключение.
@@ -19,8 +21,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const host = env.ORBIT_LISTEN_HOST || '127.0.0.1';
   const komodoUrl = (env.KOMODO_URL ?? '').replace(/\/+$/, '');
   if (!komodoUrl.startsWith('https://')) throw new Error('KOMODO_URL: обязателен, только https://KOMODO_HOST');
+  const komodoPublicUrl = (env.KOMODO_PUBLIC_URL ?? '').replace(/\/+$/, '') || komodoUrl;
+  if (!komodoPublicUrl.startsWith('https://')) throw new Error('KOMODO_PUBLIC_URL: только https://');
   return {
     komodoUrl,
+    komodoPublicUrl,
     host,
     port,
     dataDir: resolve(env.ORBIT_DATA_DIR || './data'),

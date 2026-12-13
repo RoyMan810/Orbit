@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Journal } from './Journal.tsx';
+import { Servers } from './Servers.tsx';
 import { Login } from './Login.tsx';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
@@ -25,7 +26,8 @@ function App() {
         </nav>
         <span>{user} <button onClick={() => void logout()}>Выйти</button></span>
       </header>
-      <main>{location.pathname === '/journal' && <Journal />}</main>
+      <main>{location.pathname === '/journal' && <Journal />}
+        {location.pathname === '/servers' && <Servers />}</main>
     </>
   );
 }

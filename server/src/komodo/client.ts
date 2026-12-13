@@ -66,14 +66,18 @@ export function parseTerminalStream(text: string): { lines: string[]; exitCode: 
 export interface KomodoServerItem {
   id: string;
   name: string;
-  info: { state: string; address?: string };
+  // Поля подтверждены на стенде M1 (docs/m1/stand-results.md); в info есть и другие, они не нужны.
+  info: { state?: string; version?: string; err?: string | null; address?: string };
 }
 
 export interface OnboardingKey {
   public_key: string;
   name: string;
   enabled?: boolean;
+  /** Абсолютное unix-время в мс, 0 = бессрочный. */
   expires?: number;
+  /** Серверы, подключённые этим ключом. */
+  onboarded?: string[];
 }
 
 export interface KomodoUser {
@@ -113,7 +117,6 @@ export class KomodoClient {
     return this.call<{ version: string }>('read', 'GetVersion');
   }
 
-  // TODO(не подтверждено): точный набор полей info; на стенде подтверждено только состояние сервера (Ok).
   listServers() {
     return this.call<KomodoServerItem[]>('read', 'ListServers');
   }
@@ -122,9 +125,9 @@ export class KomodoClient {
     return this.call('write', 'DeleteServer', { id });
   }
 
-  /** expires: unix-время в мс, 0 = без срока. TODO(не подтверждено): единицы expires. */
+  /** expires: абсолютное unix-время в мс, 0 = без срока (стенд M1). */
   createOnboardingKey(p: { name: string; expires?: number }) {
-    return this.call<{ private_key: string; public_key: string }>('write', 'CreateOnboardingKey', p);
+    return this.call<{ private_key: string; created: OnboardingKey }>('write', 'CreateOnboardingKey', p);
   }
 
   listOnboardingKeys() {
