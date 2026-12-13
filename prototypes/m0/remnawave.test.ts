@@ -47,9 +47,9 @@ describe('redactInbound', () => {
     const out = redactInbound([
       { tag: 't', rawInbound: { streamSettings: { realitySettings: { privateKey: 'SECRET', shortIds: ['a'] } } } },
       { rawInbound: { tlsSettings: { certificates: [{ key: ['K'], certificate: ['C'] }] } } },
-      { rawInbound: { settings: { obfs: { password: 'PW' } } } },
+      { rawInbound: { settings: { obfs: { password: 'PW' }, secretKey: 'SK' } } },
     ]);
-    expect(JSON.stringify(out)).not.toMatch(/SECRET|"K"|"C"|PW/);
+    expect(JSON.stringify(out)).not.toMatch(/SECRET|"K"|"C"|PW|SK/);
     expect(JSON.stringify(out)).toContain('shortIds');
   });
 });

@@ -26,6 +26,7 @@
 
 ## Решения
 - 13.12.2026, заказчик: согласованы CR-12 (R3: ingress и службы проекта в host-сети или на 127.0.0.1, вынужденные отклонения compose: remnawave-nginx в host-сети, Komodo Core 127.0.0.1:9120; DOCKER-USER только для принятых стеков) и CR-13 (бэкап контроллера = дамп БД + том keys + compose.env, шифрование, восстановление только в пустую БД).
+- 13.12.2026, заказчик: на сервере один nginx, ingress Orbit (CR-14); сайты Remnawave из docs.rw подключаются к нему, отдельный `remnawave-nginx` не ставится.
 - Инструменты: npm, ESLint (typescript-eslint), Vitest, secretlint. Pre-commit на Node без Python: `npm install` выставляет `core.hooksPath=.githooks`.
 - Стенд только на VM (локального Docker нет).
 - 2026-12-09, заказчик: первого админа Remnawave и токен создаёт Orbit через API (CR-1).
