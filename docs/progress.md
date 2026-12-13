@@ -10,7 +10,7 @@
 
 - ТЗ 1.2: CR-15…CR-17 (acme.sh и порт 80 для HTTP-01, свой сертификат, отдельные домены Orbit и Komodo, домены в команде установки). ADR docs/adr/0002-m1-skeleton.md.
 - Код: server/ (Fastify 5, node:sqlite, журнал, клиент Komodo, вход с TOTP, мастер, серверы), console/ (Vite + React), installer/ (install.sh, шаблоны, README с отклонениями), Dockerfile. 102 теста.
-- Приёмка на стенде: A1 и A2 пройдены (docs/m1/stand-results.md). На стенде найдены и исправлены 3 ошибки: cookie подключения TOTP, ответ CompleteTotpLogin, init admin Komodo нельзя отключить (теперь он сам становится администратором).
+- Приёмка на стенде: A1 и A2 пройдены (docs/m1/stand-results.md), приход сообщения в Telegram подтверждён заказчиком 14.12.2026. На стенде найдены и исправлены 3 ошибки: cookie подключения TOTP, ответ CompleteTotpLogin, init admin Komodo нельзя отключить (теперь он сам становится администратором).
 - Стенд: на всех VM снимок `pre-M1`. orbit-ctl сейчас с Orbit M1 (из `lab-base`), orbit-deb подключён к нему агентом. Остальные VM подключены к старому Core из M0. Учётка стенда и TOTP-секрет: C:\Users\Roman\orbit-lab-ca\admin.json (вне репозитория).
 
 ## Отложено из M1
@@ -33,7 +33,6 @@
 
 ## Ждёт заказчика
 
-- Подтвердить, что тестовые сообщения мастера пришли в Telegram (A1).
 - Ревью и слияние PR #6 (`feat/m1` → main).
 - Подтвердить переход к M2.
 
