@@ -15,3 +15,19 @@
 | `scripts/setup-periphery.py` и `config/periphery.config.toml` в теге v2.3.4 | Оба адреса `raw.githubusercontent.com/moghtech/komodo/v2.3.4/...` отвечают 200. Флаги скрипта: `--version`, `--core-address`, `--connect-as`, `--onboarding-key`, `--config-url` (13.12.2026) |
 
 Не проверено: поля запросов `BeginTotpEnrollment` и `ConfirmTotpEnrollment` (имя поля с кодами восстановления), поведение `CreateLocalUser` и `UpdateUserAdmin`. Их проверю при прогоне мастера (T8).
+
+## 13.12.2026. Приёмка A1: установка контроллера
+
+orbit-ctl откатан на `lab-base` (Ubuntu 24.04.5, сеть и SSH, Docker нет; решение заказчика). Перед этим со всех VM снят снимок `pre-M1`. Образ Orbit собран на orbit-main из `feat/m1` и передан файлом. Сертификат `orbit.lab.internal` и `komodo.lab.internal` подписан лабораторным корневым сертификатом (хранится на хосте вне репозитория).
+
+Команда (от root):
+`install.sh --orbit-domain orbit.lab.internal --komodo-domain komodo.lab.internal --admin-allow 192.168.56.1 --tls-cert … --tls-key … --tls-ca … --orbit-image orbit:m1 --orbit-image-file /tmp/orbit-m1.tar.gz`
+
+| Проверка | Итог |
+| --- | --- |
+| Установщик | Завершился с кодом 0, напечатал адрес мастера `https://orbit.lab.internal/setup#code=…` |
+| Контейнеры | komodo-postgres и komodo-ferretdb `healthy`, работают komodo-core, komodo-periphery, orbit, gatus, orbit-nginx; `nginx -t` проходит |
+| Первый администратор Komodo | `KOMODO_INIT_ADMIN_*` срабатывает при `KOMODO_DISABLE_USER_REGISTRATION=true`: в журнале Core «Successfully created init admin user» |
+| `extra_hosts` при `network_mode: host` | Работает: в контейнере Orbit `komodo.lab.internal` указывает на 127.0.0.1 |
+| TLS Orbit → Komodo | `fetch` из контейнера Orbit к `https://komodo.lab.internal` проходит с `NODE_EXTRA_CA_CERTS` (401 без ключа, как и ожидалось) |
+| Доступ | Сайт Komodo с 127.0.0.1 отвечает 200. Сайт Orbit с адреса, которого нет в списке администратора, отвечает 403 |
