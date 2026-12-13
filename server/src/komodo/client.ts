@@ -152,6 +152,11 @@ export class KomodoClient {
     return this.call('write', 'CreateVariable', p);
   }
 
+  // TODO(не подтверждено): форма ответа GetVariable (поле is_secret) проверить на стенде.
+  getVariable(name: string) {
+    return this.call<{ name: string; is_secret?: boolean }>('read', 'GetVariable', { name });
+  }
+
   // Запросы мастера (T6). TODO(не подтверждено): проверить в T8 формы и имена всех пяти запросов ниже.
   listUsers() {
     return this.call<KomodoUser[]>('read', 'ListUsers');

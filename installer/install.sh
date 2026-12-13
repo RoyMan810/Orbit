@@ -11,7 +11,7 @@ ROOT=${ORBIT_INSTALL_ROOT:-/opt/orbit}
 # TODO(M8): опубликовать образ Orbit в реестре и подставить настоящий адрес
 DEFAULT_ORBIT_IMAGE="registry.example.invalid/orbit/orbit:latest"
 
-ORBIT_DOMAIN="" KOMODO_DOMAIN="" ADMIN_ALLOW="" ACME_EMAIL="" TLS_CERT="" TLS_KEY="" TLS_CA="" ORBIT_IMAGE="$DEFAULT_ORBIT_IMAGE"
+ORBIT_DOMAIN="" KOMODO_DOMAIN="" ADMIN_ALLOW="" ACME_EMAIL="" TLS_CERT="" TLS_KEY="" TLS_CA="" ORBIT_IMAGE_FILE="" ORBIT_IMAGE="$DEFAULT_ORBIT_IMAGE"
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
@@ -26,6 +26,7 @@ usage() {
   --tls-cert <файл> --tls-key <файл>   свой сертификат и ключ (PEM) вместо ACME
   --tls-ca <файл>           корневой сертификат УЦ (PEM), если свой сертификат выдан непубличным УЦ
   --orbit-image <образ>     образ Orbit (по умолчанию $DEFAULT_ORBIT_IMAGE)
+  --orbit-image-file <tar>  загрузить образ из файла (docker save) после установки Docker; тег из --orbit-image или из вывода docker load
 Недостающие параметры спрашиваются в терминале. DNS-01 появится позже.
 USAGE
 }
@@ -40,6 +41,7 @@ while [ $# -gt 0 ]; do
     --tls-key) TLS_KEY=${2:?}; shift 2 ;;
     --tls-ca) TLS_CA=${2:?}; shift 2 ;;
     --orbit-image) ORBIT_IMAGE=${2:?}; shift 2 ;;
+    --orbit-image-file) ORBIT_IMAGE_FILE=${2:?}; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "неизвестный параметр: $1" ;;
   esac
@@ -180,7 +182,21 @@ valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo
 [[ $ADMIN_ALLOW =~ ^[0-9a-fA-F:./,]+$ ]] || die "некорректный список --admin-allow: $ADMIN_ALLOW"
 [[ $ORBIT_IMAGE =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "некорректный образ: $ORBIT_IMAGE"
 
+[ -z "$ORBIT_IMAGE_FILE" ] || [ -r "$ORBIT_IMAGE_FILE" ] || die "не читается --orbit-image-file: $ORBIT_IMAGE_FILE"
+
 install_docker
+if [ -n "$ORBIT_IMAGE_FILE" ]; then
+  log "Загрузка образа Orbit из $ORBIT_IMAGE_FILE"
+  loaded=$(docker load -i "$ORBIT_IMAGE_FILE") || die "docker load не удался"
+  printf '%s\n' "$loaded"
+  if [ "$ORBIT_IMAGE" = "$DEFAULT_ORBIT_IMAGE" ]; then
+    # --orbit-image не задан: берём тег из вывода docker load
+    ORBIT_IMAGE=$(printf '%s\n' "$loaded" | sed -n 's/^Loaded image: //p' | tail -n1)
+    [ -n "$ORBIT_IMAGE" ] || die "в образе нет тега: задайте --orbit-image"
+    [[ $ORBIT_IMAGE =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "некорректный тег образа: $ORBIT_IMAGE"
+  fi
+  docker image inspect "$ORBIT_IMAGE" >/dev/null 2>&1 || die "после docker load нет образа $ORBIT_IMAGE: проверьте --orbit-image"
+fi
 ensure_openssl
 command -v ss >/dev/null || die "нет команды ss (пакет iproute2)"
 

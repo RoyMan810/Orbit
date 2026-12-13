@@ -20,6 +20,8 @@ let cookies: Record<string, string>;
 
 const post = (url: string, payload: object = {}, c = cookies, ip = '203.0.113.1') =>
   app.inject({ method: 'POST', url, payload, cookies: c, remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': ip, origin: 'https://orbit.test' } });
+const getSettingRow = (key: string) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+const setSettingDone = () => db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('setup.completed', 'true', 'now')").run();
 const get = (url: string) => app.inject({ url, cookies });
 const user = (name: string) => ({ _id: { $oid: `id-${name}` }, username: name });
 
@@ -35,6 +37,7 @@ beforeEach(async () => {
     createServiceUser: vi.fn().mockResolvedValue(user('orbit-service')),
     createApiKeyForServiceUser: vi.fn().mockResolvedValue({ key: 'K-key', secret: 'S-secret' }),
     createVariable: vi.fn().mockResolvedValue({}),
+    getVariable: vi.fn().mockResolvedValue({ name: 'ORBIT_TELEGRAM_BOT_TOKEN', is_secret: true }),
     updateVariableValue: vi.fn().mockResolvedValue({}),
   };
   wiz = {
@@ -156,6 +159,82 @@ describe('шаг 2', () => {
   });
 });
 
+describe('шаг 2: сбои и повторы', () => {
+  it('закодированный путь не обходит проверки: 401 без сессии, 410 после завершения', async () => {
+    expect((await post('/api/%73etup/addresses', { allow: ['1.2.3.4'] }, {})).statusCode).toBe(401);
+    await start();
+    setSettingDone();
+    const r = await post('/api/%73etup/addresses', { allow: ['1.2.3.4'] });
+    expect(r.statusCode).toBe(410);
+    expect(getSettingRow('setup.step1')).toBeUndefined();
+    const anon = await post('/api/%73etup/state', {}, {});
+    expect([401, 404, 410]).toContain(anon.statusCode);
+  });
+
+  it('relogin после рестарта: имя из pending, TOTP-вход ставит totpDone, /admin/totp не подтверждает повторно', async () => {
+    await start();
+    await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    const saved = db.prepare('SELECT key, value, updated_at FROM settings').all() as { key: string; value: string; updated_at: string }[];
+    await app.close();
+    // новый процесс на той же БД и каталоге secrets; bootstrap уже удалён
+    rmSync(join(dir, 'bootstrap-admin'));
+    const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', ORBIT_DOMAIN: 'orbit.test' }), dataDir: ':memory:', consoleDir: process.cwd(), secretsDir: dir };
+    const deps = { ...wiz, client: () => client } as unknown as WizardDeps;
+    const reopened = openDb(':memory:');
+    for (const r of saved) {
+      reopened.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(r.key, r.value, r.updated_at);
+    }
+    app = await buildApp(config, reopened, { getUser: vi.fn() } as unknown as KomodoDeps, undefined, deps);
+    await start();
+    wiz.loginLocalUser.mockResolvedValueOnce({ type: 'totp', cookie: 'c' } as never);
+    expect((await post('/api/setup/relogin', { username: 'root', password: PASSWORD })).json()).toEqual({ totp: true });
+    expect((await post('/api/setup/relogin', { username: 'root', password: PASSWORD, code: '123456' })).json()).toEqual({ ok: true });
+    const done = await post('/api/setup/admin/totp', { code: '123456' });
+    expect(done.statusCode).toBe(200);
+    expect(wiz.confirmTotpEnrollment).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(join(dir, 'komodo-service.json'), 'utf8')).key).toBe('K-key');
+    expect((await get('/api/setup/state')).json().steps.admin).toBe(true);
+  });
+
+  it('relogin с чужим именем отвергается; лимит попыток по IP', async () => {
+    await start();
+    await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    for (let i = 0; i < 5; i++) expect((await post('/api/setup/relogin', { username: 'evil', password: 'x' })).statusCode).toBe(401);
+    expect((await post('/api/setup/relogin', { username: 'root', password: PASSWORD })).statusCode).toBe(429);
+  });
+
+  it('сетевая ошибка при подтверждении TOTP: «исход неизвестен», не «код не принят»', async () => {
+    await start();
+    await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    wiz.confirmTotpEnrollment.mockRejectedValueOnce(new Error('timeout'));
+    const r = await post('/api/setup/admin/totp', { code: '123456' });
+    expect(r.statusCode).toBe(502);
+    expect(r.json().error).toBe('outcome_unknown');
+  });
+
+  it('пароль проверяется входом до назначения администратором', async () => {
+    await start();
+    wiz.loginLocalUser.mockImplementation(async (_u: string, name: string) => {
+      if (name === 'root') throw new KomodoError('/auth', 401, 'bad');
+      return { type: 'jwt', jwt: 'J' };
+    });
+    expect((await post('/api/setup/admin', { username: 'root', password: PASSWORD })).statusCode).toBe(401);
+    expect(client.updateUserAdmin).not.toHaveBeenCalled();
+  });
+
+  it('ключ: битый файл перевыпускается; пользователь есть, файла нет -> уникальное имя; temp-файла не остаётся', async () => {
+    await start();
+    await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    writeFileSync(join(dir, 'komodo-service.json'), '{"key":"half');
+    client.listUsers.mockResolvedValue([user('orbit-bootstrap'), user('orbit-service')]);
+    expect((await post('/api/setup/admin/totp', { code: '123456' })).statusCode).toBe(200);
+    expect(client.createServiceUser).not.toHaveBeenCalled();
+    expect(client.createApiKeyForServiceUser.mock.calls[0][0].name).toMatch(/^orbit-[0-9a-f]{8}$/);
+    expect(JSON.parse(readFileSync(join(dir, 'komodo-service.json'), 'utf8'))).toEqual({ key: 'K-key', secret: 'S-secret' });
+    expect(existsSync(join(dir, 'komodo-service.json.tmp'))).toBe(false);
+  });
+});
+
 describe('шаг 3 и завершение', () => {
   const tg = { token: TOKEN, chat_id: '-1001', topic_id: 7 };
 
@@ -194,6 +273,17 @@ describe('шаг 3 и завершение', () => {
     for (const [m, u] of [['GET', '/api/setup/state'], ['POST', '/api/setup/start'], ['POST', '/api/setup/admin']] as const) {
       expect((await app.inject({ method: m, url: u, payload: m === 'POST' ? {} : undefined, cookies, headers: { origin: 'https://orbit.test' } })).statusCode).toBe(410);
     }
+  });
+
+  it('переменная уже есть и не секретная: ошибка, токен не пишется', async () => {
+    await start();
+    await step2();
+    await post('/api/setup/telegram/test', tg);
+    client.createVariable.mockRejectedValue(new KomodoError('/write', 409, 'exists'));
+    client.getVariable.mockResolvedValue({ name: 'ORBIT_TELEGRAM_BOT_TOKEN', is_secret: false });
+    const r = await post('/api/setup/telegram/confirm');
+    expect(r.statusCode).toBe(409);
+    expect(client.updateVariableValue).not.toHaveBeenCalled();
   });
 
   it('повтор подтверждения: переменная уже есть, обновляем значение; без сессии админа 409', async () => {

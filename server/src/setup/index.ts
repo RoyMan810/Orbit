@@ -1,8 +1,7 @@
 // Мастер первого запуска M1 (ТЗ 16.1): адреса администратора, администратор с 2FA, Telegram.
 // Пароли, JWT, токен бота и ключи живут только в памяти процесса и в файлах секретов, не в SQLite и не в логах.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
@@ -11,11 +10,12 @@ import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
 import { KomodoClient, KomodoError } from '../komodo/client.ts';
 import * as komodoAuth from '../komodo/auth.ts';
+import { routeOf } from '../auth/index.ts';
 
 type WizardClient = Pick<
   KomodoClient,
   | 'listUsers' | 'createLocalUser' | 'updateUserAdmin' | 'updateUserBasePermissions'
-  | 'createServiceUser' | 'createApiKeyForServiceUser' | 'createVariable' | 'updateVariableValue'
+  | 'createServiceUser' | 'createApiKeyForServiceUser' | 'createVariable' | 'getVariable' | 'updateVariableValue'
 >;
 
 /** Внешние вызовы мастера, подменяемые в тестах. */
@@ -83,6 +83,11 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
   const codeFile = join(config.secretsDir, 'wizard-code');
   const bootstrapFile = join(config.secretsDir, 'bootstrap-admin');
   const keyFile = join(config.secretsDir, 'komodo-service.json');
+  const readKey = () =>
+    readFile(keyFile, 'utf8').then((t) => {
+      const j = JSON.parse(t) as { key?: unknown; secret?: unknown };
+      return typeof j.key === 'string' && j.key && typeof j.secret === 'string' && j.secret ? j : null;
+    }, () => null).catch(() => null);
   const cookieOpts = { httpOnly: true, secure: true, sameSite: 'strict', path: '/' } as const;
 
   const err = (reply: FastifyReply, status: number, error: string, message: string) =>
@@ -93,7 +98,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
   };
 
   app.addHook('onRequest', async (request, reply) => {
-    const path = request.url.split('?')[0];
+    const path = routeOf(request); // шаблон маршрута, не сырой URL: %73etup раскодируется роутером
     if (!/^\/api\/setup(\/|$)/.test(path)) return;
     if (getSetting(db, 'setup.completed') === 'true') return err(reply, 410, 'gone', 'Мастер уже завершён, войдите обычным способом.');
     if (path === '/api/setup/start') return;
@@ -104,21 +109,25 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
   });
   const sess = (request: unknown) => (request as { setup: SetupSession }).setup;
 
+  /** Секунды ожидания, если лимит неудач по ключу исчерпан, иначе 0. */
+  const blockedFor = (key: string) => {
+    const recent = (fails.get(key) ?? []).filter((t) => Date.now() - t < FAIL_WINDOW_MS);
+    fails.set(key, recent);
+    return recent.length >= MAX_FAILS ? Math.ceil((recent[0] + FAIL_WINDOW_MS - Date.now()) / 1000) : 0;
+  };
+  const addFail = (key: string) => fails.set(key, [...(fails.get(key) ?? []), Date.now()]);
+
   app.post<{ Body: { code: string } }>(
     '/api/setup/start',
     { schema: { body: { type: 'object', required: ['code'], additionalProperties: false, properties: { code: { type: 'string', minLength: 1, maxLength: 256 } } } } },
     async (request, reply) => {
       const key = request.ip;
-      const recent = (fails.get(key) ?? []).filter((t) => Date.now() - t < FAIL_WINDOW_MS);
-      fails.set(key, recent);
-      if (recent.length >= MAX_FAILS) {
-        const wait = Math.ceil((recent[0] + FAIL_WINDOW_MS - Date.now()) / 1000);
-        return reply.code(429).header('Retry-After', wait).send({ error: 'too_many_attempts', retryAfter: wait });
-      }
+      const wait = blockedFor(key);
+      if (wait) return reply.code(429).header('Retry-After', wait).send({ error: 'too_many_attempts', retryAfter: wait });
       const expected = await readFile(codeFile, 'utf8').then((t) => t.trim(), () => '');
       // сравнение дайджестов одинаковой длины; пустой файл кода = вход закрыт
       if (!expected || !timingSafeEqual(digest(expected), digest(request.body.code.trim()))) {
-        fails.set(key, [...recent, Date.now()]);
+        addFail(key);
         return err(reply, 401, 'invalid_code', 'Неверный код мастера.');
       }
       const id = randomBytes(32).toString('hex');
@@ -137,7 +146,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     orbitDomain: config.orbitDomain,
     komodoHost: new URL(url).host,
     adminAllow: allowList(),
-    adminUsername: getSetting(db, 'setup.admin_username'),
+    adminUsername: getSetting(db, 'setup.admin_username') ?? getSetting(db, 'setup.admin_username_pending'),
     telegram: { chat_id: getSetting(db, 'telegram.chat_id'), topic_id: getSetting(db, 'telegram.topic_id') },
   }));
 
@@ -185,11 +194,13 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
           if (!found) throw e;
           return found;
         });
-        step = 'назначение администратором';
-        await bc.updateUserAdmin({ user_id: user._id.$oid, admin: true });
-        step = 'вход новым пользователем';
+        step = 'вход новым пользователем'; // сначала проверка пароля, потом права администратора
         const res = await deps.loginLocalUser(url, username, password);
         if (res.type !== 'jwt') return err(reply, 409, 'totp_already_enabled', 'У пользователя уже включён TOTP: удалите его в Komodo или выберите другое имя.');
+        // имя сохраняем ДО отключения bootstrap: после сбоя на шаге 2 работает relogin
+        setSetting(db, 'setup.admin_username_pending', username);
+        step = 'назначение администратором';
+        await bc.updateUserAdmin({ user_id: user._id.$oid, admin: true });
         step = 'начало подключения TOTP';
         const totp = await deps.beginTotpEnrollment(url, res.jwt);
         s.adminJwt = res.jwt;
@@ -221,13 +232,19 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         step = 'служебный пользователь';
         const c = deps.client(url, s.adminJwt);
         const users = await c.listUsers();
-        const svc = users.find((u) => u.username === SERVICE_USER) ?? (await c.createServiceUser({ username: SERVICE_USER, description: 'Orbit' }));
-        // ключ не перевыпускаем, если файл уже записан прошлой попыткой
-        if (!existsSync(keyFile)) {
+        const existing = users.find((u) => u.username === SERVICE_USER);
+        // TODO(M2): права служебного пользователя (ТЗ 17: Read + Attach + Terminal на серверы); формы запросов прав Komodo не проверены
+        const svc = existing ?? (await c.createServiceUser({ username: SERVICE_USER, description: 'Orbit' }));
+        // готовность ключа: валидный JSON с key и secret; иначе (в т.ч. оборванный файл) выпускаем заново
+        if (!(await readKey())) {
           step = 'ключ служебного пользователя';
-          const k = await c.createApiKeyForServiceUser({ user_id: svc._id.$oid, name: 'orbit', expires: 0 });
-          await writeFile(keyFile, JSON.stringify({ key: k.key, secret: k.secret }), { mode: 0o600 });
-          await chmod(keyFile, 0o600);
+          // Пользователь уже был, а файла нет: прошлый ключ мог быть выпущен (исход неизвестен), поэтому новый ключ с уникальным именем.
+          // TODO: API удаления ключа служебного пользователя не подтверждён, лишние ключи 'orbit*' удаляются вручную в Komodo.
+          const name = existing ? `orbit-${randomBytes(4).toString('hex')}` : 'orbit';
+          const k = await c.createApiKeyForServiceUser({ user_id: svc._id.$oid, name, expires: 0 });
+          const tmp = `${keyFile}.tmp`;
+          await writeFile(tmp, JSON.stringify({ key: k.key, secret: k.secret }), { mode: 0o600 });
+          await rename(tmp, keyFile); // атомарно: файл либо целый, либо его нет
         }
         step = 'отключение временной учётной записи';
         const boot = users.find((u) => u.username === BOOTSTRAP_USER);
@@ -241,6 +258,8 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         return { ok: true, recoveryCodes: codes };
       } catch (e) {
         request.log.error({ step, status: e instanceof KomodoError ? e.status : undefined }, 'мастер: подтверждение TOTP');
+        // не ответ Komodo (сеть, таймаут): запрос мог дойти, исход неизвестен
+        if (!(e instanceof KomodoError)) return err(reply, 502, 'outcome_unknown', `Исход неизвестен (${step}). Войдите заново (relogin) и повторите.`);
         if (!s.totpDone) return err(reply, 400, 'totp_rejected', 'Код не принят, попробуйте ещё раз.');
         return err(reply, 502, 'komodo_failed', komodoMsg(e, step) + '. Повторите: подтверждение TOTP уже выполнено.');
       }
@@ -256,11 +275,20 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     async (request, reply) => {
       const s = sess(request);
       const { username, password, code } = request.body;
-      if (username !== getSetting(db, 'setup.admin_username')) return err(reply, 401, 'invalid_credentials', 'Неверное имя или пароль.');
+      const limitKey = `relogin:${request.ip}`;
+      const wait = blockedFor(limitKey);
+      if (wait) return reply.code(429).header('Retry-After', wait).send({ error: 'too_many_attempts', retryAfter: wait });
+      if (username !== (getSetting(db, 'setup.admin_username') ?? getSetting(db, 'setup.admin_username_pending'))) {
+        addFail(limitKey);
+        return err(reply, 401, 'invalid_credentials', 'Неверное имя или пароль.');
+      }
       try {
         let jwt: string;
-        if (code && s.loginCookie) jwt = await deps.completeTotpLogin(url, s.loginCookie, code.trim());
-        else {
+        let viaTotp = false;
+        if (code && s.loginCookie) {
+          jwt = await deps.completeTotpLogin(url, s.loginCookie, code.trim());
+          viaTotp = true;
+        } else {
           const res = await deps.loginLocalUser(url, username, password);
           if (res.type === 'totp') {
             s.loginCookie = res.cookie;
@@ -270,9 +298,12 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         }
         s.adminJwt = jwt;
         s.username = username;
+        s.totpDone = viaTotp; // вход с TOTP = подключение уже подтверждено, повторно не подтверждаем
         s.loginCookie = undefined;
+        fails.delete(limitKey);
         return { ok: true };
       } catch {
+        addFail(limitKey);
         s.loginCookie = undefined;
         return err(reply, 401, 'invalid_credentials', 'Неверное имя, пароль или код.');
       }
@@ -324,7 +355,16 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     const name = 'ORBIT_TELEGRAM_BOT_TOKEN';
     try {
       // повтор: переменная уже есть, тогда обновляем значение
-      await c.createVariable({ name, value: token, is_secret: true }).catch(() => c.updateVariableValue({ name, value: token }));
+      try {
+        await c.createVariable({ name, value: token, is_secret: true });
+      } catch (e) {
+        // повтор: переменная уже есть. Не секретную не трогаем: токен попал бы в открытую переменную.
+        const v = await c.getVariable(name).catch(() => null);
+        if (!v) throw e;
+        // TODO: смена is_secret у существующей переменной через API не подтверждена, поэтому только ошибка
+        if (!v.is_secret) return err(reply, 409, 'variable_not_secret', `Переменная ${name} в Komodo уже есть и не секретная: удалите её или отметьте секретной и повторите.`);
+        await c.updateVariableValue({ name, value: token });
+      }
     } catch (e) {
       request.log.error({ status: e instanceof KomodoError ? e.status : undefined }, 'мастер: секрет Telegram');
       return err(reply, 502, 'komodo_failed', komodoMsg(e, 'сохранение токена в секретах Komodo'));

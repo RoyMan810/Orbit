@@ -37,7 +37,30 @@ declare module 'fastify' {
   }
 }
 
-export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps, orbitDomain = '') {
+/** Открытые без сессии маршруты (шаблоны Fastify, не сырой URL: путь раскодируется роутером). */
+const PUBLIC_ROUTES = new Set(['/api/health', '/api/auth/login', '/api/auth/totp', '/api/auth/logout', '/api/auth/me']);
+const SETUP_ROUTES = new Set([
+  '/api/setup/start', '/api/setup/state', '/api/setup/addresses', '/api/setup/admin', '/api/setup/admin/totp',
+  '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/complete',
+]);
+/** Шаблон маршрута ('' для неизвестных; для SPA/статики это шаблон-подстановка). */
+export const routeOf = (request: FastifyRequest): string => request.routeOptions?.url ?? '';
+/** Раскодированный путь: неизвестные маршруты и статика под /api/ не должны проходить без сессии. */
+const decodedPath = (request: FastifyRequest): string => {
+  const path = request.url.split('?')[0];
+  try { return decodeURIComponent(path); } catch { return path; }
+};
+const isApi = (request: FastifyRequest) => routeOf(request).startsWith('/api/') || decodedPath(request).startsWith('/api/');
+
+export interface AuthHandle {
+  /** JWT любой живой сессии администратора или null (для фоновых задач). */
+  anyJwt(): string | null;
+  /** Вызывается после успешного входа. */
+  onLogin: ((jwt: string) => void)[];
+}
+
+export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps, orbitDomain = ''): Promise<AuthHandle> {
+  const handle: AuthHandle = { anyJwt: () => sessions.values().next().value?.jwt ?? null, onLogin: [] };
   await app.register(fastifyCookie);
   const sessions = new Map<string, Session>();
   const pendings = new Map<string, Pending>();
@@ -85,6 +108,7 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   const startSession = (reply: FastifyReply, username: string, jwt: string) => {
     const id = newId();
     sessions.set(id, { username, jwt, checkedAt: Date.now() });
+    for (const cb of handle.onLogin) cb(jwt);
     reply.setCookie('orbit_session', id, cookieOpts).clearCookie('orbit_login', { path: '/' });
   };
 
@@ -107,14 +131,14 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   if (!orbitDomain) app.log.warn('ORBIT_DOMAIN не задан: проверка Origin отключена (допустимо только в dev)');
   app.addHook('onRequest', async (request, reply) => {
     // CSRF: изменяющие запросы к /api/* только со страницы Orbit
-    if (orbitDomain && request.url.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
+    if (orbitDomain && isApi(request) && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
       && request.headers.origin !== `https://${orbitDomain}`) {
       return reply.code(403).send({ error: 'bad_origin' });
     }
   });
   app.addHook('onRequest', async (request, reply) => {
-    const path = request.url.split('?')[0];
-    if (!path.startsWith('/api/') || path === '/api/health' || /^\/api\/(auth|setup)(\/|$)/.test(path)) return;
+    const route = routeOf(request);
+    if (!isApi(request) || PUBLIC_ROUTES.has(route) || SETUP_ROUTES.has(route)) return;
     const session = await authenticate(request);
     if (!session) return reply.code(401).send({ error: 'unauthorized' });
     request.session = session;
@@ -220,4 +244,5 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     const s = await authenticate(request);
     return s ? { username: s.username } : reply.code(401).send({ error: 'unauthorized' });
   });
+  return handle;
 }

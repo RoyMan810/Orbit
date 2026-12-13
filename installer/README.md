@@ -21,6 +21,7 @@ sudo ./installer/install.sh \
 | `--tls-cert`, `--tls-key` | свой сертификат (fullchain PEM) и ключ вместо ACME; должен покрывать оба домена |
 | `--tls-ca` | необязательно: корень PEM непубличного УЦ; монтируется в Orbit, `NODE_EXTRA_CA_CERTS=/ca/ca.pem`, чтобы Orbit доверял Komodo |
 | `--orbit-image` | образ Orbit (по умолчанию плейсхолдер, TODO(M8): публикация в реестре) |
+| `--orbit-image-file` | tar из `docker save`: после установки Docker выполняется `docker load -i`; образ берётся из `--orbit-image` или из вывода `docker load`. Для стенда, пока образ не опубликован |
 
 Недостающие параметры спрашиваются в терминале. DNS-01 в M1 нет («будет позже»). В конце печатается `https://<orbit-domain>/setup#code=<код>`: код во фрагменте не попадает в access.log nginx. TODO(мастер, console/src/Setup*): читать код из `location.hash` и сразу убирать его из адресной строки (`history.replaceState`).
 
