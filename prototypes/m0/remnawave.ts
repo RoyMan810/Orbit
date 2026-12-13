@@ -5,12 +5,12 @@ export interface RemnawaveOptions {
   token: string;
 }
 
-const SECRET_KEYS = new Set(['privateKey', 'keyFile', 'key', 'certificate', 'certificateFile']);
+const SECRET_KEYS = new Set(['privateKey', 'keyFile', 'key', 'certificate', 'certificateFile', 'password', 'secretKey']);
 
 /**
  * Убирает закрытые ключи Reality и TLS из rawInbound перед логированием.
- * не подтверждено: точные имена полей TLS в rawInbound; перечень консервативный
- * (privateKey Reality, key/keyFile/certificate TLS), проверить на живом ответе.
+ * На стенде (3.4.11) подтверждены privateKey Reality и certificates[].key Hysteria 2.
+ * password (obfs, Shadowsocks) и secretKey добавлены с запасом, на живом ответе не встречались.
  */
 export function redactInbound<T>(value: T): T {
   if (Array.isArray(value)) return value.map(redactInbound) as T;

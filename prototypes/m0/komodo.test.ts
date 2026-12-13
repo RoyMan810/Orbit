@@ -40,4 +40,9 @@ describe('parseTerminalStream', () => {
   it('без маркера код неизвестен', () => {
     expect(parseTerminalStream('a\n')).toEqual({ lines: ['a'], exitCode: null });
   });
+  it('пустой или нечисловой маркер не считается успехом', () => {
+    expect(parseTerminalStream('a\n__KOMODO_EXIT_CODE:\n').exitCode).toBeNull();
+    expect(parseTerminalStream('a\n__KOMODO_EXIT_CODE:x1\n').exitCode).toBeNull();
+    expect(parseTerminalStream('__KOMODO_EXIT_CODE:-1\n').exitCode).toBe(-1);
+  });
 });

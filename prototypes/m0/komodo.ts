@@ -17,8 +17,9 @@ export function parseTerminalStream(text: string): { lines: string[]; exitCode: 
   let exitCode: number | null = null;
   const last = lines.at(-1);
   if (last?.startsWith(EXIT_MARKER)) {
-    const n = Number(last.slice(EXIT_MARKER.length).trim());
-    exitCode = Number.isInteger(n) ? n : null;
+    const raw = last.slice(EXIT_MARKER.length).trim();
+    // пустой или нечисловой маркер = исход неизвестен (Number("") дал бы 0, то есть ложный успех)
+    exitCode = /^-?\d+$/.test(raw) ? Number(raw) : null;
     lines.pop();
   }
   // null = маркера нет: исход неизвестен, не выдаём за успех
