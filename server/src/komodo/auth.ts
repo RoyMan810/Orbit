@@ -43,10 +43,10 @@ export async function loginLocalUser(baseUrl: string, username: string, password
 
 export async function completeTotpLogin(baseUrl: string, cookie: string, code: string): Promise<string> {
   const res = await postJson(baseUrl, '/auth/login/CompleteTotpLogin', { code }, { Cookie: `id=${cookie}` });
-  const data = (await res.json()) as { type: string; data?: { jwt?: string } };
-  if (data.type !== 'Jwt') throw new Error(`Komodo: неожиданный ответ CompleteTotpLogin: ${data.type}`);
-  if (!data.data?.jwt) throw new Error('Komodo: ответ Jwt без поля jwt');
-  return data.data.jwt;
+  // На стенде (Komodo 2.3.4) ответ {jwt}, а не {type:"Jwt", data:{jwt}}, как у LoginLocalUser
+  const data = (await res.json()) as { jwt?: string };
+  if (!data.jwt) throw new Error('Komodo: ответ CompleteTotpLogin без поля jwt');
+  return data.jwt;
 }
 
 // Проверено на стенде (docs/m1/stand-results.md): тело {}, ответ {uri, png} и cookie `id` (Max-Age 180),

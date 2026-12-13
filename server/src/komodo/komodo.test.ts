@@ -124,7 +124,8 @@ describe('auth', () => {
     await expect(loginLocalUser(base, 'u', 'p')).rejects.toThrow(/cookie/);
   });
   it('CompleteTotpLogin шлёт Cookie: id=… и код', async () => {
-    const f = mockFetch(new Response('{"type":"Jwt","data":{"jwt":"j2"}}'));
+    // форма ответа со стенда (Komodo 2.3.4): {jwt}
+    const f = mockFetch(new Response('{"jwt":"j2"}'));
     expect(await completeTotpLogin(base, 'C', '123456')).toBe('j2');
     expect(f.mock.calls[0][1].headers).toMatchObject({ Cookie: 'id=C' });
     expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ code: '123456' });
