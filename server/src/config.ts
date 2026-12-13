@@ -11,6 +11,7 @@ export interface Config {
   komodoPublicUrl: string;
   /** Каталог секретов установщика (wizard-code, bootstrap-admin, komodo-service.json). */
   secretsDir: string;
+  /** Домен Orbit (ORBIT_DOMAIN): по нему проверяется Origin изменяющих запросов; без домена проверка выключена (только dev). */
   orbitDomain: string;
   /** Адреса администратора, переданные установщиком. */
   adminAllow: string[];
@@ -29,11 +30,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!komodoUrl.startsWith('https://')) throw new Error('KOMODO_URL: обязателен, только https://KOMODO_HOST');
   const komodoPublicUrl = (env.KOMODO_PUBLIC_URL ?? '').replace(/\/+$/, '') || komodoUrl;
   if (!komodoPublicUrl.startsWith('https://')) throw new Error('KOMODO_PUBLIC_URL: только https://');
+  const orbitDomain = (env.ORBIT_DOMAIN ?? '').trim();
+  if (!orbitDomain && env.NODE_ENV === 'production') throw new Error('ORBIT_DOMAIN: обязателен в production');
   return {
+    orbitDomain,
     komodoUrl,
     komodoPublicUrl,
     secretsDir: resolve(env.ORBIT_SECRETS_DIR || './secrets'),
-    orbitDomain: env.ORBIT_DOMAIN ?? '',
     adminAllow: (env.ORBIT_ADMIN_ALLOW ?? '').split(',').map((a) => a.trim()).filter(Boolean),
     // под vitest логи молчат
     logLevel: env.ORBIT_LOG_LEVEL || (process.env.VITEST ? 'silent' : 'info'),

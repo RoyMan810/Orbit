@@ -7,8 +7,12 @@ services:
     restart: unless-stopped
     # Orbit: host-сеть, чтобы nginx шёл на 127.0.0.1 и Orbit видел сосед 127.0.0.1 (trustProxy); публикация портов не нужна
     network_mode: host
-    user: "1000:1000"
+    user: "10001:10001"
+    # Orbit: домен Komodo резолвится в loopback, иначе запрос уходит на публичный адрес и режется allow-списком; на nginx разрешён 127.0.0.1
+    extra_hosts:
+      - "@@KOMODO_DOMAIN@@:127.0.0.1"
     environment:
+@@ORBIT_CA_ENV@@
       ORBIT_LISTEN_HOST: 127.0.0.1
       ORBIT_PORT: "8080"
       ORBIT_DATA_DIR: /data
@@ -21,6 +25,7 @@ services:
       - ./data:/data
       # Orbit: на запись, мастер пишет ключ служебного пользователя и удаляет одноразовые файлы
       - ./secrets:/secrets
+@@ORBIT_CA_VOLUME@@
 
   gatus:
     # Orbit: образ закреплён по digest (в README Gatus только плавающий тег stable)

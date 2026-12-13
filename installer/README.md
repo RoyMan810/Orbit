@@ -19,16 +19,17 @@ sudo ./installer/install.sh \
 | `--admin-allow` | IP/CIDR администратора через запятую; остальным nginx отвечает 403 |
 | `--acme-email` | сертификат Let's Encrypt, проверка HTTP-01 через webroot (порт 80 открыт для всех) |
 | `--tls-cert`, `--tls-key` | свой сертификат (fullchain PEM) и ключ вместо ACME; должен покрывать оба домена |
+| `--tls-ca` | необязательно: корень PEM непубличного УЦ; монтируется в Orbit, `NODE_EXTRA_CA_CERTS=/ca/ca.pem`, чтобы Orbit доверял Komodo |
 | `--orbit-image` | образ Orbit (по умолчанию плейсхолдер, TODO(M8): публикация в реестре) |
 
-Недостающие параметры спрашиваются в терминале. DNS-01 в M1 нет («будет позже»). В конце печатается `https://<orbit-domain>/setup?code=<код>`.
+Недостающие параметры спрашиваются в терминале. DNS-01 в M1 нет («будет позже»). В конце печатается `https://<orbit-domain>/setup#code=<код>`: код во фрагменте не попадает в access.log nginx. TODO(мастер, console/src/Setup*): читать код из `location.hash` и сразу убирать его из адресной строки (`history.replaceState`).
 
 ## Что ставится
 
 Каталог `/opt/orbit` (переопределяется `ORBIT_INSTALL_ROOT`):
 
 - `komodo/`: `ferretdb.compose.yaml`, `compose.env` (600), `secrets/` (пароль БД, секреты webhook и JWT, по `openssl rand`). Проект compose `komodo`.
-- `orbit/`: `compose.yaml` (проект `orbit`: orbit, gatus, nginx, acme), `data/`, `secrets/` (`wizard-code`, `bootstrap-admin`, 600; каталог принадлежит uid 1000 и монтируется в Orbit на запись), `gatus/config.yaml`, `nginx/{conf,certs,webroot}`, `acme/`.
+- `orbit/`: `compose.yaml` (проект `orbit`: orbit, gatus, nginx, acme), `data/`, `secrets/` (`wizard-code`, `bootstrap-admin`, 600; каталоги `data/` и `secrets/` принадлежат выделенному uid 10001, с которым работает контейнер Orbit; `secrets/` монтируется в Orbit на запись), `gatus/config.yaml`, `nginx/{conf,certs,webroot}`, `acme/`.
 
 Повторный запуск безопасен: секреты и выпущенный сертификат не перегенерируются, конфиги пересобираются, `nginx -t` перед каждым запуском и перезагрузкой.
 
@@ -49,6 +50,9 @@ sudo ./installer/install.sh \
 | nginx | `network_mode: host`, конфиг каталогом, свой `nginx.conf` (`-c /etc/nginx/orbit/nginx.conf`), образ по digest | R3 (один ingress в host-сети); `worker_shutdown_timeout` задаётся только в main-контексте (M0, С-N-3) |
 | Gatus | образ по digest тега `stable`, порт `127.0.0.1:8081` | R3 |
 | acme.sh | образ по digest, `--server letsencrypt` явно | по умолчанию у acme.sh ZeroSSL |
+| Orbit | кэш проверки сессии 30 с | ТЗ 17 говорит о проверке через GET /user; без кэша каждый запрос консоли ходил бы в Komodo |
+| Orbit | `extra_hosts: <домен Komodo>:127.0.0.1` и `allow 127.0.0.1; allow ::1` в сайте Komodo | Orbit в host-сети иначе приходит на публичный адрес и получает 403 от allow-списка. extra_hosts работает при host-сети (Docker дописывает записи в /etc/hosts контейнера), на стенде не проверено |
+| acme.sh | `--install-cert` без `--ecc` | ключ по умолчанию RSA-2048 (`--keylength` не задаётся); код 2 у `--issue` (пропуск) не ошибка; при расхождении SAN сертификата с доменами выпуск с `--force` |
 | Docker | apt-репозиторий Docker, `hold` пакетов не ставится | официальная инструкция; решение о hold за заказчиком |
 
 ## Ограничения M1 и непроверенное
@@ -60,4 +64,4 @@ sudo ./installer/install.sh \
 - Проверка Gatus идёт на публичный домен и может получить 403 от allow-списка (запрос с адреса самого сервера): TODO M2.
 - Orbit получает `ORBIT_SECRETS_DIR=/secrets`, `ORBIT_DOMAIN` и `ORBIT_ADMIN_ALLOW` (адреса из `--admin-allow`). Каталог secrets смонтирован в Orbit на запись (T6): мастер пишет `komodo-service.json` и удаляет `wizard-code` и `bootstrap-admin`.
 - Образ Orbit по умолчанию плейсхолдер: сначала `docker build -t orbit .` из корня репозитория и `--orbit-image orbit`.
-- Свой сертификат непубличного УЦ: корень нужно положить в системное хранилище управляемых серверов (ТЗ 10).
+- Со своим сертификатом порт 80 не слушается (00-http.conf не создаётся). Свой сертификат непубличного УЦ: корень нужно положить в системное хранилище управляемых серверов (ТЗ 10).

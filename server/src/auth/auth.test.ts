@@ -125,3 +125,47 @@ describe('защита /api/*', () => {
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
   });
 });
+
+describe('лимит и ошибки Komodo', () => {
+  it('параллельные запросы: к Komodo уходит не больше 5', async () => {
+    komodo.loginLocalUser.mockRejectedValue(new KomodoError('/x', 401, 'bad'));
+    const res = await Promise.all(Array.from({ length: 12 }, () => post('/api/auth/login', body)));
+    expect(komodo.loginLocalUser).toHaveBeenCalledTimes(5);
+    expect(res.filter((r) => r.statusCode === 429)).toHaveLength(7);
+  });
+
+  it.each([403, 500])('Komodo %i -> 502 и попытка не засчитана', async (status) => {
+    komodo.loginLocalUser.mockRejectedValue(new KomodoError('/x', status, ''));
+    for (let i = 0; i < 7; i++) expect((await post('/api/auth/login', body)).statusCode).toBe(502);
+    expect(komodo.loginLocalUser).toHaveBeenCalledTimes(7);
+  });
+
+  it('сеть недоступна -> 502; успех снимает попытку', async () => {
+    komodo.loginLocalUser.mockRejectedValue(new TypeError('fetch failed'));
+    expect((await post('/api/auth/login', body)).statusCode).toBe(502);
+    komodo.loginLocalUser.mockResolvedValue({ type: 'jwt', jwt: 'J' });
+    for (let i = 0; i < 8; i++) expect((await post('/api/auth/login', body)).statusCode).toBe(200);
+  });
+
+  it('TOTP: 5xx и сеть -> 502 без учёта в лимите', async () => {
+    komodo.loginLocalUser.mockResolvedValue({ type: 'totp', cookie: 'KID' });
+    komodo.completeTotpLogin.mockRejectedValue(new KomodoError('/x', 500, ''));
+    for (let i = 0; i < 7; i++) {
+      const c = { orbit_login: cookieOf(await post('/api/auth/login', body), 'orbit_login')! };
+      expect((await post('/api/auth/totp', { code: '1' }, c)).statusCode).toBe(502);
+    }
+  });
+});
+
+describe('Origin', () => {
+  it('не-GET к /api/* без своего Origin -> 403', async () => {
+    const strict = await buildApp({ ...config, orbitDomain: 'orbit.test' }, undefined, komodo as unknown as KomodoDeps);
+    const send = (origin?: string) =>
+      strict.inject({ method: 'POST', url: '/api/auth/login', payload: body, headers: origin ? { origin } : {} });
+    expect((await send()).statusCode).toBe(403);
+    expect((await send('https://evil.test')).statusCode).toBe(403);
+    expect((await send('https://orbit.test')).statusCode).toBe(200);
+    expect((await strict.inject('/api/health')).statusCode).toBe(200);
+    await strict.close();
+  });
+});

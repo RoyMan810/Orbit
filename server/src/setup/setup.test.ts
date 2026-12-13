@@ -19,7 +19,7 @@ let wiz: { [K in 'loginLocalUser' | 'completeTotpLogin' | 'beginTotpEnrollment' 
 let cookies: Record<string, string>;
 
 const post = (url: string, payload: object = {}, c = cookies, ip = '203.0.113.1') =>
-  app.inject({ method: 'POST', url, payload, cookies: c, remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': ip } });
+  app.inject({ method: 'POST', url, payload, cookies: c, remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': ip, origin: 'https://orbit.test' } });
 const get = (url: string) => app.inject({ url, cookies });
 const user = (name: string) => ({ _id: { $oid: `id-${name}` }, username: name });
 
@@ -192,7 +192,7 @@ describe('шаг 3 и завершение', () => {
     expect((await post('/api/setup/complete')).statusCode).toBe(200);
     expect(existsSync(join(dir, 'wizard-code'))).toBe(false);
     for (const [m, u] of [['GET', '/api/setup/state'], ['POST', '/api/setup/start'], ['POST', '/api/setup/admin']] as const) {
-      expect((await app.inject({ method: m, url: u, payload: m === 'POST' ? {} : undefined, cookies })).statusCode).toBe(410);
+      expect((await app.inject({ method: m, url: u, payload: m === 'POST' ? {} : undefined, cookies, headers: { origin: 'https://orbit.test' } })).statusCode).toBe(410);
     }
   });
 

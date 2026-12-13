@@ -42,6 +42,14 @@ describe('installer', () => {
     expect(read('nginx.conf')).toContain('worker_shutdown_timeout');
   });
 
+  it('Orbit ходит в Komodo через loopback и работает от uid 10001', () => {
+    const compose = read('orbit.compose.yaml');
+    expect(compose).toContain('"@@KOMODO_DOMAIN@@:127.0.0.1"');
+    expect(compose).toContain('user: "10001:10001"');
+    const sites = read('nginx-sites.conf');
+    expect(sites.slice(sites.indexOf('server_name @@KOMODO_DOMAIN@@'))).toContain('allow 127.0.0.1;');
+  });
+
   it('образы закреплены по digest или помечены TODO(digest)', () => {
     for (const name of ['komodo.compose.yaml', 'orbit.compose.yaml']) {
       for (const line of read(name).split('\n').filter((l) => /^\s*image:/.test(l))) {

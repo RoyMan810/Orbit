@@ -26,7 +26,7 @@ const CHECK_TTL_MS = 30_000;
 const cookieOpts = { httpOnly: true, secure: true, sameSite: 'strict', path: '/' } as const;
 
 // shortcut: сессии и счётчики неудач в памяти процесса, теряются при перезапуске Orbit
-// (JWT Komodo нельзя писать в SQLite и логи, ТЗ 17); счётчики чистятся только при обращении к ключу.
+// (JWT Komodo нельзя писать в SQLite и логи, ТЗ 17); счётчики чистятся таймером раз в минуту.
 export interface Session { username: string; jwt: string; checkedAt: number }
 interface Pending { cookie: string; username: string; expires: number }
 
@@ -37,25 +37,49 @@ declare module 'fastify' {
   }
 }
 
-export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps) {
+export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps, orbitDomain = '') {
   await app.register(fastifyCookie);
   const sessions = new Map<string, Session>();
   const pendings = new Map<string, Pending>();
   const fails = new Map<string, number[]>();
   const newId = () => randomBytes(32).toString('hex');
 
-  /** Секунд до разблокировки или 0. */
-  const blockedFor = (keys: string[]): number => {
+  /**
+   * Синхронно проверяет лимит и засчитывает попытку ДО вызова Komodo, иначе параллельные
+   * запросы обходят лимит. Возвращает метку попытки или секунды ожидания при блокировке.
+   */
+  const reserve = (keys: string[]): { ts: number } | { wait: number } => {
     const now = Date.now();
     let wait = 0;
     for (const k of keys) {
       const recent = (fails.get(k) ?? []).filter((t) => now - t < FAIL_WINDOW_MS);
-      fails.set(k, recent);
+      if (recent.length) fails.set(k, recent);
+      else fails.delete(k);
       if (recent.length >= MAX_FAILS) wait = Math.max(wait, Math.ceil((recent[0] + FAIL_WINDOW_MS - now) / 1000));
     }
-    return wait;
+    if (wait) return { wait };
+    for (const k of keys) fails.set(k, [...(fails.get(k) ?? []), now]);
+    return { ts: now };
   };
-  const addFail = (keys: string[]) => keys.forEach((k) => fails.set(k, [...(fails.get(k) ?? []), Date.now()]));
+  /** Снимает попытку: вход удался или ответ Komodo не является неудачей входа. */
+  const release = (keys: string[], ts: number) => {
+    for (const k of keys) {
+      const arr = fails.get(k) ?? [];
+      const i = arr.indexOf(ts);
+      if (i >= 0) arr.splice(i, 1);
+      if (!arr.length) fails.delete(k);
+    }
+  };
+  const sweep = setInterval(() => {
+    const now = Date.now();
+    for (const [k, arr] of fails) {
+      const recent = arr.filter((t) => now - t < FAIL_WINDOW_MS);
+      if (recent.length) fails.set(k, recent);
+      else fails.delete(k);
+    }
+  }, 60_000);
+  sweep.unref();
+  app.addHook('onClose', async () => clearInterval(sweep));
   const keysOf = (ip: string, username: string) => [`ip:${ip}`, `user:${username.toLowerCase()}`];
 
   const startSession = (reply: FastifyReply, username: string, jwt: string) => {
@@ -80,6 +104,14 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     return s;
   }
 
+  if (!orbitDomain) app.log.warn('ORBIT_DOMAIN не задан: проверка Origin отключена (допустимо только в dev)');
+  app.addHook('onRequest', async (request, reply) => {
+    // CSRF: изменяющие запросы к /api/* только со страницы Orbit
+    if (orbitDomain && request.url.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
+      && request.headers.origin !== `https://${orbitDomain}`) {
+      return reply.code(403).send({ error: 'bad_origin' });
+    }
+  });
   app.addHook('onRequest', async (request, reply) => {
     const path = request.url.split('?')[0];
     if (!path.startsWith('/api/') || path === '/api/health' || /^\/api\/(auth|setup)(\/|$)/.test(path)) return;
@@ -87,6 +119,14 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     if (!session) return reply.code(401).send({ error: 'unauthorized' });
     request.session = session;
   });
+
+  const komodoFailure = (request: FastifyRequest, reply: FastifyReply, e: unknown) => {
+    if (e instanceof KomodoError && e.status === 429) {
+      return reply.code(429).send({ error: 'komodo_rate_limited', message: 'Komodo временно ограничил вход' });
+    }
+    request.log.error({ err: e instanceof Error ? e.message : String(e) }, 'login: Komodo недоступен или отклонил запрос');
+    return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo недоступен или отклонил запрос' });
+  };
 
   const tooMany = (reply: FastifyReply, wait: number) =>
     reply.code(429).header('Retry-After', wait).send({ error: 'too_many_attempts', retryAfter: wait });
@@ -109,28 +149,26 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     async (request, reply) => {
       const { username, password } = request.body;
       const keys = keysOf(request.ip, username);
-      const wait = blockedFor(keys);
-      if (wait) return tooMany(reply, wait);
+      const slot = reserve(keys);
+      if ('wait' in slot) return tooMany(reply, slot.wait);
       try {
         const res = await komodo.loginLocalUser(komodoUrl, username, password);
+        release(keys, slot.ts);
         if (res.type === 'jwt') {
           startSession(reply, username, res.jwt);
           return { ok: true };
         }
         const id = newId();
         pendings.set(id, { cookie: res.cookie, username, expires: Date.now() + TOTP_TTL_MS });
+        setTimeout(() => pendings.delete(id), TOTP_TTL_MS).unref(); // ТЗ 17: cookie Komodo не дольше 180 с
         reply.setCookie('orbit_login', id, { ...cookieOpts, maxAge: TOTP_TTL_MS / 1000 });
         return { totp: true };
       } catch (e) {
-        if (e instanceof KomodoError && e.status === 429) {
-          return reply.code(429).send({ error: 'komodo_rate_limited', message: 'Komodo временно ограничил вход' });
+        if (e instanceof KomodoError && e.status === 401) {
+          return reply.code(401).send({ error: 'invalid_credentials' }); // попытка остаётся засчитанной
         }
-        if (e instanceof KomodoError && e.status >= 400 && e.status < 500) {
-          addFail(keys);
-          return reply.code(401).send({ error: 'invalid_credentials' });
-        }
-        request.log.error({ err: e instanceof Error ? e.message : String(e) }, 'login: Komodo недоступен');
-        return reply.code(502).send({ error: 'komodo_unavailable' });
+        release(keys, slot.ts);
+        return komodoFailure(request, reply, e);
       }
     },
   );
@@ -155,18 +193,19 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
         return reply.clearCookie('orbit_login', { path: '/' }).code(401).send({ restart: true });
       }
       const keys = keysOf(request.ip, p.username);
-      const wait = blockedFor(keys);
-      if (wait) return tooMany(reply, wait);
+      const slot = reserve(keys);
+      if ('wait' in slot) return tooMany(reply, slot.wait);
       try {
         const jwt = await komodo.completeTotpLogin(komodoUrl, p.cookie, request.body.code);
+        release(keys, slot.ts);
         startSession(reply, p.username, jwt);
         return { ok: true };
       } catch (e) {
-        if (e instanceof KomodoError && e.status === 429) {
-          return reply.code(429).send({ error: 'komodo_rate_limited', message: 'Komodo временно ограничил вход' });
+        if (e instanceof KomodoError && e.status === 401) {
+          return reply.clearCookie('orbit_login', { path: '/' }).code(401).send({ restart: true });
         }
-        addFail(keys);
-        return reply.clearCookie('orbit_login', { path: '/' }).code(401).send({ restart: true });
+        release(keys, slot.ts);
+        return komodoFailure(request, reply, e);
       }
     },
   );
