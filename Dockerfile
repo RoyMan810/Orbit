@@ -26,6 +26,6 @@ COPY console/package.json console/
 RUN npm ci --omit=dev -w server
 COPY server server
 COPY --from=build /app/console/dist console/dist
-RUN mkdir /data && chown node:node /data
-USER node
+RUN mkdir /data && chown 10001:10001 /data
+USER 10001:10001
 CMD ["node", "server/src/main.ts"]

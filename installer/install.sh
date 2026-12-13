@@ -3,6 +3,7 @@
 # Повторный запуск безопасен: секреты и выпущенный сертификат сохраняются. Описание: installer/README.md.
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true
+shopt -s inherit_errexit
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TPL="$SCRIPT_DIR/templates"
@@ -10,7 +11,7 @@ ROOT=${ORBIT_INSTALL_ROOT:-/opt/orbit}
 # TODO(M8): опубликовать образ Orbit в реестре и подставить настоящий адрес
 DEFAULT_ORBIT_IMAGE="registry.example.invalid/orbit/orbit:latest"
 
-ORBIT_DOMAIN="" KOMODO_DOMAIN="" ADMIN_ALLOW="" ACME_EMAIL="" TLS_CERT="" TLS_KEY="" ORBIT_IMAGE="$DEFAULT_ORBIT_IMAGE"
+ORBIT_DOMAIN="" KOMODO_DOMAIN="" ADMIN_ALLOW="" ACME_EMAIL="" TLS_CERT="" TLS_KEY="" TLS_CA="" ORBIT_IMAGE="$DEFAULT_ORBIT_IMAGE"
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
@@ -23,6 +24,7 @@ usage() {
   --admin-allow <список>    адреса администратора (IP/CIDR через запятую)
   --acme-email <email>      выпуск сертификата Let's Encrypt (HTTP-01)
   --tls-cert <файл> --tls-key <файл>   свой сертификат и ключ (PEM) вместо ACME
+  --tls-ca <файл>           корневой сертификат УЦ (PEM), если свой сертификат выдан непубличным УЦ
   --orbit-image <образ>     образ Orbit (по умолчанию $DEFAULT_ORBIT_IMAGE)
 Недостающие параметры спрашиваются в терминале. DNS-01 появится позже.
 USAGE
@@ -36,6 +38,7 @@ while [ $# -gt 0 ]; do
     --acme-email) ACME_EMAIL=${2:?}; shift 2 ;;
     --tls-cert) TLS_CERT=${2:?}; shift 2 ;;
     --tls-key) TLS_KEY=${2:?}; shift 2 ;;
+    --tls-ca) TLS_CA=${2:?}; shift 2 ;;
     --orbit-image) ORBIT_IMAGE=${2:?}; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; die "неизвестный параметр: $1" ;;
@@ -82,7 +85,7 @@ install_docker() {
   id=$(. /etc/os-release && echo "$ID")
   codename=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
   apt-get update
-  apt-get install -y ca-certificates curl openssl
+  apt-get install -y ca-certificates curl
   # Конфликтующие пакеты по официальной инструкции (удаляются только установленные)
   conflicting=$(dpkg --get-selections docker.io docker-compose docker-compose-v2 docker-doc podman-docker containerd runc 2>/dev/null | cut -f1 || true)
   # shellcheck disable=SC2086
@@ -102,11 +105,18 @@ DOCKER
   apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 }
 
+ensure_openssl() {
+  command -v openssl >/dev/null && return
+  apt-get update
+  apt-get install -y openssl
+}
+
 # Секрет из файла; если файла нет, создаётся случайный (права 600), существующий не перегенерируется.
 secret() {
   local file=$1
   if [ ! -s "$file" ]; then
     (umask 077; openssl rand -hex 24 > "$file")
+    [ -s "$file" ] || die "не удалось создать секрет $file"
   fi
   chmod 600 "$file"
   cat "$file"
@@ -128,6 +138,15 @@ allow_lines() {
 }
 
 dc() { docker compose -p orbit -f "$ROOT/orbit/compose.yaml" "$@"; }
+
+# Сертификат есть и его SAN (DNS) в точности домены Orbit и Komodo
+cert_matches() {
+  [ -s "$1" ] && [ -s "$CERTS/privkey.pem" ] || return 1
+  local got want
+  got=$(openssl x509 -noout -ext subjectAltName -in "$1" 2>/dev/null | grep -oE 'DNS:[^, ]+' | sort | tr '\n' ' ') || return 1
+  want=$(printf 'DNS:%s\nDNS:%s\n' "$ORBIT_DOMAIN" "$KOMODO_DOMAIN" | sort | tr '\n' ' ')
+  [ "$got" = "$want" ]
+}
 
 nginx_test() { # nginx -t: в запущенном контейнере или одноразово до первого старта
   if docker ps --filter name='^orbit-nginx$' --filter status=running -q | grep -q .; then
@@ -162,6 +181,7 @@ valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo
 [[ $ORBIT_IMAGE =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "некорректный образ: $ORBIT_IMAGE"
 
 install_docker
+ensure_openssl
 command -v ss >/dev/null || die "нет команды ss (пакет iproute2)"
 
 OWN_INGRESS=1
@@ -192,6 +212,10 @@ if [ "$OWN_INGRESS" = 1 ]; then
     [ -r "$TLS_CERT" ] && [ -r "$TLS_KEY" ] || die "не читаются файлы сертификата или ключа"
   fi
 fi
+if [ -n "$TLS_CA" ]; then
+  [ -r "$TLS_CA" ] || die "не читается --tls-ca: $TLS_CA"
+  openssl x509 -noout -in "$TLS_CA" 2>/dev/null || die "--tls-ca: не сертификат PEM"
+fi
 
 # ---------------------------------------------------------------- каталоги и секреты
 log "Подготовка каталогов и секретов в $ROOT"
@@ -205,8 +229,8 @@ WEBHOOK_SECRET=$(secret "$ROOT/komodo/secrets/webhook-secret")
 JWT_SECRET=$(secret "$ROOT/komodo/secrets/jwt-secret")
 BOOTSTRAP_PASSWORD=$(secret "$ROOT/orbit/secrets/bootstrap-admin")
 WIZARD_CODE=$(secret "$ROOT/orbit/secrets/wizard-code")
-# Orbit в контейнере работает от uid 1000 (node): читает секреты, пишет данные
-chown -R 1000:1000 "$ROOT/orbit/secrets" "$ROOT/orbit/data"
+# Orbit в контейнере работает от выделенного uid 10001: читает секреты, пишет данные
+chown -R 10001:10001 "$ROOT/orbit/secrets" "$ROOT/orbit/data"
 
 V6=""; [ -e /proc/net/if_inet6 ] && V6=1
 VARS=(
@@ -216,16 +240,28 @@ VARS=(
   [LISTEN6_80]=${V6:+"listen [::]:80 default_server;"}
   [LISTEN6_443]=${V6:+"listen [::]:443 ssl;"}
   [LISTEN6_443_DEFAULT]=${V6:+"listen [::]:443 ssl default_server;"}
-  [ALLOW]=$(allow_lines)
+  [ALLOW]=$(allow_lines) [ORBIT_CA_ENV]="" [ORBIT_CA_VOLUME]=""
   [SSL_CERT]=/etc/nginx/certs/fullchain.pem [SSL_KEY]=/etc/nginx/certs/privkey.pem
 )
+
+# Свой корень УЦ: Orbit (Node) доверяет ему при запросах к Komodo через NODE_EXTRA_CA_CERTS
+if [ -n "$TLS_CA" ]; then
+  install -D -m 644 "$TLS_CA" "$ROOT/orbit/ca/ca.pem"
+  VARS[ORBIT_CA_ENV]="      NODE_EXTRA_CA_CERTS: /ca/ca.pem"
+  VARS[ORBIT_CA_VOLUME]="      - ./ca/ca.pem:/ca/ca.pem:ro"
+fi
 
 (umask 077; render "$TPL/komodo.compose.env" > "$ROOT/komodo/compose.env")
 render "$TPL/komodo.compose.yaml" > "$ROOT/komodo/ferretdb.compose.yaml"
 render "$TPL/orbit.compose.yaml" > "$ROOT/orbit/compose.yaml"
 render "$TPL/gatus.config.yaml" > "$ROOT/orbit/gatus/config.yaml"
 render "$TPL/nginx.conf" > "$ROOT/orbit/nginx/conf/nginx.conf"
-render "$TPL/nginx-http.conf" > "$ROOT/orbit/nginx/conf/sites/00-http.conf"
+# Порт 80 нужен только для ACME HTTP-01; со своим сертификатом не слушаем (ТЗ 11)
+if [ "$CERT_MODE" = acme ]; then
+  render "$TPL/nginx-http.conf" > "$ROOT/orbit/nginx/conf/sites/00-http.conf"
+else
+  rm -f "$ROOT/orbit/nginx/conf/sites/00-http.conf"
+fi
 
 # ---------------------------------------------------------------- Komodo
 log "Запуск Komodo 2.3.4"
@@ -245,13 +281,18 @@ if [ "$OWN_INGRESS" = 1 ]; then
     log "Копирование своего сертификата"
     install -m 644 "$TLS_CERT" "$CERTS/fullchain.pem"
     install -m 600 "$TLS_KEY" "$CERTS/privkey.pem"
-  elif [ -s "$CERTS/fullchain.pem" ] && [ -s "$CERTS/privkey.pem" ]; then
-    log "Сертификат уже выпущен, пропускаю"
+  elif cert_matches "$CERTS/fullchain.pem"; then
+    log "Сертификат уже выпущен для этих доменов, пропускаю"
   else
     log "Выпуск сертификата Let's Encrypt (HTTP-01)"
+    FORCE=(); [ -s "$CERTS/fullchain.pem" ] && FORCE=(--force) # домены изменились: перевыпуск
     # TODO: форма docker exec для acme.sh не проверена на стенде (docs/m1/installer-research.md, п. 7)
     docker exec orbit-acme acme.sh --register-account -m "$ACME_EMAIL" --server letsencrypt
-    docker exec orbit-acme acme.sh --issue --server letsencrypt -d "$ORBIT_DOMAIN" -d "$KOMODO_DOMAIN" -w /webroot
+    rc=0
+    docker exec orbit-acme acme.sh --issue --server letsencrypt "${FORCE[@]}" -d "$ORBIT_DOMAIN" -d "$KOMODO_DOMAIN" -w /webroot || rc=$?
+    # код 2 у acme.sh: выпуск пропущен (сертификат ещё действителен), не ошибка
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "acme.sh --issue завершился с кодом $rc"
+    # --ecc не нужен: ключ по умолчанию RSA-2048 (--keylength не задаём)
     # TODO(M2): перезагрузка nginx после продления (ADR 0002, «Не решено»)
     docker exec orbit-acme acme.sh --install-cert -d "$ORBIT_DOMAIN" \
       --key-file /certs/privkey.pem --fullchain-file /certs/fullchain.pem
@@ -261,7 +302,7 @@ if [ "$OWN_INGRESS" = 1 ]; then
   render "$TPL/nginx-default.conf" > "$ROOT/orbit/nginx/conf/sites/05-default.conf"
   render "$TPL/nginx-sites.conf" > "$ROOT/orbit/nginx/conf/sites/10-https.conf"
   nginx_test
-  docker exec orbit-nginx nginx -s reload
+  docker exec orbit-nginx nginx -c /etc/nginx/orbit/nginx.conf -s reload
 fi
 
 # ---------------------------------------------------------------- Orbit и Gatus
@@ -272,7 +313,7 @@ if [ "$OWN_INGRESS" = 0 ]; then print_snippet; fi
 
 cat <<TXT
 
-Готово. Мастер Orbit:
-  https://$ORBIT_DOMAIN/setup?code=$WIZARD_CODE
+Готово. Мастер Orbit (код во фрагменте URL, в access.log не попадает):
+  https://$ORBIT_DOMAIN/setup#code=$WIZARD_CODE
 Секреты: $ROOT/orbit/secrets (600), $ROOT/komodo/secrets (600).
 TXT
