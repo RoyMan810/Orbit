@@ -79,6 +79,7 @@ interface SetupSession {
   loginCookie?: string;
   /** cookie `id` подключения TOTP из BeginTotpEnrollment (Komodo держит её 180 с) */
   enrollCookie?: string;
+  enrollAt?: number;
   telegram?: { token: string; chat_id: string; topic_id?: number };
 }
 
@@ -185,9 +186,14 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
       const s = sess(request);
       const { username, password } = request.body;
       if (getSetting(db, 'setup.step2') === '1') return err(reply, 409, 'already_done', 'Администратор уже создан.');
+      // Komodo блокирует учётную запись после серии неудачных входов (стенд: «You have N attempts remaining»), а повтор шага
+      // может дать до двух неудачных пробных входов: ограничиваем повторы до обращения к Komodo
+      const limitKey = `admin:${request.ip}`;
+      const wait = blockedFor(limitKey);
+      if (wait) return reply.code(429).header('Retry-After', wait).send({ error: 'too_many_attempts', retryAfter: wait });
       if (username === BOOTSTRAP_USER || username === SERVICE_USER) return err(reply, 400, 'reserved_name', 'Это имя зарезервировано.');
       const bootPassword = await readFile(bootstrapFile, 'utf8').then((t) => t.trim(), () => '');
-      if (!bootPassword) return err(reply, 409, 'bootstrap_missing', 'Нет файла bootstrap-admin: временная учётная запись уже удалена.');
+      if (!bootPassword) return err(reply, 409, 'bootstrap_missing', 'Нет файла bootstrap-admin: временная учётная запись уже стала администратором. Войдите заново.');
       let step = 'вход временной учётной записью';
       try {
         // Временная учётная запись (init admin Komodo) суперадмин: её нельзя ни отключить (стенд: UpdateUserBasePermissions 500),
@@ -199,6 +205,8 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         });
         let boot = await tryLogin(BOOTSTRAP_USER, bootPassword);
         if (boot?.type === 'jwt') {
+          // до переименования: если ответ потеряется, в Orbit останется, во что переименован суперадмин
+          setSetting(db, 'setup.admin_username_pending', username);
           step = 'смена имени временной учётной записи';
           await deps.updateUsername(url, boot.jwt, username);
         } else if (!boot) boot = await tryLogin(username, bootPassword);
@@ -222,10 +230,15 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         s.username = username;
         s.totpDone = false;
         s.enrollCookie = totp.cookie;
+        s.enrollAt = Date.now();
         return { uri: totp.uri, png: totp.png };
       } catch (e) {
         request.log.error({ step, status: e instanceof KomodoError ? e.status : undefined }, 'мастер: шаг 2');
-        if (e instanceof KomodoError && e.status === 401) return err(reply, 401, 'komodo_denied', `Komodo отклонил запрос (${step}). Проверьте имя и пароль: прошлая попытка могла задать другие.`);
+        if (e instanceof KomodoError && e.status === 401) {
+          addFail(limitKey);
+          const pending = getSetting(db, 'setup.admin_username_pending');
+          return err(reply, 401, 'komodo_denied', `Komodo отклонил запрос (${step}). Проверьте имя и пароль${pending && pending !== username ? `: прошлая попытка задала имя ${pending}` : ''}.`);
+        }
         return err(reply, 502, 'komodo_failed', komodoMsg(e, step));
       }
     },
@@ -241,7 +254,11 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
       let step = 'подтверждение TOTP';
       try {
         if (!s.totpDone) {
-          if (!s.enrollCookie) return err(reply, 409, 'no_admin_step', 'Подключение TOTP истекло: введите имя и пароль ещё раз.');
+          // Komodo держит подключение 180 с; позже любой код отклоняется, и «попробуйте ещё раз» зациклило бы мастер
+          if (!s.enrollCookie || Date.now() - (s.enrollAt ?? 0) > 175_000) {
+            s.enrollCookie = undefined;
+            return err(reply, 409, 'no_admin_step', 'Подключение TOTP истекло: введите имя и пароль ещё раз.');
+          }
           const r = await deps.confirmTotpEnrollment(url, s.adminJwt, s.enrollCookie, request.body.code.trim());
           s.totpDone = true;
           s.recoveryCodes = r.recovery_codes;
@@ -317,7 +334,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         fails.delete(limitKey);
         return { ok: true };
       } catch (e) {
-        request.log.warn({ status: e instanceof KomodoError ? e.status : undefined, err: e instanceof KomodoError ? undefined : String(e) }, 'мастер: relogin');
+        request.log.warn({ status: e instanceof KomodoError ? e.status : undefined, err: e instanceof KomodoError ? undefined : (e as Error).name }, 'мастер: relogin');
         addFail(limitKey);
         s.loginCookie = undefined;
         return err(reply, 401, 'invalid_credentials', 'Неверное имя, пароль или код.');

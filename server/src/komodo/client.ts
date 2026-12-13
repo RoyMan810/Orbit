@@ -157,21 +157,9 @@ export class KomodoClient {
     return this.call<{ name: string; is_secret?: boolean }>('read', 'GetVariable', { name });
   }
 
-  // Запросы мастера (T6). TODO(не подтверждено): проверить в T8 формы и имена всех пяти запросов ниже.
+  // Запросы мастера (T6), проверены на стенде в T8 (docs/m1/stand-results.md).
   listUsers() {
     return this.call<KomodoUser[]>('read', 'ListUsers');
-  }
-
-  createLocalUser(p: { username: string; password: string }) {
-    return this.call<KomodoUser>('write', 'CreateLocalUser', p);
-  }
-
-  updateUserAdmin(p: { user_id: string; admin: boolean }) {
-    return this.call('write', 'UpdateUserAdmin', p);
-  }
-
-  updateUserBasePermissions(p: { user_id: string; enabled: boolean }) {
-    return this.call('write', 'UpdateUserBasePermissions', p);
   }
 
   updateVariableValue(p: { name: string; value: string }) {

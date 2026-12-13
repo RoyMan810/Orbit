@@ -207,14 +207,35 @@ describe('шаг 2: сбои и повторы', () => {
   it('повтор /admin после подтверждённого TOTP: для того же имени relogin, для другого totp_already_enabled', async () => {
     await start();
     await post('/api/setup/admin', { username: 'root', password: PASSWORD });
-    wiz.loginLocalUser
-      .mockResolvedValueOnce({ type: 'jwt', jwt: 'boot' } as never)
-      .mockResolvedValueOnce({ type: 'totp', cookie: 'c' } as never);
+    // как в Komodo после переименования: bootstrap и временный пароль не входят, вход root требует TOTP
+    wiz.loginLocalUser.mockImplementation(async (_u: string, _n: string, pass: string) => {
+      if (pass !== PASSWORD) throw new KomodoError('/auth', 401, 'bad');
+      return { type: 'totp', cookie: 'c' };
+    });
     expect((await post('/api/setup/admin', { username: 'root', password: PASSWORD })).json().error).toBe('admin_session_lost');
-    wiz.loginLocalUser
-      .mockResolvedValueOnce({ type: 'jwt', jwt: 'boot' } as never)
-      .mockResolvedValueOnce({ type: 'totp', cookie: 'c' } as never);
     expect((await post('/api/setup/admin', { username: 'other', password: PASSWORD })).json().error).toBe('totp_already_enabled');
+    expect(wiz.updateUsername).toHaveBeenCalledTimes(1);
+  });
+
+  it('TOTP подтверждают позже 180 с: no_admin_step, а не бесконечное «код не принят»', async () => {
+    await start();
+    await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 200_000);
+    const r = await post('/api/setup/admin/totp', { code: '123456' });
+    vi.restoreAllMocks();
+    expect(r.json().error).toBe('no_admin_step');
+    expect(wiz.confirmTotpEnrollment).not.toHaveBeenCalled();
+  });
+
+  it('повторные отказы Komodo на /admin ограничены; подсказка с именем прошлой попытки', async () => {
+    await start();
+    wiz.updatePassword.mockRejectedValueOnce(new Error('timeout'));
+    await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    wiz.loginLocalUser.mockRejectedValue(new KomodoError('/auth', 401, 'bad'));
+    const r = await post('/api/setup/admin', { username: 'other', password: PASSWORD });
+    expect(r.json().message).toContain('root');
+    for (let i = 0; i < 4; i++) await post('/api/setup/admin', { username: 'other', password: PASSWORD });
+    expect((await post('/api/setup/admin', { username: 'other', password: PASSWORD })).statusCode).toBe(429);
   });
 
   it('relogin с чужим именем отвергается; лимит попыток по IP', async () => {
