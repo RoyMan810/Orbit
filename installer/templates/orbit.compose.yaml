@@ -15,11 +15,12 @@ services:
       ORBIT_CONSOLE_DIR: /app/console/dist
       KOMODO_URL: https://@@KOMODO_DOMAIN@@
       ORBIT_DOMAIN: @@ORBIT_DOMAIN@@
-      # TODO(M1): имя переменной каталога секретов согласовать с server/ (T-сервер)
+      ORBIT_ADMIN_ALLOW: "@@ADMIN_ALLOW@@"
       ORBIT_SECRETS_DIR: /secrets
     volumes:
       - ./data:/data
-      - ./secrets:/secrets:ro
+      # Orbit: на запись, мастер пишет ключ служебного пользователя и удаляет одноразовые файлы
+      - ./secrets:/secrets
 
   gatus:
     # Orbit: образ закреплён по digest (в README Gatus только плавающий тег stable)
