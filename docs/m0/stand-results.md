@@ -144,3 +144,14 @@ main: панель `remnawave/backend:3.4.11` (compose `docker-compose-prod.yml`
 - Порядок для Orbit: регистрация админа → JWT с `x-remnawave-client-type: browser` → `POST /api/tokens` с явными `scopes` и большим `expiresInDays` → дальше только API-токен. Заголовок `browser` нигде не задокументирован (найден в коде): при обновлении панели проверять.
 - Orbit не должен сохранять и журналировать `rawInbound` целиком (секреты Reality и TLS).
 - `port` ноды Orbit передаёт всегда явно.
+
+### Фаза D, Remnawave за nginx
+
+На main Caddy остановлен, вместо него `nginx:1.30.9` в host-сети, самоподписанный сертификат на `panel.lab.internal` и `sub.lab.internal`.
+
+| Конфиг nginx | auth/status, login, API-токен, UI, `/api/sub`, Subscription Page `/s/` |
+|---|---|
+| только `proxy_pass` и `Host` | все 502: панель рвёт соединение, в журнале `ProxyCheckMiddleware: Reverse proxy and HTTPS are required.` |
+| плюс `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Real-IP` (и `Upgrade`/`Connection` для WebSocket) | все 200; WebSocket `/api/node-ssh/ws` доходит до панели (401 без авторизации) |
+
+Вывод: шаблон `ingress-nginx` для Remnawave обязан ставить `X-Forwarded-For` и `X-Forwarded-Proto` (Caddy ставит их сам). Проверка шаблона на стенде должна включать запрос к `/api/auth/status` через nginx.
