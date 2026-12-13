@@ -17,7 +17,7 @@
 
 ## В работе
 - 2026-12-13. Стенд собран: 5 VM Ubuntu в VirtualBox, схема в docs/m0/stand.md, раздел 1.6. У ctl AVX скрыт, это проверено. Снимки `lab-base`.
-- Фазы A, B, B-nginx и C (П1, П2; П10) пройдены 13.12.2026 (docs/m0/stand-results.md): агенты Komodo работают и за nginx (CR-9, вариант 2 заказчика); Komodo 2.3.4 на FerretDB 2.7.0 без AVX работает; 4 агента подключены через Caddy на 443. Находки для CR: healthcheck postgres, `--version`/`--config-url` у setup-periphery.py, onboarding key в конфиге агента (644), basic_auth несовместим с JWT Komodo. Следующий шаг: фаза C (Komodo API, вход, alerter, права: П1, П2, П10).
+- Фазы A, B, B-nginx, C (П1, П2, П10) и D-Remnawave (П3, за Caddy и за nginx) пройдены 13.12.2026 (docs/m0/stand-results.md). Remnawave 3.4.11: админ и токен через API (CR-1 подтверждён; JWT админа только с `x-remnawave-client-type: browser`), scopes явно, `port` ноды обязателен, `rawInbound` содержит секреты, панель требует `X-Forwarded-*`. Тестовый бот получен (токен в .env). Следующий шаг: переключить ctl на nginx (CR-10), затем Bedolaga (П5) за nginx в режиме polling, П12.
 
 ## Ждёт заказчика
 - Установить и авторизовать gh, затем PR `chore/bootstrap` → main, после него PR `docs/m0`.
@@ -35,6 +35,7 @@
 - 2026-12-09, заказчик: стенд в VirtualBox на своей машине (stand.md обновлён: NAT Network + host-only, `/etc/hosts` в зоне lab.internal, `tls internal`). Без публичного адреса не проверяются С-П5-1 (Telegram-webhook) и выпуск Let's Encrypt: переносятся на приёмку A3 или тестовый VPS. Риск: на хосте активен Hyper-V, маскирование AVX в VirtualBox может не сработать.
 - 2026-12-13, заказчик: контроллер на общем сервере публикуется через ingress этого сервера (caddy или nginx), CR-9 (вариант 2).
 - 2026-12-13, заказчик: неуправляемый ingress на сервере контроллера администратор дописывает вручную по фрагменту от установщика (CR-9).
+- 2026-12-13, заказчик: nginx ingress по умолчанию везде, Caddy альтернатива (CR-10); оставшиеся фазы стенда идут за nginx.
 
 ## Открытые вопросы
 - П2 закрыт стендом (CR-8 обновлён): TOTP через API работает, нужен свой лимит попыток в Orbit.
