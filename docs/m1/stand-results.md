@@ -11,7 +11,6 @@
 | `write/DeleteOnboardingKey {public_key}` | Ключ удаляется, после этого `ListOnboardingKeys` возвращает `[]` |
 | `write/CreateApiKeyForServiceUser` (только docs.rs) | Параметры `{user_id, name, expires, cidr_whitelist}`, ответ `{key, secret}`. Секрет больше получить нельзя |
 | `write/CreateServiceUser` (только docs.rs) | Параметры `{username, description}`, ответ `User` |
-
 | `/auth/login/LoginLocalUser` с неверными данными | HTTP 401, `{"error":"Invalid login credentials \| You have 4 attempts remaining"}`. Для лимита Orbit (ТЗ 17) неудачей считается 4xx |
 
 Не проверено: поля запросов `BeginTotpEnrollment` и `ConfirmTotpEnrollment` (имя поля с кодами восстановления), поведение `CreateLocalUser` и `UpdateUserAdmin`. Их проверю при прогоне мастера (T8).
