@@ -23,7 +23,10 @@ export function redactInbound<T>(value: T): T {
 }
 
 export class RemnawaveClient {
-  constructor(private readonly opts: RemnawaveOptions) {}
+  private readonly opts: RemnawaveOptions;
+  constructor(opts: RemnawaveOptions) {
+    this.opts = opts;
+  }
 
   private async request(method: string, path: string, body?: unknown, extra: Record<string, string> = {}) {
     const res = await fetch(`${this.opts.baseUrl}${path}`, {
@@ -49,11 +52,13 @@ export class RemnawaveClient {
   }
 
   /** Все inbound (scope config-profiles:read). rawInbound содержит секреты: логировать через redactInbound. */
-  listConfigProfiles() {
-    return this.api<Array<{ uuid: string; tag: string; type: string; rawInbound: unknown }>>(
-      'GET',
-      '/api/config-profiles/inbounds',
-    );
+  /** Ответ панели 3.4.11: { total, inbounds } (проверено на стенде). */
+  async listConfigProfiles() {
+    const r = await this.api<{
+      total: number;
+      inbounds: Array<{ uuid: string; profileUuid: string; tag: string; type: string; rawInbound: unknown }>;
+    }>('GET', '/api/config-profiles/inbounds');
+    return r.inbounds;
   }
 
   /** port передаём всегда: без него нода получает null и панель идёт на :443 (С-П3-6). */

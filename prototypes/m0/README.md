@@ -17,9 +17,12 @@ node --experimental-strip-types prototypes/m0/run.ts
 
 Тесты (с подменой fetch): `npm test`.
 
+## Проверено на стенде 13.12.2026
+
+Прогон run.ts: docs/m0/prototype-run.md. Подтверждены: listServers, terminal/execute, форма ответа inbounds (`{ total, inbounds }`), redactInbound для Reality (`privateKey`) и Hysteria 2 (`certificates[].key`), путь `/api/sub/<id>/json` через панель.
+
 ## Не подтверждено
 
-- Имена полей TLS в `rawInbound` для `redactInbound` (список консервативный).
-- Путь `/api/sub/<id>/<format>` с форматом `json` через панель (на стенде json проверен через Subscription Page).
 - Потоковое чтение терминала: тело читается целиком после завершения.
 - Адрес в `X-Forwarded-For` (фиксированный `127.0.0.1`).
+- Создающие вызовы (createStack, createNode, createUser) из run.ts не вызывались; те же запросы проверены вручную в фазах C и D.

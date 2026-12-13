@@ -26,7 +26,10 @@ export function parseTerminalStream(text: string): { lines: string[]; exitCode: 
 }
 
 export class KomodoClient {
-  constructor(private readonly opts: KomodoOptions) {}
+  private readonly opts: KomodoOptions;
+  constructor(opts: KomodoOptions) {
+    this.opts = opts;
+  }
 
   private async post(path: string, body: unknown): Promise<Response> {
     const res = await fetch(`${this.opts.baseUrl}${path}`, {
