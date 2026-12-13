@@ -1,0 +1,24 @@
+import { resolve } from 'node:path';
+
+export interface Config {
+  host: string;
+  port: number;
+  dataDir: string;
+  consoleDir: string;
+}
+
+// Конфиг из окружения; при ошибке бросает понятное исключение.
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const rawPort = env.ORBIT_PORT ?? '8080';
+  const port = Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`ORBIT_PORT: ожидается целое 1..65535, получено "${rawPort}"`);
+  }
+  const host = env.ORBIT_LISTEN_HOST || '127.0.0.1';
+  return {
+    host,
+    port,
+    dataDir: resolve(env.ORBIT_DATA_DIR || './data'),
+    consoleDir: resolve(env.ORBIT_CONSOLE_DIR || resolve(import.meta.dirname, '../../console/dist')),
+  };
+}
