@@ -1,0 +1,63 @@
+# Установщик контроллера Orbit (M1, T5)
+
+Ставит на чистый сервер Ubuntu 24.04+ или Debian 13 (amd64): Docker Engine, Komodo Core 2.3.4 с FerretDB и Periphery, Orbit, Gatus, nginx и сертификат. Основание: ТЗ 16.1, 10, 17; факты об официальных установках: docs/m1/installer-research.md; решения: ADR 0002.
+
+## Использование
+
+```bash
+sudo ./installer/install.sh \
+  --orbit-domain orbit.example.com --komodo-domain komodo.example.com \
+  --admin-allow 203.0.113.5,198.51.100.0/24 \
+  --acme-email admin@example.com --orbit-image <образ>
+```
+
+Запуск из клона репозитория (каталог `templates/` должен лежать рядом). Публикация образа и запуск «одной командой» из сети: M8.
+
+| Параметр | Значение |
+| --- | --- |
+| `--orbit-domain`, `--komodo-domain` | домены (A/AAAA-записи должны указывать на сервер) |
+| `--admin-allow` | IP/CIDR администратора через запятую; остальным nginx отвечает 403 |
+| `--acme-email` | сертификат Let's Encrypt, проверка HTTP-01 через webroot (порт 80 открыт для всех) |
+| `--tls-cert`, `--tls-key` | свой сертификат (fullchain PEM) и ключ вместо ACME; должен покрывать оба домена |
+| `--orbit-image` | образ Orbit (по умолчанию плейсхолдер, TODO(M8): публикация в реестре) |
+
+Недостающие параметры спрашиваются в терминале. DNS-01 в M1 нет («будет позже»). В конце печатается `https://<orbit-domain>/setup?code=<код>`.
+
+## Что ставится
+
+Каталог `/opt/orbit` (переопределяется `ORBIT_INSTALL_ROOT`):
+
+- `komodo/`: `ferretdb.compose.yaml`, `compose.env` (600), `secrets/` (пароль БД, секреты webhook и JWT, по `openssl rand`). Проект compose `komodo`.
+- `orbit/`: `compose.yaml` (проект `orbit`: orbit, gatus, nginx, acme), `data/`, `secrets/` (`wizard-code`, `bootstrap-admin`, 600; каталог принадлежит uid 1000 и монтируется в Orbit на чтение), `gatus/config.yaml`, `nginx/{conf,certs,webroot}`, `acme/`.
+
+Повторный запуск безопасен: секреты и выпущенный сертификат не перегенерируются, конфиги пересобираются, `nginx -t` перед каждым запуском и перезагрузкой.
+
+Если порты 80/443 заняты, свой nginx не ставится: установщик показывает, какой процесс их держит, и печатает фрагмент конфигурации для Orbit и Komodo (проксирование на 127.0.0.1), который администратор применяет сам. Komodo, Orbit и Gatus при этом всё равно ставятся.
+
+Учётная запись `orbit-bootstrap` (пароль в `orbit/secrets/bootstrap-admin`) служебная: мастер Orbit от её имени создаст настоящего администратора и отключит её. Регистрация в Komodo закрыта (`KOMODO_DISABLE_USER_REGISTRATION=true`).
+
+## Отклонения от официальных установок (ТЗ 5)
+
+Каждое помечено в шаблонах комментарием `# Orbit: <причина>`.
+
+| Компонент | Отклонение | Причина |
+| --- | --- | --- |
+| Komodo | образы postgres, ferretdb, core, periphery закреплены по digest (core и periphery 2.3.4 вместо плавающего `2`) | в официальном файле у postgres и ferretdb тегов нет; безопасность по умолчанию |
+| Komodo | healthcheck у postgres, `depends_on: condition: service_healthy` у ferretdb | без него Core падает при первом старте (ТЗ 16.1). Core ждёт ferretdb без условия: у образа ferretdb healthcheck не проверялся |
+| Komodo | `127.0.0.1:9120:9120` вместо `9120:9120` | R3: наружу только через nginx |
+| Komodo | случайные пароль БД, JWT, webhook; `KOMODO_HOST`; `KOMODO_DISABLE_USER_REGISTRATION=true`; `KOMODO_INIT_ADMIN_USERNAME=orbit-bootstrap`; первый сервер = hostname | заглушки официального файла небезопасны; Orbit входит служебной учёткой |
+| nginx | `network_mode: host`, конфиг каталогом, свой `nginx.conf` (`-c /etc/nginx/orbit/nginx.conf`), образ по digest | R3 (один ingress в host-сети); `worker_shutdown_timeout` задаётся только в main-контексте (M0, С-N-3) |
+| Gatus | образ по digest тега `stable`, порт `127.0.0.1:8081` | R3 |
+| acme.sh | образ по digest, `--server letsencrypt` явно | по умолчанию у acme.sh ZeroSSL |
+| Docker | apt-репозиторий Docker, `hold` пакетов не ставится | официальная инструкция; решение о hold за заказчиком |
+
+## Ограничения M1 и непроверенное
+
+- Установщик не запускался: прогон на стенде делает оркестратор.
+- Не подтверждено: форма `docker exec orbit-acme acme.sh ...` и сохранение параметров `--install-cert` для продления; наличие `pg_isready` в образе postgres-documentdb; создание `orbit-bootstrap` при закрытой регистрации (installer-research.md, п. 2).
+- Перезагрузка nginx после продления сертификата: TODO M2 (ADR 0002).
+- Сайт Komodo ограничен адресами администратора, агенты серверов доступа не имеют: TODO M4 (Orbit добавит адреса управляемых серверов).
+- Проверка Gatus идёт на публичный домен и может получить 403 от allow-списка (запрос с адреса самого сервера): TODO M2.
+- `ORBIT_SECRETS_DIR=/secrets`: имя переменной согласовать с server/ (в config.ts её пока нет).
+- Образ Orbit по умолчанию плейсхолдер: сначала `docker build -t orbit .` из корня репозитория и `--orbit-image orbit`.
+- Свой сертификат непубличного УЦ: корень нужно положить в системное хранилище управляемых серверов (ТЗ 10).
