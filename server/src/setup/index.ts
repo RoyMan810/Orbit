@@ -196,7 +196,11 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         });
         step = 'вход новым пользователем'; // сначала проверка пароля, потом права администратора
         const res = await deps.loginLocalUser(url, username, password);
-        if (res.type !== 'jwt') return err(reply, 409, 'totp_already_enabled', 'У пользователя уже включён TOTP: удалите его в Komodo или выберите другое имя.');
+        if (res.type !== 'jwt') {
+          // TOTP уже подтверждён прошлой попыткой мастера (сбой или перезапуск дальше по шагу 2): продолжить через relogin
+          if (username === getSetting(db, 'setup.admin_username_pending')) return err(reply, 409, 'admin_session_lost', 'Подключение TOTP уже подтверждено. Войдите с кодом TOTP, чтобы завершить шаг.');
+          return err(reply, 409, 'totp_already_enabled', 'У пользователя уже включён TOTP: удалите его в Komodo или выберите другое имя.');
+        }
         // имя сохраняем ДО отключения bootstrap: после сбоя на шаге 2 работает relogin
         setSetting(db, 'setup.admin_username_pending', username);
         step = 'назначение администратором';

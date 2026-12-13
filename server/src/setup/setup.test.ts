@@ -196,6 +196,19 @@ describe('шаг 2: сбои и повторы', () => {
     expect((await get('/api/setup/state')).json().steps.admin).toBe(true);
   });
 
+  it('повтор /admin после подтверждённого TOTP: для того же имени relogin, для другого totp_already_enabled', async () => {
+    await start();
+    await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    wiz.loginLocalUser
+      .mockResolvedValueOnce({ type: 'jwt', jwt: 'boot' } as never)
+      .mockResolvedValueOnce({ type: 'totp', cookie: 'c' } as never);
+    expect((await post('/api/setup/admin', { username: 'root', password: PASSWORD })).json().error).toBe('admin_session_lost');
+    wiz.loginLocalUser
+      .mockResolvedValueOnce({ type: 'jwt', jwt: 'boot' } as never)
+      .mockResolvedValueOnce({ type: 'totp', cookie: 'c' } as never);
+    expect((await post('/api/setup/admin', { username: 'other', password: PASSWORD })).json().error).toBe('totp_already_enabled');
+  });
+
   it('relogin с чужим именем отвергается; лимит попыток по IP', async () => {
     await start();
     await post('/api/setup/admin', { username: 'root', password: PASSWORD });

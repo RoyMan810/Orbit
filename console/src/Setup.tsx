@@ -133,7 +133,7 @@ export function Setup() {
 
       {relogin && (
         <section>
-                <form onSubmit={submit(() => run('/api/setup/relogin', { username: state.adminUsername ?? '', password, code: rlCode }, (d) => { if (d.totp) setRlTotp(true); else { setRelogin(false); setMessage('Вход выполнен, повторите последнее действие.'); return load(); } }))}>
+                <form onSubmit={submit(() => run('/api/setup/relogin', { username: state.adminUsername ?? '', password, code: rlCode }, (d) => { if (d.totp) setRlTotp(true); else { setRelogin(false); setMessage('Вход выполнен.'); if (!steps.admin && !rlTotp) return load(); if (!steps.admin) return run('/api/setup/admin/totp', { code: '-' }, (r) => { const c = r.recoveryCodes as string[]; setCodes(c.length ? c : null); return load(); }); setMessage('Вход выполнен, повторите последнее действие.'); return load(); } }))}>
                   <p>Сессия администратора потеряна. Введите пароль{rlTotp && ' и код TOTP'} ещё раз.</p>
                   <p><input type="password" placeholder="Пароль" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
                   {rlTotp && <p><input placeholder="Код TOTP" value={rlCode} onChange={(e) => setRlCode(e.target.value)} /></p>}
