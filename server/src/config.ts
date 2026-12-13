@@ -9,6 +9,12 @@ export interface Config {
   komodoUrl: string;
   /** Адрес Komodo для агентов (https://<домен Komodo>); по умолчанию равен komodoUrl. */
   komodoPublicUrl: string;
+  /** Каталог секретов установщика (wizard-code, bootstrap-admin, komodo-service.json). */
+  secretsDir: string;
+  orbitDomain: string;
+  /** Адреса администратора, переданные установщиком. */
+  adminAllow: string[];
+  logLevel: string;
 }
 
 // Конфиг из окружения; при ошибке бросает понятное исключение.
@@ -26,6 +32,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     komodoUrl,
     komodoPublicUrl,
+    secretsDir: resolve(env.ORBIT_SECRETS_DIR || './secrets'),
+    orbitDomain: env.ORBIT_DOMAIN ?? '',
+    adminAllow: (env.ORBIT_ADMIN_ALLOW ?? '').split(',').map((a) => a.trim()).filter(Boolean),
+    // под vitest логи молчат
+    logLevel: env.ORBIT_LOG_LEVEL || (process.env.VITEST ? 'silent' : 'info'),
     host,
     port,
     dataDir: resolve(env.ORBIT_DATA_DIR || './data'),

@@ -5,6 +5,7 @@ import { openDb, type Db } from './db/index.ts';
 import { defaultKomodo, registerAuth, type KomodoDeps } from './auth/index.ts';
 import { KomodoClient } from './komodo/client.ts';
 import { registerServers, type ClientFactory } from './servers.ts';
+import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -12,15 +13,22 @@ export async function buildApp(
   db: Db = openDb(config.dataDir),
   komodo: KomodoDeps = defaultKomodo,
   makeClient: ClientFactory = (jwt) => new KomodoClient({ baseUrl: config.komodoUrl, auth: { type: 'jwt', jwt } }),
+  wizard: WizardDeps = defaultWizardDeps,
 ) {
   // nginx в host-сети: доверяем X-Forwarded-For только от 127.0.0.1.
-  const app = Fastify({ trustProxy: '127.0.0.1' });
+  const app = Fastify({
+    trustProxy: '127.0.0.1',
+    // тела запросов и cookie не логируются: в них пароли, токены и сессии
+    logger: { level: config.logLevel, redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
+  });
 
   markInterruptedProcedures(db);
   app.addHook('onClose', async () => db.close());
 
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
   await registerAuth(app, config.komodoUrl, komodo);
+
+  await registerSetup(app, config, db, wizard);
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));

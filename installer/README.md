@@ -28,7 +28,7 @@ sudo ./installer/install.sh \
 Каталог `/opt/orbit` (переопределяется `ORBIT_INSTALL_ROOT`):
 
 - `komodo/`: `ferretdb.compose.yaml`, `compose.env` (600), `secrets/` (пароль БД, секреты webhook и JWT, по `openssl rand`). Проект compose `komodo`.
-- `orbit/`: `compose.yaml` (проект `orbit`: orbit, gatus, nginx, acme), `data/`, `secrets/` (`wizard-code`, `bootstrap-admin`, 600; каталог принадлежит uid 1000 и монтируется в Orbit на чтение), `gatus/config.yaml`, `nginx/{conf,certs,webroot}`, `acme/`.
+- `orbit/`: `compose.yaml` (проект `orbit`: orbit, gatus, nginx, acme), `data/`, `secrets/` (`wizard-code`, `bootstrap-admin`, 600; каталог принадлежит uid 1000 и монтируется в Orbit на запись), `gatus/config.yaml`, `nginx/{conf,certs,webroot}`, `acme/`.
 
 Повторный запуск безопасен: секреты и выпущенный сертификат не перегенерируются, конфиги пересобираются, `nginx -t` перед каждым запуском и перезагрузкой.
 
@@ -58,6 +58,6 @@ sudo ./installer/install.sh \
 - Перезагрузка nginx после продления сертификата: TODO M2 (ADR 0002).
 - Сайт Komodo ограничен адресами администратора, агенты серверов доступа не имеют: TODO M4 (Orbit добавит адреса управляемых серверов).
 - Проверка Gatus идёт на публичный домен и может получить 403 от allow-списка (запрос с адреса самого сервера): TODO M2.
-- `ORBIT_SECRETS_DIR=/secrets`: имя переменной согласовать с server/ (в config.ts её пока нет).
+- Orbit получает `ORBIT_SECRETS_DIR=/secrets`, `ORBIT_DOMAIN` и `ORBIT_ADMIN_ALLOW` (адреса из `--admin-allow`). Каталог secrets смонтирован в Orbit на запись (T6): мастер пишет `komodo-service.json` и удаляет `wizard-code` и `bootstrap-admin`.
 - Образ Orbit по умолчанию плейсхолдер: сначала `docker build -t orbit .` из корня репозитория и `--orbit-image orbit`.
 - Свой сертификат непубличного УЦ: корень нужно положить в системное хранилище управляемых серверов (ТЗ 10).

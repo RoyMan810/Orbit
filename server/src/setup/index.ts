@@ -1,0 +1,349 @@
+// Мастер первого запуска M1 (ТЗ 16.1): адреса администратора, администратор с 2FA, Telegram.
+// Пароли, JWT, токен бота и ключи живут только в памяти процесса и в файлах секретов, не в SQLite и не в логах.
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { isIP } from 'node:net';
+import { join } from 'node:path';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { Config } from '../config.ts';
+import type { Db } from '../db/index.ts';
+import { addRevision } from '../journal.ts';
+import { KomodoClient, KomodoError } from '../komodo/client.ts';
+import * as komodoAuth from '../komodo/auth.ts';
+
+type WizardClient = Pick<
+  KomodoClient,
+  | 'listUsers' | 'createLocalUser' | 'updateUserAdmin' | 'updateUserBasePermissions'
+  | 'createServiceUser' | 'createApiKeyForServiceUser' | 'createVariable' | 'updateVariableValue'
+>;
+
+/** Внешние вызовы мастера, подменяемые в тестах. */
+export interface WizardDeps {
+  loginLocalUser: typeof komodoAuth.loginLocalUser;
+  completeTotpLogin: typeof komodoAuth.completeTotpLogin;
+  beginTotpEnrollment: typeof komodoAuth.beginTotpEnrollment;
+  confirmTotpEnrollment: typeof komodoAuth.confirmTotpEnrollment;
+  client(baseUrl: string, jwt: string): WizardClient;
+  fetch: typeof fetch;
+}
+export const defaultWizardDeps: WizardDeps = {
+  loginLocalUser: komodoAuth.loginLocalUser,
+  completeTotpLogin: komodoAuth.completeTotpLogin,
+  beginTotpEnrollment: komodoAuth.beginTotpEnrollment,
+  confirmTotpEnrollment: komodoAuth.confirmTotpEnrollment,
+  client: (baseUrl, jwt) => new KomodoClient({ baseUrl, auth: { type: 'jwt', jwt } }),
+  fetch: (...a) => fetch(...a),
+};
+
+const BOOTSTRAP_USER = 'orbit-bootstrap';
+const SERVICE_USER = 'orbit-service';
+const SESSION_TTL_MS = 60 * 60_000;
+const MAX_FAILS = 5;
+const FAIL_WINDOW_MS = 15 * 60_000;
+
+export function getSetting(db: Db, key: string): string | null {
+  const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+  return r?.value ?? null;
+}
+export function setSetting(db: Db, key: string, value: string): void {
+  db.prepare(
+    'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+  ).run(key, value, new Date().toISOString());
+}
+
+/** IPv4/IPv6 или CIDR. */
+export function isValidAllowEntry(entry: string): boolean {
+  const [ip, prefix, ...rest] = entry.split('/');
+  const v = isIP(ip);
+  if (!v || rest.length) return false;
+  if (prefix === undefined) return true;
+  return /^\d{1,3}$/.test(prefix) && Number(prefix) <= (v === 4 ? 32 : 128);
+}
+
+const digest = (s: string) => createHash('sha256').update(s).digest();
+
+// Состояние в памяти: сессии мастера теряются при перезапуске (код вводится заново).
+interface SetupSession {
+  expires: number;
+  /** JWT нового администратора после шага 2. */
+  adminJwt?: string;
+  username?: string;
+  totpDone?: boolean;
+  recoveryCodes?: string[];
+  /** cookie Komodo второго шага входа при повторном входе. */
+  loginCookie?: string;
+  telegram?: { token: string; chat_id: string; topic_id?: number };
+}
+
+export async function registerSetup(app: FastifyInstance, config: Config, db: Db, deps: WizardDeps) {
+  const sessions = new Map<string, SetupSession>();
+  const fails = new Map<string, number[]>();
+  const url = config.komodoUrl;
+  const codeFile = join(config.secretsDir, 'wizard-code');
+  const bootstrapFile = join(config.secretsDir, 'bootstrap-admin');
+  const keyFile = join(config.secretsDir, 'komodo-service.json');
+  const cookieOpts = { httpOnly: true, secure: true, sameSite: 'strict', path: '/' } as const;
+
+  const err = (reply: FastifyReply, status: number, error: string, message: string) =>
+    reply.code(status).send({ error, message });
+  const komodoMsg = (e: unknown, what: string) => {
+    // в лог только имя и статус: тело ответа Komodo не логируем
+    return `${what}: ${e instanceof KomodoError ? `Komodo ответил HTTP ${e.status}` : 'Komodo недоступен'}`;
+  };
+
+  app.addHook('onRequest', async (request, reply) => {
+    const path = request.url.split('?')[0];
+    if (!/^\/api\/setup(\/|$)/.test(path)) return;
+    if (getSetting(db, 'setup.completed') === 'true') return err(reply, 410, 'gone', 'Мастер уже завершён, войдите обычным способом.');
+    if (path === '/api/setup/start') return;
+    const id = request.cookies.orbit_setup;
+    const s = id ? sessions.get(id) : undefined;
+    if (!id || !s || s.expires < Date.now()) return err(reply, 401, 'no_setup_session', 'Введите код мастера.');
+    (request as unknown as { setup: SetupSession }).setup = s;
+  });
+  const sess = (request: unknown) => (request as { setup: SetupSession }).setup;
+
+  app.post<{ Body: { code: string } }>(
+    '/api/setup/start',
+    { schema: { body: { type: 'object', required: ['code'], additionalProperties: false, properties: { code: { type: 'string', minLength: 1, maxLength: 256 } } } } },
+    async (request, reply) => {
+      const key = request.ip;
+      const recent = (fails.get(key) ?? []).filter((t) => Date.now() - t < FAIL_WINDOW_MS);
+      fails.set(key, recent);
+      if (recent.length >= MAX_FAILS) {
+        const wait = Math.ceil((recent[0] + FAIL_WINDOW_MS - Date.now()) / 1000);
+        return reply.code(429).header('Retry-After', wait).send({ error: 'too_many_attempts', retryAfter: wait });
+      }
+      const expected = await readFile(codeFile, 'utf8').then((t) => t.trim(), () => '');
+      // сравнение дайджестов одинаковой длины; пустой файл кода = вход закрыт
+      if (!expected || !timingSafeEqual(digest(expected), digest(request.body.code.trim()))) {
+        fails.set(key, [...recent, Date.now()]);
+        return err(reply, 401, 'invalid_code', 'Неверный код мастера.');
+      }
+      const id = randomBytes(32).toString('hex');
+      sessions.set(id, { expires: Date.now() + SESSION_TTL_MS });
+      return reply.setCookie('orbit_setup', id, { ...cookieOpts, maxAge: SESSION_TTL_MS / 1000 }).send({ ok: true });
+    },
+  );
+
+  const allowList = (): string[] => {
+    const saved = getSetting(db, 'admin.allow');
+    return saved ? (JSON.parse(saved) as string[]) : config.adminAllow;
+  };
+
+  app.get('/api/setup/state', async () => ({
+    steps: { addresses: getSetting(db, 'setup.step1') === '1', admin: getSetting(db, 'setup.step2') === '1', telegram: getSetting(db, 'setup.step3') === '1' },
+    orbitDomain: config.orbitDomain,
+    komodoHost: new URL(url).host,
+    adminAllow: allowList(),
+    adminUsername: getSetting(db, 'setup.admin_username'),
+    telegram: { chat_id: getSetting(db, 'telegram.chat_id'), topic_id: getSetting(db, 'telegram.topic_id') },
+  }));
+
+  // Шаг 1
+  app.post<{ Body: { allow: string[] } }>(
+    '/api/setup/addresses',
+    { schema: { body: { type: 'object', required: ['allow'], additionalProperties: false, properties: { allow: { type: 'array', minItems: 1, maxItems: 64, items: { type: 'string', maxLength: 64 } } } } } },
+    async (request, reply) => {
+      const allow = request.body.allow.map((a) => a.trim());
+      const bad = allow.filter((a) => !isValidAllowEntry(a));
+      if (bad.length) return err(reply, 400, 'invalid_address', `Некорректные адреса: ${bad.join(', ')}`);
+      const before = allowList();
+      setSetting(db, 'admin.allow', JSON.stringify(allow));
+      setSetting(db, 'setup.step1', '1');
+      addRevision(db, 'setup', 'Мастер: адреса администратора', { allow: { from: before, to: allow } });
+      return { ok: true };
+    },
+  );
+
+  // Шаг 2, часть 1: пользователь, права, начало подключения TOTP
+  app.post<{ Body: { username: string; password: string } }>(
+    '/api/setup/admin',
+    {
+      schema: { body: { type: 'object', required: ['username', 'password'], additionalProperties: false, properties: {
+        username: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$' },
+        password: { type: 'string', minLength: 12, maxLength: 1024 },
+      } } },
+    },
+    async (request, reply) => {
+      const s = sess(request);
+      const { username, password } = request.body;
+      if (getSetting(db, 'setup.step2') === '1') return err(reply, 409, 'already_done', 'Администратор уже создан.');
+      if (username === BOOTSTRAP_USER || username === SERVICE_USER) return err(reply, 400, 'reserved_name', 'Это имя зарезервировано.');
+      const bootPassword = await readFile(bootstrapFile, 'utf8').then((t) => t.trim(), () => '');
+      if (!bootPassword) return err(reply, 409, 'bootstrap_missing', 'Нет файла bootstrap-admin: временная учётная запись уже удалена.');
+      let step = 'вход временной учётной записью';
+      try {
+        const boot = await deps.loginLocalUser(url, BOOTSTRAP_USER, bootPassword);
+        if (boot.type !== 'jwt') throw new Error('у временной учётной записи включён TOTP');
+        const bc = deps.client(url, boot.jwt);
+        step = 'создание пользователя';
+        // повтор: пользователь мог быть создан прошлой попыткой, тогда берём существующего
+        const user = await bc.createLocalUser({ username, password }).catch(async (e: unknown) => {
+          const found = (await bc.listUsers()).find((u) => u.username === username);
+          if (!found) throw e;
+          return found;
+        });
+        step = 'назначение администратором';
+        await bc.updateUserAdmin({ user_id: user._id.$oid, admin: true });
+        step = 'вход новым пользователем';
+        const res = await deps.loginLocalUser(url, username, password);
+        if (res.type !== 'jwt') return err(reply, 409, 'totp_already_enabled', 'У пользователя уже включён TOTP: удалите его в Komodo или выберите другое имя.');
+        step = 'начало подключения TOTP';
+        const totp = await deps.beginTotpEnrollment(url, res.jwt);
+        s.adminJwt = res.jwt;
+        s.username = username;
+        s.totpDone = false;
+        return { uri: totp.uri, png: totp.png };
+      } catch (e) {
+        request.log.error({ step, status: e instanceof KomodoError ? e.status : undefined }, 'мастер: шаг 2');
+        if (e instanceof KomodoError && e.status === 401) return err(reply, 401, 'komodo_denied', `Komodo отклонил запрос (${step}). Проверьте пароль: пользователь мог быть создан с другим.`);
+        return err(reply, 502, 'komodo_failed', komodoMsg(e, step));
+      }
+    },
+  );
+
+  // Шаг 2, часть 2: подтверждение TOTP и завершение (повтор после сбоя пропускает уже сделанное)
+  app.post<{ Body: { code: string } }>(
+    '/api/setup/admin/totp',
+    { schema: { body: { type: 'object', required: ['code'], additionalProperties: false, properties: { code: { type: 'string', minLength: 1, maxLength: 32 } } } } },
+    async (request, reply) => {
+      const s = sess(request);
+      if (!s.adminJwt || !s.username) return err(reply, 409, 'no_admin_step', 'Сначала введите имя и пароль администратора.');
+      let step = 'подтверждение TOTP';
+      try {
+        if (!s.totpDone) {
+          const r = await deps.confirmTotpEnrollment(url, s.adminJwt, request.body.code.trim());
+          s.totpDone = true;
+          s.recoveryCodes = r.recovery_codes;
+        }
+        step = 'служебный пользователь';
+        const c = deps.client(url, s.adminJwt);
+        const users = await c.listUsers();
+        const svc = users.find((u) => u.username === SERVICE_USER) ?? (await c.createServiceUser({ username: SERVICE_USER, description: 'Orbit' }));
+        // ключ не перевыпускаем, если файл уже записан прошлой попыткой
+        if (!existsSync(keyFile)) {
+          step = 'ключ служебного пользователя';
+          const k = await c.createApiKeyForServiceUser({ user_id: svc._id.$oid, name: 'orbit', expires: 0 });
+          await writeFile(keyFile, JSON.stringify({ key: k.key, secret: k.secret }), { mode: 0o600 });
+          await chmod(keyFile, 0o600);
+        }
+        step = 'отключение временной учётной записи';
+        const boot = users.find((u) => u.username === BOOTSTRAP_USER);
+        if (boot) await c.updateUserBasePermissions({ user_id: boot._id.$oid, enabled: false });
+        await rm(bootstrapFile, { force: true });
+        setSetting(db, 'setup.admin_username', s.username);
+        setSetting(db, 'setup.step2', '1');
+        addRevision(db, 'setup', `Мастер: администратор ${s.username} с 2FA, служебный пользователь ${SERVICE_USER}, ${BOOTSTRAP_USER} отключён`);
+        const codes = s.recoveryCodes ?? [];
+        s.recoveryCodes = undefined; // коды показываются один раз
+        return { ok: true, recoveryCodes: codes };
+      } catch (e) {
+        request.log.error({ step, status: e instanceof KomodoError ? e.status : undefined }, 'мастер: подтверждение TOTP');
+        if (!s.totpDone) return err(reply, 400, 'totp_rejected', 'Код не принят, попробуйте ещё раз.');
+        return err(reply, 502, 'komodo_failed', komodoMsg(e, step) + '. Повторите: подтверждение TOTP уже выполнено.');
+      }
+    },
+  );
+
+  // Повторный вход администратора, если Orbit перезапускали между шагами 2 и 3
+  app.post<{ Body: { username: string; password: string; code?: string } }>(
+    '/api/setup/relogin',
+    { schema: { body: { type: 'object', required: ['username', 'password'], additionalProperties: false, properties: {
+      username: { type: 'string', maxLength: 256 }, password: { type: 'string', maxLength: 1024 }, code: { type: 'string', maxLength: 32 },
+    } } } },
+    async (request, reply) => {
+      const s = sess(request);
+      const { username, password, code } = request.body;
+      if (username !== getSetting(db, 'setup.admin_username')) return err(reply, 401, 'invalid_credentials', 'Неверное имя или пароль.');
+      try {
+        let jwt: string;
+        if (code && s.loginCookie) jwt = await deps.completeTotpLogin(url, s.loginCookie, code.trim());
+        else {
+          const res = await deps.loginLocalUser(url, username, password);
+          if (res.type === 'totp') {
+            s.loginCookie = res.cookie;
+            return { totp: true };
+          }
+          jwt = res.jwt;
+        }
+        s.adminJwt = jwt;
+        s.username = username;
+        s.loginCookie = undefined;
+        return { ok: true };
+      } catch {
+        s.loginCookie = undefined;
+        return err(reply, 401, 'invalid_credentials', 'Неверное имя, пароль или код.');
+      }
+    },
+  );
+
+  // Шаг 3: тестовое сообщение
+  app.post<{ Body: { token: string; chat_id: string; topic_id?: number; lang?: 'ru' | 'en' } }>(
+    '/api/setup/telegram/test',
+    { schema: { body: { type: 'object', required: ['token', 'chat_id'], additionalProperties: false, properties: {
+      token: { type: 'string', pattern: '^[0-9]{3,20}:[A-Za-z0-9_-]{20,128}$' },
+      chat_id: { type: 'string', pattern: '^(-?[0-9]{1,20}|@[A-Za-z0-9_]{3,64})$' },
+      topic_id: { type: 'integer', minimum: 1 },
+      lang: { enum: ['ru', 'en'] },
+    } } } },
+    async (request, reply) => {
+      const s = sess(request);
+      const { token, chat_id, topic_id, lang } = request.body;
+      const text = lang === 'en' ? 'Orbit: test message. If you see it, notifications work.' : 'Orbit: тестовое сообщение. Если вы его видите, уведомления работают.';
+      try {
+        const res = await deps.fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id, text, ...(topic_id ? { message_thread_id: topic_id } : {}) }),
+          redirect: 'error',
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!res.ok) {
+          const d = (await res.json().catch(() => ({}))) as { description?: string };
+          const reason = (d.description ?? `HTTP ${res.status}`).replaceAll(token, '***');
+          return err(reply, 400, 'telegram_failed', `Telegram отклонил сообщение: ${reason}`);
+        }
+      } catch {
+        // текст сетевой ошибки может содержать URL с токеном: не пересказываем
+        return err(reply, 502, 'telegram_unreachable', 'Не удалось связаться с Telegram.');
+      }
+      s.telegram = { token, chat_id, topic_id };
+      return { ok: true };
+    },
+  );
+
+  // Шаг 3: «сообщение пришло» -> токен в секрет Komodo, чат в настройки
+  app.post('/api/setup/telegram/confirm', async (request, reply) => {
+    const s = sess(request);
+    if (!s.telegram) return err(reply, 409, 'no_test', 'Сначала отправьте тестовое сообщение.');
+    if (!s.adminJwt) return err(reply, 409, 'admin_session_lost', 'Нужен повторный вход администратора.');
+    const { token, chat_id, topic_id } = s.telegram;
+    const c = deps.client(url, s.adminJwt);
+    const name = 'ORBIT_TELEGRAM_BOT_TOKEN';
+    try {
+      // повтор: переменная уже есть, тогда обновляем значение
+      await c.createVariable({ name, value: token, is_secret: true }).catch(() => c.updateVariableValue({ name, value: token }));
+    } catch (e) {
+      request.log.error({ status: e instanceof KomodoError ? e.status : undefined }, 'мастер: секрет Telegram');
+      return err(reply, 502, 'komodo_failed', komodoMsg(e, 'сохранение токена в секретах Komodo'));
+    }
+    setSetting(db, 'telegram.chat_id', chat_id);
+    setSetting(db, 'telegram.topic_id', topic_id ? String(topic_id) : '');
+    setSetting(db, 'setup.step3', '1');
+    addRevision(db, 'setup', 'Мастер: Telegram (токен в секрете Komodo)', { chat_id, topic_id: topic_id ?? null });
+    s.telegram = undefined;
+    return { ok: true };
+  });
+
+  app.post('/api/setup/complete', async (request, reply) => {
+    const state = ['setup.step1', 'setup.step2', 'setup.step3'].map((k) => getSetting(db, k) === '1');
+    if (!state.every(Boolean)) return err(reply, 409, 'steps_incomplete', 'Пройдены не все шаги.');
+    setSetting(db, 'setup.completed', 'true');
+    await rm(codeFile, { force: true });
+    addRevision(db, 'setup', 'Мастер первого запуска завершён');
+    sessions.clear();
+    return reply.clearCookie('orbit_setup', { path: '/' }).send({ ok: true });
+  });
+}

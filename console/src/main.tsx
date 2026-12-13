@@ -2,6 +2,7 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Journal } from './Journal.tsx';
 import { Servers } from './Servers.tsx';
+import { Setup } from './Setup.tsx';
 import { Login } from './Login.tsx';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
@@ -34,6 +35,6 @@ function App() {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    {location.pathname === '/setup' ? <Setup /> : <App />}
   </StrictMode>,
 );
