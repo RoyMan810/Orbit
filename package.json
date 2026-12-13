@@ -8,10 +8,12 @@
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
     "lint": "eslint . && secretlint \"**/*\"",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests --exclude \".claude/**\"",
+    "typecheck": "tsc -p ."
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.8",
     "eslint": "^10.16.0",
     "secretlint": "^14.1.0",
     "typescript": "^6.0.3",
