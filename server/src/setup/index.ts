@@ -310,7 +310,8 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         s.loginCookie = undefined;
         fails.delete(limitKey);
         return { ok: true };
-      } catch {
+      } catch (e) {
+        request.log.warn({ status: e instanceof KomodoError ? e.status : undefined, err: e instanceof KomodoError ? undefined : String(e) }, 'мастер: relogin');
         addFail(limitKey);
         s.loginCookie = undefined;
         return err(reply, 401, 'invalid_credentials', 'Неверное имя, пароль или код.');
