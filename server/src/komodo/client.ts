@@ -1,0 +1,152 @@
+// Клиент API Komodo 2.3.4 на встроенном fetch (ADR 0002: npm-пакет komodo_client не используем, он под GPL).
+// Образец: prototypes/m0/komodo.ts. Справочник запросов: https://docs.rs/komodo_client/latest/komodo_client/api/index.html
+
+/** Ключ служебного пользователя или JWT вошедшего пользователя. */
+export type KomodoAuth =
+  | { type: 'apiKey'; apiKey: string; apiSecret: string }
+  | { type: 'jwt'; jwt: string };
+
+export interface KomodoOptions {
+  /** https://KOMODO_HOST, без завершающего слэша. */
+  baseUrl: string;
+  auth: KomodoAuth;
+}
+
+export type KomodoGroup = 'read' | 'write' | 'execute';
+
+/** Ошибка HTTP от Komodo. Komodo на неверный JWT отвечает 500, а не 401. */
+export class KomodoError extends Error {
+  readonly status: number;
+  readonly body: string;
+  constructor(path: string, status: number, body: string) {
+    super(`Komodo ${path}: HTTP ${status}: ${body}`);
+    this.name = 'KomodoError';
+    this.status = status;
+    this.body = body;
+  }
+}
+
+export function authHeaders(auth: KomodoAuth): Record<string, string> {
+  return auth.type === 'apiKey'
+    ? { 'X-Api-Key': auth.apiKey, 'X-Api-Secret': auth.apiSecret }
+    : { Authorization: `Bearer ${auth.jwt}` };
+}
+
+const EXIT_MARKER = '__KOMODO_EXIT_CODE:';
+
+/** Разбор потока терминала: строки вывода и код выхода из последней строки-маркера. */
+export function parseTerminalStream(text: string): { lines: string[]; exitCode: number | null } {
+  const lines = text.split(/\r?\n/);
+  if (lines.at(-1) === '') lines.pop();
+  let exitCode: number | null = null;
+  const last = lines.at(-1);
+  if (last?.startsWith(EXIT_MARKER)) {
+    const raw = last.slice(EXIT_MARKER.length).trim();
+    // пустой или нечисловой маркер = исход неизвестен (Number("") дал бы 0, то есть ложный успех)
+    exitCode = /^-?\d+$/.test(raw) ? Number(raw) : null;
+    lines.pop();
+  }
+  // null = маркера нет: исход неизвестен, не выдаём за успех
+  return { lines, exitCode };
+}
+
+export interface KomodoServerItem {
+  id: string;
+  name: string;
+  info: { state: string; address?: string };
+}
+
+export interface OnboardingKey {
+  public_key: string;
+  name: string;
+  enabled?: boolean;
+  expires?: number;
+}
+
+export interface KomodoUser {
+  _id: { $oid: string };
+  username: string;
+  admin?: boolean;
+  enabled?: boolean;
+}
+
+export class KomodoClient {
+  private readonly opts: KomodoOptions;
+  constructor(opts: KomodoOptions) {
+    this.opts = opts;
+  }
+
+  private async post(path: string, body: unknown): Promise<Response> {
+    const res = await fetch(`${this.opts.baseUrl}${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders(this.opts.auth) },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) throw new KomodoError(path, res.status, await res.text());
+    return res;
+  }
+
+  async call<T = unknown>(group: KomodoGroup, type: string, params: object = {}): Promise<T> {
+    const res = await this.post(`/${group}`, { type, params });
+    return (await res.json()) as T;
+  }
+
+  getVersion() {
+    return this.call<{ version: string }>('read', 'GetVersion');
+  }
+
+  // TODO(не подтверждено): точный набор полей info; на стенде подтверждено только состояние сервера (Ok).
+  listServers() {
+    return this.call<KomodoServerItem[]>('read', 'ListServers');
+  }
+
+  deleteServer(id: string) {
+    return this.call('write', 'DeleteServer', { id });
+  }
+
+  /** expires: unix-время в мс, 0 = без срока. TODO(не подтверждено): единицы expires. */
+  createOnboardingKey(p: { name: string; expires?: number }) {
+    return this.call<{ private_key: string; public_key: string }>('write', 'CreateOnboardingKey', p);
+  }
+
+  listOnboardingKeys() {
+    return this.call<OnboardingKey[]>('read', 'ListOnboardingKeys');
+  }
+
+  deleteOnboardingKey(publicKey: string) {
+    return this.call('write', 'DeleteOnboardingKey', { public_key: publicKey });
+  }
+
+  // TODO(не подтверждено): полный набор полей CreateServiceUser (на стенде: username, description).
+  createServiceUser(p: { username: string; description?: string }) {
+    return this.call<KomodoUser>('write', 'CreateServiceUser', p);
+  }
+
+  // TODO(не подтверждено): поля ответа и параметр expires у CreateApiKeyForServiceUser.
+  createApiKeyForServiceUser(p: { user_id: string; name: string; expires?: number }) {
+    return this.call<{ key: string; secret: string }>('write', 'CreateApiKeyForServiceUser', p);
+  }
+
+  createVariable(p: { name: string; value: string; is_secret?: boolean }) {
+    return this.call('write', 'CreateVariable', p);
+  }
+
+  /** Команда на сервере. Нужны Server Read + специальное право Terminal. */
+  async executeTerminal(server: string, command: string, terminal = 'orbit') {
+    const res = await this.post('/terminal/execute', {
+      target: { type: 'Server', params: { server } },
+      terminal,
+      command,
+      init: { command: 'bash', recreate: 'Always' },
+    });
+    // TODO(не подтверждено): потоковое чтение по мере прихода; здесь читаем тело целиком
+    return parseTerminalStream(await res.text());
+  }
+}
+
+/** Проверка сессии: 200 = пользователь, любой другой ответ (в т.ч. 500) = сессия закончена. */
+export async function getUser(baseUrl: string, jwt: string): Promise<KomodoUser | null> {
+  const res = await fetch(`${baseUrl}/user`, { headers: authHeaders({ type: 'jwt', jwt }) });
+  if (res.status !== 200) return null;
+  return (await res.json()) as KomodoUser;
+}
