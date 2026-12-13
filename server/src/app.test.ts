@@ -10,7 +10,7 @@ let app: Awaited<ReturnType<typeof buildApp>>;
 beforeAll(async () => {
   const consoleDir = mkdtempSync(join(tmpdir(), 'orbit-console-'));
   writeFileSync(join(consoleDir, 'index.html'), '<html>orbit</html>');
-  app = await buildApp({ ...loadConfig({}), consoleDir });
+  app = await buildApp({ ...loadConfig({}), consoleDir, dataDir: ':memory:' });
   app.get('/test/ip', async (request) => ({ ip: request.ip }));
   await app.ready();
 });
