@@ -1,5 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Journal } from './Journal.tsx';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
 function App() {
@@ -11,7 +12,7 @@ function App() {
           <a href="/servers">Серверы</a> <a href="/journal">Журнал</a>
         </nav>
       </header>
-      <main />
+      <main>{location.pathname === '/journal' && <Journal />}</main>
     </>
   );
 }
