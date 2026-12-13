@@ -204,19 +204,25 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
           throw e;
         });
         let boot = await tryLogin(BOOTSTRAP_USER, bootPassword);
+        let admin: komodoAuth.LoginResult | null = null;
         if (boot?.type === 'jwt') {
           // до переименования: если ответ потеряется, в Orbit останется, во что переименован суперадмин
           setSetting(db, 'setup.admin_username_pending', username);
           step = 'смена имени временной учётной записи';
           await deps.updateUsername(url, boot.jwt, username);
-        } else if (!boot) boot = await tryLogin(username, bootPassword);
+        } else if (!boot) {
+          // обычный повтор: имя и пароль уже сменены, неудачных входов в Komodo (счётчик блокировки) нет
+          admin = await tryLogin(username, password);
+          if (!admin) boot = await tryLogin(username, bootPassword);
+          if (!admin && !boot) throw new KomodoError('/auth/login/LoginLocalUser', 401, '');
+        }
         if (boot) {
           if (boot.type !== 'jwt') throw new Error('у временной учётной записи включён TOTP');
           step = 'смена пароля';
           await deps.updatePassword(url, boot.jwt, password);
         }
         step = 'вход администратором';
-        const res = await deps.loginLocalUser(url, username, password);
+        const res = admin ?? (await deps.loginLocalUser(url, username, password));
         if (res.type !== 'jwt') {
           // TOTP уже подтверждён прошлой попыткой мастера (сбой или перезапуск дальше по шагу 2): продолжить через relogin
           if (username === getSetting(db, 'setup.admin_username_pending')) return err(reply, 409, 'admin_session_lost', 'Подключение TOTP уже подтверждено. Войдите с кодом TOTP, чтобы завершить шаг.');

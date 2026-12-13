@@ -131,8 +131,11 @@ describe('шаг 2', () => {
     expect(wiz.updateUsername).not.toHaveBeenCalled();
     expect(wiz.updatePassword).toHaveBeenCalledWith('https://komodo.test', 'JWT-root', PASSWORD);
     wiz.updatePassword.mockClear();
+    wiz.loginLocalUser.mockClear();
     expect((await post('/api/setup/admin', { username: 'root', password: PASSWORD })).statusCode).toBe(200);
     expect(wiz.updatePassword).not.toHaveBeenCalled();
+    // обычный повтор: на учётную запись администратора нет неудачных входов (счётчик блокировки Komodo)
+    expect(wiz.loginLocalUser.mock.calls.filter((c) => c[1] === 'root').map((c) => c[2])).toEqual([PASSWORD]);
   });
 
   it('сбой после TOTP: повтор не подтверждает код заново и не перевыпускает ключ', async () => {
