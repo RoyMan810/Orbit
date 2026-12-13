@@ -23,7 +23,7 @@ export function mapState(state: string | undefined): 'online' | 'offline' | 'dis
 
 export function buildSetupCommand(p: { version: string; coreAddress: string; name: string; privateKey: string }): string {
   const raw = `https://raw.githubusercontent.com/moghtech/komodo/v${p.version}`;
-  // TODO(не подтверждено): проверить на стенде T8 путь config/periphery.config.toml и флаги setup-periphery.py
+  // путь config/periphery.config.toml и флаги setup-periphery.py проверены 13.12.2026 (docs/m1/stand-results.md)
   return (
     `curl -fsSL ${raw}/scripts/setup-periphery.py | python3 - --version v${p.version}` +
     ` --config-url ${raw}/config/periphery.config.toml --core-address ${p.coreAddress}` +

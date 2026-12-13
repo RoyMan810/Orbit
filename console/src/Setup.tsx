@@ -59,7 +59,7 @@ export function Setup() {
     setMessage(null);
     const { status, data } = await api(path, payload);
     if (status === 200) return onOk(data);
-    if (data.error === 'admin_session_lost') setRelogin(true);
+    if (['admin_session_lost', 'outcome_unknown', 'bootstrap_missing'].includes(data.error as string)) setRelogin(true);
     setMessage(msg(data));
   }
 
@@ -126,16 +126,19 @@ export function Setup() {
                 <button type="submit">Отправить тестовое сообщение</button>
               </form>
               {tgSent && <p><button onClick={() => void run('/api/setup/telegram/confirm', {}, load)}>Сообщение пришло</button></p>}
-              {relogin && (
-                <form onSubmit={submit(() => run('/api/setup/relogin', { username: state.adminUsername ?? '', password, code: rlCode }, (d) => { if (d.totp) setRlTotp(true); else { setRelogin(false); setMessage('Вход выполнен, повторите «Сообщение пришло».'); } }))}>
+            </>
+          )}
+        </section>
+      )}
+
+      {relogin && (
+        <section>
+                <form onSubmit={submit(() => run('/api/setup/relogin', { username: state.adminUsername ?? '', password, code: rlCode }, (d) => { if (d.totp) setRlTotp(true); else { setRelogin(false); setMessage('Вход выполнен, повторите последнее действие.'); return load(); } }))}>
                   <p>Сессия администратора потеряна. Введите пароль{rlTotp && ' и код TOTP'} ещё раз.</p>
                   <p><input type="password" placeholder="Пароль" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
                   {rlTotp && <p><input placeholder="Код TOTP" value={rlCode} onChange={(e) => setRlCode(e.target.value)} /></p>}
                   <button type="submit">Войти</button>
                 </form>
-              )}
-            </>
-          )}
         </section>
       )}
 
