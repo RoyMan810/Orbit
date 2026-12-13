@@ -241,3 +241,14 @@ ctl: Gatus по официальному примеру `.examples/docker-compos
 - Удаление проверки: удалить файл и изменить другой файл каталога (или переписать файл пустым списком), иначе точка остаётся.
 - Пороги при открытом инциденте не менять (или после смены сверять состояние по API Gatus `GET /api/v1/endpoints/statuses`): иначе инцидент в Orbit не закроется.
 - Конфигурацию Gatus Orbit проверяет до записи: невалидная конфигурация при старте контейнера роняет его.
+
+## Фаза F, часть 2. Принятие существующего стека в Komodo (П1-2)
+
+Цель: стек Remnawave на main (`/opt/remnawave`, проект `remnawave`, установлен по docs.rw). `write/CreateStack {server_id: main, files_on_host: true, run_directory: "/opt/remnawave", file_paths: ["docker-compose.yml"], project_name: "remnawave"}`, затем `execute/DeployStackIfChanged`.
+
+| ID | Итог | Доказательство |
+|---|---|---|
+| С-П1-1 | **подтверждено** | сразу после `CreateStack` стек `running` без развёртывания. `DeployStackIfChanged` → `DeployStack` (успех): Komodo выполнил `docker compose -p remnawave -f docker-compose.yml --env-file .env config`, `… pull`, `… up -d`; контейнеры `remnawave`, `remnawave-db`, `remnawave-redis` **не пересозданы** (ID, `Created`, `StartedAt` совпадают до и после), `docker-compose.yml` и `.env` не изменены (sha256 и время) |
+| С-П1-1 | **оговорка, важно** | Komodo делает `compose pull` перед `up -d`: при плавающем теге (`:3`, `latest`) новый образ приведёт к пересозданию контейнера. Принятие без пересоздания гарантировано только при закреплённых тегах; иначе Orbit сначала показывает план «будет обновлён образ» (или отключает pull для первого развёртывания, не проверялось) |
+| С-П1-2 | подтверждено | стек на тот же каталог без `project_name` (по умолчанию имя стека) **тоже показан `running`**: состояние Komodo берёт по совпадению compose-файла, а развёртывание шло бы под проектом `adopt-wrongname` (конфликт имён контейнеров). Документация типов Komodo: `project_name` «can be used to import pre-existing stacks». Orbit при принятии всегда задаёт `project_name` = имени проекта из `docker compose ls`. Развёртывание с неверным именем не запускалось |
+| `DeleteStack` | подтверждено | удаление стека в Komodo не трогает контейнеры (проверено на стеке с другим именем проекта) |
