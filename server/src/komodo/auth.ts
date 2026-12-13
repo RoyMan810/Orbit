@@ -64,3 +64,11 @@ export async function confirmTotpEnrollment(baseUrl: string, jwt: string, cookie
   const res = await postJson(baseUrl, '/auth/manage/ConfirmTotpEnrollment', { code }, { ...authHeaders({ type: 'jwt', jwt }), Cookie: `id=${cookie}` });
   return (await res.json()) as { recovery_codes: string[] };
 }
+
+// Проверено на стенде (docs/m1/stand-results.md): init admin меняет себе имя и пароль, ответ 200 {}.
+export async function updateUsername(baseUrl: string, jwt: string, username: string): Promise<void> {
+  await postJson(baseUrl, '/auth/manage/UpdateUsername', { username }, authHeaders({ type: 'jwt', jwt }));
+}
+export async function updatePassword(baseUrl: string, jwt: string, password: string): Promise<void> {
+  await postJson(baseUrl, '/auth/manage/UpdatePassword', { password }, authHeaders({ type: 'jwt', jwt }));
+}

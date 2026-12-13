@@ -15,7 +15,7 @@ let dir: string;
 let db: ReturnType<typeof openDb>;
 let app: Awaited<ReturnType<typeof buildApp>>;
 let client: Record<string, ReturnType<typeof vi.fn>>;
-let wiz: { [K in 'loginLocalUser' | 'completeTotpLogin' | 'beginTotpEnrollment' | 'confirmTotpEnrollment' | 'fetch']: ReturnType<typeof vi.fn> };
+let wiz: { [K in 'loginLocalUser' | 'completeTotpLogin' | 'beginTotpEnrollment' | 'confirmTotpEnrollment' | 'updateUsername' | 'updatePassword' | 'fetch']: ReturnType<typeof vi.fn> };
 let cookies: Record<string, string>;
 
 const post = (url: string, payload: object = {}, c = cookies, ip = '203.0.113.1') =>
@@ -31,9 +31,6 @@ beforeEach(async () => {
   writeFileSync(join(dir, 'bootstrap-admin'), 'boot-pass\n');
   client = {
     listUsers: vi.fn().mockResolvedValue([user('orbit-bootstrap')]),
-    createLocalUser: vi.fn().mockResolvedValue(user('root')),
-    updateUserAdmin: vi.fn().mockResolvedValue({}),
-    updateUserBasePermissions: vi.fn().mockResolvedValue({}),
     createServiceUser: vi.fn().mockResolvedValue(user('orbit-service')),
     createApiKeyForServiceUser: vi.fn().mockResolvedValue({ key: 'K-key', secret: 'S-secret' }),
     createVariable: vi.fn().mockResolvedValue({}),
@@ -45,6 +42,8 @@ beforeEach(async () => {
     completeTotpLogin: vi.fn().mockResolvedValue('JWT-totp'),
     beginTotpEnrollment: vi.fn().mockResolvedValue({ uri: 'otpauth://x', png: 'PNG', cookie: 'enroll' }),
     confirmTotpEnrollment: vi.fn().mockResolvedValue({ recovery_codes: ['rc1', 'rc2'] }),
+    updateUsername: vi.fn().mockResolvedValue(undefined),
+    updatePassword: vi.fn().mockResolvedValue(undefined),
     fetch: vi.fn().mockResolvedValue(new Response('{"ok":true}', { status: 200 })),
   };
   const config = {
@@ -103,35 +102,43 @@ describe('шаг 1', () => {
 });
 
 describe('шаг 2', () => {
-  it('полный путь: админ, TOTP, ключ 600, bootstrap отключён и удалён', async () => {
+  it('полный путь: bootstrap становится админом, TOTP, ключ 600, файл bootstrap удалён', async () => {
     await start();
     const begin = await post('/api/setup/admin', { username: 'root', password: PASSWORD });
     expect(begin.json()).toEqual({ uri: 'otpauth://x', png: 'PNG' });
-    expect(client.updateUserAdmin).toHaveBeenCalledWith({ user_id: 'id-root', admin: true });
     expect(wiz.loginLocalUser).toHaveBeenCalledWith('https://komodo.test', 'orbit-bootstrap', 'boot-pass');
+    expect(wiz.updateUsername).toHaveBeenCalledWith('https://komodo.test', 'JWT-orbit-bootstrap', 'root');
+    expect(wiz.updatePassword).toHaveBeenCalledWith('https://komodo.test', 'JWT-orbit-bootstrap', PASSWORD);
     const done = await post('/api/setup/admin/totp', { code: '123456' });
     expect(done.json()).toEqual({ ok: true, recoveryCodes: ['rc1', 'rc2'] });
     expect(client.createApiKeyForServiceUser).toHaveBeenCalledWith({ user_id: 'id-orbit-service', name: 'orbit', expires: 0 });
     const keyFile = join(dir, 'komodo-service.json');
     expect(JSON.parse(readFileSync(keyFile, 'utf8'))).toEqual({ key: 'K-key', secret: 'S-secret' });
     if (process.platform !== 'win32') expect(statSync(keyFile).mode & 0o777).toBe(0o600);
-    expect(client.updateUserBasePermissions).toHaveBeenCalledWith({ user_id: 'id-orbit-bootstrap', enabled: false });
     expect(existsSync(join(dir, 'bootstrap-admin'))).toBe(false);
     expect((await get('/api/setup/state')).json().steps.admin).toBe(true);
   });
 
-  it('повтор: пользователь уже создан в Komodo, продолжаем', async () => {
+  it('повтор: имя уже сменено при временном пароле — меняется только пароль; сменены оба — ничего', async () => {
     await start();
-    client.createLocalUser.mockRejectedValue(new KomodoError('/write', 409, 'exists'));
-    client.listUsers.mockResolvedValue([user('orbit-bootstrap'), user('root')]);
+    const accounts: Record<string, string> = { root: 'boot-pass' };
+    wiz.loginLocalUser.mockImplementation(async (_u: string, name: string, pass: string) => {
+      if (accounts[name] !== pass) throw new KomodoError('/auth', 401, 'bad');
+      return { type: 'jwt', jwt: `JWT-${name}` };
+    });
+    wiz.updatePassword.mockImplementation(async () => { accounts.root = PASSWORD; });
     expect((await post('/api/setup/admin', { username: 'root', password: PASSWORD })).statusCode).toBe(200);
-    expect(client.updateUserAdmin).toHaveBeenCalledWith({ user_id: 'id-root', admin: true });
+    expect(wiz.updateUsername).not.toHaveBeenCalled();
+    expect(wiz.updatePassword).toHaveBeenCalledWith('https://komodo.test', 'JWT-root', PASSWORD);
+    wiz.updatePassword.mockClear();
+    expect((await post('/api/setup/admin', { username: 'root', password: PASSWORD })).statusCode).toBe(200);
+    expect(wiz.updatePassword).not.toHaveBeenCalled();
   });
 
   it('сбой после TOTP: повтор не подтверждает код заново и не перевыпускает ключ', async () => {
     await start();
     await post('/api/setup/admin', { username: 'root', password: PASSWORD });
-    client.updateUserBasePermissions.mockRejectedValueOnce(new KomodoError('/write', 500, 'boom'));
+    client.listUsers.mockRejectedValueOnce(new KomodoError('/read', 500, 'boom'));
     expect((await post('/api/setup/admin/totp', { code: '123456' })).statusCode).toBe(502);
     const again = await post('/api/setup/admin/totp', { code: '123456' });
     expect(again.json().recoveryCodes).toEqual(['rc1', 'rc2']);
@@ -141,13 +148,12 @@ describe('шаг 2', () => {
     expect(client.createApiKeyForServiceUser).toHaveBeenCalledTimes(1);
   });
 
-  it('ошибка UpdateUserAdmin даёт понятную ошибку, неверный код TOTP 400', async () => {
+  it('ошибка смены имени даёт понятную ошибку, неверный код TOTP 400', async () => {
     await start();
-    client.updateUserAdmin.mockRejectedValue(new KomodoError('/write', 403, 'denied'));
+    wiz.updateUsername.mockRejectedValueOnce(new KomodoError('/auth', 409, 'taken'));
     const r = await post('/api/setup/admin', { username: 'root', password: PASSWORD });
     expect(r.statusCode).toBe(502);
-    expect(r.json().message).toContain('назначение администратором');
-    client.updateUserAdmin.mockResolvedValue({});
+    expect(r.json().message).toContain('смена имени');
     await post('/api/setup/admin', { username: 'root', password: PASSWORD });
     wiz.confirmTotpEnrollment.mockRejectedValueOnce(new KomodoError('/auth', 400, 'bad'));
     expect((await post('/api/setup/admin/totp', { code: '000000' })).statusCode).toBe(400);
@@ -227,14 +233,14 @@ describe('шаг 2: сбои и повторы', () => {
     expect(r.json().error).toBe('outcome_unknown');
   });
 
-  it('пароль проверяется входом до назначения администратором', async () => {
+  it('ни временная учётная запись, ни новое имя не входят: 401 без изменений в Komodo', async () => {
     await start();
-    wiz.loginLocalUser.mockImplementation(async (_u: string, name: string) => {
-      if (name === 'root') throw new KomodoError('/auth', 401, 'bad');
-      return { type: 'jwt', jwt: 'J' };
-    });
-    expect((await post('/api/setup/admin', { username: 'root', password: PASSWORD })).statusCode).toBe(401);
-    expect(client.updateUserAdmin).not.toHaveBeenCalled();
+    wiz.loginLocalUser.mockRejectedValue(new KomodoError('/auth', 401, 'bad'));
+    const r = await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    expect(r.statusCode).toBe(401);
+    expect(r.json().error).toBe('komodo_denied');
+    expect(wiz.updateUsername).not.toHaveBeenCalled();
+    expect(wiz.updatePassword).not.toHaveBeenCalled();
   });
 
   it('ключ: битый файл перевыпускается; пользователь есть, файла нет -> уникальное имя; temp-файла не остаётся', async () => {

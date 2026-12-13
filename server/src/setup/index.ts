@@ -14,7 +14,7 @@ import { routeOf } from '../auth/index.ts';
 
 type WizardClient = Pick<
   KomodoClient,
-  | 'listUsers' | 'createLocalUser' | 'updateUserAdmin' | 'updateUserBasePermissions'
+  | 'listUsers'
   | 'createServiceUser' | 'createApiKeyForServiceUser' | 'createVariable' | 'getVariable' | 'updateVariableValue'
 >;
 
@@ -24,6 +24,8 @@ export interface WizardDeps {
   completeTotpLogin: typeof komodoAuth.completeTotpLogin;
   beginTotpEnrollment: typeof komodoAuth.beginTotpEnrollment;
   confirmTotpEnrollment: typeof komodoAuth.confirmTotpEnrollment;
+  updateUsername: typeof komodoAuth.updateUsername;
+  updatePassword: typeof komodoAuth.updatePassword;
   client(baseUrl: string, jwt: string): WizardClient;
   fetch: typeof fetch;
 }
@@ -32,6 +34,8 @@ export const defaultWizardDeps: WizardDeps = {
   completeTotpLogin: komodoAuth.completeTotpLogin,
   beginTotpEnrollment: komodoAuth.beginTotpEnrollment,
   confirmTotpEnrollment: komodoAuth.confirmTotpEnrollment,
+  updateUsername: komodoAuth.updateUsername,
+  updatePassword: komodoAuth.updatePassword,
   client: (baseUrl, jwt) => new KomodoClient({ baseUrl, auth: { type: 'jwt', jwt } }),
   fetch: (...a) => fetch(...a),
 };
@@ -168,7 +172,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     },
   );
 
-  // Шаг 2, часть 1: пользователь, права, начало подключения TOTP
+  // Шаг 2, часть 1: временная учётная запись становится администратором, начало подключения TOTP
   app.post<{ Body: { username: string; password: string } }>(
     '/api/setup/admin',
     {
@@ -186,27 +190,32 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
       if (!bootPassword) return err(reply, 409, 'bootstrap_missing', 'Нет файла bootstrap-admin: временная учётная запись уже удалена.');
       let step = 'вход временной учётной записью';
       try {
-        const boot = await deps.loginLocalUser(url, BOOTSTRAP_USER, bootPassword);
-        if (boot.type !== 'jwt') throw new Error('у временной учётной записи включён TOTP');
-        const bc = deps.client(url, boot.jwt);
-        step = 'создание пользователя';
-        // повтор: пользователь мог быть создан прошлой попыткой, тогда берём существующего
-        const user = await bc.createLocalUser({ username, password }).catch(async (e: unknown) => {
-          const found = (await bc.listUsers()).find((u) => u.username === username);
-          if (!found) throw e;
-          return found;
+        // Временная учётная запись (init admin Komodo) суперадмин: её нельзя ни отключить (стенд: UpdateUserBasePermissions 500),
+        // ни удалить (docs.rs DeleteUser). Поэтому она сама становится администратором: сначала новое имя, потом пароль.
+        // Повтор после сбоя: имя могло уже смениться при временном пароле, или сменились оба.
+        const tryLogin = (name: string, pass: string) => deps.loginLocalUser(url, name, pass).catch((e: unknown) => {
+          if (e instanceof KomodoError && e.status === 401) return null;
+          throw e;
         });
-        step = 'вход новым пользователем'; // сначала проверка пароля, потом права администратора
+        let boot = await tryLogin(BOOTSTRAP_USER, bootPassword);
+        if (boot?.type === 'jwt') {
+          step = 'смена имени временной учётной записи';
+          await deps.updateUsername(url, boot.jwt, username);
+        } else if (!boot) boot = await tryLogin(username, bootPassword);
+        if (boot) {
+          if (boot.type !== 'jwt') throw new Error('у временной учётной записи включён TOTP');
+          step = 'смена пароля';
+          await deps.updatePassword(url, boot.jwt, password);
+        }
+        step = 'вход администратором';
         const res = await deps.loginLocalUser(url, username, password);
         if (res.type !== 'jwt') {
           // TOTP уже подтверждён прошлой попыткой мастера (сбой или перезапуск дальше по шагу 2): продолжить через relogin
           if (username === getSetting(db, 'setup.admin_username_pending')) return err(reply, 409, 'admin_session_lost', 'Подключение TOTP уже подтверждено. Войдите с кодом TOTP, чтобы завершить шаг.');
           return err(reply, 409, 'totp_already_enabled', 'У пользователя уже включён TOTP: удалите его в Komodo или выберите другое имя.');
         }
-        // имя сохраняем ДО отключения bootstrap: после сбоя на шаге 2 работает relogin
+        // имя сохраняем сразу: после сбоя дальше по шагу 2 работает relogin
         setSetting(db, 'setup.admin_username_pending', username);
-        step = 'назначение администратором';
-        await bc.updateUserAdmin({ user_id: user._id.$oid, admin: true });
         step = 'начало подключения TOTP';
         const totp = await deps.beginTotpEnrollment(url, res.jwt);
         s.adminJwt = res.jwt;
@@ -216,7 +225,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         return { uri: totp.uri, png: totp.png };
       } catch (e) {
         request.log.error({ step, status: e instanceof KomodoError ? e.status : undefined }, 'мастер: шаг 2');
-        if (e instanceof KomodoError && e.status === 401) return err(reply, 401, 'komodo_denied', `Komodo отклонил запрос (${step}). Проверьте пароль: пользователь мог быть создан с другим.`);
+        if (e instanceof KomodoError && e.status === 401) return err(reply, 401, 'komodo_denied', `Komodo отклонил запрос (${step}). Проверьте имя и пароль: прошлая попытка могла задать другие.`);
         return err(reply, 502, 'komodo_failed', komodoMsg(e, step));
       }
     },
@@ -254,13 +263,10 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
           await writeFile(tmp, JSON.stringify({ key: k.key, secret: k.secret }), { mode: 0o600 });
           await rename(tmp, keyFile); // атомарно: файл либо целый, либо его нет
         }
-        step = 'отключение временной учётной записи';
-        const boot = users.find((u) => u.username === BOOTSTRAP_USER);
-        if (boot) await c.updateUserBasePermissions({ user_id: boot._id.$oid, enabled: false });
-        await rm(bootstrapFile, { force: true });
+        await rm(bootstrapFile, { force: true }); // временный пароль уже заменён, файл не нужен
         setSetting(db, 'setup.admin_username', s.username);
         setSetting(db, 'setup.step2', '1');
-        addRevision(db, 'setup', `Мастер: администратор ${s.username} с 2FA, служебный пользователь ${SERVICE_USER}, ${BOOTSTRAP_USER} отключён`);
+        addRevision(db, 'setup', `Мастер: администратор ${s.username} (бывшая ${BOOTSTRAP_USER}) с 2FA, служебный пользователь ${SERVICE_USER}`);
         const codes = s.recoveryCodes ?? [];
         s.recoveryCodes = undefined; // коды показываются один раз
         return { ok: true, recoveryCodes: codes };
