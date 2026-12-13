@@ -1,0 +1,75 @@
+# Komodo 2.3.4 с FerretDB. Основа: compose/ferretdb.compose.yaml из тега v2.3.4.
+# Отклонения от официального файла помечены "# Orbit: <причина>".
+
+services:
+  postgres:
+    # Orbit: образ закреплён (в официальном файле тега нет, комментарий "Pin to a specific version"); тег 17-0.107.0-ferretdb-2.7.0 проверен на стенде M0
+    image: ghcr.io/ferretdb/postgres-documentdb:17-0.107.0-ferretdb-2.7.0@sha256:2386795ec2aa7ae559304361979f1dc5708d383ee9020ae63dadc2940dfe58f7
+    labels:
+      komodo.skip: # Prevent Komodo from stopping with StopAllContainers
+    restart: unless-stopped
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_USER: ${KOMODO_DATABASE_USERNAME}
+      POSTGRES_PASSWORD: ${KOMODO_DATABASE_PASSWORD}
+      POSTGRES_DB: postgres
+    # Orbit: в официальном файле нет проверки готовности, и Core при первом старте падает (ТЗ 16.1)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  ferretdb:
+    # Orbit: образ закреплён (в официальном файле тега нет)
+    image: ghcr.io/ferretdb/ferretdb:2.7.0@sha256:5706414241eb84f0515512c37b46db0f1b1eac9e5ceb7e4c2523211c184b1985
+    labels:
+      komodo.skip: # Prevent Komodo from stopping with StopAllContainers
+    restart: unless-stopped
+    # Orbit: ждём готовности PostgreSQL, а не только запуска контейнера
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ferretdb-state:/state
+    environment:
+      FERRETDB_POSTGRESQL_URL: postgres://${KOMODO_DATABASE_USERNAME}:${KOMODO_DATABASE_PASSWORD}@postgres:5432/postgres
+
+  core:
+    # Orbit: образ закреплён по digest (тег 2.3.4 вместо плавающего "2")
+    image: ghcr.io/moghtech/komodo-core:2.3.4@sha256:91b2afd7b3bb2abea0ebd3046d65ec457eb1f3d505868d1d60cb0f8562490ef9
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - ferretdb
+    ports:
+      # Orbit: только 127.0.0.1 вместо 9120:9120, наружу Core выходит через nginx (ТЗ 5, R3)
+      - 127.0.0.1:9120:9120
+    env_file: ./compose.env
+    environment:
+      KOMODO_DATABASE_ADDRESS: ferretdb:27017
+    volumes:
+      - keys:/config/keys
+      - ${COMPOSE_KOMODO_BACKUPS_PATH}:/backups
+
+  periphery:
+    # Orbit: образ закреплён по digest
+    image: ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
+    init: true
+    restart: unless-stopped
+    depends_on:
+      - core
+    env_file: ./compose.env
+    volumes:
+      - keys:/config/keys
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /proc:/proc
+      # Путь внутри и снаружи контейнера должен совпадать
+      - ${PERIPHERY_ROOT_DIRECTORY:-/etc/komodo}:${PERIPHERY_ROOT_DIRECTORY:-/etc/komodo}
+
+volumes:
+  postgres-data:
+  ferretdb-state:
+  keys:

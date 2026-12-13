@@ -1,0 +1,8 @@
+# Минимальная конфигурация Gatus контроллера. Создаётся установщиком.
+# TODO(M2): сайт Orbit ограничен allow-списком администратора, запрос Gatus идёт с адреса самого сервера и может получить 403; решить в модуле monitoring-gatus.
+endpoints:
+  - name: orbit
+    url: "https://@@ORBIT_DOMAIN@@/api/health"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
