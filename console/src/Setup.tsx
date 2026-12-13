@@ -43,11 +43,11 @@ export function Setup() {
   }
   useEffect(() => {
     // код в #fragment: не уходит на сервер и не попадает в access.log nginx
-    const code = new URLSearchParams(location.hash.slice(1)).get('code') ?? new URLSearchParams(location.search).get('code');
+    const code = new URLSearchParams(location.hash.slice(1)).get('code');
+    if (code) history.replaceState(null, '', '/setup'); // код не остаётся в адресной строке и истории
     void (async () => {
       if (code) {
         const r = await api('/api/setup/start', { code });
-        history.replaceState(null, '', '/setup'); // код не остаётся в адресной строке
         if (r.status !== 200) return setFatal(msg(r.data));
       }
       await load();
