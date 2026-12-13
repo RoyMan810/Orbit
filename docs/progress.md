@@ -17,7 +17,7 @@
 
 ## В работе
 - 2026-12-13. Стенд собран: 5 VM Ubuntu в VirtualBox, схема в docs/m0/stand.md, раздел 1.6. У ctl AVX скрыт, это проверено. Снимки `lab-base`.
-- Следующий шаг: фаза A (Docker на ctl, Komodo с FerretDB без AVX). Затем фазы B–F, прототип API Komodo и Remnawave (implementer, `prototypes/m0/`), фаза G после подтверждения заказчика, итоговые report.md и CR.
+- Фаза A пройдена 13.12.2026 (docs/m0/stand-results.md): Docker 28.5.2 на всех VM, Komodo 2.3.4 на FerretDB 2.7.0 без AVX работает. Следующий шаг: фаза B (Caddy перед Core, агенты Periphery на main, node1, node2, mon, П11). Затем C–F, прототип, фаза G после подтверждения заказчика, итоговые report.md и CR.
 
 ## Ждёт заказчика
 - Установить и авторизовать gh, затем PR `chore/bootstrap` → main, после него PR `docs/m0`.
