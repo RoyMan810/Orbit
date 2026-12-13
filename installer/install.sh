@@ -292,9 +292,9 @@ if [ "$OWN_INGRESS" = 1 ]; then
     docker exec orbit-acme acme.sh --issue --server letsencrypt "${FORCE[@]}" -d "$ORBIT_DOMAIN" -d "$KOMODO_DOMAIN" -w /webroot || rc=$?
     # код 2 у acme.sh: выпуск пропущен (сертификат ещё действителен), не ошибка
     [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || die "acme.sh --issue завершился с кодом $rc"
-    # --ecc не нужен: ключ по умолчанию RSA-2048 (--keylength не задаём)
+    # --ecc обязателен: ключ по умолчанию ec-256 (README acme.sh, «Valid values for keylength»)
     # TODO(M2): перезагрузка nginx после продления (ADR 0002, «Не решено»)
-    docker exec orbit-acme acme.sh --install-cert -d "$ORBIT_DOMAIN" \
+    docker exec orbit-acme acme.sh --install-cert --ecc -d "$ORBIT_DOMAIN" \
       --key-file /certs/privkey.pem --fullchain-file /certs/fullchain.pem
     chmod 600 "$CERTS/privkey.pem"
   fi

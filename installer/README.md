@@ -52,7 +52,7 @@ sudo ./installer/install.sh \
 | acme.sh | образ по digest, `--server letsencrypt` явно | по умолчанию у acme.sh ZeroSSL |
 | Orbit | кэш проверки сессии 30 с | ТЗ 17 говорит о проверке через GET /user; без кэша каждый запрос консоли ходил бы в Komodo |
 | Orbit | `extra_hosts: <домен Komodo>:127.0.0.1` и `allow 127.0.0.1; allow ::1` в сайте Komodo | Orbit в host-сети иначе приходит на публичный адрес и получает 403 от allow-списка. extra_hosts работает при host-сети (Docker дописывает записи в /etc/hosts контейнера), на стенде не проверено |
-| acme.sh | `--install-cert` без `--ecc` | ключ по умолчанию RSA-2048 (`--keylength` не задаётся); код 2 у `--issue` (пропуск) не ошибка; при расхождении SAN сертификата с доменами выпуск с `--force` |
+| acme.sh | `--install-cert --ecc` | ключ по умолчанию ec-256 (README acme.sh, таблица keylength); код 2 у `--issue` (пропуск) не ошибка; при расхождении SAN сертификата с доменами выпуск с `--force` |
 | Docker | apt-репозиторий Docker, `hold` пакетов не ставится | официальная инструкция; решение о hold за заказчиком |
 
 ## Ограничения M1 и непроверенное
