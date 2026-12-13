@@ -69,8 +69,14 @@ describe('journal', () => {
     const db = openDb(':memory:');
     addRevision(db, 'admin', 'first', { a: 1 });
     startProcedure(db, 'deploy', 'admin');
-    const app = await buildApp({ ...loadConfig({}), consoleDir: tmpdir() }, db);
-    const res = await app.inject('/api/journal');
+    const app = await buildApp({ ...loadConfig({ KOMODO_URL: 'https://k.test' }), consoleDir: tmpdir() }, db, {
+      loginLocalUser: async () => ({ type: 'jwt', jwt: 'J' }),
+      completeTotpLogin: async () => 'J',
+      getUser: async () => ({ username: 'a' }) as never,
+    });
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'a', password: 'p' } });
+    const cookies = { orbit_session: login.cookies[0].value };
+    const res = await app.inject({ url: '/api/journal', cookies });
     expect(res.statusCode).toBe(200);
     expect(res.json().revisions[0].summary).toBe('first');
     // процедура была running до buildApp, теперь исход неизвестен

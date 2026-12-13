@@ -1,0 +1,127 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildApp } from '../app.ts';
+import { loadConfig } from '../config.ts';
+import { KomodoError } from '../komodo/client.ts';
+import type { KomodoDeps } from './index.ts';
+
+const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd() };
+const body = { username: 'admin', password: 'pw' };
+
+let komodo: { [K in keyof KomodoDeps]: ReturnType<typeof vi.fn> };
+let app: Awaited<ReturnType<typeof buildApp>>;
+
+const cookieOf = (res: { cookies: { name: string; value: string }[] }, name: string) =>
+  res.cookies.find((c) => c.name === name)?.value;
+const post = (url: string, payload: object, cookies: Record<string, string> = {}, ip = '203.0.113.1') =>
+  app.inject({ method: 'POST', url, payload, cookies, remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': ip } });
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  komodo = {
+    loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
+    completeTotpLogin: vi.fn().mockResolvedValue('JWT'),
+    getUser: vi.fn().mockResolvedValue({ username: 'admin' }),
+  };
+  app = await buildApp(config, undefined, komodo as unknown as KomodoDeps);
+});
+afterEach(async () => {
+  await app.close();
+  vi.useRealTimers();
+});
+
+describe('вход', () => {
+  it('без TOTP: сессия, cookie с флагами, /me и защищённый маршрут', async () => {
+    const res = await post('/api/auth/login', body);
+    expect(res.json()).toEqual({ ok: true });
+    const raw = String(res.headers['set-cookie']);
+    expect(raw).toMatch(/orbit_session=[0-9a-f]{64}/);
+    for (const f of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/']) expect(raw).toContain(f);
+    const cookies = { orbit_session: cookieOf(res, 'orbit_session')! };
+    expect((await app.inject({ url: '/api/auth/me', cookies })).json()).toEqual({ username: 'admin' });
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(200);
+    await post('/api/auth/logout', {}, cookies);
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
+  });
+
+  it('с TOTP: второй шаг даёт сессию', async () => {
+    komodo.loginLocalUser.mockResolvedValue({ type: 'totp', cookie: 'KID' });
+    const res = await post('/api/auth/login', body);
+    expect(res.json()).toEqual({ totp: true });
+    expect(String(res.headers['set-cookie'])).toMatch(/orbit_login=.*HttpOnly.*Secure.*SameSite=Strict/);
+    const ok = await post('/api/auth/totp', { code: '123456' }, { orbit_login: cookieOf(res, 'orbit_login')! });
+    expect(ok.json()).toEqual({ ok: true });
+    expect(komodo.completeTotpLogin).toHaveBeenCalledWith('https://komodo.test', 'KID', '123456');
+    expect(cookieOf(ok, 'orbit_session')).toBeTruthy();
+  });
+
+  it('неверный код: restart, повтор с тем же ожиданием невозможен', async () => {
+    komodo.loginLocalUser.mockResolvedValue({ type: 'totp', cookie: 'KID' });
+    komodo.completeTotpLogin.mockRejectedValue(new KomodoError('/x', 401, 'bad'));
+    const cookies = { orbit_login: cookieOf(await post('/api/auth/login', body), 'orbit_login')! };
+    const bad = await post('/api/auth/totp', { code: '000000' }, cookies);
+    expect(bad.statusCode).toBe(401);
+    expect(bad.json()).toEqual({ restart: true });
+    const again = await post('/api/auth/totp', { code: '111111' }, cookies);
+    expect(again.json()).toEqual({ restart: true });
+    expect(komodo.completeTotpLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it('ожидающий вход истекает через 180 с', async () => {
+    komodo.loginLocalUser.mockResolvedValue({ type: 'totp', cookie: 'KID' });
+    const cookies = { orbit_login: cookieOf(await post('/api/auth/login', body), 'orbit_login')! };
+    vi.advanceTimersByTime(181_000);
+    const res = await post('/api/auth/totp', { code: '123456' }, cookies);
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ restart: true });
+    expect(komodo.completeTotpLogin).not.toHaveBeenCalled();
+  });
+
+  it('Komodo 429 -> 429 без учёта неудачи', async () => {
+    komodo.loginLocalUser.mockRejectedValue(new KomodoError('/x', 429, ''));
+    const res = await post('/api/auth/login', body);
+    expect(res.statusCode).toBe(429);
+    expect(res.json().message).toBe('Komodo временно ограничил вход');
+  });
+});
+
+describe('лимит неудач', () => {
+  beforeEach(() => {
+    komodo.loginLocalUser.mockRejectedValue(new KomodoError('/x', 401, 'bad'));
+  });
+
+  it('по IP: 6-я попытка с другим именем -> 429 до Komodo', async () => {
+    for (let i = 0; i < 5; i++) expect((await post('/api/auth/login', { ...body, username: `u${i}` })).statusCode).toBe(401);
+    const res = await post('/api/auth/login', { ...body, username: 'u9' });
+    expect(res.statusCode).toBe(429);
+    expect(res.json().retryAfter).toBeGreaterThan(0);
+    expect(komodo.loginLocalUser).toHaveBeenCalledTimes(5);
+    // другой IP не затронут
+    expect((await post('/api/auth/login', body, {}, '198.51.100.5')).statusCode).toBe(401);
+  });
+
+  it('по имени: с разных IP; блок снимается через 15 мин', async () => {
+    for (let i = 0; i < 5; i++) await post('/api/auth/login', body, {}, `198.51.100.${i}`);
+    expect((await post('/api/auth/login', body, {}, '198.51.100.99')).statusCode).toBe(429);
+    expect(komodo.loginLocalUser).toHaveBeenCalledTimes(5);
+    vi.advanceTimersByTime(15 * 60_000 + 1000);
+    expect((await post('/api/auth/login', body, {}, '198.51.100.99')).statusCode).toBe(401);
+  });
+});
+
+describe('защита /api/*', () => {
+  it('без сессии 401, health открыт', async () => {
+    expect((await app.inject('/api/journal')).statusCode).toBe(401);
+    expect((await app.inject('/api/health')).statusCode).toBe(200);
+  });
+
+  it('getUser null: 401, сессия удалена; в пределах 30 с Komodo не опрашивается', async () => {
+    const cookies = { orbit_session: cookieOf(await post('/api/auth/login', body), 'orbit_session')! };
+    await app.inject({ url: '/api/journal', cookies });
+    expect(komodo.getUser).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(31_000);
+    komodo.getUser.mockResolvedValue(null);
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
+    komodo.getUser.mockResolvedValue({ username: 'admin' });
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
+  });
+});
