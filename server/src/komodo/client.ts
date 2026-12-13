@@ -149,6 +149,27 @@ export class KomodoClient {
     return this.call('write', 'CreateVariable', p);
   }
 
+  // Запросы мастера (T6). TODO(не подтверждено): проверить в T8 формы и имена всех пяти запросов ниже.
+  listUsers() {
+    return this.call<KomodoUser[]>('read', 'ListUsers');
+  }
+
+  createLocalUser(p: { username: string; password: string }) {
+    return this.call<KomodoUser>('write', 'CreateLocalUser', p);
+  }
+
+  updateUserAdmin(p: { user_id: string; admin: boolean }) {
+    return this.call('write', 'UpdateUserAdmin', p);
+  }
+
+  updateUserBasePermissions(p: { user_id: string; enabled: boolean }) {
+    return this.call('write', 'UpdateUserBasePermissions', p);
+  }
+
+  updateVariableValue(p: { name: string; value: string }) {
+    return this.call('write', 'UpdateVariableValue', p);
+  }
+
   /** Команда на сервере. Нужны Server Read + специальное право Terminal. */
   async executeTerminal(server: string, command: string, terminal = 'orbit', timeoutMs = TERMINAL_TIMEOUT_MS) {
     const res = await this.post('/terminal/execute', {
