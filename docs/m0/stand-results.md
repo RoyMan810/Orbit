@@ -365,3 +365,10 @@ main: `offen/docker-volume-backup:v2.51.0` (последний тег), разо
 - Без UFW: панель 200 с хоста и с mon (v4, v6); подписка 200 с клиентским User-Agent (`Xray-core`, `v2rayN/7.0`). С браузерным User-Agent Subscription Page закрывает соединение («Webpage access is not allowed by Remnawave's SRR»), nginx отвечает 502: это поведение приложения, не сети.
 - UFW `deny incoming`, `allow from 192.168.56.1 to any port 443`: хост 200, mon по v4 и v6 не соединяется. То есть доступ к панели ограничивается обычным правилом UFW.
 - Вывод: R3 выполним для стека Remnawave ценой двух правок официального compose nginx (host-сеть и адреса upstream). Для Komodo Core нужна публикация `127.0.0.1:9120:9120` вместо `9120:9120`.
+
+### С-П9-9. Debian 13
+
+- VM `orbit-deb`: Debian 13.8 (ядро 6.12), установка VirtualBox unattended. Установщик VirtualBox ставит GNOME и NetworkManager даже с `--package-selection-adjustment=minimal`, команда после установки не отработала; SSH и сеть донастроены вручную через консоль (к Orbit не относится).
+- Docker 29.10.2 по официальной инструкции (apt-репозиторий `download.docker.com/linux/debian`), бэкенд `iptables`; `update-alternatives --display iptables`: `iptables-nft`. ufw 0.36.2 из Debian.
+- `ufw --force enable` при установленном Docker (тот же порядок с таймером отката): «Firewall is active», ошибки «Could not load logging rules» нет ни при включении, ни после перезагрузки. `nft list tables`: `ip/ip6 nat`, `ip/ip6 filter` (правила UFW и Docker через iptables-nft).
+- Обход: `-p 8082:80` открыт mon (200) при `deny incoming`, `-p 127.0.0.1:8083:80` закрыт; после перезагрузки так же. Поведение совпадает с Ubuntu 24.04.
