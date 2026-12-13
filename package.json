@@ -8,7 +8,8 @@
   "scripts": {
     "prepare": "git config core.hooksPath .githooks || true",
     "build": "npm run build -w console",
-    "dev": "node --watch server/src/main.ts & npm run dev -w console",
+    "dev:server": "node --watch server/src/main.ts",
+    "dev:console": "npm run dev -w console",
     "start": "node server/src/main.ts",
     "lint": "eslint . && secretlint \"**/*\"",
     "test": "vitest run --passWithNoTests --exclude \".claude/**\"",

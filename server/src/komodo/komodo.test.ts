@@ -61,6 +61,37 @@ describe('KomodoClient', () => {
   });
 });
 
+describe('безопасность запросов', () => {
+  it('redirect: error и таймаут во всех запросах', async () => {
+    const f = vi.fn().mockRejectedValue(new TypeError('unexpected redirect'));
+    vi.stubGlobal('fetch', f);
+    await expect(keyClient.getVersion()).rejects.toThrow(/redirect/);
+    await expect(loginLocalUser(base, 'u', 'p')).rejects.toThrow(/redirect/);
+    await expect(getUser(base, 'J')).rejects.toThrow(/redirect/);
+    for (const [, init] of f.mock.calls) {
+      expect(init.redirect).toBe('error');
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+  it('ответ 302 -> KomodoError, не успех', async () => {
+    mockFetch(new Response('', { status: 302, headers: { Location: 'https://evil.test' } }));
+    await expect(keyClient.getVersion()).rejects.toBeInstanceOf(KomodoError);
+  });
+  it('не-https baseUrl отклоняется', async () => {
+    const f = mockFetch(new Response('{}'));
+    expect(() => new KomodoClient({ baseUrl: 'http://k.test', auth: { type: 'jwt', jwt: 'J' } })).toThrow(/https/);
+    await expect(getUser('http://k.test', 'J')).rejects.toThrow(/https/);
+    await expect(loginLocalUser('http://k.test', 'u', 'p')).rejects.toThrow(/https/);
+    await expect(completeTotpLogin('http://k.test', 'C', '1')).rejects.toThrow(/https/);
+    expect(f).not.toHaveBeenCalled();
+  });
+  it('Jwt без поля jwt -> понятная ошибка', async () => {
+    mockFetch(new Response('{"type":"Jwt"}'));
+    await expect(loginLocalUser(base, 'u', 'p')).rejects.toThrow(/без поля jwt/);
+    await expect(completeTotpLogin(base, 'C', '1')).rejects.toThrow(/без поля jwt/);
+  });
+});
+
 describe('getUser', () => {
   it('200 -> пользователь, GET /user с Bearer', async () => {
     const f = mockFetch(new Response('{"username":"admin"}'));

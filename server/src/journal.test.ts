@@ -30,7 +30,31 @@ describe('migrate', () => {
   });
 });
 
+describe('migrate: защита версий', () => {
+  it('user_version новее миграций -> ошибка', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec('PRAGMA user_version = 5');
+    expect(() => migrate(db)).toThrow(/новее/);
+  });
+  it('повтор и пропуск номеров -> ошибка', () => {
+    for (const names of [['0001_a.sql', '0001_b.sql'], ['0001_a.sql', '0003_c.sql']]) {
+      const dir = mkdtempSync(join(tmpdir(), 'orbit-mig-'));
+      for (const n of names) writeFileSync(join(dir, n), 'SELECT 1;');
+      expect(() => migrate(new DatabaseSync(':memory:'), dir)).toThrow(/подряд/);
+    }
+  });
+});
+
 describe('journal', () => {
+  it('finishProcedure не переписывает не-running; unknown без finished_at', () => {
+    const db = openDb(':memory:');
+    const a = startProcedure(db, 'deploy', 'admin');
+    expect(finishProcedure(db, a, 'unknown')).toBe(true);
+    expect(listJournal(db).procedures[0]).toMatchObject({ status: 'unknown', finished_at: null });
+    expect(finishProcedure(db, a, 'succeeded')).toBe(false);
+    expect(listJournal(db).procedures[0].status).toBe('unknown');
+  });
+
   it('running -> unknown при старте, завершённые не трогаются', () => {
     const db = openDb(':memory:');
     const a = startProcedure(db, 'deploy', 'admin');

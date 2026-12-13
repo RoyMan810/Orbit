@@ -30,6 +30,13 @@ describe('app', () => {
     expect(res.body).toContain('orbit');
   });
 
+  it('/api, /api?x и пути с расширением не отдают index.html; HEAD разрешён', async () => {
+    for (const url of ['/api', '/api?x=1', '/assets/x.js']) {
+      expect((await app.inject(url)).statusCode).toBe(404);
+    }
+    expect((await app.inject({ method: 'HEAD', url: '/servers/1' })).statusCode).toBe(200);
+  });
+
   it('неизвестный /api путь даёт 404 JSON', async () => {
     const res = await app.inject('/api/nope');
     expect(res.statusCode).toBe(404);
