@@ -3,9 +3,16 @@ import fastifyStatic from '@fastify/static';
 import type { Config } from './config.ts';
 import { openDb, type Db } from './db/index.ts';
 import { defaultKomodo, registerAuth, type KomodoDeps } from './auth/index.ts';
+import { KomodoClient } from './komodo/client.ts';
+import { registerServers, type ClientFactory } from './servers.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
-export async function buildApp(config: Config, db: Db = openDb(config.dataDir), komodo: KomodoDeps = defaultKomodo) {
+export async function buildApp(
+  config: Config,
+  db: Db = openDb(config.dataDir),
+  komodo: KomodoDeps = defaultKomodo,
+  makeClient: ClientFactory = (jwt) => new KomodoClient({ baseUrl: config.komodoUrl, auth: { type: 'jwt', jwt } }),
+) {
   // nginx в host-сети: доверяем X-Forwarded-For только от 127.0.0.1.
   const app = Fastify({ trustProxy: '127.0.0.1' });
 
@@ -17,6 +24,7 @@ export async function buildApp(config: Config, db: Db = openDb(config.dataDir), 
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
+  registerServers(app, config, db, makeClient);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.
