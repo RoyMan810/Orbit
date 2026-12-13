@@ -77,3 +77,28 @@ server {
 | С-N-4 | подтверждено | UI 200, `/ws/update` → 101 через тот же `location /` |
 
 Что nginx требует сверх Caddy: явные заголовки `Upgrade`/`Connection` (документация nginx: hop-by-hop заголовки не передаются), сертификат и его продление (Caddy выпускает сам). `proxy_http_version 1.1` в nginx ≥ 1.29.7 стоит по умолчанию, в шаблоне оставлен явно для старых версий. После проверки на ctl снова Caddy.
+
+## Фаза C, часть 1. API Komodo, права, секреты, вход (П1, П2)
+
+Запросы и поля сверены с типами `komodo_client` 2.3.2 и `mogh_auth_client` 1.7.x (npm), вызваны на Core 2.3.4 (`read/GetVersion` → `2.3.4`).
+
+| ID | Итог | Доказательство |
+|---|---|---|
+| С-П1-3 | **подтверждено** | `POST /terminal/execute` `{target:{type:"Server",params:{server}}, terminal, command, init:{command:"bash", recreate:"Always"}}`: ответ потоком строк по мере выполнения, последняя строка `__KOMODO_EXIT_CODE:<n>` (код 3 вернулся верно). stderr идёт в том же потоке, отличить нельзя. 1,6 МБ / 250 000 строк без потерь. Команды выполняются от root. Без `recreate:"Always"` терминал с тем же именем хранит состояние (каталог, переменные) между вызовами |
+| С-П1-4 | **подтверждено** | service user (`CreateServiceUser`, ключ `CreateApiKeyForServiceUser`, заголовки `x-api-key`/`x-api-secret`). Создать стек: без прав (по умолчанию `KOMODO_DISABLE_NON_ADMIN_CREATE=false`). Привязать стек к серверу: Server `Read` + specific `Attach` (уровень `Write` без `Attach` не помогает). Терминал: Server `Read` + specific `Terminal` (`Execute` без `Terminal` не помогает). Деплой своего стека: отдельных прав не нужно, создатель получает их сам. Отказ: 200/400 с текстом «Must have at least Read permissions, as well as these specific permissions: [Attach]» |
+| С-П1-5 | **подтверждено, с оговоркой** | `CreateVariable {is_secret:true}`, в стеке `environment: APP_TOKEN=[[M0_SECRET]]`. Не-админ: `GetVariable` → `#################`, `ListVariables` без значения, `GetStack` → `[[M0_SECRET]]`. Журнал деплоя: `<M0_SECRET>`. Записи Update значения не содержат (и для админа). Админ видит значение через `GetVariable`. На сервере значение открытым текстом в `/etc/komodo/stacks/<stack>/.env` (root, 600) и в окружении контейнера |
+| С-П1-6 | **подтверждено** | синхронизация из `file_contents` с одним стеком: `delete=false` → 1 Create, 0 Delete, `RunSync` создал стек и не тронул остальное. `delete=true` → 11 Delete: все 5 серверов, 2 стека, 3 процедуры, builder (не запускалась). `delete=true` + `match_tags:["orbit"]` → 0 Delete. В типах: `managed=true` всегда включает `delete` |
+| С-П1-7 | частично | все вызванные запросы совпали с типами клиента 2.3.2 при Core 2.3.4; полной сверки нет |
+| С-П2-1 | подтверждено | `POST /auth/login/LoginLocalUser` → `{"type":"Jwt","data":{"jwt":…}}` |
+| С-П2-2 | **подтверждено, с оговорками** | подключение: `/auth/manage/BeginTotpEnrollment` (`uri`, `png`), `ConfirmTotpEnrollment {code}` → 10 кодов восстановления, `UnenrollTotp`. Вход: шаг 1 → `{"type":"Totp","data":{}}` и cookie `id` (`HttpOnly; Secure; SameSite=Lax; Domain=<KOMODO_HOST>; Max-Age=180`); шаг 2 `/auth/login/CompleteTotpLogin {code}` с этой cookie → JWT. Из серверного кода работает, если ходить на `KOMODO_HOST` по HTTPS (на `http://localhost:9120` cookie не сохраняется) |
+| С-П2-4 | подтверждено | `GET /user` с `Authorization: Bearer <jwt>` и без схемы → 200 |
+| С-П2-5 | подтверждено | при заданном `KOMODO_JWT_SECRET` JWT переживает перезапуск Core; смена секрета отзывает все JWT |
+| С-П2-6 | **подтверждено, важно** | считаются только неудачные входы: 10 успешных подряд проходят; после 5 неудачных → 429 примерно на 15 с, в том числе для верного пароля. Ключ: IP прямого соседа, `X-Forwarded-For` не учитывается (за Caddy все клиенты в одном счётчике) |
+| С-П2-3, С-П2-7 | не проверялись | passkey с другого origin и OIDC: по отчёту П2 passkeys не заявлять, OIDC-провайдера на стенде нет |
+
+Находки:
+- **Неверный TOTP-код завершает сессию второго шага**: после него и свежий верный код получает «TOTP login has not been initiated», нужен повторный шаг 1 с паролем. Счётчик «attempts remaining» уменьшается и на этих отказах.
+- **Повтор TOTP-кода не запрещён**: один код сработал в двух разных входах в пределах окна 30 с.
+- Окно второго шага 180 с (cookie), не 10 мин (П2 по коду библиотеки).
+- Неверный или отозванный JWT получает **500**, не 401: Orbit должен считать 500 на `/user` признаком недействительного токена.
+- После 5 неудачных входов любого пользователя вход блокируется для всех примерно на 15 с, потому что Komodo видит один IP (Orbit или Caddy). Orbit должен сам ограничивать попытки по настоящему IP клиента до обращения к Komodo.
