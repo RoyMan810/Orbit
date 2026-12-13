@@ -1,0 +1,8 @@
+#!/bin/sh
+# Сканирование секретов в индексируемых файлах (secretlint). Включается через `npm install` (скрипт prepare).
+FILES=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$FILES" ] && exit 0
+echo "$FILES" | xargs ./node_modules/.bin/secretlint --no-glob || {
+  echo "pre-commit: secretlint нашёл возможный секрет, коммит отменён" >&2
+  exit 1
+}
