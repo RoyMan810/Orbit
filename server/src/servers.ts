@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { AuthHandle } from './auth/index.ts';
 import type { Config } from './config.ts';
 import type { Db } from './db/index.ts';
 import { addRevision, finishProcedure, startProcedure } from './journal.ts';
@@ -24,7 +25,7 @@ export function buildSetupCommand(p: { version: string; coreAddress: string; nam
   const raw = `https://raw.githubusercontent.com/moghtech/komodo/v${p.version}`;
   // TODO(не подтверждено): проверить на стенде T8 путь config/periphery.config.toml и флаги setup-periphery.py
   return (
-    `curl -sSL ${raw}/scripts/setup-periphery.py | python3 - --version v${p.version}` +
+    `curl -fsSL ${raw}/scripts/setup-periphery.py | python3 - --version v${p.version}` +
     ` --config-url ${raw}/config/periphery.config.toml --core-address ${p.coreAddress}` +
     ` --connect-as ${p.name} --onboarding-key ${p.privateKey} && systemctl enable periphery`
   );
@@ -34,9 +35,8 @@ export function buildSetupCommand(p: { version: string; coreAddress: string; nam
 const isUnknownOutcome = (e: unknown) => !(e instanceof KomodoError);
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function registerServers(app: FastifyInstance, config: Config, db: Db, makeClient: ClientFactory) {
-  // shortcut: для таймера уборки используется JWT последнего запроса; без запросов уборка ждёт (раз в минуту консоль её и так вызывает).
-  let lastJwt: string | null = null;
+export function registerServers(app: FastifyInstance, config: Config, db: Db, makeClient: ClientFactory, auth: AuthHandle) {
+  let cleaning = false; // защита от одновременных запусков уборки
 
   /** Удаляет использованные и истёкшие ключи Orbit и закрывает их процедуры. */
   async function cleanupKeys(client: ServersApi) {
@@ -47,35 +47,51 @@ export function registerServers(app: FastifyInstance, config: Config, db: Db, ma
       const used = (k.onboarded?.length ?? 0) > 0;
       const expired = !!k.expires && k.expires < now;
       if (!used && !expired) continue;
-      await client.deleteOnboardingKey(k.public_key);
+      try {
+        await client.deleteOnboardingKey(k.public_key);
+      } catch (e) {
+        app.log.warn({ err: msg(e) }, 'не удалось удалить ключ подключения, остальные продолжаем');
+        continue; // процедуру не закрываем: повтор при следующей уборке
+      }
+      // после перезапуска Orbit процедура может быть в unknown: итог виден по ключу
       const procs = db
-        .prepare("SELECT id, author, details FROM procedures WHERE kind = 'server.add' AND status = 'running'")
+        .prepare("SELECT id, author, details FROM procedures WHERE kind = 'server.add' AND status IN ('running', 'unknown')")
         .all() as unknown as { id: number; author: string; details: string }[];
       for (const p of procs) {
         const d = JSON.parse(p.details) as { name?: string; public_key?: string };
         if (d.public_key !== k.public_key) continue;
         if (used) {
-          finishProcedure(db, p.id, 'succeeded');
+          finishProcedure(db, p.id, 'succeeded', undefined, true); // сверка закрывает и unknown
           addRevision(db, p.author, `Сервер ${d.name} подключён`, { server: d.name });
         } else {
-          finishProcedure(db, p.id, 'failed', 'ключ истёк, сервер не подключился');
+          finishProcedure(db, p.id, 'failed', 'ключ истёк, сервер не подключился', true);
         }
       }
     }
   }
-  const safeCleanup = (client: ServersApi) =>
-    cleanupKeys(client).catch((e) => app.log.warn({ err: msg(e) }, 'уборка ключей подключения не удалась'));
+  const safeCleanup = async (client: ServersApi) => {
+    if (cleaning) return;
+    cleaning = true;
+    try {
+      await cleanupKeys(client);
+    } catch (e) {
+      app.log.warn({ err: msg(e) }, 'уборка ключей подключения не удалась');
+    } finally {
+      cleaning = false;
+    }
+  };
+  // JWT берём из живой сессии; без сессий (вышли или 401) уборка тихо пропускается
+  const cleanupBySession = () => {
+    const jwt = auth.anyJwt();
+    if (jwt) void safeCleanup(makeClient(jwt));
+  };
+  auth.onLogin.push(cleanupBySession);
 
-  const timer = setInterval(() => {
-    if (lastJwt) void safeCleanup(makeClient(lastJwt));
-  }, CLEANUP_INTERVAL_MS);
+  const timer = setInterval(cleanupBySession, CLEANUP_INTERVAL_MS);
   timer.unref();
   app.addHook('onClose', async () => clearInterval(timer));
 
-  const clientOf = (request: { session?: { jwt: string } }) => {
-    lastJwt = request.session!.jwt;
-    return makeClient(lastJwt);
-  };
+  const clientOf = (request: { session?: { jwt: string } }) => makeClient(request.session!.jwt);
 
   app.get('/api/servers', async (request, reply) => {
     const client = clientOf(request);

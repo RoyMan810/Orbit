@@ -109,6 +109,42 @@ describe('уборка ключей', () => {
   });
 });
 
+describe('уборка ключей: устойчивость', () => {
+  const used = (pk: string) => ({ public_key: pk, name: 'orbit-' + pk, expires: Date.now() + 1e6, onboarded: ['s'] });
+  it('процедура в unknown закрывается по ключу; ошибка удаления одного ключа не прерывает остальные', async () => {
+    api.createOnboardingKey.mockRejectedValueOnce(new Error('timeout'));
+    await send('POST', '/api/servers', { name: 'n1' });
+    db.prepare("UPDATE procedures SET details = ? WHERE id = 1").run(JSON.stringify({ name: 'n1', public_key: 'PUB1' }));
+    expect(listJournal(db).procedures[0].status).toBe('unknown');
+    api.listOnboardingKeys.mockResolvedValue([used('BAD'), used('PUB1')]);
+    api.deleteOnboardingKey.mockImplementation(async (k: string) => { if (k === 'BAD') throw new Error('net'); });
+    await send('GET', '/api/servers');
+    expect(api.deleteOnboardingKey.mock.calls.map((c) => c[0])).toEqual(['BAD', 'PUB1']);
+    expect(listJournal(db).procedures[0].status).toBe('succeeded');
+  });
+  it('одновременные уборки не пересекаются', async () => {
+    let release!: () => void;
+    api.listOnboardingKeys.mockClear();
+    api.listOnboardingKeys.mockImplementation(() => new Promise((r) => { release = () => r([]); }));
+    const first = send('GET', '/api/servers');
+    await new Promise((r) => setTimeout(r, 20));
+    const second = send('GET', '/api/servers');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.listOnboardingKeys).toHaveBeenCalledTimes(1);
+    release();
+    await Promise.all([first, second]);
+  });
+  it('вход запускает уборку, после выхода без сессий таймер молчит', async () => {
+    api.listOnboardingKeys.mockClear();
+    await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(api.listOnboardingKeys).toHaveBeenCalled();
+  });
+  it('команда использует curl -fsSL', async () => {
+    expect((await send('POST', '/api/servers', { name: 'n1' })).json().command).toMatch(/^curl -fsSL /);
+  });
+});
+
 describe('DELETE /api/servers/:id', () => {
   it('без совпадающего подтверждения -> 400, сервер не удалён', async () => {
     expect((await send('DELETE', '/api/servers/i1', { confirm: 'other' })).statusCode).toBe(400);

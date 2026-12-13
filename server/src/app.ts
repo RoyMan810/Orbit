@@ -26,13 +26,13 @@ export async function buildApp(
   app.addHook('onClose', async () => db.close());
 
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
-  await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain);
+  const auth = await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain);
 
   await registerSetup(app, config, db, wizard);
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
-  registerServers(app, config, db, makeClient);
+  registerServers(app, config, db, makeClient, auth);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

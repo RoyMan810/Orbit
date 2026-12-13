@@ -36,11 +36,11 @@ export function startProcedure(db: Db, kind: string, author: string, details: un
 }
 
 /** Завершает только running-процедуру; false, если она уже не running (например, помечена unknown). */
-export function finishProcedure(db: Db, id: number, status: 'succeeded' | 'failed' | 'unknown', error?: string): boolean {
+export function finishProcedure(db: Db, id: number, status: 'succeeded' | 'failed' | 'unknown', error?: string, reconcile = false): boolean {
   // unknown = исход неизвестен, времени завершения нет
   const finishedAt = status === 'unknown' ? null : now();
   const r = db
-    .prepare("UPDATE procedures SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'running'")
+    .prepare(`UPDATE procedures SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status IN ('running'${reconcile ? ", 'unknown'" : ''})`)
     .run(status, finishedAt, error ?? null, id);
   return Number(r.changes) > 0;
 }
