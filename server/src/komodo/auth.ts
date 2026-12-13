@@ -1,13 +1,14 @@
 // Вход в Komodo в два шага (ТЗ 17). Клиент cookie не хранит: её держит серверная сессия Orbit не дольше 180 с.
 // baseUrl должен быть https://KOMODO_HOST: cookie `id` с Secure и Domain=KOMODO_HOST на http://localhost не сохраняется.
-import { KomodoError, authHeaders } from './client.ts';
+import { KomodoError, assertHttps, authHeaders, komodoFetch } from './client.ts';
 
 export type LoginResult =
   | { type: 'jwt'; jwt: string }
   | { type: 'totp'; cookie: string };
 
 async function postJson(baseUrl: string, path: string, body: unknown, headers: Record<string, string> = {}) {
-  const res = await fetch(`${baseUrl}${path}`, {
+  assertHttps(baseUrl);
+  const res = await komodoFetch(`${baseUrl}${path}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
@@ -27,8 +28,11 @@ export function parseIdCookie(res: Response): string | null {
 
 export async function loginLocalUser(baseUrl: string, username: string, password: string): Promise<LoginResult> {
   const res = await postJson(baseUrl, '/auth/login/LoginLocalUser', { username, password });
-  const data = (await res.json()) as { type: string; data: { jwt?: string } };
-  if (data.type === 'Jwt' && data.data.jwt) return { type: 'jwt', jwt: data.data.jwt };
+  const data = (await res.json()) as { type: string; data?: { jwt?: string } };
+  if (data.type === 'Jwt') {
+    if (!data.data?.jwt) throw new Error('Komodo: ответ Jwt без поля jwt');
+    return { type: 'jwt', jwt: data.data.jwt };
+  }
   if (data.type === 'Totp') {
     const cookie = parseIdCookie(res);
     if (!cookie) throw new Error('Komodo: ответ Totp без cookie id');
@@ -39,8 +43,9 @@ export async function loginLocalUser(baseUrl: string, username: string, password
 
 export async function completeTotpLogin(baseUrl: string, cookie: string, code: string): Promise<string> {
   const res = await postJson(baseUrl, '/auth/login/CompleteTotpLogin', { code }, { Cookie: `id=${cookie}` });
-  const data = (await res.json()) as { type: string; data: { jwt?: string } };
-  if (data.type !== 'Jwt' || !data.data.jwt) throw new Error(`Komodo: неожиданный ответ CompleteTotpLogin: ${data.type}`);
+  const data = (await res.json()) as { type: string; data?: { jwt?: string } };
+  if (data.type !== 'Jwt') throw new Error(`Komodo: неожиданный ответ CompleteTotpLogin: ${data.type}`);
+  if (!data.data?.jwt) throw new Error('Komodo: ответ Jwt без поля jwt');
   return data.data.jwt;
 }
 

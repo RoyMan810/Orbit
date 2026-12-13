@@ -9,7 +9,14 @@ const defaultMigrationsDir = resolve(import.meta.dirname, '../../migrations');
 // Применяет NNNN_name.sql с номером больше PRAGMA user_version; каждая в своей транзакции.
 export function migrate(db: Db, dir = defaultMigrationsDir): void {
   const files = readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
+  const versions = files.map((f) => Number(f.slice(0, 4)));
+  versions.forEach((v, i) => {
+    if (v !== i + 1) throw new Error(`миграции: номера должны идти подряд с 0001 без повторов (${files[i]})`);
+  });
   const current = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
+  if (current > versions.length) {
+    throw new Error(`БД версии ${current} новее известных миграций (${versions.length}): запущена старая версия Orbit`);
+  }
   for (const file of files) {
     const version = Number(file.slice(0, 4));
     if (version <= current) continue;
@@ -19,7 +26,7 @@ export function migrate(db: Db, dir = defaultMigrationsDir): void {
       db.exec(`PRAGMA user_version = ${version}`);
       db.exec('COMMIT');
     } catch (err) {
-      db.exec('ROLLBACK');
+      if (db.isTransaction) db.exec('ROLLBACK');
       throw new Error(`миграция ${file} не применена: ${(err as Error).message}`, { cause: err });
     }
   }

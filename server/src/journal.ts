@@ -35,15 +35,21 @@ export function startProcedure(db: Db, kind: string, author: string, details: un
   return Number(r.lastInsertRowid);
 }
 
-export function finishProcedure(db: Db, id: number, status: 'succeeded' | 'failed' | 'unknown', error?: string): void {
-  db.prepare('UPDATE procedures SET status = ?, finished_at = ?, error = ? WHERE id = ?').run(status, now(), error ?? null, id);
+/** Завершает только running-процедуру; false, если она уже не running (например, помечена unknown). */
+export function finishProcedure(db: Db, id: number, status: 'succeeded' | 'failed' | 'unknown', error?: string): boolean {
+  // unknown = исход неизвестен, времени завершения нет
+  const finishedAt = status === 'unknown' ? null : now();
+  const r = db
+    .prepare("UPDATE procedures SET status = ?, finished_at = ?, error = ? WHERE id = ? AND status = 'running'")
+    .run(status, finishedAt, error ?? null, id);
+  return Number(r.changes) > 0;
 }
 
 // Процедура, прерванная остановкой Orbit, имеет неизвестный исход (ТЗ 5): требуется сверка.
 export function markInterruptedProcedures(db: Db): number {
   const r = db
-    .prepare("UPDATE procedures SET status = 'unknown', finished_at = ? WHERE status = 'running'")
-    .run(now());
+    .prepare("UPDATE procedures SET status = 'unknown', finished_at = NULL WHERE status = 'running'")
+    .run();
   return Number(r.changes);
 }
 

@@ -26,6 +26,19 @@ export class KomodoError extends Error {
   }
 }
 
+/** ТЗ 17: Komodo только по HTTPS (иначе ключи и пароль уйдут открытым текстом). */
+export function assertHttps(baseUrl: string): void {
+  if (new URL(baseUrl).protocol !== 'https:') throw new Error('Komodo: baseUrl должен быть https');
+}
+
+const DEFAULT_TIMEOUT_MS = 30_000;
+const TERMINAL_TIMEOUT_MS = 10 * 60_000;
+
+/** fetch без редиректов (иначе ключи и тело с секретами уйдут на чужой адрес) и с таймаутом. */
+export function komodoFetch(url: string, init: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
+  return fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
+}
+
 export function authHeaders(auth: KomodoAuth): Record<string, string> {
   return auth.type === 'apiKey'
     ? { 'X-Api-Key': auth.apiKey, 'X-Api-Secret': auth.apiSecret }
@@ -73,15 +86,20 @@ export interface KomodoUser {
 export class KomodoClient {
   private readonly opts: KomodoOptions;
   constructor(opts: KomodoOptions) {
+    assertHttps(opts.baseUrl);
     this.opts = opts;
   }
 
-  private async post(path: string, body: unknown): Promise<Response> {
-    const res = await fetch(`${this.opts.baseUrl}${path}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...authHeaders(this.opts.auth) },
-      body: JSON.stringify(body),
-    });
+  private async post(path: string, body: unknown, timeoutMs?: number): Promise<Response> {
+    const res = await komodoFetch(
+      `${this.opts.baseUrl}${path}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders(this.opts.auth) },
+        body: JSON.stringify(body),
+      },
+      timeoutMs,
+    );
     if (!res.ok) throw new KomodoError(path, res.status, await res.text());
     return res;
   }
@@ -132,13 +150,13 @@ export class KomodoClient {
   }
 
   /** Команда на сервере. Нужны Server Read + специальное право Terminal. */
-  async executeTerminal(server: string, command: string, terminal = 'orbit') {
+  async executeTerminal(server: string, command: string, terminal = 'orbit', timeoutMs = TERMINAL_TIMEOUT_MS) {
     const res = await this.post('/terminal/execute', {
       target: { type: 'Server', params: { server } },
       terminal,
       command,
       init: { command: 'bash', recreate: 'Always' },
-    });
+    }, timeoutMs);
     // TODO(не подтверждено): потоковое чтение по мере прихода; здесь читаем тело целиком
     return parseTerminalStream(await res.text());
   }
@@ -146,7 +164,8 @@ export class KomodoClient {
 
 /** Проверка сессии: 200 = пользователь, любой другой ответ (в т.ч. 500) = сессия закончена. */
 export async function getUser(baseUrl: string, jwt: string): Promise<KomodoUser | null> {
-  const res = await fetch(`${baseUrl}/user`, { headers: authHeaders({ type: 'jwt', jwt }) });
+  assertHttps(baseUrl);
+  const res = await komodoFetch(`${baseUrl}/user`, { headers: authHeaders({ type: 'jwt', jwt }) });
   if (res.status !== 200) return null;
   return (await res.json()) as KomodoUser;
 }

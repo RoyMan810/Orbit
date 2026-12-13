@@ -18,7 +18,9 @@ export async function buildApp(config: Config, db: Db = openDb(config.dataDir)) 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.
   app.setNotFoundHandler((request, reply) => {
-    if (request.url.startsWith('/api/') || request.method !== 'GET') {
+    const isRead = request.method === 'GET' || request.method === 'HEAD';
+    // пути с расширением файла (/assets/x.js) и /api — честный 404, а не index.html
+    if (!isRead || /^\/api(\/|\?|$)/.test(request.url) || /\.[a-z0-9]+$/i.test(request.url.split('?')[0])) {
       return reply.code(404).send({ error: 'not_found' });
     }
     return reply.sendFile('index.html');
