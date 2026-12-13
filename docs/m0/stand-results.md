@@ -49,3 +49,31 @@ Caddy v2.11.9 (`caddy:2`) в сети `komodo_default` на ctl, `komodo.lab.int
 - Агент хранит ключи в `/etc/komodo/keys/` (600): `periphery.key`, `periphery.pub`, `core.pub`.
 - Однофайловый bind-mount Caddyfile ломается при замене файла (`sed -i` меняет inode, контейнер видит старый файл, reload пишет «config is unchanged»). В шаблоне монтировать каталог конфигурации.
 - Запросы `CreateOnboardingKey` (только админ; поля `name`, `expires`, `tags`, `privileged`, `copy_server`, `create_builder`; ответ `private_key` с префиксом `O_`), `DeleteOnboardingKey` (по `public_key`), `ListOnboardingKeys`: сверены с типами `komodo_client` 2.3.2 и вызваны на стенде.
+
+## Фаза B-nginx. Агенты Komodo за nginx (к CR-9)
+
+Решение заказчика 13.12.2026: на общем сервере контроллер публикуется через ingress этого сервера (вариант 2), поэтому проверка П11 повторена для nginx. На ctl Caddy остановлен, `nginx:stable` (nginx/1.30.9) в сети `komodo_default`, порт 443, сертификат `komodo.lab.internal` подписан корнем Caddy (агенты ему уже доверяют). Конфигурация по документации nginx (https://nginx.org/en/docs/http/websocket.html):
+
+```nginx
+map $http_upgrade $connection_upgrade { default upgrade; "" close; }
+server {
+    listen 443 ssl;
+    server_name komodo.lab.internal;
+    location / {
+        proxy_pass http://core:9120;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+    }
+}
+```
+
+| ID | Итог | Доказательство |
+|---|---|---|
+| С-N-1 | подтверждено | 4 агента переподключились к nginx сами (~20 с после смены прокси), в Core все `Ok` |
+| С-N-2 | подтверждено | таймаут простоя: при `proxy_read_timeout` по умолчанию (60 с) за 3 мин ни одного разрыва, Komodo сам шлёт данные по соединению агента; увеличивать таймаут не нужно |
+| С-N-3 | подтверждено | `nginx -s reload` при подключённых агентах: 0 разрывов. Открытые WebSocket остаются у старого рабочего процесса («shutting down»), он живёт, пока агент не отключится. В шаблоне задать `worker_shutdown_timeout`, тогда агенты переподключатся после него |
+| С-N-4 | подтверждено | UI 200, `/ws/update` → 101 через тот же `location /` |
+
+Что nginx требует сверх Caddy: явные заголовки `Upgrade`/`Connection` (документация nginx: hop-by-hop заголовки не передаются), сертификат и его продление (Caddy выпускает сам). `proxy_http_version 1.1` в nginx ≥ 1.29.7 стоит по умолчанию, в шаблоне оставлен явно для старых версий. После проверки на ctl снова Caddy.
