@@ -16,11 +16,14 @@
   - предварительные docs/m0/report.md и docs/spec-change-requests.md (CR-1…CR-8).
 
 ## В работе
-- Ждём стенд. Затем: фазы A–F по stand.md, прототип API Komodo и Remnawave (implementer, `prototypes/m0/`), фаза G после подтверждения заказчика, итоговые report.md и CR.
+- 2026-12-13. Стенд собран: 5 VM Ubuntu в VirtualBox, схема в docs/m0/stand.md, раздел 1.6. У ctl AVX скрыт, это проверено. Снимки `lab-base`.
+- Следующий шаг: фаза A (Docker на ctl, Komodo с FerretDB без AVX). Затем фазы B–F, прототип API Komodo и Remnawave (implementer, `prototypes/m0/`), фаза G после подтверждения заказчика, итоговые report.md и CR.
 
 ## Ждёт заказчика
 - Установить и авторизовать gh, затем PR `chore/bootstrap` → main, после него PR `docs/m0`.
-- Стенд в VirtualBox: 6 VM (5 + временная Debian 13) по docs/m0/stand.md, разделы 1 и 4.1; тестовый бот. SSH-ключ генерирует оркестратор.
+- Тестовый Telegram-бот (токен, id закрытого чата, Telegram-ID администратора), нужен к фазе D. Значения кладутся в .env.
+- Перед фазой G: согласие на опасные проверки и VM с Debian 13 (её создаст оркестратор).
+- Удаление файлов внутри гостевых VM (`rm` в `sh -c`) блокирует проверка безопасности Claude Code. Такие шаги выполняет заказчик в консоли VM.
 - Согласовать CR-3…CR-7 (CR-1 и CR-2 согласованы).
 
 ## Решения
