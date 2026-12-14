@@ -121,7 +121,10 @@ export const grant: Handler = async (input, deps) => {
   await c.waitReady(READY_MS);
   const jwt = await adminJwt(c, String(cfg.admin_username), input.secrets.ADMIN_PASSWORD);
   const days = Number(cfg.token_days);
-  const token = await c.createToken(jwt, { name: grantTokenName(g.consumer.module, g.consumer.role), scopes: g.scopes, expiresInDays: days });
+  const name = grantTokenName(g.consumer.module, g.consumer.role);
+  // повтор grant (потеря Variable, смена scopes) не оставляет лишний токен: прежние с тем же именем удаляются до выпуска нового
+  for (const t of await c.listTokens(jwt)) if (t.name === name) await c.deleteToken(jwt, t.uuid);
+  const token = await c.createToken(jwt, { name, scopes: g.scopes, expiresInDays: days });
   return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}, действует до ${daysUntil(deps, days)}`, secret: token };
 };
 

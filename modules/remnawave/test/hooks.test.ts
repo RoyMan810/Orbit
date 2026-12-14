@@ -382,6 +382,18 @@ describe('grant (CR-22)', () => {
     expect(r.out).not.toContain('Pw-1');
   });
 
+  it('повтор grant удаляет прежний токен с тем же именем и не трогает чужие', async () => {
+    const { panel } = await wired();
+    const other = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'cabinet' }, ['users:read'])));
+    const first = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
+    const second = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
+    const names = [...panel.state.tokenInfo.values()].filter((t) => t.name === 'orbit-bedolaga-bot');
+    expect(names).toHaveLength(1);
+    expect(panel.state.tokens.has(first)).toBe(false);
+    expect(panel.state.tokens.has(second)).toBe(true);
+    expect(panel.state.tokens.has(other)).toBe(true);
+  });
+
   it('длинное имя режется до 30 знаков, имена разных потребителей не совпадают', () => {
     const a = grantTokenName('bedolaga-cabinet', 'cabinet-frontend');
     const b = grantTokenName('bedolaga-cabinet', 'cabinet-frontend2');
