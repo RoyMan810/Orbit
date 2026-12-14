@@ -47,12 +47,12 @@ export function parseDiff(diff: string): DiffLine[] {
   });
 }
 
-type Option = string | number | boolean | { value: unknown; title?: string };
+type Option = string | number | boolean | { const: unknown; title?: string };
 
 /**
  * Подставляет допустимые значения хука options (ТЗ 7, CR-18) в свойства схемы верхнего уровня:
- * скаляры -> enum, {value,title} -> oneOf [{const,title}]. Ключи $schema/$id убираются: ajv формы их не разбирает.
- * shortcut: формат ответа options в ТЗ не описан, принимаем {поле: [значения]}; вложенные поля не поддержаны.
+ * скаляры -> enum, {const,title} (формат хука, как oneOf JSON Schema) -> oneOf. Ключи $schema/$id убираются: ajv формы их не разбирает.
+ * shortcut: формат зафиксирован в server/src/render/README.md; ключ = имя свойства верхнего уровня, вложенные поля не поддержаны.
  */
 export function applyOptions(schema: Record<string, unknown>, options: Record<string, unknown>): Record<string, unknown> {
   const rest = omit(schema, '$schema', '$id');
@@ -62,7 +62,7 @@ export function applyOptions(schema: Record<string, unknown>, options: Record<st
     if (!out[key] || !Array.isArray(list) || list.length === 0) continue;
     const field = omit(out[key], 'enum', 'oneOf');
     out[key] = (list as Option[]).every((o) => typeof o === 'object' && o !== null)
-      ? { ...field, oneOf: (list as { value: unknown; title?: string }[]).map((o) => ({ const: o.value, title: o.title ?? String(o.value) })) }
+      ? { ...field, oneOf: (list as { const: unknown; title?: string }[]).map((o) => ({ const: o.const, title: o.title ?? String(o.const) })) }
       : { ...field, enum: list };
   }
   return { ...rest, properties: out };

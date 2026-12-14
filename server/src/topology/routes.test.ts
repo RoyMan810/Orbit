@@ -74,4 +74,15 @@ describe('/api/modules', () => {
     expect(dummy.roles.map((r) => r.name)).toEqual(['dummy-web', 'dummy-agent']);
     expect(dummy.config_schema).toMatchObject({ type: 'object' });
   });
+
+  it('роль отдаёт config_schema (форма параметров роли в консоли)', async () => {
+    const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+    const cfgApp = await buildApp({ ...config, modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules-cfg') }, openDb(':memory:'), komodo as never, () => ({}) as never);
+    const login = await cfgApp.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
+    const get = async (a: typeof cfgApp, c: string) => (await a.inject({ method: 'GET', url: '/api/modules', headers: { cookie: c } })).json() as { roles: { name: string; config_schema: { properties: object } | null }[] }[];
+    const list = await get(cfgApp, `orbit_session=${login.cookies[0].value}`);
+    expect(list[0].roles[0].config_schema?.properties).toHaveProperty('node_port');
+    // роль без схемы даёт null
+    expect((await get(app, cookie)).flatMap((m) => m.roles).find((r) => r.name === 'dummy-web')?.config_schema).toBeNull();
+  });
 });

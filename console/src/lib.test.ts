@@ -23,8 +23,8 @@ describe('applyOptions', () => {
     expect(r.properties.profile).toEqual({ type: 'string', title: 'P', enum: ['a', 'b'] });
     expect(r.properties.other).toEqual({ type: 'string' });
   });
-  it('{value,title} в oneOf, неизвестные поля игнорируются', () => {
-    const r = applyOptions(schema, { profile: [{ value: 'u1', title: 'Основной' }], nope: ['x'] }) as { properties: Record<string, Record<string, unknown>> };
+  it('{const,title} (ответ хука remnawave) в oneOf, неизвестные поля игнорируются', () => {
+    const r = applyOptions(schema, { profile: [{ const: 'u1', title: 'Основной' }], nope: ['x'] }) as { properties: Record<string, Record<string, unknown>> };
     expect(r.properties.profile.oneOf).toEqual([{ const: 'u1', title: 'Основной' }]);
     expect(r.properties.nope).toBeUndefined();
   });
