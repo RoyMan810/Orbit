@@ -32,3 +32,14 @@ describe('waitUpdate', () => {
     expect(isUnknownOutcome(new TypeError('fetch failed'))).toBe(true);
   });
 });
+
+describe('waitUpdate: сбой чтения после принятой операции', () => {
+  it('GetUpdate 500 или сеть: исход неизвестен, а не отказ', async () => {
+    for (const err of [new KomodoError('/read', 500, 'jwt expired'), new TypeError('fetch failed')]) {
+      const c = client();
+      vi.spyOn(c, 'getUpdate').mockRejectedValue(err);
+      const e = await c.waitUpdate({ _id: { $oid: 'u' }, status: 'InProgress' }, { intervalMs: 1 }).catch((x) => x);
+      expect(isUnknownOutcome(e)).toBe(true);
+    }
+  });
+});

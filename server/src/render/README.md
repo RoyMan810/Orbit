@@ -23,3 +23,4 @@ Golden-тесты: эталоны лежат в `<каталог модуля>/t
 - роль `restart_dangerous: true`: шаги, перезапускающие роль, требуют `confirm_dangerous` при применении (ТЗ 5).
 
 Хуки получают на stdin `{hook, module, role, server, context, secrets}` (secrets только из `stack.secrets` роли), отвечают JSON `{status: ok|degraded|fail, message?, secrets?, options?}`; код выхода 0 успех, 10 исход неизвестен, иное ошибка.
+- `stack.pre_deploy` (манифест): шаблон Handlebars команды shell, рендерится ядром в одну строку (хелпер `sh` экранирует значение для shell) и кладётся в `config.pre_deploy {path:'', command, shell_mode:true}` стека; изменение даёт шаг stack.update.

@@ -25,6 +25,8 @@ export interface RenderedStack {
   environment: string;
   /** Имена секретных Variables Komodo. */
   secrets: string[];
+  /** Команда shell перед compose up (config.pre_deploy.command); пусто, если не нужна. */
+  pre_deploy: string;
 }
 
 export interface DesiredState {
@@ -46,6 +48,8 @@ export class RenderError extends Error {
 
 // изолированный экземпляр: только встроенные хелперы
 const hbs = Handlebars.create();
+// кавычки для shell: значение остаётся одним словом, что бы в нём ни было
+hbs.registerHelper('sh', (v: unknown) => `'${String(v).replaceAll("'", `'\\''`)}'`);
 
 /** null: у роли нет стека (встроенные роли и роли без stack). */
 export function renderRole(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string): RenderedStack | null {
@@ -63,6 +67,15 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
     }
   });
   const secrets = spec.secrets ?? [];
+  let pre_deploy = '';
+  if (spec.pre_deploy) {
+    try {
+      // одна строка: пробелы и переводы строк шаблона сворачиваются
+      pre_deploy = hbs.compile(spec.pre_deploy, { strict: true, noEscape: true })(ctx).replace(/\s*\n\s*/g, ' ').trim();
+    } catch (e) {
+      throw new RenderError(p.moduleId, roleName, 'stack.pre_deploy', (e as Error).message);
+    }
+  }
   return {
     name: `${serverId}-${roleName}`,
     server: serverId,
@@ -74,6 +87,7 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
     files,
     environment: secrets.map((s) => `${s}=[[${variableName(p.moduleId!, s)}]]`).join('\n'),
     secrets: secrets.map((s) => variableName(p.moduleId!, s)),
+    pre_deploy,
   };
 }
 

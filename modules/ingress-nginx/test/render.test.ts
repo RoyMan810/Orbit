@@ -66,4 +66,35 @@ describe('ingress-nginx', () => {
     expect(s).toMatch(/server_name panel\.example\.com;[\s\S]*?client_max_body_size 50m;[\s\S]*?\n}/);
     expect(s.match(/client_max_body_size/g)).toHaveLength(1);
   });
+  it('B1: пустой admin_allow_from: сайты контроллера закрыты (deny all), а не открыты', () => {
+    const t = t1();
+    t.firewall.admin_allow_from = [];
+    const blocks = site(t).split('\nserver {').slice(1);
+    for (const d of ['komodo.example.com', 'orbit.example.com']) {
+      const b = blocks.find((x) => x.includes(`server_name ${d};`))!;
+      expect(b).toContain('deny all;');
+      expect(b.replace(/allow (127\.0\.0\.1|::1|all);/g, '')).not.toMatch(/allow /);
+    }
+  });
+  it('I9: extra_config не попадает в сайты контроллера; фигурные скобки запрещены схемой', () => {
+    const s = site(withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: { 'orbit.example.com': 'allow all;' } }));
+    const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
+    expect(orbit).not.toContain('allow all');
+    expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'location / { }' } })).not.toEqual([]);
+    expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'client_max_body_size 5m;' } })).toEqual([]);
+  });
+  it('B4: pre_deploy подкладывает самоподписанную пару только при acme_*, домены в кавычках', () => {
+    const cmd = (mode: string) => renderRole(withNginx(topologyFixtures.t1(), { cert_mode: mode, extra_config: {} }), registry, 'main', 'ingress')!.pre_deploy;
+    const c = cmd('acme_http01');
+    expect(c).not.toContain('\n');
+    for (const d of ['komodo.example.com', 'orbit.example.com', 'panel.example.com', 'sub.example.com']) expect(c).toContain(`d='${d}';`);
+    expect(c).toContain('docker run --rm --entrypoint openssl');
+    expect(c).toContain('-days 1');
+    expect(cmd('acme_dns01')).toContain('openssl');
+    expect(cmd('custom')).toBe('');
+    // образ тот же, что у acme в compose
+    const compose = renderRole(withNginx(topologyFixtures.t1()), registry, 'main', 'ingress')!.files[0].contents;
+    const image = /image: (ghcr\.io\/acmesh-official\S+)/.exec(compose)![1];
+    expect(c).toContain(image);
+  });
 });

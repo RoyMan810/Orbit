@@ -154,3 +154,14 @@ describe('loadModules', () => {
     expect(errorsOf(d)[0]).toContain('символическую ссылку');
   });
 });
+
+describe('loadModules: проверки взаимосвязи полей', () => {
+  it('on_change: reload без stack.reload', () => {
+    const dir = fixture({ foo: { 'module.yaml': base().replace('path: c.yml}', 'path: c.yml, on_change: reload}'), 't.hbs': '' } });
+    expect(errorsOf(dir).join('\n')).toContain('нет stack.reload');
+  });
+  it('секрет роли без хука install и wire', () => {
+    const dir = fixture({ foo: { 'module.yaml': base().replace('      files:', '      secrets: [TOKEN]\n      files:'), 't.hbs': '' } });
+    expect(errorsOf(dir).join('\n')).toContain('нет хука install или wire');
+  });
+});

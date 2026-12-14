@@ -233,3 +233,111 @@ describe('GET /api/modules/:id/options', () => {
     expect((await send('GET', '/api/modules/none/options')).statusCode).toBe(404);
   });
 });
+
+describe('ревью пакета B', () => {
+  const sitesPath = 'conf.d/sites.conf';
+  const changeDomain = () => {
+    const t = singleServer();
+    t.domains.panel = 'p2.example.com';
+    return t;
+  };
+
+  it('I1: nginx -t упал после file.write: прежнее содержимое возвращено, процедура failed с текстом nginx', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    const before = k.stacks.get('main-ingress')!.files.get(sitesPath);
+    await setDraft(changeDomain());
+    k.api.executeTerminal.mockResolvedValueOnce({ lines: ['nginx: [emerg] unknown directive'], exitCode: 1 });
+    const r = await applyNow(true);
+    expect(r.status).toBe('failed');
+    expect(r.error).toContain('[emerg] unknown directive');
+    expect(r.error).toContain(sitesPath);
+    expect(k.stacks.get('main-ingress')!.files.get(sitesPath)).toBe(before);
+  });
+
+  it('I2: deploy оборвался после file.write: файл уже на месте, но следующий план содержит stack.deploy', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    await setDraft(changeDomain());
+    k.api.deployStackIfChanged.mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect((await applyNow(true)).status).toBe('unknown');
+    const ids = (await getPlan()).steps.map((s) => s.id);
+    expect(ids).not.toContain('main-test-panel:file.write:docker-compose.yml');
+    expect(ids).toContain('main-test-panel:stack.deploy');
+  });
+
+  it('I3: смена модуля ingress: remove старого и create нового, оба опасные', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    const t = singleServer();
+    t.servers[0].ingress = 'test2';
+    await setDraft(t);
+    const steps = (await getPlan()).steps.filter((s) => s.stack === 'main-ingress');
+    expect(steps.map((s) => s.id)).toEqual(expect.arrayContaining(['main-ingress:stack.remove', 'main-ingress:stack.create']));
+    expect(steps.find((s) => s.kind === 'stack.remove')!.dangerous).toBe(true);
+    expect(steps.find((s) => s.kind === 'stack.create')!.dangerous).toBe(true);
+    expect(steps.some((s) => s.kind === 'stack.update')).toBe(false);
+  });
+
+  it('I5: общий секрет двух ролей: одна Variable, значение от первой роли', async () => {
+    const t = singleServer();
+    t.servers[0].roles.push('twin-a', 'twin-b');
+    t.modules['test-twin'] = {};
+    await setDraft(t);
+    const plan = await getPlan();
+    expect(plan.steps.filter((s) => s.id.includes('TWIN')).map((s) => s.id)).toEqual(['main-twin-a:variable.create:TEST_TWIN_SHARED']);
+    expect((await applyNow()).status).toBe('succeeded');
+    expect(k.variables.get('TEST_TWIN_SHARED')).toBe('from-twin-a');
+    expect(k.api.createVariable.mock.calls.filter((c) => (c[0] as { name: string }).name === 'TEST_TWIN_SHARED')).toHaveLength(1);
+  });
+
+  it('I6: выданный install секрет не попадает в procedures.error, details, SSE', async () => {
+    await setDraft(singleServer());
+    k.api.createStack.mockRejectedValueOnce(new KomodoError('/write', 500, 'cannot use token generated-secret'));
+    const r = await applyNow();
+    expect(r.status).toBe('failed');
+    expect(r.error).toContain('cannot use token ***');
+    const row = db.prepare('SELECT details, error FROM procedures').get() as { details: string; error: string };
+    expect(JSON.stringify(row)).not.toContain('generated-secret');
+    const events = await send('GET', '/api/procedures/1/events');
+    expect(events.body).not.toContain('generated-secret');
+  });
+
+  it('I8: частичное применение: созданный стек учтён и удаляется, если роль убрана из черновика', async () => {
+    await setDraft(singleServer());
+    k.api.createStack.mockImplementation(async (name: string, config: object) => {
+      if (name === 'main-test-sub') throw new KomodoError('/write', 500, 'bad');
+      k.stacks.set(name, { config: { ...config, environment: `${(config as { environment: string }).environment}\n` }, files: new Map() });
+    });
+    expect((await applyNow()).status).toBe('failed');
+    expect(JSON.parse((db.prepare("SELECT body FROM drafts WHERE id = 'orbit_stacks'").get() as { body: string }).body)).toEqual(['main-test-panel']);
+    const t = singleServer();
+    t.servers[0].roles = ['controller', 'ingress'];
+    t.modules = {};
+    await setDraft(t);
+    const rm = (await getPlan()).steps.find((s) => s.id === 'main-test-panel:stack.remove');
+    expect(rm).toMatchObject({ dangerous: true });
+  });
+
+  it('m5: пустой план: ревизия и процедура не создаются', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    const plan = await getPlan();
+    const res = await send('POST', '/api/apply', { hash: plan.hash });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ procedure_id: null, nothing_to_apply: true });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM procedures').get()).toEqual({ n: 1 });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM revisions').get()).toEqual({ n: 1 });
+  });
+
+  it('m7: опасный шаг без confirm_dangerous: 400', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    await setDraft(changeDomain());
+    const plan = await getPlan();
+    expect(plan.steps.some((s) => s.dangerous)).toBe(true);
+    const res = await send('POST', '/api/apply', { hash: plan.hash });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('confirm_dangerous');
+  });
+});

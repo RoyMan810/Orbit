@@ -6,6 +6,8 @@ roles:
   ingress:
     description: nginx в host-сети на 80/443, проксирует к службам на 127.0.0.1
     network_mode: host
+    # Перезапуск ingress контроллера отрезает администратора от Orbit
+    restart_dangerous: true
     ports:
       - {port: 80, proto: tcp}
       - {port: 443, proto: tcp}
@@ -15,9 +17,18 @@ roles:
       # Каталог conf монтируется целиком: однофайловый bind-mount теряет обновления при замене файла (inode)
       files:
         - {template: templates/compose.yaml.hbs, path: compose.yaml, compose: true}
-        - {template: templates/nginx.conf.hbs, path: conf/nginx.conf}
-        - {template: templates/sites.conf.hbs, path: conf/conf.d/sites.conf}
-      # TODO(T5): после изменения файлов conf/* ядро выполняет перезагрузку. Поля пока нет в схеме манифеста;
-      # ожидается files[].on_change и stack.reload: {service: nginx, command: "nginx -c /etc/nginx/orbit/nginx.conf -t && nginx -c /etc/nginx/orbit/nginx.conf -s reload"}
-      # (-c обязателен: без него nginx -t проверяет не наш конфиг).
-      # Секрет DNS_API_TOKEN (DNS-01) не объявлен: секреты стека безусловны, см. README, «Открытые вопросы».
+        - {template: templates/nginx.conf.hbs, path: conf/nginx.conf, on_change: reload}
+        - {template: templates/sites.conf.hbs, path: conf/conf.d/sites.conf, on_change: reload}
+      # -c обязателен: без него nginx -t проверяет не наш конфиг
+      reload:
+        service: nginx
+        command: "nginx -c /etc/nginx/orbit/nginx.conf -t && nginx -c /etc/nginx/orbit/nginx.conf -s reload"
+      # Курица и яйцо ACME: блоки 443 ссылаются на сертификаты, которых ещё нет, и nginx не стартует.
+      # Перед compose up подкладывается самоподписанная пара на 1 день для доменов без сертификата;
+      # настоящий сертификат заменит её после выпуска (хук выпуска, README). Образ acme.sh тот же, что в compose.yaml.hbs (digest).
+      pre_deploy: |
+        {{#*inline "selfsigned"}}true{{#each ingress.sites}} && { d={{sh domain}}; [ -s "certs/$d/fullchain.pem" ] && [ -s "certs/$d/privkey.pem" ] || { mkdir -p "certs/$d" && docker run --rm --entrypoint openssl -v "$PWD/certs:/certs" ghcr.io/acmesh-official/acme.sh:latest@sha256:d8a64b9bc7e1b830c76d129219d0b52572ee9994ec7d6ddd1508c94b6ba84b1b req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj "/CN=$d" -keyout "/certs/$d/privkey.pem" -out "/certs/$d/fullchain.pem"; }; }{{/each}}{{/inline}}
+        {{#*inline "acme_http01"}}{{> selfsigned}}{{/inline}}
+        {{#*inline "acme_dns01"}}{{> selfsigned}}{{/inline}}
+        {{#*inline "custom"}}{{/inline}}
+        {{> (lookup module.config 'cert_mode')}}

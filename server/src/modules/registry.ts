@@ -41,6 +41,8 @@ export interface RoleSpec {
     secrets?: string[];
     /** Перезагрузка службы без перезапуска контейнера: `docker compose exec <service> sh -c <command>`. Строка только из манифеста. */
     reload?: { service: string; command: string };
+    /** Шаблон Handlebars команды shell перед compose up (config.pre_deploy стека); рендерится ядром. */
+    pre_deploy?: string;
   };
   expose?: ExposeSpec | ExposeSpec[];
   /** Порты, занимаемые ролью на хосте (R5). */
@@ -143,6 +145,8 @@ export function loadModules(dir: string): ModuleRegistry {
     for (const [rn, role] of Object.entries(m.roles)) {
       const files = role.stack?.files ?? [];
       files.forEach((f, i) => checkFile(`roles.${rn}.stack.files[${i}].template`, f.template));
+      if (files.some((f) => f.on_change === 'reload') && !role.stack?.reload) err(`roles.${rn}.stack`, 'есть файл с on_change: reload, но нет stack.reload');
+      if ((role.stack?.secrets?.length ?? 0) > 0 && !m.hooks?.install && !m.hooks?.wire) err(`roles.${rn}.stack.secrets`, 'секреты роли некому выдать: у модуля нет хука install или wire');
       if (files.filter((f) => f.compose).length > 1) err(`roles.${rn}.stack.files`, 'compose: true указан у нескольких файлов, нужен не более чем один');
       const paths = new Set<string>();
       for (const f of files) {

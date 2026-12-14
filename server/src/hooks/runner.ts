@@ -20,7 +20,7 @@ export interface HookOutput {
   options?: Record<string, unknown>;
 }
 
-/** Хук отказал определённо (ненулевой код, не JSON, status fail, таймаут): исход известен, это ошибка. */
+/** Хук отказал определённо (ненулевой код, не JSON, status fail, вывод больше лимита); таймаут и код 10 сюда не относятся: исход известен, это ошибка. */
 export class HookError extends Error {
   constructor(message: string) {
     super(message);
@@ -54,7 +54,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
   const [cmd, args] = file.endsWith('.ts') ? [process.execPath, [file]] : [file, []];
   const label = `хук ${input.hook} (${input.module})`;
   // значения секретов не должны попасть в текст ошибки через stderr
-  const mask = (t: string) => Object.values(input.secrets).reduce((acc, v) => (v ? acc.split(v).join('***') : acc), t);
+  const mask = (t: string, extra: string[] = []) => [...Object.values(input.secrets), ...extra].reduce((acc, v) => (v ? acc.split(v).join('***') : acc), t);
 
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { env: hookEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
@@ -89,6 +89,8 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
     child.on('close', (code) =>
       done(() => {
         const tail = mask(err).trim().slice(-500);
+        // убит сигналом (code === null): что успел сделать хук, неизвестно
+        if (code === null) return reject(new HookUnknownError(`${label}: процесс убит сигналом, исход неизвестен`));
         if (code === 10) return reject(new HookUnknownError(`${label}: исход неизвестен, нужна сверка${tail ? `: ${tail}` : ''}`));
         if (code !== 0) return reject(new HookError(`${label}: код выхода ${code}${tail ? `: ${tail}` : ''}`));
         let parsed: HookOutput;
@@ -100,6 +102,8 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         if (!parsed || typeof parsed !== 'object' || !STATUSES.includes(parsed.status)) {
           return reject(new HookError(`${label}: в выводе нет допустимого status`));
         }
+        // выданные хуком секреты не должны попасть в message (и далее в журнал и SSE)
+        if (typeof parsed.message === 'string') parsed.message = mask(parsed.message, Object.values(parsed.secrets ?? {}));
         resolve(parsed);
       }),
     );

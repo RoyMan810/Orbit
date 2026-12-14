@@ -1,0 +1,20 @@
+# Фикстура: две роли одного модуля с общим секретом (одна Variable на модуль)
+id: test-twin
+version: 0.1.0
+roles:
+  twin-a:
+    stack:
+      run_directory: /opt/twin-a
+      project_name: twin-a
+      secrets: [SHARED]
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+  twin-b:
+    stack:
+      run_directory: /opt/twin-b
+      project_name: twin-b
+      secrets: [SHARED]
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+hooks:
+  install: hooks/install.ts

@@ -176,6 +176,11 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
   }
 
+  // ТЗ 17: сайты контроллера открыты только с адресов администратора; пустой список закрыл бы их для всех, а в шаблоне без этой проверки открыл бы
+  if (t.servers.some((s) => s.roles.includes('controller')) && t.firewall.admin_allow_from.length === 0) {
+    add('R6', 'firewall.admin_allow_from', 'Список адресов администратора пуст, а сайты Orbit и Komodo доступны только с них.', 'Укажите хотя бы один адрес или подсеть администратора (ТЗ 17).');
+  }
+
   for (const id of Object.keys(t.firewall.per_server ?? {})) {
     if (!seenIds.has(id)) add('R6', `firewall.per_server.${id}`, `Правила файрвола заданы для несуществующего сервера "${id}".`, 'Выберите сервер из списка серверов топологии или удалите запись.');
   }

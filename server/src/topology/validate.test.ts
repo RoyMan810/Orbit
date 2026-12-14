@@ -229,3 +229,11 @@ describe('validateTopology: ingress, модули, домены, порты', ()
     expect(check(t).every((i) => i.severity === 'error')).toBe(true);
   });
 });
+
+describe('validateTopology: B1', () => {
+  it('пустой admin_allow_from при роли controller: ошибка R6', () => {
+    const t = singleServer();
+    t.firewall.admin_allow_from = [];
+    expect(check(t)).toMatchObject([{ rule: 'R6', severity: 'error', path: 'firewall.admin_allow_from' }]);
+  });
+});

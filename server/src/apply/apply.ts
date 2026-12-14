@@ -56,9 +56,28 @@ export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry
   return out;
 }
 
+/** I8: имена стеков, созданных Orbit (drafts.orbit_stacks, JSON-массив): учёт сирот при частичном применении. */
+export function readOrbitStacks(db: Db): string[] {
+  const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get('orbit_stacks') as { body: string } | undefined;
+  return row ? (JSON.parse(row.body) as string[]) : [];
+}
+
+function writeOrbitStacks(db: Db, author: string, names: string[]): void {
+  db.prepare(
+    'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
+  ).run('orbit_stacks', JSON.stringify([...new Set(names)].sort()), author, new Date().toISOString());
+}
+
 export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | 'unknown'> {
   const { db, client, registry, plan } = d;
   const produced = new Map<string, string>(); // значения секретов от install, только в памяти
+  // I6: все значения секретов, известные процедуре; в тексты ошибок, события, журнал они не попадают
+  const known = new Set<string>();
+  const scrub = (t: string) => [...known].reduce((acc, v) => (v ? acc.split(v).join('***') : acc), t);
+  const emit = (e: ApplyEvent) =>
+    d.emit(e.type === 'step' && e.message ? { ...e, message: scrub(e.message) } : e.type === 'done' && e.error ? { ...e, error: scrub(e.error) } : e);
+  // I1: записанные в этой процедуре файлы с прежним содержимым (null: файла не было)
+  const written: { stack: string; path: string; previous: string | null }[] = [];
   let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
   let error: string | undefined;
 
@@ -69,6 +88,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       case 'variable.create': {
         const value = produced.get(data.name as string);
         if (value === undefined) throw new PlanError(`Хук install не вернул значение секрета ${String(data.secret)} (нужна роль с хуком install)`);
+        known.add(value);
         await client.createVariable({ name: data.name as string, value, is_secret: true });
         return;
       }
@@ -80,6 +100,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         return;
       case 'file.write':
         await wait(await client.writeStackFileContents({ stack: s.stack, file_path: data.path as string, contents: data.contents as string }));
+        written.push({ stack: s.stack, path: data.path as string, previous: (data.previous as string | null) ?? null });
         return;
       case 'stack.deploy':
         await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
@@ -100,6 +121,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         const file = join(registry.dirOf(moduleId), registry.get(moduleId)!.hooks![data.hook as HookName]!);
         // хук remove работает с ролью, которой уже нет в черновике: контекст из применённой топологии
         const topo = data.applied ? d.applied! : d.topology;
+        const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role);
+        Object.values(roleSecrets).forEach((v) => known.add(v));
         const out: HookOutput = await runHook(
           file,
           {
@@ -108,23 +131,54 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             role,
             server: s.server,
             context: buildContext(topo, registry, s.server, role),
-            secrets: await loadRoleSecrets(client, registry, moduleId, role),
+            secrets: roleSecrets,
           },
           d.hookOptions,
         );
+        Object.values(out.secrets ?? {}).forEach((v) => known.add(v));
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
         const declared = registry.get(moduleId)!.roles[role].stack?.secrets ?? [];
-        for (const [k, v] of Object.entries(out.secrets ?? {})) if (declared.includes(k)) produced.set(variableName(moduleId, k), v);
+        for (const [k, v] of Object.entries(out.secrets ?? {})) if (declared.includes(k) && !produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v);
         return out.status === 'degraded' ? out.message : undefined;
       }
     }
   };
 
+  // учёт стеков Orbit (I8): после каждого подтверждённого create/remove, а не в конце процедуры
+  const track = (s: Step) => {
+    if (s.kind === 'stack.create') writeOrbitStacks(db, d.author, [...readOrbitStacks(db), s.stack]);
+    if (s.kind === 'stack.remove') writeOrbitStacks(db, d.author, readOrbitStacks(db).filter((n) => n !== s.stack));
+  };
+
+  /** I1: после отказа nginx -t (или deploy) возвращает файлы стека к содержимому из плана; новые файлы остаются. */
+  const rollback = async (stack: string): Promise<string> => {
+    const mine = written.filter((w) => w.stack === stack);
+    const restored: string[] = [];
+    const failedBack: string[] = [];
+    for (const w of mine.filter((x) => x.previous !== null).reverse()) {
+      try {
+        await client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll);
+        restored.push(w.path);
+      } catch {
+        failedBack.push(w.path);
+      }
+    }
+    const fresh = mine.filter((x) => x.previous === null).map((x) => x.path);
+    return [
+      restored.length ? `Возвращено прежнее содержимое: ${restored.join(', ')}.` : '',
+      failedBack.length ? `НЕ удалось вернуть: ${failedBack.join(', ')}, проверьте файлы на сервере.` : '',
+      fresh.length ? `Новые файлы оставлены на диске (удаление файла через Komodo не проверено): ${fresh.join(', ')}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  };
+
   for (const s of plan.steps) {
-    d.emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
+    emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
     try {
       const note = await exec(s);
-      d.emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
+      track(s);
+      emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
     } catch (e) {
       let unknown = isUnknownOutcome(e) || e instanceof HookUnknownError;
       if (e instanceof HookError || e instanceof PlanError) unknown = false;
@@ -133,7 +187,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         try {
           const fresh = await d.replan();
           if (!fresh.steps.some((x) => x.id === s.id)) {
-            d.emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
+            track(s);
+            emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
             continue;
           }
         } catch {
@@ -141,8 +196,13 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         }
       }
       status = unknown ? 'unknown' : 'failed';
-      error = `${s.id}: ${msg(e)}`;
-      d.emit({ type: 'step', id: s.id, summary: s.summary, state: 'error', message: msg(e) });
+      let text = msg(e);
+      if (!unknown && (s.kind === 'reload' || s.kind === 'stack.deploy')) {
+        const back = await rollback(s.stack);
+        if (back) text += ` ${back}`;
+      }
+      error = scrub(`${s.id}: ${text}`);
+      emit({ type: 'step', id: s.id, summary: s.summary, state: 'error', message: text });
       break;
     }
   }
@@ -154,10 +214,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     db.prepare(
       'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
     ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
-    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}`, { topology: unifiedDiff(before, after, 'применено', 'черновик'), steps: plan.steps.map((s) => s.id) });
+    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
   }
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
-  d.emit({ type: 'done', status, ...(error ? { error } : {}) });
+  emit({ type: 'done', status, ...(error ? { error } : {}) });
   return status;
 }
