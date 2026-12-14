@@ -19,6 +19,43 @@
         "domain_key": { "type": "string", "minLength": 1, "description": "Ключ домена в topology.domains" }
       }
     },
+    "requires": {
+      "type": "array",
+      "description": "Нужные возможности",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability"],
+        "properties": { "capability": { "$ref": "#/definitions/capability" }, "min": { "type": ["string", "number"], "description": "Минимальная версия" } }
+      }
+    },
+    "provides": {
+      "type": "array",
+      "description": "Предоставляемые возможности",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability"],
+        "properties": { "capability": { "$ref": "#/definitions/capability" } }
+      }
+    },
+    "portSpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["port", "proto"],
+          "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["config_key", "default", "proto"],
+          "description": "Номер порта берётся из modules.<id>.config.<config_key>, иначе default",
+          "properties": { "config_key": { "type": "string", "minLength": 1 }, "default": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" } }
+        }
+      ]
+    },
     "role": {
       "type": "object",
       "additionalProperties": false,
@@ -65,13 +102,10 @@
         "ports": {
           "type": "array",
           "description": "Порты, которые роль занимает на хосте сама (правило R5)",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["port", "proto"],
-            "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" } }
-          }
+          "items": { "$ref": "#/definitions/portSpec" }
         },
+        "requires": { "$ref": "#/definitions/requires", "description": "Возможности, нужные роли (а не всему модулю)" },
+        "provides": { "$ref": "#/definitions/provides", "description": "Возможности, которые даёт роль" },
         "optional": { "type": "boolean", "description": "Необязательная роль (ТЗ 7)" },
         "network_mode": { "type": "string", "description": "Например host" }
       }
@@ -87,26 +121,8 @@
       "additionalProperties": { "$ref": "#/definitions/role" },
       "description": "Роли модуля: имя роли глобально уникально (R1)"
     },
-    "requires": {
-      "type": "array",
-      "description": "Нужные возможности",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["capability"],
-        "properties": { "capability": { "$ref": "#/definitions/capability" }, "min": { "type": ["string", "number"], "description": "Минимальная версия" } }
-      }
-    },
-    "provides": {
-      "type": "array",
-      "description": "Предоставляемые возможности, тот же вид, что в requires",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["capability"],
-        "properties": { "capability": { "$ref": "#/definitions/capability" } }
-      }
-    },
+    "requires": { "$ref": "#/definitions/requires" },
+    "provides": { "$ref": "#/definitions/provides" },
     "config_schema": { "$ref": "#/definitions/relPath", "description": "JSON Schema параметров; из неё строятся формы" },
     "firewall": {
       "type": "array",

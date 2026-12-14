@@ -18,12 +18,23 @@ export interface PortSpec {
   port: number;
   proto: 'tcp' | 'udp';
 }
+/** Порт роли: фиксированный или из параметров модуля (modules.<id>.config.<config_key>, иначе default). */
+export type RolePortSpec = PortSpec | { config_key: string; default: number; proto: 'tcp' | 'udp' };
+export interface Requirement {
+  capability: string;
+  min?: string | number;
+}
+export interface Provision {
+  capability: string;
+}
 export interface RoleSpec {
   description?: string;
   stack?: { run_directory: string; project_name: string; files: StackFile[]; secrets?: string[] };
   expose?: ExposeSpec | ExposeSpec[];
   /** Порты, занимаемые ролью на хосте (R5). */
-  ports?: PortSpec[];
+  ports?: RolePortSpec[];
+  requires?: Requirement[];
+  provides?: Provision[];
   optional?: boolean;
   network_mode?: string;
 }
@@ -32,8 +43,8 @@ export interface ModuleManifest {
   id: string;
   version: string;
   roles: Record<string, RoleSpec>;
-  requires?: { capability: string; min?: string | number }[];
-  provides?: { capability: string }[];
+  requires?: Requirement[];
+  provides?: Provision[];
   config_schema?: string;
   firewall?: (PortSpec & { from?: string })[];
   backup?: Record<string, unknown>;

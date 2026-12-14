@@ -1,0 +1,13 @@
+# Фикстура: панель
+id: test-panel
+version: 0.1.0
+roles:
+  test-panel:
+    expose: {port: 3000, kind: http, domain_key: panel}
+    stack:
+      run_directory: /opt/test-panel
+      project_name: test-panel
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+provides:
+  - {capability: test.api}

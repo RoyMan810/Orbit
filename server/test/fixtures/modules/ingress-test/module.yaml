@@ -1,0 +1,14 @@
+# Фикстура: ingress
+id: ingress-test
+version: 0.1.0
+roles:
+  ingress:
+    network_mode: host
+    ports:
+      - {port: 80, proto: tcp}
+      - {port: 443, proto: tcp}
+    stack:
+      run_directory: /opt/ingress-test
+      project_name: ingress-test
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}

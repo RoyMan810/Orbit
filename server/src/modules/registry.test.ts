@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadModules, ModuleLoadError } from './registry.ts';
 
-const realDir = resolve(import.meta.dirname, '../../../modules');
+const realDir = resolve(import.meta.dirname, '../../test/fixtures/modules');
 
 // Создаёт каталог модулей; files: имя модуля -> {относительный путь: содержимое}
 function fixture(files: Record<string, Record<string, string>>): string {
@@ -36,6 +36,17 @@ describe('loadModules', () => {
     expect(m?.provides).toEqual([{ capability: 'dummy.api' }]);
     expect(reg.roleOwner('dummy-agent')?.role.ports).toEqual([{ port: 7000, proto: 'tcp' }]);
     expect(reg.list().length).toBeGreaterThan(0);
+  });
+
+  it('порт из параметров и requires на уровне роли', () => {
+    const reg = loadModules(realDir);
+    expect(reg.roleOwner('test-node')?.role.ports).toEqual([{ config_key: 'node_port', default: 2222, proto: 'tcp' }]);
+    expect(reg.roleOwner('test-sub')?.role.requires).toEqual([{ capability: 'test.api' }]);
+  });
+
+  it('порт без номера и config_key отклоняется', () => {
+    const y = base().replace('    stack:', '    ports:\n      - {proto: tcp}\n    stack:');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': y, 't.hbs': '' } })).length).toBeGreaterThan(0);
   });
 
   it('id не совпадает с каталогом', () => {
