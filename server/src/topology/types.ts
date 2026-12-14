@@ -1,0 +1,73 @@
+// Модель топологии (ТЗ 6). Секретов здесь нет: токены и пароли живут в секретах Komodo.
+
+export interface TopologyServer {
+  id: string;
+  address?: string;
+  roles: string[];
+  /** Тип ingress (nginx, caddy): модуль ingress-<тип> должен быть в реестре (R4). */
+  ingress?: string;
+}
+
+export interface TopologyModule {
+  version?: string;
+  auto_update?: boolean;
+  allow_latest?: boolean;
+  /** Параметры модуля; форма задаётся его config_schema. */
+  config?: Record<string, unknown>;
+}
+
+export interface TopologyLink {
+  id: string;
+  kind: 'cascade';
+  from: string;
+  to: string;
+  outbound: 'vless' | 'hysteria2';
+  bridge_port: number;
+  expected_exit_ip: string;
+  thresholds?: { failure?: number; success?: number };
+}
+
+export interface SshFirewall {
+  port?: number;
+  allow_from?: string[];
+}
+
+export interface Topology {
+  version: 1;
+  servers: TopologyServer[];
+  modules: Record<string, TopologyModule>;
+  domains: Record<string, string>;
+  links: TopologyLink[];
+  firewall: {
+    ssh?: SshFirewall;
+    admin_allow_from: string[];
+    per_server?: Record<string, { ssh?: SshFirewall }>;
+  };
+  backups?: {
+    schedule?: string;
+    retention?: { daily?: number; weekly?: number; monthly?: number; pre_update?: number };
+    local_dir?: string;
+    telegram?: boolean;
+  };
+  maintenance?: { update_window_minutes?: number; windows?: unknown[] };
+  monitoring?: { points?: string[]; interval_seconds?: number; thresholds?: { failure?: number; success?: number } };
+  notifications?: {
+    telegram?: { chat_id?: number | string | null; topic_id?: number | null };
+    panel_notifications?: boolean;
+    deadman_url?: string | null;
+  };
+}
+
+export type IssueRule = 'schema' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7';
+
+export interface Issue {
+  rule: IssueRule;
+  /** Путь к полю топологии, например servers[1].roles[0]. */
+  path: string;
+  message: string;
+  hint: string;
+}
+
+export function emptyTopology(adminAllowFrom: string[] = []): Topology {
+  return { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: adminAllowFrom } };
+}
