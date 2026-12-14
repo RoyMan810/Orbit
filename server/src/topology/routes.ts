@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
@@ -23,14 +21,15 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
   });
 
   // ошибки отклоняются при сохранении (ТЗ 6); ревизия появится при применении
+  // shortcut: последний пишущий побеждает (один администратор, ТЗ 17); ETag по ревизии, когда появятся роли пользователей
   app.put('/api/draft', async (request, reply) => {
     const topology = request.body as Topology;
     const issues = validateTopology(topology, registry);
-    if (issues.length) return reply.code(422).send({ issues });
+    if (issues.some((i) => i.severity === 'error')) return reply.code(422).send({ issues });
     db.prepare(
       'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
     ).run(DRAFT_ID, JSON.stringify(topology), request.session!.username, new Date().toISOString());
-    return { topology, issues: [] };
+    return { topology, issues };
   });
 
   app.post('/api/draft/validate', async (request) => ({ issues: validateTopology(request.body as Topology, registry) }));
@@ -46,7 +45,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
         expose: r.expose,
         ports: r.ports,
       })),
-      config_schema: m.config_schema ? JSON.parse(readFileSync(resolve(registry.dirOf(m.id), m.config_schema), 'utf8')) : null,
+      config_schema: registry.configSchema(m.id) ?? null,
     })),
   );
 }
