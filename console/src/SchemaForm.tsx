@@ -3,7 +3,7 @@ import Form from '@rjsf/core';
 import validator from '@rjsf/validator-ajv8';
 import type { RJSFSchema } from '@rjsf/utils';
 import { api } from './api.ts';
-import { applyOptions } from './lib.ts';
+import { applyOptions, dropSecretErrors, hideMarkers, restoreMarkers, secretUiSchema } from './lib.ts';
 import { text } from './text.ts';
 
 /**
@@ -32,15 +32,21 @@ export function SchemaForm(props: { schema: Record<string, unknown>; module: str
   }, [module, role, server]);
 
   const effective = useMemo(() => applyOptions(schema, options) as RJSFSchema, [schema, options]);
+  // секреты (writeOnly): в форме без маркеров, при изменении маркеры возвращаются, если поле осталось пустым
+  const uiSchema = useMemo(
+    () => ({ ...secretUiSchema(schema, props.value, { set: text.modules.secretSet, hidden: text.modules.secretHidden }), 'ui:submitButtonOptions': { norender: true } }),
+    [schema, props.value],
+  );
   return (
     <div onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch} onChangeCapture={touch}>
       {optError && <p role="alert">{text.modules.optionsFailed}: {optError}</p>}
       <Form
         schema={effective}
         validator={validator}
-        formData={props.value ?? {}}
-        onChange={(e) => touched.current && props.onChange((e.formData ?? {}) as Record<string, unknown>)}
-        uiSchema={{ 'ui:submitButtonOptions': { norender: true } }}
+        formData={(hideMarkers(props.value ?? {}) as Record<string, unknown>)}
+        onChange={(e) => touched.current && props.onChange(restoreMarkers(e.formData ?? {}, props.value) as Record<string, unknown>)}
+        transformErrors={(errors) => dropSecretErrors(errors, props.value)}
+        uiSchema={uiSchema}
         liveValidate
         showErrorList={false}
       />

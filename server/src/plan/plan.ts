@@ -5,6 +5,7 @@ import { posix } from 'node:path';
 import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { renderTopology, type RenderedStack } from '../render/render.ts';
+import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { unifiedDiff } from './diff.ts';
 
@@ -170,7 +171,9 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
 
   const steps: Step[] = [];
   // Variable общая на модуль: её создаёт первая по порядку роль, объявившая секрет
-  const missing = spec.secrets?.filter((s, i) => !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
+  // Секреты writeOnly вносит администратор в форме модуля: Variable создана при сохранении, install и variable.create не нужны
+  const adminSecrets = adminSecretNames(input.topology, st.module, registry);
+  const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
   if (manifest.hooks?.install && (missing.length || !exists)) {
     steps.push(hook('install', `Хук install роли ${st.role}: подготовка${missing.length ? ' и выдача секретов' : ''}`, { secrets: spec.secrets ?? [] }));
   }
@@ -204,6 +207,12 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
       if (fields.some((f) => f !== 'config_files')) force = restartAll = true;
     }
   }
+
+  // K1: DeployStackIfChanged не видит смену значения секретной Variable; сменился rev маркера = принудительный перезапуск
+  const wasRevs = markerRevs(input.applied, registry);
+  const nowRevs = markerRevs(input.topology, registry);
+  const rotated = (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`));
+  if (exists && rotated.length) force = restartAll = changed = true;
 
   const remote = have?.info?.remote_contents ?? [];
   for (const f of st.files) {
@@ -247,7 +256,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
     const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
     const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем nginx (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем nginx (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: (restarts.length > 0 || adopting) && !!role.restart_dangerous,
         data: { force },

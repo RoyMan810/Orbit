@@ -14,7 +14,7 @@ roles:
     stack:
       run_directory: /opt/remnawave
       project_name: remnawave
-      # TELEGRAM_BOT_TOKEN необязателен: install создаёт Variable пустой, значение вносит администратор (используется при panel_notifications)
+      # TELEGRAM_BOT_TOKEN вносит администратор в форме модуля (поле telegram_bot_token, writeOnly); нужен при panel_notifications, install его не выдаёт
       secrets: [APP_SECRET, METRICS_PASS, WEBHOOK_SECRET_HEADER, POSTGRES_PASSWORD, TELEGRAM_BOT_TOKEN]
       # пароль администратора и токен Orbit нужны только хукам, в .env панели их нет
       hook_secrets: [ADMIN_PASSWORD, API_TOKEN]

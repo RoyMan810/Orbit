@@ -33,3 +33,14 @@ Golden-тесты: эталоны лежат в `<каталог модуля>/t
 - Хук `options` (CR-18) только читает и возвращает `options: {<имя свойства config_schema верхнего уровня>: [{const, title}]}` (формат `oneOf` JSON Schema; например `{config_profile: [{const: '<uuid>', title: 'Default'}]}`). Консоль (`applyOptions`) подставляет список в `oneOf` поля. При `degraded` отдаётся `options: {}`, поле остаётся свободным вводом. Маршрут `/api/modules/:id/options` при `degraded` отдаёт и `message` хука.
 - `stack.pre_deploy` (манифест): шаблон Handlebars команды shell, рендерится ядром в одну строку (хелпер `sh` экранирует значение для shell) и кладётся в `config.pre_deploy {path:'', command, shell_mode:true}` стека; изменение даёт шаг stack.update.
 - `stack.post_deploy`: то же после `compose up` (`config.post_deploy`, проверено на стенде M2; рабочий каталог run_directory);
+
+## Секреты от администратора (writeOnly, ADR 0004)
+
+Поле `config_schema` модуля с `writeOnly: true` (на любой глубине, в том числе значение внутри словаря `additionalProperties`, например `certs.<домен>.key`) это секрет, который вводит администратор. Код модуля не нужен: Console рисует поле пароля по схеме.
+
+- Имя секрета: путь полей через `_`, всё кроме `[A-Za-z0-9]` заменяется на `_`, UPPER_SNAKE: `bot_token` → `BOT_TOKEN`, `certs.panel.example.com.key` → `CERTS_PANEL_EXAMPLE_COM_KEY`. Variable Komodo: `variableName(модуль, имя)`, например `BEDOLAGA_BOT_TOKEN`. Чтобы роль получила секрет в `.env`, имя перечисляется в `stack.secrets` роли (подстановка `{{secrets.BOT_TOKEN}}` как у обычных секретов).
+- `PUT /api/draft` вырезает значение из топологии до записи в БД и пишет его в секретную Variable от имени администратора; в черновике остаётся маркер `{"$secret": "set", "rev": <мс>}`. Пустое или пропущенное поле = «не менять» (остаётся маркер прошлого черновика). `GET /api/draft` отдаёт только маркер.
+- `contentEncoding: "base64"` у поля: в Variable кладётся base64 введённого текста (Komodo отвечает 400 на управляющие символы, K4; так хранится PEM-ключ). Без него значение с управляющими символами отклоняется ответом 400.
+- Проверка схемы считает маркер заданным значением; `required` (в том числе в `if/then`) по writeOnly-полю без значения даёт ошибку «Задайте «<title>» в форме модуля <id>».
+- План: Variable уже создана при сохранении, поэтому `variable.create` и хук install по такому секрету не планируются (install не должен его выдавать). Komodo `DeployStackIfChanged` не видит смену секретной Variable (K1), поэтому смена `rev` относительно применённой топологии даёт роли, у которой секрет в `stack.secrets`, принудительный деплой «перезапуск» (опасный при `restart_dangerous`).
+- В `module.config` шаблонов writeOnly-поле остаётся маркером: значение берите через `secrets`, не через `module.config`.
