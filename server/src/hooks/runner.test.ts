@@ -27,3 +27,23 @@ describe('runHook', () => {
     await expect(runHook(hook('echo-keys.ts'), input, { maxOutputBytes: 5 })).rejects.toThrow('вывод больше');
   });
 });
+
+describe('runHook: окружение и маскирование', () => {
+  it('переменные процесса Orbit не попадают в окружение хука', async () => {
+    process.env.ORBIT_TEST_SESSION_SECRET = 'leak-me';
+    try {
+      const out = await runHook(hook('env.ts'), input);
+      expect(out.message).not.toContain('ORBIT_TEST_SESSION_SECRET');
+      expect(out.message).toContain('PATH');
+    } finally {
+      delete process.env.ORBIT_TEST_SESSION_SECRET;
+    }
+  });
+  it('секрет, выданный хуком, маскируется в message', async () => {
+    const out = await runHook(hook('leak.ts'), input);
+    expect(out.message).toBe('сбой, токен ***');
+  });
+  it.skipIf(process.platform === 'win32')('хук убит сигналом: исход неизвестен', async () => {
+    await expect(runHook(hook('sigkill.ts'), input)).rejects.toBeInstanceOf(HookUnknownError);
+  });
+});
