@@ -49,3 +49,4 @@
 | `DeployStack`, когда файла из `config_files` нет на диске | Update `success: false`, этап «Validate Files»: «A file doesn't exist after writing stack». Все файлы пишутся до деплоя |
 | `ListUpdates {query}` | Элементы содержат `id` строкой; `GetUpdate` отдаёт `_id.$oid` |
 | Пути в `remote_contents` | Относительные, как записаны в `file_paths`/`config_files` |
+| `config.pre_deploy {path:"", command, shell_mode:true}` | Команда выполняется перед `compose up` при `DeployStack`, рабочий каталог `run_directory`, `&&`/`||` работают (временный стек `t0c`, удалён). Komodo добавляет к команде `\n` в конце |
