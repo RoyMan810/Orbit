@@ -1,6 +1,7 @@
-import { cpSync, mkdtempSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadModules } from '../../../server/src/modules/registry.ts';
 import { renderRole, renderTopology } from '../../../server/src/render/render.ts';
@@ -21,6 +22,8 @@ function withNginx(t: Topology, config: Record<string, unknown> = { cert_mode: '
   return t;
 }
 const site = (t: Topology, server = 'main') => renderRole(t, registry, server, 'ingress')!.files.find((f) => f.path === 'conf/conf.d/sites.conf')!.contents;
+const certs = (config: Record<string, unknown>, t = withNginx(topologyFixtures.t1(), config)) => renderRole(t, registry, 'main', 'ingress')!.files.find((f) => f.path === 'certs.sh')!.contents;
+const cfg = (mode: string, extra: Record<string, unknown> = {}) => ({ cert_mode: mode, extra_config: {}, ...extra });
 
 describe('ingress-nginx golden', () => {
   for (const [name, make] of Object.entries(topologyFixtures)) {
@@ -83,18 +86,105 @@ describe('ingress-nginx', () => {
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'location / { }' } })).not.toEqual([]);
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'client_max_body_size 5m;' } })).toEqual([]);
   });
-  it('B4: pre_deploy подкладывает самоподписанную пару только при acme_*, домены в кавычках', () => {
-    const cmd = (mode: string) => renderRole(withNginx(topologyFixtures.t1(), { cert_mode: mode, extra_config: {} }), registry, 'main', 'ingress')!.pre_deploy;
-    const c = cmd('acme_http01');
-    expect(c).not.toContain('\n');
-    for (const d of ['komodo.example.com', 'orbit.example.com', 'panel.example.com', 'sub.example.com']) expect(c).toContain(`d='${d}';`);
-    expect(c).toContain('docker run --rm --entrypoint openssl');
+  it('команды стека постоянны: смена доменов и cert_mode не меняет pre_deploy, post_deploy и reload', () => {
+    const st = (t: Topology) => renderRole(t, registry, 'main', 'ingress')!;
+    const a = st(withNginx(topologyFixtures.t1(), cfg('acme_http01')));
+    const t = withNginx(topologyFixtures.t1(), cfg('custom'));
+    t.domains.panel = 'p2.example.com';
+    const b = st(t);
+    expect([a.pre_deploy, a.post_deploy]).toEqual(['sh ./certs.sh prepare', 'sh ./certs.sh issue']);
+    expect([b.pre_deploy, b.post_deploy]).toEqual([a.pre_deploy, a.post_deploy]);
+    expect(registry.get('ingress-nginx')!.roles.ingress.stack!.reload).toEqual({ host_command: 'sh ./certs.sh reload' });
+  });
+
+  it('B4: certs.sh: домены в кавычках внутри файла, образ как у acme в compose, при custom заглушки нет', () => {
+    const c = certs(cfg('acme_http01', { acme_email: 'a@example.com' }));
+    for (const d of ['komodo.example.com', 'orbit.example.com', 'panel.example.com', 'sub.example.com']) expect(c).toContain(`'${d}' `);
+    expect(c).toContain('MODE=\'acme_http01\'');
+    expect(c).toContain("ACME_EMAIL='a@example.com'");
+    expect(c).toContain('ACME_SERVER=letsencrypt\n');
     expect(c).toContain('-days 1');
-    expect(cmd('acme_dns01')).toContain('openssl');
-    expect(cmd('custom')).toBe('');
-    // образ тот же, что у acme в compose
     const compose = renderRole(withNginx(topologyFixtures.t1()), registry, 'main', 'ingress')!.files[0].contents;
-    const image = /image: (ghcr\.io\/acmesh-official\S+)/.exec(compose)![1];
-    expect(c).toContain(image);
+    expect(c).toContain(`'${/image: (ghcr\.io\/acmesh-official\S+)/.exec(compose)![1]}'`);
+    expect(certs(cfg('custom'))).toContain("MODE='custom'");
+  });
+
+  it('acme_server: staging через config, значение вне enum отклоняется', () => {
+    expect(certs(cfg('acme_http01', { acme_server: 'letsencrypt_test' }))).toContain("ACME_SERVER='letsencrypt_test'");
+    expect(registry.validateConfig('ingress-nginx', { acme_server: 'zerossl' })).not.toEqual([]);
+  });
+
+  it('домен с кавычкой экранируется для shell', () => {
+    const t = withNginx(topologyFixtures.t1());
+    t.domains.panel = "a'b.example.com";
+    expect(certs(cfg('acme_http01'), t)).toContain("'a'\\''b.example.com'");
+  });
+});
+
+// Поведение certs.sh с поддельным docker: порядок вызовов и метка .orbit-reloaded
+const hasSh = spawnSync('sh', ['-c', 'true']).status === 0;
+describe.skipIf(!hasSh)('certs.sh с поддельным docker', () => {
+  const setup = (config: Record<string, unknown>, dockerBody = 'exit 0') => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-certs-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'docker'), `#!/bin/sh\necho "docker $*" >> "${dir.replaceAll('\\', '/')}/calls.log"\n${dockerBody}\n`, { mode: 0o755 });
+    writeFileSync(join(dir, 'certs.sh'), certs(config));
+    const run = (mode: string) =>
+      spawnSync('sh', ['./certs.sh', mode], { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` } });
+    const calls = () => (existsSync(join(dir, 'calls.log')) ? readFileSync(join(dir, 'calls.log'), 'utf8').trim().split('\n') : []);
+    return { dir, run, calls };
+  };
+
+  it('reload-if-renewed: метки нет — перезагрузка и метка; сертификат не новее — ничего; новее — перезагрузка', () => {
+    const { dir, run, calls } = setup(cfg('custom'));
+    mkdirSync(join(dir, 'certs/a.example.com'), { recursive: true });
+    writeFileSync(join(dir, 'certs/a.example.com/fullchain.pem'), 'x');
+    expect(run('reload-if-renewed').stdout).toContain('reloaded');
+    expect(existsSync(join(dir, '.orbit-reloaded'))).toBe(true);
+    expect(calls().map((c) => c.replace(/^docker compose -p orbit-ingress exec -T nginx nginx -c \S+ /, ''))).toEqual(['-t', '-s reload']);
+    // сертификат старше метки
+    utimesSync(join(dir, 'certs/a.example.com/fullchain.pem'), new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+    expect(run('reload-if-renewed').stdout).toContain('unchanged');
+    expect(calls()).toHaveLength(2);
+    // продление: сертификат новее метки
+    utimesSync(join(dir, '.orbit-reloaded'), new Date(Date.now() - 30_000), new Date(Date.now() - 30_000));
+    utimesSync(join(dir, 'certs/a.example.com/fullchain.pem'), new Date(), new Date());
+    expect(run('reload-if-renewed').stdout).toContain('reloaded');
+    expect(calls()).toHaveLength(4);
+  });
+
+  it('отказ nginx -t: код не 0, метка не ставится', () => {
+    const { dir, run } = setup(cfg('custom'), 'exit 1');
+    expect(run('reload').status).not.toBe(0);
+    expect(existsSync(join(dir, '.orbit-reloaded'))).toBe(false);
+  });
+
+  it('prepare при acme: самоподписанная пара только для доменов без сертификата; при custom docker не вызывается', () => {
+    const acme = setup(cfg('acme_http01', { acme_email: 'a@example.com' }));
+    mkdirSync(join(acme.dir, 'certs/komodo.example.com'), { recursive: true });
+    writeFileSync(join(acme.dir, 'certs/komodo.example.com/fullchain.pem'), 'x');
+    writeFileSync(join(acme.dir, 'certs/komodo.example.com/privkey.pem'), 'x');
+    expect(acme.run('prepare').status).toBe(0);
+    const runs = acme.calls().filter((c) => c.includes('--entrypoint openssl'));
+    expect(runs).toHaveLength(3);
+    expect(runs.some((c) => c.includes('CN=komodo.example.com'))).toBe(false);
+    const custom = setup(cfg('custom'));
+    expect(custom.run('prepare').status).toBe(0);
+    expect(custom.calls()).toEqual([]);
+  });
+
+  it('issue при acme: регистрация, выпуск и установка по каждому домену, затем reload; код 2 не ошибка, код 1 — ошибка', () => {
+    const ok = setup(cfg('acme_http01', { acme_email: 'a@example.com', acme_server: 'letsencrypt_test' }), 'case "$*" in *--issue*) exit 2;; esac');
+    const r = ok.run('issue');
+    expect(r.status).toBe(0);
+    const c = ok.calls();
+    expect(c[0]).toContain("acme.sh --register-account -m a@example.com --server letsencrypt_test");
+    expect(c.filter((x) => x.includes('--install-cert --ecc -d'))).toHaveLength(4);
+    expect(c.at(-1)).toContain('-s reload');
+    const bad = setup(cfg('acme_http01', { acme_email: 'a@example.com' }), 'case "$*" in *--issue*) exit 1;; esac');
+    expect(bad.run('issue').status).not.toBe(0);
+    expect(bad.calls().some((x) => x.includes('--install-cert'))).toBe(false);
+    expect(setup(cfg('custom')).run('issue').status).toBe(0);
   });
 });

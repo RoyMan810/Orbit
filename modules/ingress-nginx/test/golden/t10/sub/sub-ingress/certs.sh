@@ -1,0 +1,74 @@
+#!/bin/sh
+# Сертификаты ingress-nginx на sub. Создаётся Orbit, правки вручную будут перезаписаны.
+# Режимы: prepare | issue | reload | reload-if-renewed (modules/ingress-nginx/README.md).
+# Список доменов и cert_mode лежат здесь, а не в команде стека: смена доменов не даёт stack.update и перезапуска ingress.
+set -eu
+cd "$(dirname "$0")"
+
+MODE='acme_http01'
+ACME_SERVER=letsencrypt
+ACME_EMAIL=''
+# Orbit: тот же образ и digest, что у сервиса acme в compose.yaml
+ACME_IMAGE='ghcr.io/acmesh-official/acme.sh:latest@sha256:d8a64b9bc7e1b830c76d129219d0b52572ee9994ec7d6ddd1508c94b6ba84b1b'
+PROJECT=orbit-ingress
+
+ngx() { docker compose -p "$PROJECT" exec -T nginx nginx -c /etc/nginx/orbit/nginx.conf "$@"; }
+acme() { docker compose -p "$PROJECT" exec -T acme acme.sh "$@"; }
+
+# Проверка конфигурации и перезагрузка без перезапуска контейнера; метка нужна суточной проверке
+nginx_reload() {
+  ngx -t
+  ngx -s reload
+  touch .orbit-reloaded
+  echo reloaded
+}
+
+# Курица и яйцо ACME: блоки 443 ссылаются на сертификаты, которых ещё нет. Домену без сертификата
+# подкладывается самоподписанная пара на 1 день; настоящий сертификат заменит её после выпуска.
+# При custom заглушка не создаётся: отсутствие своего сертификата не маскируется.
+prepare() {
+  [ "$MODE" != custom ] || return 0
+  for d in 'sub.example.com' ; do
+    if [ -s "certs/$d/fullchain.pem" ] && [ -s "certs/$d/privkey.pem" ]; then continue; fi
+    mkdir -p "certs/$d"
+    docker run --rm --entrypoint openssl -v "$PWD/certs:/certs" "$ACME_IMAGE" req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj "/CN=$d" -keyout "/certs/$d/privkey.pem" -out "/certs/$d/fullchain.pem"
+  done
+}
+
+# Только acme_http01 (DNS-01: открытый вопрос, README модуля). Повтор безопасен: код 2 у --issue значит «ещё действителен».
+issue() {
+  [ "$MODE" = acme_http01 ] || return 0
+  if [ -z "$ACME_EMAIL" ]; then echo "не задан acme_email" >&2; exit 1; fi
+  acme --register-account -m "$ACME_EMAIL" --server "$ACME_SERVER"
+  failed=0
+  for d in 'sub.example.com' ; do
+    rc=0
+    acme --issue --server "$ACME_SERVER" -d "$d" -w /webroot || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+      echo "acme.sh --issue $d: код $rc" >&2
+      failed=1
+      continue
+    fi
+    # --ecc обязателен: ключ по умолчанию ec-256
+    acme --install-cert --ecc -d "$d" --key-file "/certs/$d/privkey.pem" --fullchain-file "/certs/$d/fullchain.pem"
+  done
+  nginx_reload
+  [ "$failed" -eq 0 ]
+}
+
+# Суточная проверка планировщика Orbit: продление acme.sh меняет fullchain.pem, nginx о нём не знает
+reload_if_renewed() {
+  if [ -e .orbit-reloaded ] && [ -z "$(find certs -name fullchain.pem -newer .orbit-reloaded 2>/dev/null | head -n 1)" ]; then
+    echo unchanged
+    return 0
+  fi
+  nginx_reload
+}
+
+case "${1:-}" in
+  prepare) prepare ;;
+  issue) issue ;;
+  reload) prepare; nginx_reload; issue ;;
+  reload-if-renewed) reload_if_renewed ;;
+  *) echo "usage: certs.sh prepare|issue|reload|reload-if-renewed" >&2; exit 2 ;;
+esac
