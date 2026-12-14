@@ -7,6 +7,8 @@ interface FakeStack {
   files: Map<string, string>;
   /** Файлы на момент последнего деплоя; null: стек не деплоили (как info.deployed_contents на стенде). */
   deployed?: Map<string, string> | null;
+  /** Проект compose запущен вне Komodo (принятая установка): ListStacks отдаёт state running. */
+  running?: boolean;
 }
 
 export function fakeKomodo() {
@@ -22,11 +24,12 @@ export function fakeKomodo() {
   const stack = (n: string) => stacks.get(n)!;
   const deploy = (n: string) => {
     stack(n).deployed = new Map(stack(n).files);
+    stack(n).running = true;
     return update;
   };
 
   const api = {
-    listStacks: rec('listStacks', () => [...stacks.keys()].map((name) => ({ id: `id-${name}`, name }))),
+    listStacks: rec('listStacks', () => [...stacks.entries()].map(([name, s]) => ({ id: `id-${name}`, name, info: { state: s.running ? 'running' : 'down', project_missing: !s.running } }))),
     getStack: rec('getStack', (n: string) => ({
       name: n,
       config: stack(n).config,

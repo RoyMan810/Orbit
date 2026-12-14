@@ -22,7 +22,7 @@ let k: ReturnType<typeof fakeKomodo>;
 let cookie = '';
 const send = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
 const setDraft = async (t: Topology) => expect((await send('PUT', '/api/draft', t)).statusCode).toBe(200);
-const getPlan = async () => (await send('GET', '/api/plan')).json() as { steps: { id: string; kind: string; stack: string; dangerous: boolean; diff?: string; restarts: string[] }[]; hash: string };
+const getPlan = async () => (await send('GET', '/api/plan')).json() as { steps: { server?: string; id: string; kind: string; stack: string; dangerous: boolean; diff?: string; restarts: string[] }[]; hash: string };
 const proc = (id: number) => db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null };
 const waitDone = async (id: number) => {
   await vi.waitFor(() => expect(proc(id).status).not.toBe('running'), { timeout: 5000 });
@@ -339,5 +339,28 @@ describe('ревью пакета B', () => {
     const res = await send('POST', '/api/apply', { hash: plan.hash });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('confirm_dangerous');
+  });
+});
+
+describe('T7: принятый запущенный проект, сироты', () => {
+  it('deployed_contents null и проект запущен, файлы совпадают: деплоя в плане нет; не запущен: есть', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    const st = k.stacks.get('main-test-sub')!;
+    st.deployed = null;
+    st.running = true;
+    expect((await getPlan()).steps).toEqual([]);
+    st.running = false;
+    expect((await getPlan()).steps.map((s) => s.id)).toEqual(['main-test-sub:stack.deploy']);
+  });
+
+  it('сирота: шаг удаления несёт id сервера Orbit, а не server_id Komodo', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    const names = JSON.parse((db.prepare("SELECT body FROM drafts WHERE id = 'orbit_stacks'").get() as { body: string }).body) as string[];
+    db.prepare("UPDATE drafts SET body = ? WHERE id = 'orbit_stacks'").run(JSON.stringify([...names, 'main-ghost']));
+    k.stacks.set('main-ghost', { config: { server_id: '65f0c0ffee' }, files: new Map() });
+    const rm = (await getPlan()).steps.find((s) => s.id === 'main-ghost:stack.remove')!;
+    expect(rm.server).toBe('main');
   });
 });

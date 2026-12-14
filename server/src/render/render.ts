@@ -27,6 +27,8 @@ export interface RenderedStack {
   secrets: string[];
   /** Команда shell перед compose up (config.pre_deploy.command); пусто, если не нужна. */
   pre_deploy: string;
+  /** Команда shell после compose up (config.post_deploy.command); пусто, если не нужна. */
+  post_deploy: string;
 }
 
 export interface DesiredState {
@@ -67,15 +69,17 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
     }
   });
   const secrets = spec.secrets ?? [];
-  let pre_deploy = '';
-  if (spec.pre_deploy) {
+  const oneLine = (tpl: string | undefined, name: string) => {
+    if (!tpl) return '';
     try {
       // одна строка: пробелы и переводы строк шаблона сворачиваются
-      pre_deploy = hbs.compile(spec.pre_deploy, { strict: true, noEscape: true })(ctx).replace(/\s*\n\s*/g, ' ').trim();
+      return hbs.compile(tpl, { strict: true, noEscape: true })(ctx).replace(/\s*\n\s*/g, ' ').trim();
     } catch (e) {
-      throw new RenderError(p.moduleId, roleName, 'stack.pre_deploy', (e as Error).message);
+      throw new RenderError(p.moduleId!, roleName, name, (e as Error).message);
     }
-  }
+  };
+  const pre_deploy = oneLine(spec.pre_deploy, 'stack.pre_deploy');
+  const post_deploy = oneLine(spec.post_deploy, 'stack.post_deploy');
   return {
     name: `${serverId}-${roleName}`,
     server: serverId,
@@ -88,6 +92,7 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
     environment: secrets.map((s) => `${s}=[[${variableName(p.moduleId!, s)}]]`).join('\n'),
     secrets: secrets.map((s) => variableName(p.moduleId!, s)),
     pre_deploy,
+    post_deploy,
   };
 }
 

@@ -115,11 +115,15 @@ export interface StackConfig {
   environment: string;
   /** Команда на хосте в run_directory перед compose up (стенд M2: shell_mode true, Komodo дописывает перевод строки). */
   pre_deploy?: { path: string; command: string; shell_mode: boolean };
+  /** То же после compose up (стенд M2: этап «Post Deploy», рабочий каталог run_directory). */
+  post_deploy?: { path: string; command: string; shell_mode: boolean };
 }
 
 /** Нужные Orbit поля GetStack (стенд M2): config и info.remote_contents. */
 export interface KomodoStack {
   name?: string;
+  /** Из ListStacks (info.state === 'running' и project_missing false): проект compose запущен, даже если Komodo его не деплоил. */
+  running?: boolean;
   config: Partial<StackConfig>;
   info?: {
     remote_contents?: { path: string; contents: string }[] | null;
@@ -213,7 +217,7 @@ export class KomodoClient {
   // Стеки (T5). Формы запросов: docs/m2/stand-results.md.
   // TODO(не проверено на стенде): ListStacks без параметров и поля ответа (ожидается [{id, name, ...}]).
   listStacks() {
-    return this.call<{ id: string; name: string }[]>('read', 'ListStacks');
+    return this.call<{ id: string; name: string; info?: { state?: string; project_missing?: boolean } }[]>('read', 'ListStacks');
   }
 
   getStack(stack: string) {

@@ -93,12 +93,17 @@
               "description": "Имена секретов, которые роль использует как [[ИМЯ]]"
             },
             "pre_deploy": { "type": "string", "minLength": 1, "description": "Шаблон Handlebars команды shell: Komodo выполняет её на хосте в run_directory перед compose up (stack.pre_deploy)" },
+            "post_deploy": { "type": "string", "minLength": 1, "description": "Шаблон Handlebars команды shell: Komodo выполняет её на хосте в run_directory после compose up (stack.post_deploy)" },
             "reload": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["service", "command"],
-              "description": "Перезагрузка без перезапуска контейнера (для файлов с on_change: reload)",
-              "properties": { "service": { "type": "string", "minLength": 1 }, "command": { "type": "string", "minLength": 1 } }
+              "description": "Перезагрузка без перезапуска контейнера (для файлов с on_change: reload): либо service и command (docker compose exec), либо host_command (скрипт на хосте в run_directory)",
+              "properties": {
+                "service": { "type": "string", "minLength": 1 },
+                "command": { "type": "string", "minLength": 1 },
+                "host_command": { "type": "string", "minLength": 1 }
+              },
+              "oneOf": [{ "required": ["service", "command"], "not": { "required": ["host_command"] } }, { "required": ["host_command"], "not": { "anyOf": [{ "required": ["service"] }, { "required": ["command"] }] } }]
             }
           }
         },
