@@ -1,6 +1,6 @@
 # Техническое задание: Orbit, платформа управления VPN-инфраструктурой на Remnawave и Bedolaga
 
-Версия 1.2 · 13.12.2026 · Адресат: разработчик. Изменения относительно 1.0 (09.12.2026) и 1.1 перечислены в конце, в разделе «История изменений».
+Версия 1.3 · 14.12.2026 · Адресат: разработчик. Изменения относительно 1.0 (09.12.2026), 1.1 и 1.2 перечислены в конце, в разделе «История изменений».
 
 ## 1. Цель и пользователь
 
@@ -211,7 +211,7 @@ backup:
   volumes: [bedolaga_data]
 checks: checks/gatus.yaml           # только endpoints
 detect: {images: [bedolaga-dev/*], compose_labels: []}   # признаки для принятия
-hooks: {install: hooks/install, wire: hooks/wire, health: hooks/health, discover: hooks/discover, adopt: hooks/adopt, upgrade_pre: hooks/upgrade_pre, upgrade_post: hooks/upgrade_post, remove: hooks/remove}
+hooks: {install: hooks/install, wire: hooks/wire, health: hooks/health, discover: hooks/discover, adopt: hooks/adopt, upgrade_pre: hooks/upgrade_pre, upgrade_post: hooks/upgrade_post, remove: hooks/remove, options: hooks/options}
 images: images.lock                 # образы, закреплённые по digest
 compatibility: compat.yaml          # проверенные версии зависимостей
 ```
@@ -237,6 +237,7 @@ compatibility: compat.yaml          # проверенные версии зав
 | adopt | После подтверждения плана принятия | Связывает найденное с моделью Orbit без перезапуска |
 | upgrade\_pre, upgrade\_post | До и после обновления | Бэкап, миграции, проверка |
 | remove | Удаление роли | По умолчанию данные сохраняются |
+| options | При открытии формы | Только читает: возвращает допустимые значения полей `config_schema` из работающих сервисов (например, профили панели). Ядро подставляет их в форму как `enum`, перед применением значение проверяется снова |
 
 Код возврата: 0 успех, 10 «исход неизвестен, нужна сверка», остальные ошибка. Хуки идемпотентны. Модули принимаются только из основного репозитория после ревью.
 
@@ -246,7 +247,7 @@ compatibility: compat.yaml          # проверенные версии зав
 
 | Роль | Что разворачивается | Основные параметры |
 | --- | --- | --- |
-| panel | Панель и её зависимости по официальной инструкции, порты только на 127.0.0.1. Отдельный контейнер `remnawave-nginx` из инструкции не ставится: сайты панели и подписки с конфигурацией из docs.rw (те же `server`-блоки, заголовки, SSL-параметры) отдаются ingress-модулю сервера с upstream на 127.0.0.1 | Домен панели, SUB\_PUBLIC\_DOMAIN, секреты БД и JWT |
+| panel | Панель и её зависимости по официальной инструкции, порты только на 127.0.0.1. Отдельный контейнер `remnawave-nginx` из инструкции не ставится: сайты панели и подписки с конфигурацией из docs.rw (те же `server`-блоки, заголовки, SSL-параметры) отдаются ingress-модулю сервера с upstream на 127.0.0.1 | Домен панели, SUB\_PUBLIC\_DOMAIN, секреты БД и приложения (`APP_SECRET` и другие секреты из `.env.sample` закреплённой версии) |
 | node | remnawave/node в host-сети | NODE\_PORT, SECRET\_KEY из панели, профиль конфигурации |
 | subscription-page (опционально) | remnawave/subscription-page | APP\_PORT (3010), REMNAWAVE\_PANEL\_URL, REMNAWAVE\_API\_TOKEN, CUSTOM\_SUB\_PREFIX, TRUST\_PROXY |
 
@@ -598,6 +599,13 @@ compatibility: compat.yaml          # проверенные версии зав
 - **Ревизия.** Сохранённая версия конфигурации в журнале.
 
 ## История изменений
+
+**1.3 (14.12.2026), решения этапа M2.** Основание: ADR 0003, docs/m2/remnawave-official.md, решения заказчика 14.12.2026.
+
+| CR | Суть | Разделы |
+| --- | --- | --- |
+| CR-18 | Хук `options`: допустимые значения полей формы из работающих сервисов | 7, 8.3 |
+| CR-19 | Секрет панели Remnawave 3.4.11: `APP_SECRET` вместо отдельных JWT-секретов | 8.1 |
 
 **1.2 (13.12.2026), решения этапа M1.** Основание: ADR 0002, решения заказчика 13.12.2026.
 
