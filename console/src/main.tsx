@@ -2,6 +2,10 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Journal } from './Journal.tsx';
 import { Servers } from './Servers.tsx';
+import { Topology } from './Topology.tsx';
+import { Modules } from './Modules.tsx';
+import { Plan } from './Plan.tsx';
+import { text } from './text.ts';
 import { Setup } from './Setup.tsx';
 import { Login } from './Login.tsx';
 
@@ -23,12 +27,17 @@ function App() {
       <header>
         <h1>Orbit</h1>
         <nav>
-          <a href="/servers">Серверы</a> <a href="/journal">Журнал</a>
+          {([['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
+            <a key={href} href={href} style={{ marginRight: 12, fontWeight: location.pathname === href ? 'bold' : 'normal' }}>{label}</a>
+          ))}
         </nav>
         <span>{user} <button onClick={() => void logout()}>Выйти</button></span>
       </header>
       <main>{location.pathname === '/journal' && <Journal />}
-        {location.pathname === '/servers' && <Servers />}</main>
+        {location.pathname === '/servers' && <Servers />}
+        {location.pathname === '/topology' && <Topology />}
+        {location.pathname === '/modules' && <Modules />}
+        {location.pathname === '/plan' && <Plan />}</main>
     </>
   );
 }

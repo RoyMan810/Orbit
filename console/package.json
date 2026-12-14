@@ -7,6 +7,9 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@rjsf/core": "6.11",
+    "@rjsf/utils": "6.11",
+    "@rjsf/validator-ajv8": "6.11",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
