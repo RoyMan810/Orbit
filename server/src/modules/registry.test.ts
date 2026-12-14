@@ -55,6 +55,23 @@ describe('loadModules', () => {
     expect(() => loadModules(fixture({ foo: { 'module.yaml': y('bar'), 't.hbs': '' } }))).not.toThrow();
   });
 
+  it('routes: ws, повтор и недопустимые пути', () => {
+    const y = (kind: string, paths: string[]) => base('').replace('    stack:', `    expose: {port: 3000, kind: ${kind}, routes: [${paths.map((p) => `{path: "${p}", role: bar}`).join(', ')}]}\n    stack:`);
+    const errs = (kind: string, paths: string[]) => errorsOf(fixture({ foo: { 'module.yaml': y(kind, paths), 't.hbs': '' } }));
+    expect(errs('ws', ['/api/'])).toEqual(['modules/foo/module.yaml: roles.bar.expose[0].routes: маршруты допустимы только у expose вида http и webhook']);
+    expect(errs('http', ['/api/', '/api/'])).toEqual(['modules/foo/module.yaml: roles.bar.expose[0].routes: путь "/api/" повторяется']);
+    for (const p of ['/', '/a;b/', '/a{b}/', '/a"b/', '/a$b/', '/a b/', '/api']) expect(errs('http', [p]).length, p).toBeGreaterThan(0);
+    expect(() => loadModules(fixture({ foo: { 'module.yaml': y('webhook', ['/api/v1.0/', '/a_b-c~/'.replace('_', '')]), 't.hbs': '' } }))).not.toThrow();
+  });
+
+  it('writeOnly: в схеме роли и не строкового типа в схеме модуля', () => {
+    const roleY = base('').replace('    stack:', '    config_schema: r.json\n    stack:');
+    const wo = (type: string) => JSON.stringify({ type: 'object', properties: { k: { type, writeOnly: true } } });
+    expect(errorsOf(fixture({ foo: { 'module.yaml': roleY, 't.hbs': '', 'r.json': wo('string') } }))).toEqual(['modules/foo/module.yaml: roles.bar.config_schema: writeOnly поддерживается только в config_schema модуля, не роли']);
+    expect(errorsOf(fixture({ foo: { 'module.yaml': base('config_schema: s.json\n'), 't.hbs': '', 's.json': wo('integer') } }))).toEqual(['modules/foo/module.yaml: config_schema: writeOnly-поле k должно иметь type: string']);
+    expect(() => loadModules(fixture({ foo: { 'module.yaml': base('config_schema: s.json\n'), 't.hbs': '', 's.json': wo('string') } }))).not.toThrow();
+  });
+
   it('id не совпадает с каталогом', () => {
     const d = fixture({ foo: { 'module.yaml': base('', 'other'), 't.hbs': '' } });
     expect(errorsOf(d)).toEqual(['modules/foo/module.yaml: id: "other" не совпадает с именем каталога "foo"']);

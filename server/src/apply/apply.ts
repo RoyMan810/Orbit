@@ -86,7 +86,7 @@ function writeHealth(db: Db, stack: string, status: 'ok' | 'degraded' | 'fail' |
 const isHealth = (s: Step) => s.kind === 'hook' && s.data?.hook === 'health';
 
 /** Создаёт секретную Variable или обновляет значение, если она уже есть (повтор хука безопасен). */
-async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
+export async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
   const have = await client.getVariable(name).then(() => true, (e: unknown) => (e instanceof KomodoError ? false : Promise.reject(e)));
   if (have) await client.updateVariableValue({ name, value });
   else await client.createVariable({ name, value, is_secret: true });

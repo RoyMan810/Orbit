@@ -25,6 +25,9 @@ interface Placed {
 const validAddress = (a: string) =>
   isIP(a) !== 0 || (a.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(a) && !/(^|\.)\d+$/.test(a));
 
+/** Адрес для requires_address: не loopback, не unspecified, без зоны IPv6 (такой адрес с других хостов недостижим). */
+const reachableAddress = (a: string) => !/^localhost\.?$/i.test(a) && !a.includes('%') && !/^127\./.test(a) && !/^(::1?|0:0:0:0:0:0:0:[01]|0\.0\.0\.0)$/.test(a);
+
 const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
 
 function schemaIssues(t: unknown): Issue[] {
@@ -119,8 +122,9 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     // адрес: нужен ролям с requires_address, любой заданный адрес должен быть корректным
     const needAddr = bySi[si].filter((p) => p.role.requires_address);
     const addr = s.address ?? '';
-    if (addr ? !validAddress(addr) : needAddr.length) {
-      const bad = addr ? `${needAddr.length ? ', но' : ''} "${addr}" не IPv4, IPv6 и не имя хоста` : ', но он не указан';
+    const unreachable = !!addr && needAddr.length > 0 && validAddress(addr) && !reachableAddress(addr);
+    if (addr ? !validAddress(addr) || unreachable : needAddr.length) {
+      const bad = addr ? `${needAddr.length ? ', но' : ''} "${addr}" ${unreachable ? 'это localhost, loopback, неопределённый адрес или IPv6 с зоной: с других серверов он недостижим' : 'не IPv4, IPv6 и не имя хоста'}` : ', но он не указан';
       const msg = needAddr.length ? `${needAddr.map((p) => `Роль "${p.name}" модуля ${p.moduleId}`).join(', ')} требует адрес сервера "${s.id}"${bad}.` : `Адрес сервера "${s.id}":${bad}.`;
       add('R1', `servers[${si}].address`, msg, 'Укажите публичный IPv4, IPv6 или имя хоста сервера, например 203.0.113.5 или node1.example.com.');
     }

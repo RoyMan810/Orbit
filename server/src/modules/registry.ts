@@ -4,6 +4,7 @@ import type { ErrorObject, ValidateFunction } from 'ajv';
 import { parse } from 'yaml';
 import { createAjv } from '../ajv.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
+import { writeOnlyInSchema } from '../topology/secrets.ts';
 import schema from './manifest.schema.json' with { type: 'json' };
 
 export interface StackFile {
@@ -178,7 +179,11 @@ export function loadModules(dir: string): ModuleRegistry {
         paths.add(f.path);
       }
       [role.expose ?? []].flat().forEach((e, i) => {
+        if (e.kind === 'ws' && e.routes?.length) err(`roles.${rn}.expose[${i}].routes`, 'маршруты допустимы только у expose вида http и webhook');
+        const seen = new Set<string>();
         for (const r of e.routes ?? []) {
+          if (seen.has(r.path)) err(`roles.${rn}.expose[${i}].routes`, `путь "${r.path}" повторяется`);
+          seen.add(r.path);
           const target = m.roles[r.role];
           if (!target) err(`roles.${rn}.expose[${i}].routes`, `роль "${r.role}" не объявлена в модуле "${m.id}"`);
           else if ([target.expose ?? []].flat().length === 0) err(`roles.${rn}.expose[${i}].routes`, `у роли "${r.role}" нет expose: порт для маршрута "${r.path}" взять негде`);
@@ -204,6 +209,7 @@ export function loadModules(dir: string): ModuleRegistry {
         if (abs) {
           try {
             const parsed = JSON.parse(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+            if (writeOnlyInSchema(parsed).length) err(`roles.${rn}.config_schema`, 'writeOnly поддерживается только в config_schema модуля, не роли');
             roleConfigs.set(`${m.id}/${rn}`, { schema: parsed, validate: ajv.compile(parsed) });
           } catch (e) {
             err(`roles.${rn}.config_schema`, `невалидная JSON Schema: ${(e as Error).message}`);
@@ -218,6 +224,7 @@ export function loadModules(dir: string): ModuleRegistry {
       if (abs) {
         try {
           const parsed = JSON.parse(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+          for (const f of writeOnlyInSchema(parsed)) if (f.schema.type !== 'string') err('config_schema', `writeOnly-поле ${f.path.join('.')} должно иметь type: string`);
           configs.set(m.id, { schema: parsed, validate: ajv.compile(parsed) });
         } catch (e) {
           err('config_schema', `невалидная JSON Schema: ${(e as Error).message}`);

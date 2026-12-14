@@ -32,6 +32,7 @@ describe('validateTopology: адрес сервера (requires_address)', () =>
   it('пустая строка', () => expect(addrIssues(withAddr(''))).toHaveLength(1));
   it.each(['1.2.3', 'foo bar'])('некорректный "%s"', (a) => expect(addrIssues(withAddr(a))).toHaveLength(1));
   it.each(['203.0.113.5', '2001:db8::1', 'node1.example.com'])('корректный "%s"', (a) => expect(check(withAddr(a))).toEqual([]));
+  it.each(['localhost', '127.0.0.1', '127.1.2.3', '::1', '0.0.0.0', '::', 'fe80::1%eth0'])('недостижимый "%s"', (a) => expect(addrIssues(withAddr(a))).toHaveLength(1));
   it('роль без флага с пустым адресом проходит', () => expect(check(withAddr(undefined, ['dummy-agent']))).toEqual([]));
 });
 

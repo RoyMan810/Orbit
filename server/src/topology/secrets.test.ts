@@ -25,7 +25,7 @@ describe('collectSecretWrites', () => {
     const { merged, writes, errors } = collectSecretWrites(withSecret({ bot_token: 'tok-123' }), null, reg);
     expect(errors).toEqual([]);
     expect(writes).toEqual([{ moduleId: 'test-secret', path: ['bot_token'], variable: 'TEST_SECRET_BOT_TOKEN', value: 'tok-123' }]);
-    const sealed = sealSecrets(merged, writes, 42);
+    const sealed = sealSecrets(merged, writes, [], null, 42);
     expect(sealed.modules['test-secret'].config).toEqual({ bot_token: marker(42) });
     expect(JSON.stringify(sealed)).not.toContain('tok-123');
   });

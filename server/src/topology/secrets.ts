@@ -38,6 +38,22 @@ export function secretFields(schema: Record<string, unknown>, data: unknown, pat
   return out;
 }
 
+/**
+ * Все writeOnly-поля схемы без данных (для проверки при загрузке манифеста): properties и additionalProperties.
+ * shortcut: $ref, allOf/oneOf не обходятся (как в secretFields).
+ */
+export function writeOnlyInSchema(schema: Record<string, unknown>, path: string[] = []): { path: string[]; schema: Record<string, unknown> }[] {
+  const out: { path: string[]; schema: Record<string, unknown> }[] = [];
+  const visit = (key: string, sub: unknown) => {
+    if (!isObj(sub)) return;
+    if (sub.writeOnly === true) out.push({ path: [...path, key], schema: sub });
+    else out.push(...writeOnlyInSchema(sub, [...path, key]));
+  };
+  if (isObj(schema.properties)) for (const [k, s] of Object.entries(schema.properties)) visit(k, s);
+  if (isObj(schema.additionalProperties)) visit('*', schema.additionalProperties);
+  return out;
+}
+
 /** Имя секрета: путь полей в UPPER_SNAKE (всё, кроме [A-Za-z0-9], заменяется на `_`). */
 export const secretName = (path: string[]): string => path.join('_').replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
 
@@ -69,7 +85,16 @@ export function collectSecretWrites(topology: Topology, prev: Topology | null, r
   for (const [id, m] of Object.entries(merged?.modules ?? {})) {
     const schema = registry.configSchema(id);
     if (!schema || !isObj(m?.config)) continue;
-    for (const f of secretFields(schema, m.config)) {
+    const fields = secretFields(schema, m.config);
+    // разные ключи словаря могут дать одно имя Variable (a-b.c и a.b-c): секреты затёрли бы друг друга
+    const byName = new Map<string, string>();
+    for (const f of fields) {
+      const n = secretName(f.path);
+      const other = byName.get(n);
+      if (other) errors.push(`Поля ${other} и ${f.path.join('.')} модуля ${id} дают одно имя секрета ${n}; переименуйте ключ.`);
+      else byName.set(n, f.path.join('.'));
+    }
+    for (const f of fields) {
       const old = getAt((prev?.modules[id]?.config ?? {}) as Record<string, unknown>, f.path);
       if (isMarker(f.value)) continue;
       if (typeof f.value === 'string' && f.value !== '') {
@@ -88,10 +113,17 @@ export function collectSecretWrites(topology: Topology, prev: Topology | null, r
   return { merged, writes, errors };
 }
 
-/** Заменяет введённые значения маркерами (топология для БД и ответов). */
-export function sealSecrets(merged: Topology, writes: SecretWrite[], rev = Date.now()): Topology {
+/**
+ * Заменяет введённые значения маркерами (топология для БД и ответов). `failed`: записи, которые не дошли до Komodo;
+ * вместо открытого текста там остаётся прежний маркер из `prev` (или поле пусто).
+ */
+export function sealSecrets(merged: Topology, writes: SecretWrite[], failed: SecretWrite[] = [], prev: Topology | null = null, rev = Date.now()): Topology {
   const out = structuredClone(merged);
   for (const w of writes) setAt(out.modules[w.moduleId].config!, w.path, { $secret: 'set', rev } satisfies SecretMarker);
+  for (const w of failed) {
+    const old = getAt((prev?.modules[w.moduleId]?.config ?? {}) as Record<string, unknown>, w.path);
+    setAt(out.modules[w.moduleId].config!, w.path, isMarker(old) ? old : undefined);
+  }
   return out;
 }
 
