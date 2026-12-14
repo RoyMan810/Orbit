@@ -25,6 +25,8 @@ export interface IngressSite {
   allow: string[] | null;
   /** Сайт контроллера (ТЗ 17): шаблон обязан закрыть его `deny all` даже при пустом allow. */
   restricted: boolean;
+  /** Маршруты по путям из expose.routes (длинные пути раньше); пусто, если их нет. */
+  routes: { path: string; upstream: string; strip_prefix: boolean }[];
 }
 
 /** Всё, что видит шаблон роли. Логику топологии считает ядро, шаблон только подставляет и перебирает. */
@@ -139,7 +141,12 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
         if (!e.domain_key || !domain) continue;
         // ТЗ 17: интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
         const allow = p.moduleId === null ? topology.firewall.admin_allow_from : null;
-        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${e.port}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null });
+        const routes = (e.routes ?? []).flatMap((r) => {
+          const port = asList(registry.get(p.moduleId!)?.roles[r.role]?.expose)[0]?.port;
+          return port === undefined ? [] : [{ path: r.path, upstream: `http://127.0.0.1:${port}`, strip_prefix: r.strip_prefix ?? false }];
+        });
+        routes.sort((a, b) => b.path.length - a.path.length);
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${e.port}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null, routes });
       }
     }
     sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));

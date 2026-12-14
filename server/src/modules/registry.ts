@@ -18,6 +18,8 @@ export interface ExposeSpec {
   port: number;
   kind: 'http' | 'webhook' | 'ws';
   domain_key?: string;
+  /** Маршруты по путям на домене роли; role: другая роль того же модуля с expose. */
+  routes?: { path: string; role: string; strip_prefix?: boolean }[];
 }
 export interface PortSpec {
   port: number;
@@ -173,6 +175,13 @@ export function loadModules(dir: string): ModuleRegistry {
         if (paths.has(f.path)) err(`roles.${rn}.stack.files`, `путь "${f.path}" повторяется`);
         paths.add(f.path);
       }
+      [role.expose ?? []].flat().forEach((e, i) => {
+        for (const r of e.routes ?? []) {
+          const target = m.roles[r.role];
+          if (!target) err(`roles.${rn}.expose[${i}].routes`, `роль "${r.role}" не объявлена в модуле "${m.id}"`);
+          else if ([target.expose ?? []].flat().length === 0) err(`roles.${rn}.expose[${i}].routes`, `у роли "${r.role}" нет expose: порт для маршрута "${r.path}" взять негде`);
+        }
+      });
       if (rn in BUILTIN_ROLES) {
         err(`roles.${rn}`, `имя роли занято ядром Orbit`);
         continue;
