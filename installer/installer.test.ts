@@ -76,7 +76,9 @@ describe('installer', () => {
 
   it('Orbit ходит в Komodo через loopback и работает от uid 10001', () => {
     const compose = read('orbit.compose.yaml');
-    expect(compose).toContain('"@@KOMODO_DOMAIN@@:127.0.0.1"');
+    expect(compose).toContain('KOMODO_URL: http://127.0.0.1:9120');
+    expect(compose).toContain('KOMODO_PUBLIC_URL: https://@@KOMODO_DOMAIN@@');
+    expect(compose).not.toContain('extra_hosts');
     expect(compose).toContain('user: "10001:10001"');
     const sites = read('nginx-sites.conf');
     expect(sites.slice(sites.indexOf('server_name @@KOMODO_DOMAIN@@'))).toContain('allow 127.0.0.1;');

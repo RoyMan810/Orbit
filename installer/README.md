@@ -62,7 +62,7 @@ sudo ./installer/install.sh \
 | Gatus | образ по digest тега `stable`, порт `127.0.0.1:8081` | R3 |
 | acme.sh | образ по digest, `--server letsencrypt` явно | по умолчанию у acme.sh ZeroSSL |
 | Orbit | кэш проверки сессии 30 с | ТЗ 17 говорит о проверке через GET /user; без кэша каждый запрос консоли ходил бы в Komodo |
-| Orbit | `extra_hosts: <домен Komodo>:127.0.0.1` и `allow 127.0.0.1; allow ::1` в сайте Komodo | Orbit в host-сети иначе приходит на публичный адрес и получает 403 от allow-списка. extra_hosts работает при host-сети (Docker дописывает записи в /etc/hosts контейнера), на стенде не проверено |
+| Orbit | `KOMODO_URL: http://127.0.0.1:9120` (loopback, мимо ingress) и `KOMODO_PUBLIC_URL: https://<домен Komodo>` для агентов; `allow 127.0.0.1; allow ::1` в сайте Komodo оставлен | смена ingress контроллера (M3) не должна отрезать Orbit от Komodo; Komodo Core опубликован только на `127.0.0.1:9120`. Orbit принимает `http://` в KOMODO_URL лишь для loopback и требует KOMODO_PUBLIC_URL; на стенде не проверено |
 | acme.sh | `--install-cert --ecc`, отдельный сертификат на каждый домен (`certs/<домен>/`), выпуск скриптом `certs.sh` | ключ по умолчанию ec-256 (README acme.sh, таблица keylength); код 2 у `--issue` (пропуск) не ошибка; раскладка модуля: домены добавляются независимо |
 | Docker | apt-репозиторий Docker, `hold` пакетов не ставится | официальная инструкция; решение о hold за заказчиком |
 

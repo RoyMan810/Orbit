@@ -56,6 +56,16 @@ describe('loadConfig', () => {
     expect(() => loadConfig({})).toThrow(/KOMODO_URL/);
     expect(() => loadConfig({ KOMODO_URL: 'http://k.test' })).toThrow(/KOMODO_URL/);
   });
+  it('KOMODO_URL: http только для loopback, тогда нужен KOMODO_PUBLIC_URL', () => {
+    for (const h of ['127.0.0.1:9120', '[::1]:9120', 'localhost']) {
+      expect(() => loadConfig({ KOMODO_URL: `http://${h}` })).toThrow(/KOMODO_PUBLIC_URL/);
+    }
+    const c = loadConfig({ KOMODO_URL: 'http://127.0.0.1:9120', KOMODO_PUBLIC_URL: 'https://k.test/' });
+    expect(c.komodoUrl).toBe('http://127.0.0.1:9120');
+    expect(c.komodoPublicUrl).toBe('https://k.test');
+    expect(() => loadConfig({ KOMODO_URL: 'http://127.0.0.1:9120', KOMODO_PUBLIC_URL: 'http://k.test' })).toThrow(/KOMODO_PUBLIC_URL/);
+    expect(() => loadConfig({ KOMODO_URL: 'http://127.0.0.1.evil.test', KOMODO_PUBLIC_URL: 'https://k.test' })).toThrow(/KOMODO_URL/);
+  });
   it('по умолчанию слушает 127.0.0.1', () => {
     expect(loadConfig({ KOMODO_URL: 'https://k.test' }).host).toBe('127.0.0.1');
   });
