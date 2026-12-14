@@ -54,6 +54,8 @@ export interface RoleSpec {
     reload?: { service: string; command: string; host_command?: never } | { host_command: string; service?: never; command?: never };
     /** Секреты формы модуля (writeOnly) доступны в pre_deploy через контекст admin_secrets; смена даёт деплой без перезапуска. */
     admin_secrets?: boolean;
+    /** Суточная команда планировщика на хосте в run_directory (например, перезагрузка после продления сертификата); строка только из манифеста. */
+    scheduled_reload?: { host_command: string };
     /** Шаблон Handlebars команды shell перед compose up (config.pre_deploy стека); рендерится ядром. */
     pre_deploy?: string;
     /** То же после compose up (config.post_deploy). */

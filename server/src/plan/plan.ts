@@ -10,7 +10,7 @@ import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove';
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -266,7 +266,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   // TODO(не проверено на стенде): deployed_contents у не деплоенного стека (ожидается null)
   const deployed = have?.info?.deployed_contents;
   if (exists && deployed !== undefined && !restartAll && !restartSvc.size && !force) {
-    // deployed null и проект уже запущен (принятая установка, например nginx контроллера): файлы совпадают, деплой не нужен
+    // deployed null и проект уже запущен (принятая установка, например ingress контроллера): файлы совпадают, деплой не нужен
     const stale = deployed === null ? !have.running : st.files.some((f) => {
       const file = spec.files.find((x) => x.path === f.path)!;
       if (f.path !== st.compose_path && file.on_change === 'reload') return false;
@@ -285,7 +285,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
     const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
     const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем nginx (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: (restarts.length > 0 || adopting) && !!role.restart_dangerous,
         data: { force },
@@ -350,14 +350,36 @@ export function buildPlan(input: PlanInput): Plan {
   const appliedStacks = applied ? stacksOf(applied, registry) : [];
   const scheduled = new Set<string>();
   const steps: Step[] = [];
-  // шаги ingress сервера идут перед первым хуком wire/health любой роли этого сервера: домен попадает в nginx до проверки
-  // (upstream по IP, nginx терпит недоступный); остальной порядок шагов не меняется
+  // шаги ingress сервера идут перед первым хуком wire/health любой роли этого сервера: домен попадает в ingress до проверки
+  // (upstream по IP, ingress терпит недоступный); остальной порядок шагов не меняется
   const isLate = (x: Step) => x.kind === 'hook' && (x.data?.hook === 'wire' || x.data?.hook === 'health');
   const done = new Set<string>();
   const stepsOf = (st: RenderedStack): Step[] => {
     // I3: имя стека не зависит от модуля; при смене модуля старый стек удаляется, новый создаётся (оба опасны)
     const old = appliedStacks.find((a) => a.name === st.name && a.module !== st.module);
     if (old && komodo.stacks[st.name]) {
+      const have = komodo.stacks[st.name];
+      const cfg = desiredConfig(st, roleOf(st, registry).stack!);
+      // смена типа ingress: каталог и проект у модулей разные, стек Komodo один; если конфигурация уже новая, переключение выполнено
+      if (st.role === 'ingress') {
+        if (!configDiff(cfg, have.config).some((f) => f === 'run_directory' || f === 'project_name')) return stackSteps(st, input, scheduled);
+        const ingressOf = (t: Topology | null) => t?.servers.find((x) => x.id === st.server)?.ingress ?? old.module;
+        // после переключения стек в Komodo уже с новой конфигурацией, но без файлов и деплоя: дальше обычные шаги
+        const next = { ...have, config: cfg, info: { remote_contents: [], deployed_contents: null }, running: false };
+        const sw: Step = {
+          id: `${st.name}:ingress.switch`,
+          server: st.server,
+          stack: st.name,
+          kind: 'ingress.switch',
+          summary: `Сменить ingress на сервере ${st.server}: ${ingressOf(applied)} → ${ingressOf(topology)}; сайты сервера будут недоступны на время переключения`,
+          restarts: [st.name],
+          dangerous: true,
+          data: { config: cfg },
+        };
+        const rest = stackSteps(st, { ...input, komodo: { ...komodo, stacks: { ...komodo.stacks, [st.name]: next } } }, scheduled);
+        // новый проект ещё не деплоился: DeployStackIfChanged не гарантирует запуск, нужен DeployStack
+        return [sw, ...rest.map((x) => (x.kind === 'stack.deploy' ? { ...x, data: { force: true } } : x))];
+      }
       const rest = Object.fromEntries(Object.entries(komodo.stacks).filter(([n]) => n !== st.name));
       const created = stackSteps(st, { ...input, komodo: { ...komodo, stacks: rest } }, scheduled);
       return [...removeSteps(old, registry), ...created.map((x) => (x.kind === 'stack.create' ? { ...x, dangerous: true } : x))];

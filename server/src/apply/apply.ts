@@ -33,10 +33,12 @@ export interface ApplyDeps {
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
-const RECONCILABLE = new Set(['stack.create', 'stack.update', 'stack.remove', 'file.write', 'variable.create']);
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create']);
 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+const CHECK_ATTEMPTS = 5;
 
 export function reloadCommand(d: { run_directory: string; project_name: string; service?: string; command?: string; host_command?: string }): string {
   // host_command: скрипт стека на хосте (строка из манифеста), контейнер не нужен
@@ -105,6 +107,36 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
   let error: string | undefined;
   let softFail = false;
+  // смена ingress: прежняя конфигурация стека из GetStack до DestroyStack (для отката)
+  const switched = new Map<string, object>();
+
+  /** После деплоя нового ingress: каждый домен сайтов сервера отвечает на 127.0.0.1:443 (любой код кроме 000); иначе откат на прежний ingress. */
+  const verifySwitch = async (s: Step): Promise<void> => {
+    const domains = buildContext(d.topology, registry, s.server, 'ingress').ingress?.sites.map((x) => x.domain) ?? [];
+    const probe = (dom: string) =>
+      `curl -sk -o /dev/null -m 10 -w '%{http_code}' --resolve ${q(`${dom}:443:127.0.0.1`)} ${q(`https://${dom}/`)}; echo`;
+    let silent: string[] = domains;
+    for (let i = 0; i < CHECK_ATTEMPTS && silent.length; i++) {
+      if (i) await new Promise((r) => setTimeout(r, d.poll?.intervalMs ?? 3000));
+      const next: string[] = [];
+      for (const dom of silent) {
+        const r = await client.executeTerminal(s.server, probe(dom));
+        if (r.exitCode === null) throw new Error(`Проверка сайта ${dom} после смены ingress: код выхода не получен`); // исход неизвестен
+        if (r.lines.map((l) => l.trim()).filter(Boolean).at(-1) === '000' || r.exitCode !== 0) next.push(dom);
+      }
+      silent = next;
+    }
+    if (!silent.length) return;
+    try {
+      await client.waitUpdate(await client.destroyStack(s.stack), d.poll);
+      await client.updateStack(s.stack, switched.get(s.stack) as never);
+      await client.waitUpdate(await client.deployStack(s.stack), d.poll);
+    } catch (e) {
+      // сбой посреди отката: состояние сервера неизвестно, обычный Error = unknown
+      throw new Error(`Сайты не отвечают после смены ingress (${silent.join(', ')}), откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
+    }
+    throw new PlanError(`Сайты не отвечают после смены ingress (${silent.join(', ')}); прежний ingress возвращён`);
+  };
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   const exec = async (s: Step): Promise<string | undefined> => {
@@ -128,8 +160,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         await wait(await client.writeStackFileContents({ stack: s.stack, file_path: data.path as string, contents: data.contents as string }));
         written.push(writtenOf(s));
         return;
+      case 'ingress.switch':
+        // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
+        switched.set(s.stack, (await client.getStack(s.stack)).config);
+        await wait(await client.destroyStack(s.stack));
+        await client.updateStack(s.stack, data.config as never);
+        return;
       case 'stack.deploy':
         await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
+        if (switched.has(s.stack)) await verifySwitch(s);
         return;
       case 'reload': {
         const r = await client.executeTerminal(s.server, reloadCommand(data as never));
@@ -188,7 +227,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     if (s.kind === 'stack.remove') writeOrbitStacks(db, d.author, readOrbitStacks(db).filter((n) => n !== s.stack));
   };
 
-  /** I1: после отказа nginx -t (или deploy) возвращает файлы стека к содержимому из плана; новые файлы остаются. */
+  /** I1: после отказа проверки конфигурации (или deploy) возвращает файлы стека к содержимому из плана; новые файлы остаются. */
   const rollback = async (stack: string): Promise<string> => {
     const mine = written.filter((w) => w.stack === stack);
     const restored: string[] = [];
@@ -260,7 +299,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       const soft = Boolean(s.data?.retry) && !unknown;
       if (!soft) status = unknown ? 'unknown' : 'failed';
       let text = msg(e);
-      if (!unknown && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
+      if (!unknown && !switched.has(s.stack) && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
         const back = await rollback(s.stack);
         if (back) text += ` ${back}`;
       }

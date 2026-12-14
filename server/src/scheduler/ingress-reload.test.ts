@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
 import { listJournal } from '../journal.ts';
 import { loadModules } from '../modules/registry.ts';
+import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { controllerTopology } from '../topology/controller.ts';
 import { DAY_MS, reloadIngressOnce, startIngressReload } from './ingress-reload.ts';
 
@@ -34,13 +35,24 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe('суточная перезагрузка nginx', () => {
+describe('суточная перезагрузка ingress', () => {
   it('команда: cd в каталог модуля и certs.sh reload-if-renewed на сервере с ingress nginx; перезагрузка пишется в журнал', async () => {
     setApplied(true);
     exec.mockResolvedValue({ lines: ['reloaded'], exitCode: 0 });
     await reloadIngressOnce(base());
     expect(exec).toHaveBeenCalledWith('ctl', "cd '/opt/orbit/ingress' && { sh ./certs.sh issue-missing || echo issue-failed; } && sh ./certs.sh reload-if-renewed");
     expect(procedures().map((p) => [p.status, p.author])).toEqual([['succeeded', 'scheduler']]);
+  });
+
+  it('серверы берутся по полю манифеста: роль без scheduled_reload игнорируется, с полем выполняется его команда в каталоге роли', async () => {
+    const fx = fixtureRegistry();
+    db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(singleServer()));
+    exec.mockResolvedValue({ lines: ['reloaded'], exitCode: 0 });
+    await reloadIngressOnce({ ...base(), registry: fx });
+    expect(exec).not.toHaveBeenCalled();
+    fx.get('ingress-test')!.roles.ingress.stack!.scheduled_reload = { host_command: 'echo reloaded' };
+    await reloadIngressOnce({ ...base(), registry: fx });
+    expect(exec.mock.calls).toEqual([['main', "cd '/opt/ingress-test' && echo reloaded"]]);
   });
 
   it('сертификат не менялся: журнал не засоряется', async () => {
