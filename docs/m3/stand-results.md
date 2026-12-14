@@ -15,6 +15,7 @@
 | K5 | Доставка ключа: Variable = base64(PEM), `pre_deploy`: `umask 077 && mkdir -p certs/<домен> && printf %s [[VAR]] \| base64 -d > certs/<домен>/privkey.pem` | Работает: sha256 файла совпал с исходным, права 600, каталог 700, владелец root; в логах `<T3_SECRET>` |
 | K6 | `DeployStack` без изменений compose и `.env` | Контейнер не пересоздаётся (`Container ... Running`). Изменение `.env` пересоздаёт контейнер |
 | K7 | Файлы, записанные `WriteStackFileContents` и `.env` | Права 600, владелец root. Содержимое файла видно в логах Update (`File contents to write`): секреты так писать нельзя |
+| K8 | `GetVariable` несуществующей Variable | **500** `{"error":"no variable found with given name: <ИМЯ>"}`: тот же статус, что у недействительного JWT; «нет Variable» различается только по тексту ошибки |
 
 Следствия для задач: T3 (смена секрета → принудительный деплой ролей, которые его используют, в плане), T6 (ключ своего сертификата: Variable в base64 и `pre_deploy`, затем перезагрузка ingress без перезапуска контейнера).
 
