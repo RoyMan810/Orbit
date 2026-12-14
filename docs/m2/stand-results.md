@@ -53,3 +53,19 @@
 | `config.post_deploy {path:"", command, shell_mode:true}` | Выполняется после `compose up` (этап «Post Deploy» в Update), рабочий каталог `run_directory`; `docker compose -p <проект> exec -T <сервис> …` из него работает (временный стек `t0f`, удалён) |
 | Образ acme.sh `--entrypoint openssl` | `docker run --rm --entrypoint openssl <образ acme.sh с digest> req -x509 -newkey ec …` создаёт самоподписанную пару: в образе есть openssl |
 | Разовый сбой деплоя | Первый `DeployStack` стека `t0e` завершился `success:false` с «Timed out waiting for message / deadline has elapsed» без этапов compose; повтор на таком же стеке прошёл. Это сбой связи Core с Periphery, Orbit показывает его как отказ шага с текстом и повтор применения его исправляет |
+
+## 14.12.2026. ACME и контроллер на временном VPS (Ubuntu 24.04, 2 vCPU / 4 ГБ, публичный IPv4)
+
+Временный VPS заказчика с тестовыми доменами Orbit и Komodo (A-записи на VPS). Не боевой сервер; после проверки заказчику рекомендовано удалить VPS или сменить пароль root. Образ Orbit собран на VPS из `feat/m2` (e7f9245) через `git archive`; Docker поставлен функцией `install_docker` установщика (официальный apt-репозиторий Docker 29.10.2, Compose v5.8.1). Мастер пройден через HTTP API Console.
+
+| Проверка | Результат |
+| --- | --- |
+| Установщик с `--acme-email … --acme-staging` | Код 0. acme.sh в режиме daemon, HTTP-01 через webroot: оба домена выпущены на staging Let's Encrypt (`(STAGING) … YE1/YE2`), nginx отдаёт их |
+| Повторный запуск установщика без `--acme-staging` | Код 0, но **сертификат не перевыпущен**: `acme.sh --issue --server letsencrypt` ответил «Skipping. Next renewal time is …» (код 2), осталась staging-пара. acme.sh хранит CA домена, продление тоже пошло бы через staging. **Ошибка M2, найдена на VPS**: при смене `acme_server` нужен `--force` (исправление в fix-c2, пункт 26) |
+| Боевой выпуск (`--issue --server letsencrypt --force`) | Оба домена: «Cert success», издатель `Let's Encrypt YE1`, снаружи `ssl_verify_result=0`. Сразу после `nginx -s reload` новые соединения ещё ненадолго получали старый сертификат от завершающихся воркеров (плавная перезагрузка) |
+| Ограничение доступа `allow`/`deny` | Сканер с чужого адреса получил 403. Gatus контроллера (`https://<домен Orbit>/api/health` из docker-сети 172.20.0.2) тоже получает 403: известный открытый вопрос M1 (`TODO(M2)` в конфигурации Gatus, решается в модуле monitoring-gatus) |
+| Мастер | Пройден; разовый 502 `telegram_unreachable` на тестовом сообщении, повтор прошёл (Telegram с VPS доступен) |
+| Захват ingress контроллера (первый план) | План: `stack.create` (`files_on_host`, `run_directory /opt/orbit/ingress`, `project_name orbit-ingress`, `pre_deploy sh ./certs.sh prepare`, `post_deploy sh ./certs.sh issue`), 4 × `file.write`, `stack.deploy {force:true}`. Применено, процедура `succeeded` за 10 с. **`DeployStack` уже запущенного проекта контейнеры не пересоздал**: ID и `StartedAt` у `orbit-nginx` и `orbit-acme` те же. `post_deploy` переустановил сертификаты (действительные, выпуск пропущен) |
+| Повторный план после применения | Пуст (`steps: []`): `deployed_contents` совпал с желаемыми файлами |
+| Принудительное продление `acme.sh --renew --ecc --force` | «Cert success», acme.sh сам выполнил сохранённый `--install-cert`: `fullchain.pem` обновлён, nginx до перезагрузки отдаёт старый серийный номер |
+| Суточная перезагрузка планировщиком | Первый проход через 5 минут после старта Orbit: терминал Komodo от имени служебного пользователя (`komodo-service.json`), `certs.sh reload-if-renewed` → `reloaded`, процедура `ingress.reload succeeded` (автор `scheduler`), nginx отдаёт новый серийный номер. Без нового сертификата `reload-if-renewed` печатает `unchanged` и журнал не пишет. Права служебного пользователя (Terminal на сервер) достаточны |
