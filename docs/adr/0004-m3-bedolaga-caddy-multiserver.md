@@ -30,6 +30,7 @@ M3 добавляет модуль Bedolaga (бот и кабинет), моду
 - Роли: `bot` (бот, PostgreSQL, Redis одним стеком, `expose {port: 8080, kind: webhook, domain_key: bot}`, `requires: remnawave.api`) и `cabinet` (готовый образ, `expose {domain_key: cabinet, routes: [/api/ → bot]}`, `requires` бот на том же сервере). Порядок выкатки: панель, бот, кабинет (ТЗ 9).
 - Образы ghcr того же тега по digest вместо `build: .` (вынужденное отклонение, ТЗ 9). `.env` бота генерирует Orbit: минимальный набор, `DATABASE_MODE=postgresql`, без пустых числовых строк (`.env.example` как есть не проходит проверку настроек, M0). Каталоги `logs`, `data`, `uploads` с владельцем 1000.
 - Секреты: `BOT_TOKEN` и `ADMIN_IDS` вводит администратор (`writeOnly` для токена), `REMNAWAVE_API_KEY` выдаёт `grant`, пароль БД, `WEBHOOK_SECRET_TOKEN`, `CABINET_JWT_SECRET` и прочие генерирует install.
+- Порт веб-сервера бота (`WEB_API_PORT`) — поле формы модуля, по умолчанию официальные 8080. На сервере контроллера 127.0.0.1:8080 занят Orbit, поэтому на T1 проверка R5 отклоняет топологию с подсказкой сменить порт бота (решение заказчика 15.12.2026, отклонения от документации нет). Для этого `expose.port` принимает `{config_key, default}`, как `ports[]`.
 - compat.yaml: пара бот 5.3.0 ↔ кабинет 1.83.0, `remnawave_min: 3.0.0` (вручную из заметок релизов).
 - Отклонения и их причины записываются в modules/bedolaga/README.md.
 
