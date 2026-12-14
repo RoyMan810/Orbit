@@ -7,6 +7,7 @@ import { KomodoClient } from './komodo/client.ts';
 import { registerServers, type ClientFactory } from './servers.ts';
 import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index.ts';
 import { loadModules } from './modules/registry.ts';
+import { registerTopology } from './topology/routes.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -23,8 +24,8 @@ export async function buildApp(
     logger: { level: config.logLevel, redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
   });
 
-  // битый модуль роняет запуск с понятной ошибкой; к маршрутам реестр подключат следующие задачи
-  loadModules(config.modulesDir);
+  // битый модуль роняет запуск с понятной ошибкой
+  const registry = loadModules(config.modulesDir);
 
   markInterruptedProcedures(db);
   app.addHook('onClose', async () => db.close());
@@ -37,6 +38,7 @@ export async function buildApp(
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
   registerServers(app, config, db, makeClient, auth);
+  registerTopology(app, config, db, registry);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

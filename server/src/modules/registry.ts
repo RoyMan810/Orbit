@@ -60,6 +60,8 @@ export interface ModuleRegistry {
   list(): ModuleManifest[];
   /** Единственный модуль, владеющий ролью (R1). */
   roleOwner(role: string): { module: ModuleManifest; role: RoleSpec } | undefined;
+  /** Каталог модуля (для чтения config_schema и шаблонов). */
+  dirOf(id: string): string;
 }
 
 export class ModuleLoadError extends Error {
@@ -134,5 +136,5 @@ export function loadModules(dir: string): ModuleRegistry {
     modules.set(m.id, m);
   }
   if (errors.length) throw new ModuleLoadError(errors);
-  return { get: (id) => modules.get(id), list: () => [...modules.values()], roleOwner: (r) => owners.get(r) };
+  return { get: (id) => modules.get(id), list: () => [...modules.values()], roleOwner: (r) => owners.get(r), dirOf: (id) => join(root, id) };
 }
