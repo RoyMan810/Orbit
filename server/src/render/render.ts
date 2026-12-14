@@ -1,0 +1,91 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import Handlebars from 'handlebars';
+import type { ModuleRegistry } from '../modules/registry.ts';
+import type { Topology } from '../topology/types.ts';
+import { buildContext, placedRoles, variableName } from './context.ts';
+
+export interface RenderedFile {
+  path: string;
+  contents: string;
+}
+
+/** Стек Komodo: имя `<serverId>-<role>`, файлы на хосте в run_directory (ADR 0003). */
+export interface RenderedStack {
+  name: string;
+  server: string;
+  role: string;
+  module: string;
+  run_directory: string;
+  project_name: string;
+  /** Путь compose-файла относительно run_directory. */
+  compose_path: string;
+  files: RenderedFile[];
+  /** Строки `ИМЯ=[[VARIABLE]]`: Komodo подставит секреты и запишет .env. */
+  environment: string;
+  /** Имена секретных Variables Komodo. */
+  secrets: string[];
+}
+
+export interface DesiredState {
+  servers: Record<string, { stacks: RenderedStack[] }>;
+}
+
+export class RenderError extends Error {
+  moduleId: string;
+  role: string;
+  template: string;
+  constructor(moduleId: string, role: string, template: string, cause: string) {
+    super(`Ошибка рендера ${moduleId}/${role}, шаблон ${template}: ${cause}`);
+    this.name = 'RenderError';
+    this.moduleId = moduleId;
+    this.role = role;
+    this.template = template;
+  }
+}
+
+// изолированный экземпляр: только встроенные хелперы
+const hbs = Handlebars.create();
+
+/** null: у роли нет стека (встроенные роли и роли без stack). */
+export function renderRole(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string): RenderedStack | null {
+  const p = placedRoles(topology, registry).find((x) => x.server.id === serverId && x.name === roleName);
+  const spec = p?.role.stack;
+  if (!p?.moduleId || !spec) return null;
+  const ctx = buildContext(topology, registry, serverId, roleName);
+  const dir = registry.dirOf(p.moduleId);
+  const files = spec.files.map((f) => {
+    try {
+      const src = readFileSync(join(dir, f.template), 'utf8');
+      return { path: f.path, contents: hbs.compile(src, { strict: true, noEscape: true })(ctx) };
+    } catch (e) {
+      throw new RenderError(p.moduleId!, roleName, f.template, (e as Error).message);
+    }
+  });
+  const secrets = spec.secrets ?? [];
+  return {
+    name: `${serverId}-${roleName}`,
+    server: serverId,
+    role: roleName,
+    module: p.moduleId,
+    run_directory: spec.run_directory,
+    project_name: spec.project_name,
+    compose_path: (spec.files.find((f) => f.compose) ?? spec.files[0]).path,
+    files,
+    environment: secrets.map((s) => `${s}=[[${variableName(p.moduleId!, s)}]]`).join('\n'),
+    secrets: secrets.map((s) => variableName(p.moduleId!, s)),
+  };
+}
+
+export function renderTopology(topology: Topology, registry: ModuleRegistry): DesiredState {
+  const servers: DesiredState['servers'] = {};
+  for (const s of topology.servers) {
+    const stacks: RenderedStack[] = [];
+    for (const r of s.roles) {
+      const st = renderRole(topology, registry, s.id, r);
+      if (st) stacks.push(st);
+    }
+    servers[s.id] = { stacks };
+  }
+  return { servers };
+}

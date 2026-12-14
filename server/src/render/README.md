@@ -1,0 +1,17 @@
+# Рендерер: контракт контекста для авторов модулей
+
+Шаблон роли (`*.hbs`) рендерится Handlebars в строгом режиме (`strict`, `noEscape`, только встроенные хелперы): неизвестная переменная роняет рендер (`RenderError`). Логику топологии считает ядро, шаблон только подставляет и перебирает; одни и те же шаблоны работают для 1 и для 10 серверов.
+
+Контекст (тип `RenderContext` в `context.ts`):
+
+- `server.id`, `server.address`: сервер, на котором рендерится роль (`address` может быть `null`);
+- `role`: имя роли; `module.id`, `module.version`, `module.config`: параметры модуля из топологии (секретов там нет);
+- `domains`: все домены топологии, ключ → домен (`{{domains.panel}}`);
+- `secrets`: имя из `stack.secrets` роли → `[[<МОДУЛЬ>_<ИМЯ>]]` (`{{secrets.APP_SECRET}}`). Значение подставит Komodo из секретной Variable; в `environment` стека те же секреты попадают в `.env` строками `ИМЯ=[[VARIABLE]]`;
+- `endpoints[<capability>]` и `endpoints.roles.<роль>`: адрес роли с `expose`, которая выдаёт эту возможность (`provides` роли или модуля). Правило R2: поставщик на том же сервере → `http://127.0.0.1:<порт>`, на другом → `https://<домен domain_key>`. Для имён с точкой: `{{endpoints.[remnawave.api]}}`;
+- `ingress` (только у роли `ingress`): `type` и `sites[]` = `{domain, domain_key, upstream, kind, role, module, allow}` для всех `expose` ролей сервера, включая controller (Orbit, Komodo); отсортированы по домену. `allow` непуст только у сайтов контроллера (адреса администратора), иначе `null`;
+- `admin_allow_from`: адреса администратора.
+
+Имя стека Komodo: `<serverId>-<роль>`. Имя секретной Variable: `variableName(moduleId, секрет)`, например `REMNAWAVE_APP_SECRET`.
+
+Golden-тесты: эталоны лежат в `<каталог модуля>/test/golden/<фикстура>/<сервер>/<стек>/<файл>` (`_environment`: строки environment). Обновить: `UPDATE_GOLDEN=1 npm test`, изменения эталонов смотрите в ревью.

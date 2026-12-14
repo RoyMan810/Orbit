@@ -1,0 +1,134 @@
+import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { BUILTIN_ROLES } from '../topology/builtin.ts';
+import type { Topology, TopologyServer } from '../topology/types.ts';
+
+const INGRESS_ROLE = 'ingress';
+/** Идентификатор «модуля» для встроенных ролей ядра (в ingress.sites). */
+const CORE_MODULE = 'core';
+
+/** Адреса, которые ядро вычисляет по R2: ключ возможности (capability) и roles[<имя роли>]. */
+export interface Endpoints {
+  /** Первый (или единственный) expose каждой роли топологии. */
+  roles: Record<string, string>;
+  [capability: string]: string | Record<string, string>;
+}
+
+export interface IngressSite {
+  domain: string;
+  domain_key: string;
+  /** Всегда 127.0.0.1: по R3 службы публикуются только на loopback. */
+  upstream: string;
+  kind: ExposeSpec['kind'];
+  role: string;
+  module: string;
+  /** Адреса, которым разрешён доступ (allow/deny); null: без ограничения в nginx. */
+  allow: string[] | null;
+}
+
+/** Всё, что видит шаблон роли. Логику топологии считает ядро, шаблон только подставляет и перебирает. */
+export interface RenderContext {
+  server: { id: string; address: string | null };
+  /** Имя роли, для которой рендерится шаблон. */
+  role: string;
+  /** Параметры модуля из topology.modules[id].config (секретов там нет). */
+  module: { id: string; version: string; config: Record<string, unknown> };
+  /** Все домены топологии: ключ → домен. */
+  domains: Record<string, string>;
+  /** Имя секрета → `[[<ИМЯ Variable>]]`; значение подставит Komodo. */
+  secrets: Record<string, string>;
+  endpoints: Endpoints;
+  /** Только у роли ingress: сайты всех ролей этого сервера. */
+  ingress?: { type: string; sites: IngressSite[] };
+  admin_allow_from: string[];
+}
+
+export interface PlacedRole {
+  server: TopologyServer;
+  name: string;
+  /** null у встроенных ролей ядра. */
+  moduleId: string | null;
+  role: RoleSpec;
+}
+
+const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
+
+/** Имя секретной Variable в Komodo: <МОДУЛЬ>_<ИМЯ> в UPPER_SNAKE, чтобы модули не пересекались. */
+export function variableName(moduleId: string, secret: string): string {
+  return `${moduleId}_${secret}`.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
+}
+
+/** Все роли топологии с их модулями (роль ingress берётся у модуля ingress-<тип>). Неизвестные роли пропускаются: их ловит validateTopology. */
+export function placedRoles(t: Topology, registry: ModuleRegistry): PlacedRole[] {
+  const out: PlacedRole[] = [];
+  for (const server of t.servers) {
+    for (const name of server.roles) {
+      const builtin = BUILTIN_ROLES[name];
+      if (builtin) {
+        out.push({ server, name, moduleId: null, role: builtin });
+        continue;
+      }
+      const moduleId = name === INGRESS_ROLE ? (server.ingress ? `ingress-${server.ingress}` : undefined) : registry.roleOwner(name)?.module.id;
+      const role = moduleId ? registry.get(moduleId)?.roles[name] : undefined;
+      if (moduleId && role) out.push({ server, name, moduleId, role });
+    }
+  }
+  return out;
+}
+
+export function buildContext(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string): RenderContext {
+  const server = topology.servers.find((s) => s.id === serverId);
+  if (!server) throw new Error(`Сервер "${serverId}" не найден в топологии`);
+  const placed = placedRoles(topology, registry);
+  const me = placed.find((p) => p.server.id === serverId && p.name === roleName);
+  if (!me?.moduleId) throw new Error(`Роль "${roleName}" на сервере "${serverId}" не даёт стека (нет в топологии или встроенная)`);
+  const manifest = registry.get(me.moduleId)!;
+
+  const secrets = Object.fromEntries((me.role.stack?.secrets ?? []).map((s) => [s, `[[${variableName(me.moduleId!, s)}]]`]));
+
+  // R2: тот же сервер → loopback (R3: службы слушают 127.0.0.1), другой сервер → публичный домен ingress.
+  // shortcut: внутреннее имя в общей docker-сети `orbit` по R2 заменено на 127.0.0.1; менять, когда модулю
+  // понадобится обращение контейнер→контейнер (loopback хоста из контейнера недоступен).
+  const addressOf = (p: PlacedRole, e: ExposeSpec): string | undefined => {
+    if (p.server.id === serverId) return `http://127.0.0.1:${e.port}`;
+    const domain = e.domain_key ? topology.domains[e.domain_key] : undefined;
+    return domain ? `https://${domain}` : undefined;
+  };
+  // сначала роли своего сервера, чтобы при нескольких поставщиках выигрывал локальный
+  const ordered = [...placed.filter((p) => p.server.id === serverId), ...placed.filter((p) => p.server.id !== serverId)];
+  const endpoints: Endpoints = { roles: {} };
+  for (const p of ordered) {
+    const e = asList(p.role.expose)[0];
+    if (!e || p.name === INGRESS_ROLE) continue;
+    const addr = addressOf(p, e);
+    if (!addr) continue;
+    endpoints.roles[p.name] ??= addr;
+    const caps = [...(p.role.provides ?? []), ...(p.moduleId ? (registry.get(p.moduleId)?.provides ?? []) : [])];
+    for (const c of caps) if (!(c.capability in endpoints)) endpoints[c.capability] = addr;
+  }
+
+  const ctx: RenderContext = {
+    server: { id: server.id, address: server.address ?? null },
+    role: roleName,
+    module: { id: manifest.id, version: manifest.version, config: topology.modules[manifest.id]?.config ?? {} },
+    domains: topology.domains,
+    secrets,
+    endpoints,
+    admin_allow_from: topology.firewall.admin_allow_from,
+  };
+
+  if (roleName === INGRESS_ROLE) {
+    const sites: IngressSite[] = [];
+    for (const p of placed.filter((x) => x.server.id === serverId)) {
+      for (const e of asList(p.role.expose)) {
+        const domain = e.domain_key ? topology.domains[e.domain_key] : undefined;
+        if (!e.domain_key || !domain) continue;
+        // ТЗ 17: интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
+        const allow = p.moduleId === null ? topology.firewall.admin_allow_from : null;
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${e.port}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow });
+      }
+    }
+    sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));
+    ctx.ingress = { type: server.ingress ?? '', sites };
+  }
+  return ctx;
+}
