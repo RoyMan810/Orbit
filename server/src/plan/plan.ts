@@ -204,7 +204,12 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
         }),
       );
       changed = true;
-      if (fields.some((f) => f !== 'config_files')) force = restartAll = true;
+      if (fields.some((f) => f !== 'config_files' && f !== 'pre_deploy')) force = restartAll = true;
+      // pre_deploy не меняет compose и .env: контейнер не пересоздаётся (K6), нужен деплой для запуска команды и reload
+      if (fields.includes('pre_deploy')) {
+        force = true;
+        if (spec.reload) needReload = true;
+      }
     }
   }
 
@@ -213,6 +218,12 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   const nowRevs = markerRevs(input.topology, registry);
   const rotated = (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`));
   if (exists && rotated.length) force = restartAll = changed = true;
+  // секреты формы в pre_deploy (stack.admin_secrets): команда перезапишет файлы, контейнер не пересоздаётся (K6): деплой и reload
+  const rotatedForm = spec.admin_secrets ? [...adminSecrets].filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
+  if (exists && rotatedForm.length) {
+    force = changed = true;
+    if (spec.reload) needReload = true;
+  }
 
   const remote = have?.info?.remote_contents ?? [];
   for (const f of st.files) {

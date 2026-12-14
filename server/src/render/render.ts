@@ -51,6 +51,8 @@ export class RenderError extends Error {
 // изолированный экземпляр: только встроенные хелперы
 const hbs = Handlebars.create();
 // кавычки для shell: значение остаётся одним словом, что бы в нём ни было
+// base64 для многострочных значений в pre_deploy: команда сворачивается в одну строку
+hbs.registerHelper('b64', (v: unknown) => Buffer.from(String(v), 'utf8').toString('base64'));
 hbs.registerHelper('sh', (v: unknown) => `'${String(v).replaceAll("'", `'\\''`)}'`);
 
 /** null: у роли нет стека (встроенные роли и роли без stack). */
