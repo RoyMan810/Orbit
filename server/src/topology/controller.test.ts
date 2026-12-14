@@ -27,6 +27,17 @@ describe('топология контроллера', () => {
     expect(sites).toContain('allow 10.0.0.0/8;');
   });
 
+  it('ipv6: false: CLI --no-ipv6 и топология дают один sites.conf без [::]', () => {
+    const out = mkdtempSync(join(tmpdir(), 'orbit-cli6-'));
+    renderControllerIngress(
+      ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--admin-allow', '203.0.113.5', '--cert-mode', 'custom', '--server-name', 'orbit-ctl', '--no-ipv6'],
+      modulesDir,
+    );
+    const file = renderTopology(controllerTopology({ ...opts, adminAllow: ['203.0.113.5'], certMode: 'custom', ipv6: false }), registry).servers['orbit-ctl'].stacks[0].files.find((f) => f.path === 'conf/conf.d/sites.conf')!.contents;
+    expect(file).not.toContain('[::]');
+    expect(readFileSync(join(out, 'conf/conf.d/sites.conf'), 'utf8')).toBe(file);
+  });
+
   it('CLI пишет те же файлы, что рендер Orbit (содержимое совпадает байт в байт)', () => {
     const out = mkdtempSync(join(tmpdir(), 'orbit-cli-'));
     const written = renderControllerIngress(
@@ -70,6 +81,7 @@ describe('черновик контроллера', () => {
     expect(ensureControllerDraft(db, null)).toBe(false);
     expect(ensureControllerDraft(db, { ...opts, certMode: 'custom' })).toBe(true);
     expect(ensureControllerDraft(db, opts)).toBe(false);
+    expect(db.prepare('SELECT author, summary FROM revisions').all()).toEqual([{ author: 'setup', summary: expect.stringContaining('черновик топологии контроллера') }]);
     const db2 = openDb(':memory:');
     db2.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', '{}', 'a', 'x')").run();
     expect(ensureControllerDraft(db2, opts)).toBe(false);

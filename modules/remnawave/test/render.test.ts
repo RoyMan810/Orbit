@@ -62,7 +62,7 @@ describe('remnawave: требования ТЗ и официальной док�
       expect(text).not.toContain('[[REMNAWAVE_ADMIN_PASSWORD]]');
       expect(text).not.toContain('[[REMNAWAVE_API_TOKEN]]');
     }
-    expect(stack(t1(), 'main', 'panel').secrets).toEqual(['REMNAWAVE_APP_SECRET', 'REMNAWAVE_METRICS_PASS', 'REMNAWAVE_WEBHOOK_SECRET_HEADER', 'REMNAWAVE_POSTGRES_PASSWORD']);
+    expect(stack(t1(), 'main', 'panel').secrets).toEqual(['REMNAWAVE_APP_SECRET', 'REMNAWAVE_METRICS_PASS', 'REMNAWAVE_WEBHOOK_SECRET_HEADER', 'REMNAWAVE_POSTGRES_PASSWORD', 'REMNAWAVE_TELEGRAM_BOT_TOKEN']);
   });
 
   it('SUB_PUBLIC_DOMAIN: со страницей её домен (и префикс), без неё /api/sub панели', () => {
@@ -102,5 +102,12 @@ describe('remnawave: требования ТЗ и официальной док�
     const issues = validateTopology(t, registry);
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatchObject({ rule: 'R5' });
+  });
+
+  it('trust_proxy: перевод строки и пробелы отклоняются (инъекция переменных в .env), обычные значения принимаются', () => {
+    const bad = (v: string) => registry.validateRoleConfig('remnawave', 'subscription-page', { trust_proxy: v });
+    expect(bad('1\nAPP_SECRET=x')).not.toEqual([]);
+    expect(bad('1 2')).not.toEqual([]);
+    for (const ok of ['1', 'true', 'loopback, 10.0.0.0/8'.replace(' ', ''), '::1,10.0.0.0/8']) expect(bad(ok)).toEqual([]);
   });
 });

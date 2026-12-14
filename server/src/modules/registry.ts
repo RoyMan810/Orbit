@@ -75,6 +75,8 @@ export interface ModuleManifest {
   checks?: string;
   detect?: Record<string, unknown>;
   hooks?: Partial<Record<HookName, string>>;
+  /** Таймаут хука модуля, секунды (по умолчанию в runHook 60). */
+  hooks_timeout_s?: number;
   images?: string;
   compatibility?: string;
 }

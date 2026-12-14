@@ -31,7 +31,7 @@ beforeEach(async () => {
   writeFileSync(join(dir, 'bootstrap-admin'), 'boot-pass\n');
   client = {
     listUsers: vi.fn().mockResolvedValue([user('orbit-bootstrap')]),
-    listUserGroups: vi.fn().mockResolvedValue([]),
+    listUserGroups: vi.fn().mockResolvedValueOnce([]).mockResolvedValue([{ _id: { $oid: 'g1' }, name: 'orbit-service', users: [] }]),
     createUserGroup: vi.fn().mockResolvedValue({}),
     addUserToUserGroup: vi.fn().mockResolvedValue({}),
     updatePermissionOnResourceType: vi.fn().mockResolvedValue({}),
@@ -294,15 +294,16 @@ describe('права служебного пользователя (ТЗ 17)', (
   it('группа orbit-service: создана, пользователь добавлен, права на тип Server (Read+Terminal) и Stack (Read)', async () => {
     expect((await finish()).statusCode).toBe(200);
     expect(client.createUserGroup).toHaveBeenCalledWith('orbit-service');
+    expect(client.updatePermissionOnResourceType.mock.calls.every((c) => c[0].group === 'g1')).toBe(true); // _id, а не имя
     expect(client.addUserToUserGroup).toHaveBeenCalledWith({ user_group: 'orbit-service', user: 'orbit-service' });
     expect(client.updatePermissionOnResourceType.mock.calls.map((c) => c[0])).toEqual([
-      { group: 'orbit-service', resource_type: 'Server', level: 'Read', specific: ['Terminal'] },
-      { group: 'orbit-service', resource_type: 'Stack', level: 'Read', specific: [] },
+      { group: 'g1', resource_type: 'Server', level: 'Read', specific: ['Terminal'] },
+      { group: 'g1', resource_type: 'Stack', level: 'Read', specific: [] },
     ]);
   });
 
   it('повтор: группа уже есть и пользователь в ней — не создаётся и не добавляется, права выдаются снова', async () => {
-    client.listUserGroups.mockResolvedValue([{ _id: { $oid: 'g1' }, name: 'orbit-service', users: ['id-orbit-service'] }]);
+    client.listUserGroups.mockReset().mockResolvedValue([{ _id: { $oid: 'g1' }, name: 'orbit-service', users: ['id-orbit-service'] }]);
     client.listUsers.mockResolvedValue([user('orbit-bootstrap'), user('orbit-service')]);
     expect((await finish()).statusCode).toBe(200);
     expect(client.createUserGroup).not.toHaveBeenCalled();

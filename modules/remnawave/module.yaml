@@ -14,7 +14,8 @@ roles:
     stack:
       run_directory: /opt/remnawave
       project_name: remnawave
-      secrets: [APP_SECRET, METRICS_PASS, WEBHOOK_SECRET_HEADER, POSTGRES_PASSWORD]
+      # TELEGRAM_BOT_TOKEN необязателен: install создаёт Variable пустой, значение вносит администратор (используется при panel_notifications)
+      secrets: [APP_SECRET, METRICS_PASS, WEBHOOK_SECRET_HEADER, POSTGRES_PASSWORD, TELEGRAM_BOT_TOKEN]
       # пароль администратора и токен Orbit нужны только хукам, в .env панели их нет
       hook_secrets: [ADMIN_PASSWORD, API_TOKEN]
       env_template: templates/panel.env.hbs
@@ -52,6 +53,8 @@ roles:
       env_template: templates/subscription-page.env.hbs
       files:
         - {template: templates/subscription-page.compose.yaml.hbs, path: docker-compose.yml, compose: true}
+# wire панели ждёт её старта до 45 с и делает запросы; connected ноды ждёт до 45 с
+hooks_timeout_s: 300
 hooks:
   install: hooks/install.ts
   wire: hooks/wire.ts

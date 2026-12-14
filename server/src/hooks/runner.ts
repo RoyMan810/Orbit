@@ -50,6 +50,12 @@ function hookEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/** Параметры запуска с таймаутом из манифеста; явный timeoutMs в base (тесты) главнее. */
+export const hookRunOptions = (m: { hooks_timeout_s?: number }, base: RunOptions = {}): RunOptions => ({
+  ...(m.hooks_timeout_s ? { timeoutMs: m.hooks_timeout_s * 1000 } : {}),
+  ...base,
+});
+
 export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, maxOutputBytes = 1_000_000 }: RunOptions = {}): Promise<HookOutput> {
   const [cmd, args] = file.endsWith('.ts') ? [process.execPath, [file]] : [file, []];
   const label = `хук ${input.hook} (${input.module})`;

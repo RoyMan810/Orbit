@@ -3,7 +3,9 @@
 # Порт 80: только проверка домена ACME HTTP-01, остальное закрыто без ответа (ТЗ 11)
 server {
     listen 80 default_server;
+{{#if @root.module.config.ipv6}}
     listen [::]:80 default_server;
+{{/if}}
     server_name _;
 
     location /.well-known/acme-challenge/ {
@@ -82,7 +84,9 @@ map $http_upgrade $orbit_connection_upgrade {
 # Неизвестные домены на 443: рукопожатие отклоняется без раскрытия сервисов
 server {
     listen 443 ssl default_server;
+{{#if @root.module.config.ipv6}}
     listen [::]:443 ssl default_server;
+{{/if}}
     server_name _;
     ssl_reject_handshake on;
 }
@@ -91,7 +95,9 @@ server {
 # {{module}}/{{role}} ({{kind}})
 server {
     listen 443 ssl;
+{{#if @root.module.config.ipv6}}
     listen [::]:443 ssl;
+{{/if}}
     server_name {{domain}};
 
     ssl_certificate /etc/nginx/certs/{{domain}}/fullchain.pem;

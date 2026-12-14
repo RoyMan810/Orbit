@@ -5,7 +5,7 @@ import { buildContext } from '../../../server/src/render/context.ts';
 import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
-import { hasWorkingConfigs, health, install, options, remove, wire } from '../hooks/lib/handlers.ts';
+import { hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
 import { redactInbound } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
@@ -35,7 +35,7 @@ describe('install panel', () => {
     const r = out(await run(install, p, input('install', 'panel', 'main')));
     expect(r.status).toBe('ok');
     const s = r.secrets!;
-    expect(Object.keys(s).sort()).toEqual(['ADMIN_PASSWORD', 'APP_SECRET', 'METRICS_PASS', 'POSTGRES_PASSWORD', 'WEBHOOK_SECRET_HEADER']);
+    expect(Object.keys(s).sort()).toEqual(['ADMIN_PASSWORD', 'APP_SECRET', 'METRICS_PASS', 'POSTGRES_PASSWORD', 'TELEGRAM_BOT_TOKEN', 'WEBHOOK_SECRET_HEADER']);
     expect(s.APP_SECRET).toMatch(/^[0-9a-f]{128}$/); // openssl rand -hex 64
     expect(s.POSTGRES_PASSWORD).toMatch(/^[0-9a-f]{48}$/); // openssl rand -hex 24
     expect(s.WEBHOOK_SECRET_HEADER).toMatch(/^[0-9a-f]{64}$/); // .env.sample: ровно 64
@@ -303,9 +303,30 @@ describe('subscription-page', () => {
 
 describe('вспомогательное', () => {
   it('hasWorkingConfigs различает заглушку, рабочий вариант и не-JSON', () => {
-    expect(hasWorkingConfigs('{"outbounds":[{"address":"0.0.0.0","port":1}]}')).toBe(false);
-    expect(hasWorkingConfigs('{"outbounds":[{"address":"a.example.com","port":443}]}')).toBe(true);
+    const vless = (address: string, port = 443) => JSON.stringify({ outbounds: [{ protocol: 'vless', settings: { vnext: [{ address, port }] } }] });
+    expect(hasWorkingConfigs(vless('0.0.0.0', 1))).toBe(false);
+    expect(hasWorkingConfigs(vless('a.example.com'))).toBe(true);
+    expect(hasWorkingConfigs(JSON.stringify({ outbounds: [{ protocol: 'trojan', settings: { servers: [{ address: 'b.example.com', port: 443 }] } }] }))).toBe(true);
+    // заглушка с dns.servers и freedom не даёт ложного ok
+    const stub = { dns: { servers: ['8.8.8.8', { address: '1.1.1.1', port: 53 }] }, outbounds: [{ protocol: 'freedom', settings: { address: 'x.example.com' } }, { protocol: 'vless', settings: { vnext: [{ address: '0.0.0.0', port: 1 }] } }] };
+    expect(hasWorkingConfigs(JSON.stringify([stub]))).toBe(false);
     expect(hasWorkingConfigs('vless://...')).toBeNull();
+  });
+  it('loopback панели только если роль на сервере контроллера (хуки идут с контроллера)', () => {
+    const t = t2();
+    t.servers[0].roles = ['controller', 'ingress'];
+    t.servers[1].roles = ['panel', 'node'];
+    t.servers[1].role_config = { node: { config_profile: PROFILE } };
+    const own = (x: ReturnType<typeof t2>, role: string, server: string) => panelUrls(buildContext(x, registry, server, role));
+    expect(own(t, 'node', 'node1')).toEqual(['https://panel.example.com']);
+    expect(own(t1(), 'node', 'main')[0]).toBe('http://127.0.0.1:3000');
+  });
+  it('findNode не ищет по адресу "null"', async () => {
+    const t = t1();
+    t.servers[0].address = undefined;
+    const { panel, secrets } = await wired();
+    const i = { ...input('health', 'node', 'main', t, secrets) };
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдена') });
   });
   it('redactInbound скрывает закрытые ключи', () => {
     expect(JSON.stringify(redactInbound({ rawInbound: { privateKey: 'K', certificates: [{ key: 'T' }] } }))).not.toMatch(/"K"|"T"/);

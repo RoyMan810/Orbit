@@ -182,6 +182,7 @@
         "options": { "$ref": "#/definitions/relPath", "description": "CR-18: только читает, возвращает допустимые значения полей config_schema" }
       }
     },
+    "hooks_timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Таймаут одного запуска хука модуля, секунды (по умолчанию 60)" },
     "images": { "$ref": "#/definitions/relPath", "description": "Файл образов, закреплённых по digest" },
     "compatibility": { "$ref": "#/definitions/relPath", "description": "Проверенные версии зависимостей" }
   }

@@ -240,6 +240,7 @@ WIZARD_CODE=$(secret "$ROOT/orbit/secrets/wizard-code")
 chown -R 10001:10001 "$ROOT/orbit/secrets" "$ROOT/orbit/data"
 
 V6=""; [ -e /proc/net/if_inet6 ] && V6=1
+IPV6=0; [ -z "$V6" ] || IPV6=1
 SERVER_NAME=$(server_name)
 ACME_SERVER=""
 [ "$CERT_MODE" != acme_http01 ] || { ACME_SERVER=letsencrypt; [ -z "$ACME_STAGING" ] || ACME_SERVER=letsencrypt_test; }
@@ -248,7 +249,7 @@ VARS=(
   [DB_PASSWORD]=$DB_PASSWORD [WEBHOOK_SECRET]=$WEBHOOK_SECRET [JWT_SECRET]=$JWT_SECRET
   [BOOTSTRAP_PASSWORD]=$BOOTSTRAP_PASSWORD [HOSTNAME]=$SERVER_NAME
   [SERVER_NAME]=$SERVER_NAME [CERT_MODE]=$CERT_MODE [ACME_EMAIL]=$ACME_EMAIL [ACME_SERVER]=$ACME_SERVER
-  [LISTEN6_443]=${V6:+"listen [::]:443 ssl;"}
+  [LISTEN6_443]=${V6:+"listen [::]:443 ssl;"} [IPV6]=$IPV6
   [ALLOW]=$(allow_lines) [ORBIT_CA_ENV]="" [ORBIT_CA_VOLUME]=""
   [SSL_CERT]=/etc/nginx/certs/fullchain.pem [SSL_KEY]=/etc/nginx/certs/privkey.pem
 )
@@ -273,35 +274,46 @@ docker compose -p komodo -f "$ROOT/komodo/ferretdb.compose.yaml" --env-file "$RO
 # Файлы рендерит образ Orbit по шаблонам модуля (тот же рендер, что у Orbit), после запуска Orbit берёт стек под управление (ТЗ 4.1).
 if [ "$OWN_INGRESS" = 1 ]; then
   INGRESS="$ROOT/ingress"
-  log "Рендер ingress контроллера (модуль ingress-nginx) в $INGRESS"
-  mkdir -p "$INGRESS"
-  # nginx и acme M1 жили в проекте orbit (те же имена контейнеров): убираем, иначе имена заняты
-  for c in orbit-nginx orbit-acme; do
-    if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$c" 2>/dev/null || true)" = orbit ]; then docker rm -f "$c" >/dev/null; fi
-  done
-  RENDER_ARGS=(--out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" --cert-mode "$CERT_MODE")
-  if [ "$CERT_MODE" = acme_http01 ]; then RENDER_ARGS+=(--acme-email "$ACME_EMAIL" --acme-server "$ACME_SERVER"); fi
-  # от root: каталог принадлежит root, файлы стека пишет и Komodo (root)
-  docker run --rm --user 0:0 -v "$INGRESS:/out" "$ORBIT_IMAGE" node server/src/cli/render-controller-ingress.ts "${RENDER_ARGS[@]}" || die "не удалось отрендерить ingress контроллера"
-
-  if [ "$CERT_MODE" = custom ]; then
-    log "Копирование своего сертификата в каталог каждого домена"
-    for d in "$ORBIT_DOMAIN" "$KOMODO_DOMAIN"; do
-      install -d -m 755 "$INGRESS/certs/$d"
-      install -m 644 "$TLS_CERT" "$INGRESS/certs/$d/fullchain.pem"
-      install -m 600 "$TLS_KEY" "$INGRESS/certs/$d/privkey.pem"
+  # Метка .orbit-installed: после успешной установки ingress принадлежит Orbit (он берёт стек под управление и добавляет
+  # сайты панели и др.). Повторный запуск установщика не рендерит файлы заново, иначе сайты пропали бы.
+  if [ -e "$INGRESS/.orbit-installed" ]; then
+    log "ingress контроллера уже установлен ($INGRESS/.orbit-installed): файлы не перерендериваются, только запуск"
+    (cd "$INGRESS" && docker compose -p orbit-ingress up -d) || die "ingress: не удалось запустить nginx"
+  else
+    log "Рендер ingress контроллера (модуль ingress-nginx) в $INGRESS"
+    mkdir -p "$INGRESS"
+    # nginx и acme M1 жили в проекте orbit (те же имена контейнеров): убираем, иначе имена заняты
+    for c in orbit-nginx orbit-acme; do
+      if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$c" 2>/dev/null || true)" = orbit ]; then docker rm -f "$c" >/dev/null; fi
     done
-  fi
+    RENDER_ARGS=(--out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" --cert-mode "$CERT_MODE")
+    [ "$IPV6" = 1 ] || RENDER_ARGS+=(--no-ipv6)
+    if [ "$CERT_MODE" = acme_http01 ]; then RENDER_ARGS+=(--acme-email "$ACME_EMAIL" --acme-server "$ACME_SERVER"); fi
+    # от root: каталог принадлежит root, файлы стека пишет и Komodo (root)
+    docker run --rm --user 0:0 -v "$INGRESS:/out" "$ORBIT_IMAGE" node server/src/cli/render-controller-ingress.ts "${RENDER_ARGS[@]}" || die "не удалось отрендерить ingress контроллера"
 
-  # prepare: самоподписанная пара на 1 день для доменов без сертификата (nginx без неё не стартует);
-  # reload: nginx -t и перезагрузка, затем при ACME выпуск настоящего сертификата тем же скриптом (путь один, что и у Orbit)
-  log "Запуск nginx${ACME_SERVER:+ и выпуск сертификата ($ACME_SERVER)}"
-  (
-    cd "$INGRESS"
-    sh ./certs.sh prepare
-    docker compose -p orbit-ingress up -d
-    sh ./certs.sh reload
-  ) || die "ingress: запуск или выпуск сертификата не удался (certs.sh); проверьте DNS и порт 80, затем повторите установщик"
+    if [ "$CERT_MODE" = custom ]; then
+      log "Копирование своего сертификата в каталог каждого домена"
+      for d in "$ORBIT_DOMAIN" "$KOMODO_DOMAIN"; do
+        install -d -m 755 "$INGRESS/certs/$d"
+        install -m 644 "$TLS_CERT" "$INGRESS/certs/$d/fullchain.pem"
+        install -m 600 "$TLS_KEY" "$INGRESS/certs/$d/privkey.pem"
+      done
+    fi
+
+    # prepare: самоподписанная пара на 1 день для доменов без сертификата (nginx без неё не стартует);
+    # reload: nginx -t и перезагрузка, затем при ACME выпуск настоящего сертификата тем же скриптом (путь один, что и у Orbit)
+    log "Запуск nginx${ACME_SERVER:+ и выпуск сертификата ($ACME_SERVER)}"
+    (
+      cd "$INGRESS"
+      sh ./certs.sh prepare
+      docker compose -p orbit-ingress up -d
+      sh ./certs.sh reload
+      # reload: выпуск при сбое только предупреждает; установщик требует результата (повтор безопасен)
+      sh ./certs.sh issue
+    ) || die "ingress: запуск или выпуск сертификата не удался (certs.sh); проверьте DNS и порт 80, затем повторите установщик"
+    touch "$INGRESS/.orbit-installed"
+  fi
 fi
 
 # ---------------------------------------------------------------- Orbit и Gatus

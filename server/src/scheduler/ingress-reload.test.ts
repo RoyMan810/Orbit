@@ -39,7 +39,7 @@ describe('суточная перезагрузка nginx', () => {
     setApplied(true);
     exec.mockResolvedValue({ lines: ['reloaded'], exitCode: 0 });
     await reloadIngressOnce(base());
-    expect(exec).toHaveBeenCalledWith('ctl', "cd '/opt/orbit/ingress' && sh ./certs.sh reload-if-renewed");
+    expect(exec).toHaveBeenCalledWith('ctl', "cd '/opt/orbit/ingress' && { sh ./certs.sh issue-missing || true; }; sh ./certs.sh reload-if-renewed");
     expect(procedures().map((p) => [p.status, p.author])).toEqual([['succeeded', 'scheduler']]);
   });
 

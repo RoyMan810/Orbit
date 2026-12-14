@@ -2,6 +2,7 @@
 // Одна функция для CLI установщика и для черновика Orbit, чтобы файлы совпадали байт в байт.
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
+import { addRevision } from '../journal.ts';
 import { emptyTopology, type Topology } from './types.ts';
 
 export interface ControllerOptions {
@@ -13,6 +14,8 @@ export interface ControllerOptions {
   certMode: 'acme_http01' | 'custom';
   acmeEmail?: string;
   acmeServer?: 'letsencrypt' | 'letsencrypt_test';
+  /** false: на хосте нет IPv6 (/proc/net/if_inet6), nginx не должен слушать [::]; по умолчанию true. */
+  ipv6?: boolean;
 }
 
 export function controllerTopology(o: ControllerOptions): Topology {
@@ -25,6 +28,7 @@ export function controllerTopology(o: ControllerOptions): Topology {
         cert_mode: o.certMode,
         ...(o.acmeEmail ? { acme_email: o.acmeEmail } : {}),
         ...(o.certMode === 'acme_http01' ? { acme_server: o.acmeServer ?? 'letsencrypt' } : {}),
+        ipv6: o.ipv6 !== false,
         extra_config: {},
       },
     },
@@ -44,5 +48,6 @@ export function ensureControllerDraft(db: Db, options: ControllerOptions | null,
   const has = (id: string) => !!db.prepare('SELECT 1 FROM drafts WHERE id = ?').get(id);
   if (has('topology') || has('applied')) return false;
   db.prepare('INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?)').run('topology', JSON.stringify(controllerTopology(options)), author, new Date().toISOString());
+  addRevision(db, author, 'Автоматически создан черновик топологии контроллера (ingress nginx установщика)');
   return true;
 }

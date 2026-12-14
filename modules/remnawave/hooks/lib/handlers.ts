@@ -3,7 +3,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import type { Handler, HookInput, HookOutput } from './io.ts';
 import { fetchSubscription, PanelClient, PanelError, type Deps } from './panel.ts';
 
-const READY_MS = 45_000; // хук живёт не дольше 60 с (runner.ts): запас на остальное
+const READY_MS = 45_000; // хук живёт не дольше hooks_timeout_s манифеста (300 с)
 const CONNECT_MS = 45_000;
 const ORBIT_TOKEN_SCOPES = ['nodes:*', 'keygen:read', 'config-profiles:read', 'users:*', 'subscriptions:read', 'system:read', 'internal-squads:read', 'hosts:read'];
 /** Минимум по стенду (С-П3-10); в документации scopes страницы не названы. */
@@ -22,12 +22,16 @@ const need = (input: HookInput): Ctx => {
   return input.context as Ctx;
 };
 
-/** Кандидаты адреса панели: адрес по R2 (loopback на том же сервере) и публичный домен панели. */
-function panelUrls(ctx: HookInput['context']): string[] {
+/** Хуки исполняются на контроллере: loopback (127.0.0.1) годится, только если сервер роли и есть контроллер. */
+export const loopbackOk = (ctx: NonNullable<HookInput['context']>): boolean => !!ctx.placed_roles.controller?.includes(ctx.server.id);
+
+/** Кандидаты адреса панели: адрес по R2 (loopback, только если роль стоит на сервере контроллера) и публичный домен панели. */
+export function panelUrls(ctx: HookInput['context']): string[] {
   if (!ctx) return [];
   const own = (ctx.endpoints as Record<string, unknown>)['remnawave.api'];
   const domain = ctx.domains.panel;
-  return [typeof own === 'string' ? own : '', domain ? `https://${domain}` : ''].filter(Boolean);
+  const local = typeof own === 'string' && /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(own);
+  return [typeof own === 'string' && (!local || loopbackOk(ctx)) ? own : '', domain ? `https://${domain}` : ''].filter(Boolean);
 }
 const clientOf = (input: HookInput, deps: Deps) => new PanelClient(panelUrls(input.context), deps);
 
@@ -71,8 +75,9 @@ export const install: Handler = async (input, deps) => {
       WEBHOOK_SECRET_HEADER: () => randomBytes(32).toString('hex'),
       POSTGRES_PASSWORD: () => randomBytes(24).toString('hex'),
       ADMIN_PASSWORD: genPassword,
+      TELEGRAM_BOT_TOKEN: () => '', // необязательный: пустая Variable
     };
-    for (const [k, f] of Object.entries(gen)) if (!have[k]) out[k] = f();
+    for (const [k, f] of Object.entries(gen)) if (have[k] === undefined || (!have[k] && k !== 'TELEGRAM_BOT_TOKEN')) out[k] = f();
     return ok(Object.keys(out).length ? `Выданы секреты: ${Object.keys(out).join(', ')}` : 'Секреты уже есть', { secrets: out });
   }
   const token = have.API_TOKEN;
@@ -96,8 +101,8 @@ export const install: Handler = async (input, deps) => {
 // ---- wire
 
 /** Нода панели по имени, затем по адресу. */
-const findNode = (nodes: Awaited<ReturnType<PanelClient['listNodes']>>, name: string, address: string) =>
-  nodes.find((n) => n.name === name) ?? nodes.find((n) => n.address === address);
+const findNode = (nodes: Awaited<ReturnType<PanelClient['listNodes']>>, name: string, address: string | null) =>
+  nodes.find((n) => n.name === name) ?? (address ? nodes.find((n) => n.address === address) : undefined);
 
 export const wire: Handler = async (input, deps) => {
   const have = input.secrets;
@@ -156,7 +161,9 @@ export const wire: Handler = async (input, deps) => {
 
 // ---- health
 
-/** Рабочие конфигурации в Xray JSON подписки: адрес не 0.0.0.0 (заглушка стенда: vless://0000…@0.0.0.0:1, С-П3-9). */
+/** Рабочие конфигурации в Xray JSON подписки: прокси-outbounds с адресом не 0.0.0.0 (заглушка стенда: vless://0000…@0.0.0.0:1, С-П3-9).
+ * Смотрим только outbounds[].settings.vnext[].address и settings.servers[].address; dns.servers и др. адреса не считаются.
+ * TODO(стенд): формат живого ответа /json (массив конфигураций с outbounds) не проверен. */
 export function hasWorkingConfigs(body: string): boolean | null {
   let json: unknown;
   try {
@@ -165,11 +172,18 @@ export function hasWorkingConfigs(body: string): boolean | null {
     return null;
   }
   let real = false;
+  const proxy = (o: unknown) => {
+    const ob = o as { protocol?: string; settings?: { vnext?: { address?: unknown; port?: unknown }[]; servers?: { address?: unknown; port?: unknown }[] } };
+    if (['freedom', 'blackhole', 'dns'].includes(ob?.protocol ?? '')) return;
+    for (const e of [...(ob?.settings?.vnext ?? []), ...(ob?.settings?.servers ?? [])]) {
+      if (typeof e?.address === 'string' && e.address && e.address !== '0.0.0.0' && e.port !== 1) real = true;
+    }
+  };
   const walk = (v: unknown): void => {
     if (Array.isArray(v)) return v.forEach(walk);
     if (v && typeof v === 'object') {
       const o = v as Record<string, unknown>;
-      if (typeof o.address === 'string' && o.address && o.address !== '0.0.0.0' && o.port !== 1) real = true;
+      if (Array.isArray(o.outbounds)) o.outbounds.forEach(proxy);
       Object.values(o).forEach(walk);
     }
   };
@@ -197,7 +211,7 @@ export const health: Handler = async (input, deps) => {
     const name = String(rc.name || input.server);
     const deadline = deps.now().getTime() + CONNECT_MS;
     for (;;) {
-      const n = findNode(await c.listNodes(token), name, String(ctx.server.address));
+      const n = findNode(await c.listNodes(token), name, ctx.server.address);
       if (!n) return fail(`Нода "${name}" не найдена в панели`);
       if (n.isDisabled) return { status: 'degraded', message: `Нода "${name}" отключена в панели` };
       if (n.isConnected) return ok(`Нода "${name}" подключена`);
@@ -213,7 +227,7 @@ export const health: Handler = async (input, deps) => {
     const prefix = String(ctx.module.config.subscription_prefix || '');
     const path = `${prefix ? `/${prefix}` : ''}/${user.shortUuid}/json`;
     // сначала loopback сервера страницы, затем публичный адрес (ingress может быть ещё не применён)
-    const bases = ['http://127.0.0.1:3010', ctx.domains.subscription ? `https://${ctx.domains.subscription}` : ''].filter(Boolean);
+    const bases = [loopbackOk(ctx) ? 'http://127.0.0.1:3010' : '', ctx.domains.subscription ? `https://${ctx.domains.subscription}` : ''].filter(Boolean);
     const errors: string[] = [];
     for (const b of bases) {
       try {
@@ -246,7 +260,7 @@ export const remove: Handler = async (input, deps) => {
   } catch {
     return { status: 'degraded', message: `Панель недоступна: удалите ноду "${name}" в панели вручную` };
   }
-  const n = findNode(await c.listNodes(token), name, String(ctx.server.address));
+  const n = findNode(await c.listNodes(token), name, ctx.server.address);
   if (!n) return ok(`Ноды "${name}" в панели уже нет`);
   await c.deleteNode(token, n.uuid);
   return ok(`Нода "${name}" удалена из панели; данные сервера не тронуты`);

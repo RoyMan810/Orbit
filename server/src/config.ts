@@ -18,7 +18,7 @@ export interface Config {
   /** Адреса администратора, переданные установщиком. */
   adminAllow: string[];
   /** Сведения об ingress контроллера, поставленном установщиком (ТЗ 4.1); null: установщик свой nginx не ставил. */
-  controller: { serverName: string; certMode: 'acme_http01' | 'custom'; acmeEmail?: string; acmeServer?: 'letsencrypt' | 'letsencrypt_test' } | null;
+  controller: { serverName: string; certMode: 'acme_http01' | 'custom'; acmeEmail?: string; acmeServer?: 'letsencrypt' | 'letsencrypt_test'; ipv6?: boolean } | null;
   logLevel: string;
 }
 
@@ -42,7 +42,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const acmeServer = env.ORBIT_ACME_SERVER?.trim();
   if (acmeServer && acmeServer !== 'letsencrypt' && acmeServer !== 'letsencrypt_test') throw new Error('ORBIT_ACME_SERVER: letsencrypt или letsencrypt_test');
   return {
-    controller: certMode && serverName ? { serverName, certMode, acmeEmail: env.ORBIT_ACME_EMAIL?.trim() || undefined, acmeServer: (acmeServer || undefined) as 'letsencrypt' | 'letsencrypt_test' | undefined } : null,
+    controller: certMode && serverName ? { serverName, certMode, acmeEmail: env.ORBIT_ACME_EMAIL?.trim() || undefined, acmeServer: (acmeServer || undefined) as 'letsencrypt' | 'letsencrypt_test' | undefined, ipv6: env.ORBIT_IPV6?.trim() !== '0' } : null,
     orbitDomain,
     komodoUrl,
     komodoPublicUrl,

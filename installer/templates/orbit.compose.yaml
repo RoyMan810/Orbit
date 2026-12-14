@@ -26,6 +26,8 @@ services:
       ORBIT_CERT_MODE: "@@CERT_MODE@@"
       ORBIT_ACME_EMAIL: "@@ACME_EMAIL@@"
       ORBIT_ACME_SERVER: "@@ACME_SERVER@@"
+      # 0: на хосте нет IPv6, nginx контроллера не слушает [::] (черновик топологии совпадает с файлами установщика)
+      ORBIT_IPV6: "@@IPV6@@"
     volumes:
       - ./data:/data
       # Orbit: на запись, мастер пишет ключ служебного пользователя и удаляет одноразовые файлы

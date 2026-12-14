@@ -215,7 +215,8 @@ export class KomodoClient {
   }
 
   // Стеки (T5). Формы запросов: docs/m2/stand-results.md.
-  // TODO(не проверено на стенде): ListStacks без параметров и поля ответа (ожидается [{id, name, ...}]).
+  // ListStacks без параметров: [{id, name, info:{server_id, state, project_missing, ...}}] (docs/m2/stand-results.md).
+  // TODO(стенд): значение info.state === 'running' у работающего проекта не подтверждено.
   listStacks() {
     return this.call<{ id: string; name: string; info?: { state?: string; project_missing?: boolean } }[]>('read', 'ListStacks');
   }
@@ -295,7 +296,7 @@ export class KomodoClient {
     return this.call('write', 'AddUserToUserGroup', p);
   }
 
-  /** Права группы на все ресурсы типа, в том числе будущие. */
+  /** Права группы на все ресурсы типа, в том числе будущие. `group`: _id группы. TODO(стенд): подтверждён ли id вместо имени для этого запроса (проверены только имена в UpdatePermissionOnTarget). */
   updatePermissionOnResourceType(p: { group: string; resource_type: 'Server' | 'Stack'; level: 'Read'; specific: string[] }) {
     return this.call('write', 'UpdatePermissionOnResourceType', {
       user_target: { type: 'UserGroup', id: p.group },

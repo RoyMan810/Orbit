@@ -21,7 +21,7 @@ let db: Db;
 let k: ReturnType<typeof fakeKomodo>;
 let cookie = '';
 const send = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
-const setDraft = async (t: Topology) => expect((await send('PUT', '/api/draft', t)).statusCode).toBe(200);
+const setDraft = async (t: Topology) => { const r = await send('PUT', '/api/draft', t); expect(r.statusCode, r.body).toBe(200); };
 const getPlan = async () => (await send('GET', '/api/plan')).json() as { steps: { server?: string; id: string; kind: string; stack: string; dangerous: boolean; diff?: string; restarts: string[] }[]; hash: string };
 const proc = (id: number) => db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null };
 const waitDone = async (id: number) => {
@@ -137,6 +137,28 @@ describe('план T1', () => {
   });
 });
 
+describe('CR-18: значения проверяются снова перед применением', () => {
+  const withRegion = (region: string) => {
+    const t = singleServer();
+    t.servers.push({ id: 'd', address: '203.0.113.30', roles: ['ingress', 'dummy-web'], ingress: 'test' });
+    t.modules['test-dummy'] = { config: { title: 't', region } };
+    t.domains.dummy = 'dummy.example.com';
+    return t;
+  };
+  it('значение вне списка options: 400 option_invalid, процедура не создаётся', async () => {
+    await setDraft(withRegion('asia'));
+    const plan = await getPlan();
+    const res = await send('POST', '/api/apply', { hash: plan.hash, confirm_dangerous: true });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ error: 'option_invalid', message: expect.stringContaining('region="asia"') });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM procedures').get()).toEqual({ n: 0 });
+  });
+  it('значение из списка проходит', async () => {
+    await setDraft(withRegion('eu'));
+    expect((await applyNow(true)).status).toBe('succeeded');
+  });
+});
+
 describe('защита применения', () => {
   it('устаревший хеш: 409', async () => {
     await setDraft(singleServer());
@@ -227,6 +249,11 @@ describe('GET /api/modules/:id/options', () => {
   it('значения от хука options', async () => {
     const res = await send('GET', '/api/modules/test-dummy/options?role=dummy-web&server=main');
     expect(res.json()).toEqual({ options: { region: ['eu', 'us'] } });
+  });
+  it('degraded: сообщение хука доходит до ответа', async () => {
+    const res = await send('GET', '/api/modules/test-dummy/options?role=dummy-web&server=degraded-srv');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ options: { region: ['eu', 'us'] }, message: 'панель недоступна' });
   });
   it('модуль без хука: пусто; неизвестный модуль: 404', async () => {
     expect((await send('GET', '/api/modules/test-sub/options')).json()).toEqual({ options: {} });

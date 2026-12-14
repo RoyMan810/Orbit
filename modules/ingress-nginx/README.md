@@ -28,7 +28,7 @@
 - Default_server на 443: `ssl_reject_handshake on` (nginx 1.19.4+): рукопожатие отклоняется без сертификата и без раскрытия сервисов; `return 444` потребовал бы сертификат-заглушку.
 - Сайты с `allow` (интерфейсы контроллера, ТЗ 17): `allow <адрес>; deny all;`. Сайт Komodo (`kind: ws` с `allow`) дополнительно: `allow 127.0.0.1; ::1` (обращения Orbit) и `location /ws/periphery { allow all; }` (агенты с любых адресов, M0, С-П11-5).
 - Дополнительная конфигурация домена (`extra_config`) вставляется в конец его server-блока (кроме сайтов контроллера); проверяется общим `nginx -t`.
-- IPv6: `listen [::]` всегда.
+- IPv6: `listen [::]` при `ipv6: true` (по умолчанию); установщик передаёт `ipv6: false` на хосте без IPv6 (`/proc/net/if_inet6`), иначе nginx не стартует.
 
 ## Сертификаты и перезагрузка: `certs.sh`
 
@@ -39,18 +39,21 @@
 | `stack.pre_deploy` | `sh ./certs.sh prepare` |
 | `stack.post_deploy` | `sh ./certs.sh issue` |
 | `stack.reload.host_command` (изменение `conf/*` или `certs.sh`) | `sh ./certs.sh reload` |
-| суточный планировщик Orbit | `sh ./certs.sh reload-if-renewed` |
+| суточный планировщик Orbit | `{ sh ./certs.sh issue-missing \|\| true; }; sh ./certs.sh reload-if-renewed` |
 
 Режимы:
 - `prepare`: для каждого домена без `certs/<домен>/fullchain.pem` и `privkey.pem` самоподписанная пара на 1 день (`docker run --rm --entrypoint openssl` образа acme.sh, тот же digest, что в compose). При `custom` ничего: отсутствие своего сертификата не маскируется заглушкой.
-- `issue` (только `acme_http01`): `acme.sh --register-account -m <acme_email> --server <acme_server>` (повтор безопасен), по каждому домену `--issue -w /webroot` (код 2 «ещё действителен» не ошибка) и `--install-cert --ecc -d <домен> --key-file /certs/<домен>/privkey.pem --fullchain-file /certs/<домен>/fullchain.pem`, затем перезагрузка nginx. Отказ выпуска одного домена не мешает остальным, итоговый код ненулевой.
-- `reload`: `prepare`, `nginx -t` и `nginx -s reload` (`-c /etc/nginx/orbit/nginx.conf`), затем `issue` для новых доменов.
+- `issue` (только `acme_http01`): регистрация учётной записи (`acme.sh --register-account -m <acme_email> --server <acme_server>`) выполняется один раз на пару сервер+email (отметка `acme/.orbit-account` в томе acme.sh, ради неё лишних регистраций при каждом reload нет), по каждому домену `--issue -w /webroot` (код 2 «ещё действителен» не ошибка) и `--install-cert --ecc -d <домен> --key-file /certs/<домен>/privkey.pem --fullchain-file /certs/<домен>/fullchain.pem`, затем перезагрузка nginx, если что-то установлено. Отказ выпуска одного домена не мешает остальным, итоговый код ненулевой.
+- `issue-missing`: то же, но только для доменов без отметки `certs/<домен>/.acme-server` с текущим `acme_server` (первый выпуск не удался и стоит заглушка). Вызывается суточным планировщиком перед `reload-if-renewed`: неудачный первый выпуск повторяется, сбой не роняет проход.
+- `reload`: `prepare`, `nginx -t` и `nginx -s reload` (`-c /etc/nginx/orbit/nginx.conf`), затем мягкий `issue missing` для новых доменов. Код выхода определяют только `nginx -t` и reload; сбой выпуска печатается предупреждением в stderr и не роняет шаг (иначе ядро откатило бы файлы при уже перезагруженном nginx).
 - `reload-if-renewed`: перезагрузка, только если какой-либо `certs/*/fullchain.pem` новее метки `.orbit-reloaded` (или метки нет); метка ставится после каждой успешной перезагрузки. Вывод: `reloaded` или `unchanged`.
 
 `cert_mode`:
 - `acme_http01` (по умолчанию): порт 80, webroot. `acme_server`: `letsencrypt` (по умолчанию) или `letsencrypt_test` (staging для проверки на VPS).
-- `acme_dns01`: порт 80 закрыт, нужен `dns_provider`; `certs.sh issue` при DNS-01 пока ничего не выпускает (открытый вопрос ниже), заглушка `prepare` создаётся.
+- `acme_dns01`: пока не поддерживается, схема модуля отклоняет значение (иначе заглушка на 1 день ломала бы HTTPS через сутки). Шаблоны и поле `dns_provider` оставлены для будущей реализации.
 - `custom`: Orbit ждёт файлы `/opt/orbit/ingress/certs/<домен>/fullchain.pem` и `privkey.pem`. Установщик контроллера копирует свой сертификат в каталог каждого домена. Загрузка своего сертификата отдельной процедурой в M3+.
+
+Отметка `.acme-server` (проверено на живом acme.sh на VPS): acme.sh хранит CA домена, поэтому после смены `acme_server` (letsencrypt_test → letsencrypt) повторный `--issue` отвечает «Skipping. Next renewal time is…» с кодом 2, остаётся staging-сертификат и продлевается он тоже через staging. После успешной установки `certs.sh` пишет `certs/<домен>/.acme-server` с текущим `acme_server`; если отметки нет или она отличается, выпуск идёт с `--force`. Повтор неудачного выпуска без отметки каждый раз идёт с `--force` (лимиты Let's Encrypt на ошибки, TODO(стенд): оценить частоту).
 
 `--ecc` обязателен (ключ по умолчанию ec-256). Продление делает acme.sh по cron в контейнере; перезагрузку nginx после него выполняет суточный планировщик Orbit (`reload-if-renewed`, ADR 0003, права Server `Read` + `Terminal`). Команды выполняются в терминале Komodo на хосте (на контроллере терминал открывается внутри контейнера Periphery: поэтому установщик монтирует `/opt` в Periphery).
 

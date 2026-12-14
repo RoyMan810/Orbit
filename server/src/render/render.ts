@@ -88,6 +88,13 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
       throw new RenderError(p.moduleId, roleName, spec.env_template, (e as Error).message);
     }
   }
+  // ссылки [[ИМЯ]] только на секреты этого стека: чужая Variable (например ORBIT_*) недоступна модулю
+  const declared = new Set(secrets.map((s) => variableName(p.moduleId!, s)));
+  for (const [where, text] of [...files.map((f) => [f.path, f.contents] as const), ['environment', environment] as const]) {
+    for (const m of text.matchAll(/\[\[([A-Za-z0-9_]+)\]\]/g)) {
+      if (!declared.has(m[1])) throw new RenderError(p.moduleId, roleName, where, `[[${m[1]}]] не объявлен в stack.secrets стека (доступны только свои секреты роли)`);
+    }
+  }
   return {
     name: `${serverId}-${roleName}`,
     server: serverId,

@@ -1,9 +1,21 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { HookError, HookUnknownError, runHook, type HookInput } from './runner.ts';
+import { HookError, HookUnknownError, hookRunOptions, runHook, type HookInput } from './runner.ts';
 
 const hook = (n: string) => resolve(import.meta.dirname, '../../test/fixtures/hooks', n);
 const input: HookInput = { hook: 'health', module: 'm', role: 'r', server: 's', context: null, secrets: { APP_SECRET: 'secret-value-123' } };
+
+describe('hookRunOptions', () => {
+  it('таймаут из манифеста в миллисекундах; явный timeoutMs и отсутствие поля главнее/нейтральны', () => {
+    expect(hookRunOptions({ hooks_timeout_s: 300 })).toEqual({ timeoutMs: 300_000 });
+    expect(hookRunOptions({ hooks_timeout_s: 300 }, { timeoutMs: 50 })).toEqual({ timeoutMs: 50 });
+    expect(hookRunOptions({})).toEqual({});
+  });
+  it('remnawave задаёт 300 с, поле принимается схемой манифеста', async () => {
+    const { loadModules } = await import('../modules/registry.ts');
+    expect(loadModules(resolve(import.meta.dirname, '../../../modules')).get('remnawave')!.hooks_timeout_s).toBe(300);
+  });
+});
 
 describe('runHook', () => {
   it('stdin получает только переданные секреты, stdout разбирается', async () => {
