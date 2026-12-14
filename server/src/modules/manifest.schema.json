@@ -79,7 +79,7 @@
                 "required": ["template", "path"],
                 "properties": {
                   "template": { "$ref": "#/definitions/relPath", "description": "Шаблон: путь внутри каталога модуля" },
-                  "path": { "type": "string", "minLength": 1, "description": "Путь файла относительно run_directory" },
+                  "path": { "type": "string", "pattern": "^(?!/)(?!(?:.*/)?\\.\\.(?:/|$)).+$", "description": "Путь файла относительно run_directory: без ведущего / и без .." },
                   "compose": { "type": "boolean" }
                 }
               }
@@ -108,7 +108,9 @@
         "provides": { "$ref": "#/definitions/provides", "description": "Возможности, которые даёт роль" },
         "optional": { "type": "boolean", "description": "Необязательная роль (ТЗ 7)" },
         "network_mode": { "type": "string", "description": "Например host" }
-      }
+      },
+      "if": { "type": "object", "properties": { "ports": {} }, "required": ["ports"] },
+      "then": { "type": "object", "required": ["network_mode"], "properties": { "network_mode": { "const": "host" } } }
     }
   },
   "properties": {

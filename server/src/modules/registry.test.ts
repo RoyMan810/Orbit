@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -89,5 +89,68 @@ describe('loadModules', () => {
       baz: { 'module.yaml': base('', 'oops') },
     });
     expect(errorsOf(d).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('несуществующий каталог модулей', () => {
+    expect(errorsOf(join(tmpdir(), 'orbit-no-such-dir'))[0]).toContain('Каталог модулей не найден');
+  });
+
+  it('пустой каталог и файлы в корне допустимы', () => {
+    const d = fixture({});
+    expect(loadModules(d).list()).toEqual([]);
+    writeFileSync(join(d, 'README.md'), 'x');
+    expect(loadModules(d).list()).toEqual([]);
+  });
+
+  it('две ingress-фикстуры грузятся вместе, владельца у ingress нет', () => {
+    const reg = loadModules(realDir);
+    expect(reg.get('ingress-test')?.roles.ingress).toBeDefined();
+    expect(reg.get('ingress-test2')?.roles.ingress).toBeDefined();
+    expect(reg.roleOwner('ingress')).toBeUndefined();
+  });
+
+  it('роль ingress у модуля не ingress-*, роль ядра', () => {
+    const host = (role: string) => base('', 'foo', role).replace('    stack:', '    network_mode: host\n    stack:');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': base('', 'foo', 'ingress'), 't.hbs': '' } } ))[0]).toContain('только модулям ingress-*');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': host('controller'), 't.hbs': '' } }))[0]).toContain('занято ядром');
+  });
+
+  it('config_schema с ui:* и format не роняет загрузку и проверяет значения', () => {
+    const s = JSON.stringify({ type: 'object', properties: { host: { type: 'string', format: 'hostname', 'ui:widget': 'text' } } });
+    const reg = loadModules(fixture({ foo: { 'module.yaml': base('config_schema: s.json\n'), 't.hbs': '', 's.json': s } }));
+    expect(reg.configSchema('foo')).toMatchObject({ type: 'object' });
+    expect(reg.validateConfig('foo', { host: 'a.example.com' })).toEqual([]);
+    expect(reg.validateConfig('foo', { host: 'a b' })).toHaveLength(1);
+    expect(reg.validateConfig('nope', {})).toEqual([]);
+  });
+
+  it('ports только при network_mode: host', () => {
+    const y = base().replace('    stack:', '    ports:\n      - {port: 80, proto: tcp}\n    stack:');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': y, 't.hbs': '' } })).join('\n')).toContain('ports допустимы только при network_mode: host');
+    const ok = y.replace('    ports:', '    network_mode: host\n    ports:');
+    expect(loadModules(fixture({ foo: { 'module.yaml': ok, 't.hbs': '' } })).list()).toHaveLength(1);
+  });
+
+  it('пути файлов стека: .., абсолютный, дубли, два compose', () => {
+    const one = (f: string) => errorsOf(fixture({ foo: { 'module.yaml': base().replace('{template: t.hbs, path: c.yml}', f), 't.hbs': '' } }));
+    expect(one('{template: t.hbs, path: ../c.yml}')[0]).toContain('files[0].path');
+    expect(one('{template: t.hbs, path: /etc/c.yml}')[0]).toContain('files[0].path');
+    expect(one('{template: t.hbs, path: a/../c.yml}')[0]).toContain('files[0].path');
+    const two = base().replace('        - {template: t.hbs, path: c.yml}', '        - {template: t.hbs, path: c.yml, compose: true}\n        - {template: t.hbs, path: c.yml, compose: true}');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': two, 't.hbs': '' } }))).toEqual([
+      'modules/foo/module.yaml: roles.bar.stack.files: compose: true указан у нескольких файлов, нужен не более чем один',
+      'modules/foo/module.yaml: roles.bar.stack.files: путь "c.yml" повторяется',
+    ]);
+  });
+
+  it('симлинк наружу отклоняется', () => {
+    const d = fixture({ foo: { 'module.yaml': base(), 'out/x': '' } });
+    const outside = fixture({ x: { 't.hbs': 'secret' } });
+    try {
+      symlinkSync(join(outside, 'x', 't.hbs'), join(d, 'foo', 't.hbs'));
+    } catch {
+      return; // нет прав на симлинки (Windows без developer mode)
+    }
+    expect(errorsOf(d)[0]).toContain('символическую ссылку');
   });
 });
