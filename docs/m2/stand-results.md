@@ -88,3 +88,11 @@ orbit-main и orbit-node1 откатаны на `lab-base` (снимок `pre-M2
 | Прерванное применение | `docker restart -t 0` Orbit сразу после старта применения: процедура `unknown`. План пересчитан по фактическому состоянию (нода в панели уже удалена, стек остался); повторное применение завершило удаление, хук remove на отсутствующей ноде безопасен |
 | A18 | Всё выше из API Console, кроме A1/A2 (терминал по ТЗ) и двух отступлений стенда: 1) свой сертификат для новых доменов панели и подписки положен в `certs/<домен>/` вручную (режим `custom`; загрузка своего сертификата из интерфейса в M3+, с ACME всё из интерфейса); 2) хост и сквад `orbit-monitor` созданы в панели (это настройка Remnawave, ТЗ 8.2: «настраиваются в интерфейсе Remnawave»), через её API, так как браузера нет |
 | Факты Remnawave 3.4.11 (TODO стенда закрыты) | `POST /api/auth/login {username,password}` → `{response:{accessToken}}`; `POST /api/tokens`: `name` не длиннее 30; `POST /api/hosts {inbound:{configProfileUuid, configProfileInboundUuid}, remark, address, port}` → 201; `POST /api/internal-squads {name, inbounds}` → 201; `PATCH /api/users {username, activeInternalSquads}` → 200; подписка `/<shortUuid>/json` — массив конфигураций Xray, у shadowsocks адрес в `outbounds[].settings.servers[]`, заглушка `vless 0.0.0.0:1`. Komodo принимает секретную Variable с пустым значением. Права группы `orbit-service` на тип ресурса по `_id` группы действуют (терминал служебного пользователя на VPS) |
+
+### Повторная проверка после fix-d и fix-e (образ из 8a51086)
+
+| Проверка | Результат |
+| --- | --- |
+| Порядок шагов | «Выключить/Включить Subscription Page»: шаги ingress сервера идут до первого wire/health, install страницы после wire панели (токен) |
+| Ожидание старта страницы | «Включить Subscription Page» с нуля: health страницы дождался старта контейнера (раньше 502 через секунду после создания), процедура `succeeded`, повторный план пуст |
+| Повтор health | `monitor` убран из сквада → включение страницы: health `fail` (сайт подписки при этом уже в ingress). Следующий план: один шаг «Повторить проверку роли subscription-page на сервере main: прошлый результат fail (…)». Пока причина не исправлена, повтор снова `fail`. После возврата `monitor` в сквад повтор `ok`, план пуст |
