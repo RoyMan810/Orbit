@@ -149,7 +149,7 @@ https://cabinet.example.com {
 
 - `REMNAWAVE_API_URL` (DOCS `integrations/remnawave.mdx`, пересказ): пример `https://panel.example.com`; на одном сервере в Docker `http://remnawave:3000`. DOCS `docker-deployment.mdx`: вариант 2 «на одном сервере» подключает бот ко внешней сети `remnawave-network` и ставит `REMNAWAVE_API_URL=http://remnawave:3000`. `docker-compose.local.yml` (v5.3.0): бот в `bot_network` и `remnawave-network` (`name` фиксирован, `external: true` закомментирован), т.е. сеть создаёт тот, кто поднимается первым; в Orbit сеть создаёт панель (компонент Remnawave), бот подключается как внешняя.
 - Заголовки `X-Forwarded-*`: проблемы нет. `app/external/remnawave_api.py` (v5.3.0, `_prepare_auth_headers`, пересказ) всегда ставит `'X-Forwarded-Proto': 'https'` и `'X-Forwarded-For': '127.0.0.1'` независимо от схемы URL; для `api_key` и `bearer`: `X-Api-Key: <key>` и `Authorization: Bearer <key>`. Поэтому `http://remnawave:3000` проходит проверку панели на прокси-заголовки, а ходить по https-домену можно (для локальных хостов с https проверка сертификата отключается). Фактическую работу на панели 3.4.x проверить на стенде.
-- Создание токена: страницы DOCS про создание токена нет («How to create API token in the panel: not covered»). По docs.rw (`docs/m2/remnawave-official.md` п.346): Settings -> API Tokens. Формат токена: не подтверждено. Права: форум Remnawave `https://f.docs.rw/t/topic/129` («Scoped API tokens and presets for built-in integrations»): реализовано в 2.8.0 (maintainer: «Реализовано. Функционал ожидается в релизе 2.8.0.»); в предложении пресет для коммерческого бота: `users:read`, `users:write`, `users:actions`, `subscriptions:read`, `squads:read`, `hwid:read`, `bandwidth-stats:read`. Итоговый список scope из релиза не подтверждён (тред его не фиксирует), к Bedolaga пресет явно не привязан. Для M3: токен с полными правами, как в M2 (`docs/m2/remnawave-official.md`), либо ограниченный, если API панели 3.4.x это позволяет (проверить).
+- Создание токена: страницы DOCS про создание токена нет («How to create API token in the panel: not covered»). По docs.rw (`docs/m2/remnawave-official.md` п.346): Settings -> API Tokens. Формат токена: не подтверждено. Права: форум Remnawave `https://f.docs.rw/t/topic/129` («Scoped API tokens and presets for built-in integrations»): реализовано в 2.8.0 (maintainer: «Реализовано. Функционал ожидается в релизе 2.8.0.»); в предложении пресет для коммерческого бота: `users:read`, `users:write`, `users:actions`, `subscriptions:read`, `squads:read`, `hwid:read`, `bandwidth-stats:read`. Итоговый список scope из релиза не подтверждён (тред его не фиксирует), к Bedolaga пресет явно не привязан. Для M3: токен с полными правами, как в M2 (`docs/m2/remnawave-official.md`), либо ограниченный, если API панели 3.4.x это позволяет (проверить). Точный список прав, см. раздел «Права токена панели для бота» в конце файла.
 - Режимы аутентификации (`app/config.py`): `REMNAWAVE_AUTH_TYPE` = `api_key` (по умолчанию), также упомянуты basic, bearer, cookies, caddy; для панелей с прокси-защитой `REMNAWAVE_SECRET_KEY` (формат `XXXXXXX:DDDDDDDD`).
 - Вебхуки панели -> бот: `REMNAWAVE_WEBHOOK_ENABLED`, `REMNAWAVE_WEBHOOK_PATH` (`/remnawave-webhook`), `REMNAWAVE_WEBHOOK_SECRET` (HMAC-SHA256, минимум 32 символа; `is_remnawave_webhook_enabled` требует и флаг, и секрет не короче 32). На стороне панели: URL `https://<домен бота>/remnawave-webhook` и тот же секрет; проверка GET по этому URL должна дать JSON `status: ok`, `enabled: true` (DOCS, пересказ). Для панели и бота на одном сервере адрес вебхука в панели: внутренний вариант не описан в DOCS (не подтверждено).
 
@@ -217,3 +217,79 @@ https://cabinet.example.com {
 8. Права `./uploads` (uid 1000) и запись в `logs/data`.
 9. Вебхук панели -> бот (`REMNAWAVE_WEBHOOK_*`): GET по URL, подпись HMAC на реальном событии.
 10. Использование `WEBHOOK_DROP_PENDING_UPDATES` (в `set_webhook` жёстко `False`).
+
+## Права токена панели для бота
+
+Дата: 2026-12-14. Каталог: `docs/m3/remnawave-3.4.11-scopes.tsv` (197 эндпоинтов, стенд 3.4.11). Код: `https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot/blob/v5.3.0/app/external/remnawave_api.py` (клиент, класс `RemnaWaveAPI`) и `.../app/services/remnawave_service.py` (вызывающий слой).
+
+**Ограничения метода (важно).** Инструмент чтения возвращал файл пересказом без номеров строк, поэтому ссылки даны на файл и функцию (имя функции находится поиском по файлу), номера строк НЕ подтверждены. `remnawave_api.py` прочитан целиком (кроме хвоста `test_api_connection`); `remnawave_service.py` только первые ~100 тыс. из 168 тыс. символов; остальные модули бота (хендлеры, `app/webapi`, cabinet, sync-сервисы) на прямые `/api/...` вызовы панели НЕ сканировались. Все вызовы панели идут через `RemnaWaveAPI`, но это не проверено grep'ом по всему репозиторию.
+
+**Проверка модели прав по каталогу.** В каталоге каждый ключ имеет вид `<ресурс>:<действие>` и ровно один вид, read или write; для каждого ресурса есть эндпоинты обоих видов или одного. Значит `<ресурс>:read` = все ключи ресурса вида read, `<ресурс>:write` = вида write, `<ресурс>:*` = оба (это вывод из каталога, а не из документации панели). Нюанс: ресурс `subscription-template` (единственное число) и `subscription-templates` в пути; `users:resolve`, `connections:*-geocheck`, `bandwidth-stats:node-usage` (POST) имеют вид read несмотря на POST. Принимает ли панель точечные ключи (`users:create`) в токене и как проверяются права: контракт `@remnawave/backend-contract` 3.4.x на unpkg не искал (не проверено); точечные ключи в каталоге есть (все 197), но для Orbit использовать уровень ресурса.
+
+### Вызовы бота -> ключи каталога
+
+| Функция бота (`remnawave_api.py`) | Метод, путь | Ключ каталога |
+|---|---|---|
+| `create_user` | POST `/api/users` | `users:create` |
+| `get_user_by_id` / `by_short_uuid` / `by_username` | GET `/api/users/{id}`, `/by-short-uuid/..`, `/by-username/..` | `users:by-id` / `by-short-uuid` / `by-username` |
+| `resolve_user` | POST `/api/users/resolve` | `users:resolve` |
+| `get_all_users_page_stream` | GET `/api/users/stream` | `users:stream` |
+| `get_all_users`, `get_users_by_last_online` | GET `/api/users` | `users:list` |
+| `get_subscription_request_history` | GET `/api/users/{id}/subscription-request-history` | `users:subscription-request-history` |
+| `update_user` | PATCH `/api/users` | `users:update` |
+| `delete_user` | DELETE `/api/users/{id}` | `users:delete` |
+| `enable_user`/`disable_user`/`reset_user_traffic`/`extend_user_expiration`/`revoke_user_subscription` | POST `/api/users/{id}/actions/{enable,disable,reset-traffic,extend,revoke}` | `users:enable`/`disable`/`reset-traffic`/`extend`/`revoke-subscription` |
+| `get_user_accessible_nodes` | GET `/api/users/{id}/accessible-nodes` | `users:accessible-nodes` |
+| `get_internal_squads`, `get_internal_squad_by_uuid`, `get_internal_squad_accessible_nodes` | GET `/api/internal-squads[/{uuid}[/accessible-nodes]]` | `internal-squads:list`/`get`/`accessible-nodes` |
+| `create/update/delete_internal_squad`, `add/remove_(many_)users_*_internal_squad`, `reorder_internal_squads` | POST/PATCH/DELETE `/api/internal-squads...` | `internal-squads:create`/`update`/`delete`/`add-users`/`remove-users`/`add-many-users`/`remove-many-users`/`reorder` (write) |
+| `get_external_squads`, `get_external_squad_by_uuid` | GET `/api/external-squads[/{uuid}]` | `external-squads:list`/`get` |
+| `create/update/delete_external_squad`, `add/remove_users_*_external_squad`, `reorder_external_squads` | POST/PATCH/DELETE `/api/external-squads...` | `external-squads:create`/`update`/`delete`/`add-users`/`remove-users`/`reorder` (write) |
+| `get_all_nodes`, `get_node_by_uuid` | GET `/api/nodes[/{uuid}]` | `nodes:list`/`get` |
+| `enable_node`/`disable_node`/`restart_node`/`restart_all_nodes` | POST `/api/nodes/{uuid}/actions/{enable,disable,restart}`, `/api/nodes/actions/restart-all` | `nodes:enable`/`disable`/`restart`/`restart-all` (write) |
+| `get_all_hosts` | GET `/api/hosts` | `hosts:list` |
+| `get_subscription_links_by_short_uuid` | GET `/api/subscriptions/by-short-uuid/{short_uuid}` | `subscriptions:by-short-uuid-protected` |
+| `get_system_stats`, `get_health`, `get_system_metadata`, `get_bandwidth_stats`, `get_nodes_statistics`, `get_stats_recap`, `get_nodes_metrics` | GET `/api/system/{stats,health,metadata,stats/bandwidth,stats/nodes,stats/recap,nodes/metrics}` | `system:stats`/`remnawave-health`/`metadata`/`bandwidth-stats`/`nodes-statistics`/`recap`/`nodes-metrics` (read) |
+| `get_hwid_top_users`, `get_hwid_devices_stats`, `get_all_hwid_devices`, `get_user_devices`/`get_user_devices_all` | GET `/api/hwid/devices/{top-users,stats}`, `/api/hwid/devices`, `/api/hwid/devices/{id}` | `hwid-user-devices:top-users`/`stats`/`list`/`list-by-user` (read) |
+| `reset_user_devices`, `remove_device` | POST `/api/hwid/devices/delete-all`, `/delete` | `hwid-user-devices:delete-all`/`delete` (write) |
+| `get_subscription_request_stats` | GET `/api/subscription-request-history/stats` | `subscription-request-history:stats` |
+| `get_bandwidth_stats_nodes`, `_node_users`, `_nodes_usage`, `get_bandwidth_stats_user` | GET `/api/bandwidth-stats/nodes`, `/nodes/{uuid}/users`, `/users/{id}`; POST `/nodes/usage` | `bandwidth-stats:nodes-usage`/`node-users-usage`/`user-usage`/`node-usage` (read) |
+| `request_node_geocheck`, `get_node_geocheck_result` | POST/GET `/api/connections/geocheck/{nodeUuid|jobId}` | `connections:geocheck`, `connections:geocheck-result` (оба read) |
+| `get/create/update/delete/reorder/clone_subscription_page_config(s)` | `/api/subscription-page-configs[...]` | `subscription-page-configs:list`/`get` (read), `create`/`update`/`delete`/`reorder`/`clone` (write) |
+
+**Вызовы, которых нет в каталоге** (не требуют scope или не существуют в 3.4.11):
+- GET `/api/sub/{short_uuid}/info` (`get_subscription_info`) и GET `/api/sub/{short_uuid}` (`get_public_subscription`, прямой `session.get`): публичные подписочные пути, в каталоге их нет (каталог содержит только `/api/subscriptions/...`). Работают без права токена или не существуют: не подтверждено, проверить на стенде.
+- POST `/api/system/tools/happ/encrypt` (`_encrypt_via_panel`): в каталоге нет; по комментарию в коде удалён в Remnawave 2.8.0 (404). Функция шифрования ссылок Happ через панель в 3.4.11 не работает, не из-за прав.
+- Встречаются только в docstring/комментариях, не как запросы: `/api/users/by-telegram-id`, `/api/users/by-email/{email}`. Если бот их вызывает, в каталоге их тоже нет (поиск по Telegram ID идёт через `users:list`/`stream`, не подтверждено).
+
+### Минимальный набор уровня ресурса
+
+Полный набор функций бота (включая админ-управление):
+- `users:*` (используются и read, и write; сузить внутри ресурса нельзя)
+- `internal-squads:*`
+- `external-squads:*`
+- `nodes:*` (read + enable/disable/restart/restart-all)
+- `hwid-user-devices:*` (read + delete/delete-all)
+- `subscription-page-configs:*`
+- `hosts:read`
+- `subscriptions:read`
+- `system:read`
+- `bandwidth-stats:read`
+- `connections:read`
+- `subscription-request-history:read`
+
+Если админ-управление нодами/сквадами/конфигами страниц подписки через бота не нужно (только пользовательский сценарий: покупка, продление, синхронизация), реально необходимы: `users:*`, `internal-squads:read`, `external-squads:read`, `nodes:read`, `hosts:read`, `subscriptions:read`, `hwid-user-devices:*`; статистика и диагностика (`system:read`, `bandwidth-stats:read`, `subscription-request-history:read`, `connections:read`) нужны только админ-меню. Что именно из write-функций вызывается при обычной работе (а не из админ-меню), по сервисному слою не прослежено: не подтверждено.
+
+### Сравнение с проверенным на стенде набором
+
+Стенд: `users:*`, `subscriptions:read`, `nodes:read`, `internal-squads:read`, `external-squads:read`, `hosts:read`, `config-profiles:read`, `system:read`, `bandwidth-stats:read`, `hwid-user-devices:*`, `subscription-request-history:read`.
+- Не хватает (для полного набора функций): `nodes:write` (включить/выключить/перезапустить ноду, перезапуск всех из админ-меню), `internal-squads:write` (`create_squad`/`update_squad`/`delete_squad`/`update_squad_inbounds` в `remnawave_service.py`, миграция пользователей между сквадами), `external-squads:write`, `connections:read` (GeoCheck: `request_node_geocheck`, `get_node_geocheck_result`), `subscription-page-configs:*`. Без них 403 получают соответствующие функции админ-меню; старт бота и «Синхронизация серверов» это не затрагивает (проверено на стенде).
+- Лишнее: `config-profiles:read`. Вызовов `/api/config-profiles` в просмотренном коде не найдено (инбаунды сквадов задаются через `/api/internal-squads`). Не подтверждено, что он не нужен: остальные модули не сканировались; на стенде 403 без него не проверялся.
+- `users:*`, `hwid-user-devices:*` нужны целиком (используются write-вызовы delete/delete-all, enable/disable/extend и т.д.). `hosts:read`, `subscriptions:read`, `system:read`, `bandwidth-stats:read`, `subscription-request-history:read` используются.
+
+### Что проверить на стенде
+1. Токен без `config-profiles:read`: старт, синхронизация, админ-меню; grep по всему репозиторию v5.3.0 на `/api/` и `_make_request` (нужна локальная копия; здесь без bash).
+2. Добавить недостающие права и пройти админ-функции (нода, сквад, GeoCheck, страницы подписки); смотреть 403 в журнале панели.
+3. Публичные `/api/sub/...`: работают ли без токена на 3.4.11.
+4. Принимает ли панель точечные ключи в токене (контракт `@remnawave/backend-contract` 3.4.x на unpkg не проверялся).
+
+Запасной вариант (ТЗ 21.1): если набор не подтверждается, выдавать полный токен, как в M2.
