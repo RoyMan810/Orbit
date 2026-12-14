@@ -17,3 +17,23 @@
 | K7 | Файлы, записанные `WriteStackFileContents` и `.env` | Права 600, владелец root. Содержимое файла видно в логах Update (`File contents to write`): секреты так писать нельзя |
 
 Следствия для задач: T3 (смена секрета → принудительный деплой ролей, которые его используют, в плане), T6 (ключ своего сертификата: Variable в base64 и `pre_deploy`, затем перезагрузка ingress без перезапуска контейнера).
+
+### Remnawave 3.4.11: токен для бота (orbit-main, панель M2)
+
+| № | Что | Итог |
+| --- | --- | --- |
+| R1 | `GET /api/tokens/scopes` (JWT администратора) | `wildcard: "*"`, 21 ресурс, 197 эндпоинтов; права ресурса `<ресурс>:*`, `:read`, `:write`. Каталог: docs/m3/remnawave-3.4.11-scopes.tsv |
+| R2 | `POST /api/tokens` `{name: "orbit-bedolaga-bot", scopes, expiresInDays: 3650}` | 201, ответ `{uuid, name, expireAt, scopes, token}`. `GET /api/tokens` отдаёт `response.tokens[]` |
+| R3 | Бот с токеном users:\*, subscriptions:read, nodes:read, internal-squads:read, external-squads:read, hosts:read, config-profiles:read, system:read, bandwidth-stats:read, hwid-user-devices:\*, subscription-request-history:read | Старт без 403 в журнале панели, «Синхронизация серверов из RemnaWave — Готово». Достаточность для всех функций бота сверяется по коду (research-bedolaga.md) |
+
+### Bedolaga v5.3.0 и кабинет 1.83.0 (orbit-main рядом с панелью, стек Komodo `t3-bot`)
+
+| № | Что | Итог |
+| --- | --- | --- |
+| B1 | Digest образов | бот `ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.3.0@sha256:5b2eeee7ec2e742dbd1b20d66e5a6fb2ee76b3bb6b45d2d2def9644c340b9b7d` (совпал с M0); кабинет `ghcr.io/bedolaga-dev/bedolaga-cabinet:1.83.0@sha256:63b4cf143008242858d9419712bf3fe172f0b3607b0d8fbc7a27e26d71428a77`; `postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58`; `redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe` (все linux/amd64) |
+| B2 | Что официальный `docker-compose.local.yml` берёт из клона репозитория | `./locales`, `./vpn_logo.png` есть в образе (`/app/locales`, `/app/vpn_logo.png`): монтирование не нужно. `docker/postgres/pg-upgrade-guard.sh` монтируется в postgres: берётся из образа бота того же digest (`docker run --rm --entrypoint cat <образ> /app/docker/postgres/pg-upgrade-guard.sh`), sha256 совпал с файлом тега v5.3.0. Лицензия Bedolaga с Commons Clause: файл в репозиторий Orbit не копируется |
+| B3 | Пользователь образа бота | `app` uid 1000: `logs`, `data/backups`, `data/referral_qr`, `uploads` создаются и отдаются 1000:1000 в `pre_deploy` |
+| B4 | Минимальный `.env` (BOT_TOKEN, ADMIN_IDS, BOT_RUN_MODE=polling, REMNAWAVE_API_URL=http://remnawave:3000, REMNAWAVE_API_KEY, REMNAWAVE_AUTH_TYPE=api_key, DATABASE_MODE=postgresql, POSTGRES_*, WEB_API_*, CABINET_*), остальное по умолчанию | Старт без ошибок проверки настроек, миграции Alembic на пустой БД 2,24 с, polling, контейнер healthy. Сеть `remnawave-network` с `external: true` |
+| B5 | Порт веб-сервера бота | По умолчанию 8080, а **127.0.0.1:8080 на сервере контроллера занят Orbit** (встроенная роль controller). На пробе `WEB_API_PORT=8088` |
+| B6 | Маршруты 8080 (`WEB_API_ENABLED=true`, polling) | `/health` 200 и `/health/unified` 200 без `X-API-Key`; `/cabinet/branding` 200; `/webhook` 404 (режим polling); `/docs` 404 |
+| B7 | Кабинет 1.83.0 | Образ nginx, entrypoint `/docker-entrypoint.sh` (стандартные скрипты nginx, своих нет: подстановки `index.html` при старте не найдено), порт 80, USER не задан. SPA fallback внутри: `/`, `/login`, `/любой/путь` → 200 text/html; `/api/...` внутри кабинета тоже отдаёт index.html, поэтому `/api/` обязан проксировать ingress; нет файла `/assets/...` → 404 |
