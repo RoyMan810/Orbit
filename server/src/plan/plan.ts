@@ -1,7 +1,7 @@
 // План (ТЗ 5): желаемое состояние (рендер черновика) против применённого и фактического состояния Komodo.
 // План нигде не хранится: считается по запросу, подтверждение передаёт его хеш (ADR 0003).
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { posix } from 'node:path';
 import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { renderTopology, type RenderedStack } from '../render/render.ts';
@@ -43,6 +43,8 @@ export interface PlanInput {
   applied: Topology | null;
   registry: ModuleRegistry;
   komodo: KomodoState;
+  /** Стеки, созданные Orbit, но ещё не попавшие в applied (частичное применение). */
+  orbitStacks?: string[];
 }
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
@@ -57,8 +59,9 @@ const stacksOf = (t: Topology, registry: ModuleRegistry): RenderedStack[] =>
   Object.values(renderTopology(t, registry).servers).flatMap((s) => s.stacks);
 
 /** Стеки Orbit = стеки желаемого и применённого состояния; чужие стеки Komodo не читаются и не трогаются. */
-export function orbitStackNames(topology: Topology, applied: Topology | null, registry: ModuleRegistry): string[] {
-  return [...new Set([...stacksOf(topology, registry), ...(applied ? stacksOf(applied, registry) : [])].map((s) => s.name))];
+export function orbitStackNames(topology: Topology, applied: Topology | null, registry: ModuleRegistry, extra: string[] = []): string[] {
+  const names = [...stacksOf(topology, registry), ...(applied ? stacksOf(applied, registry) : [])].map((s) => s.name);
+  return [...new Set([...extra, ...names])];
 }
 
 /** Читает из Komodo то, что нужно плану. */
@@ -117,6 +120,7 @@ function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>):
         requires: f.on_change === 'restart' ? 'Restart' : f.on_change === 'reload' ? 'None' : 'Redeploy',
       })),
     environment: st.environment,
+    pre_deploy: { path: '', command: st.pre_deploy, shell_mode: true },
   };
 }
 
@@ -129,13 +133,14 @@ function configDiff(want: StackConfig, have: Partial<StackConfig>): string[] {
     project_name: c.project_name ?? '',
     config_files: (c.config_files ?? []).map((f) => ({ path: f.path, services: f.services ?? [], requires: f.requires ?? 'None' })),
     environment: (c.environment ?? '').trim(), // Komodo добавляет перевод строки в конце
+    pre_deploy: (c.pre_deploy?.command ?? '').trimEnd(), // и здесь
   });
   const w = norm(want);
   const h = norm(have);
   return (Object.keys(w) as (keyof typeof w)[]).filter((k) => JSON.stringify(w[k]) !== JSON.stringify(h[k]));
 }
 
-function stackSteps(st: RenderedStack, input: PlanInput): Step[] {
+function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>): Step[] {
   const { registry, komodo } = input;
   const manifest = registry.get(st.module)!;
   const role = roleOf(st, registry);
@@ -157,12 +162,14 @@ function stackSteps(st: RenderedStack, input: PlanInput): Step[] {
     mk('hook', name, summary, { data: { hook: name, module: st.module, role: st.role, ...data } });
 
   const steps: Step[] = [];
-  const missing = spec.secrets?.filter((s, i) => !komodo.variables.includes(st.secrets[i])) ?? [];
+  // Variable общая на модуль: её создаёт первая по порядку роль, объявившая секрет
+  const missing = spec.secrets?.filter((s, i) => !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
   if (manifest.hooks?.install && (missing.length || !exists)) {
     steps.push(hook('install', `Хук install роли ${st.role}: подготовка${missing.length ? ' и выдача секретов' : ''}`, { secrets: spec.secrets ?? [] }));
   }
   for (const s of missing) {
     const name = st.secrets[spec.secrets!.indexOf(s)];
+    scheduled.add(name);
     steps.push(mk('variable.create', name, `Создать секретную Variable ${name} (значение выдаёт хук install, в плане его нет)`, { data: { name, secret: s } }));
   }
 
@@ -193,20 +200,38 @@ function stackSteps(st: RenderedStack, input: PlanInput): Step[] {
 
   const remote = have?.info?.remote_contents ?? [];
   for (const f of st.files) {
-    const cur = remote.find((c) => c.path === f.path || c.path === join(st.run_directory, f.path))?.contents;
+    const cur = remote.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents;
     if (cur === f.contents) continue;
     const file = spec.files.find((x) => x.path === f.path)!;
     const mode = f.path === st.compose_path ? 'redeploy' : (file.on_change ?? 'redeploy');
     steps.push(
       mk('file.write', f.path, `${cur === undefined ? 'Записать новый' : 'Изменить'} файл ${f.path} (стек ${st.name})`, {
         diff: unifiedDiff(cur ?? '', f.contents, `${f.path} (сейчас)`, `${f.path} (будет)`),
-        data: { path: f.path, contents: f.contents },
+        data: { path: f.path, contents: f.contents, previous: cur ?? null },
       }),
     );
     changed = true;
     if (mode === 'reload') needReload = true;
     else if (mode === 'restart' && file.services?.length) file.services.forEach((s) => restartSvc.add(s));
     else restartAll = true;
+  }
+
+  // I2: файл записан, а деплой упал: remote совпадает с желаемым, но deployed_contents отстаёт (null: стек не деплоили).
+  // Файлы с on_change: reload не сравниваем: reload не обновляет deployed_contents, план никогда не стал бы пустым.
+  // TODO(не проверено на стенде): deployed_contents у не деплоенного стека (ожидается null)
+  const deployed = have?.info?.deployed_contents;
+  if (exists && deployed !== undefined && !restartAll && !restartSvc.size && !force) {
+    const stale = deployed === null || st.files.some((f) => {
+      const file = spec.files.find((x) => x.path === f.path)!;
+      if (f.path !== st.compose_path && file.on_change === 'reload') return false;
+      return deployed.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents !== f.contents;
+    });
+    if (stale) {
+      changed = true;
+      // не деплоенному стеку перезапускать нечего: первый запуск не опасен
+      if (deployed === null) force = true;
+      else restartAll = true;
+    }
   }
 
   if (changed && (force || restartAll || restartSvc.size || !exists)) {
@@ -268,12 +293,36 @@ function canonical(x: unknown): string {
 export function buildPlan(input: PlanInput): Plan {
   const { topology, applied, registry, komodo } = input;
   const want = orderStacks(stacksOf(topology, registry), registry);
-  const steps = want.flatMap((st) => stackSteps(st, input));
+  const appliedStacks = applied ? stacksOf(applied, registry) : [];
+  const scheduled = new Set<string>();
+  const steps: Step[] = [];
+  for (const st of want) {
+    // I3: имя стека не зависит от модуля; при смене модуля старый стек удаляется, новый создаётся (оба опасны)
+    const old = appliedStacks.find((a) => a.name === st.name && a.module !== st.module);
+    if (old && komodo.stacks[st.name]) {
+      const rest = Object.fromEntries(Object.entries(komodo.stacks).filter(([n]) => n !== st.name));
+      steps.push(...removeSteps(old, registry));
+      const created = stackSteps(st, { ...input, komodo: { ...komodo, stacks: rest } }, scheduled);
+      steps.push(...created.map((x) => (x.kind === 'stack.create' ? { ...x, dangerous: true } : x)));
+    } else steps.push(...stackSteps(st, input, scheduled));
+  }
   const wanted = new Set(want.map((s) => s.name));
-  if (applied) {
-    // роль убрана из топологии: удаляем только стеки, которые Orbit сам применял и которые ещё есть в Komodo
-    const gone = stacksOf(applied, registry).filter((s) => !wanted.has(s.name) && komodo.stacks[s.name]);
-    steps.push(...gone.reverse().flatMap((s) => removeSteps(s, registry)));
+  // роль убрана из топологии: удаляем только стеки, которые Orbit сам применял и которые ещё есть в Komodo
+  const gone = appliedStacks.filter((s) => !wanted.has(s.name) && komodo.stacks[s.name]);
+  steps.push(...gone.reverse().flatMap((s) => removeSteps(s, registry)));
+  // I8: стеки, созданные частичным применением, но не попавшие в applied; роли о них ядро не знает, хука remove нет
+  const known = new Set([...wanted, ...appliedStacks.map((s) => s.name)]);
+  for (const name of input.orbitStacks ?? []) {
+    if (known.has(name) || !komodo.stacks[name]) continue;
+    steps.push({
+      id: `${name}:stack.remove`,
+      server: String(komodo.stacks[name].config.server_id ?? ''),
+      stack: name,
+      kind: 'stack.remove',
+      summary: `Удалить стек ${name}: создан Orbit при неполном применении, в топологии его нет`,
+      restarts: [],
+      dangerous: true,
+    });
   }
   return { steps, hash: createHash('sha256').update(canonical(steps)).digest('hex') };
 }

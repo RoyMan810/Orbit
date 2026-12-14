@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { loadRoleSecrets, runApply, type ApplyEvent } from '../apply/apply.ts';
+import { loadRoleSecrets, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
 import type { ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, runHook, type RunOptions } from '../hooks/runner.ts';
@@ -38,12 +38,14 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
   async function computePlan(jwt: string) {
     const topology = readTopology('topology') ?? emptyTopology();
     const issues = validateTopology(topology, registry);
-    if (issues.length) return { fail: { code: 409, body: { error: 'draft_invalid', issues } } };
+    if (issues.some((i) => i.severity === 'error')) return { fail: { code: 409, body: { error: 'draft_invalid', issues } } };
     const applied = readTopology('applied');
     const client = makeClient(jwt);
     try {
-      const plan = async (): Promise<Plan> =>
-        buildPlan({ topology, applied, registry, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry)) });
+      const plan = async (): Promise<Plan> => {
+        const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
+        return buildPlan({ topology, applied, registry, orbitStacks, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+      };
       return { fail: undefined, topology, applied, client, plan, current: await plan() };
     } catch (e) {
       if (e instanceof RenderError || e instanceof PlanError) return { fail: { code: 422, body: { error: 'plan_failed', message: e.message } } };
@@ -82,6 +84,10 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         if (r.current.hash !== request.body.hash) {
           running = false;
           return reply.code(409).send({ error: 'plan_stale', message: 'План устарел, обновите' });
+        }
+        if (r.current.steps.length === 0) {
+          running = false;
+          return { procedure_id: null, nothing_to_apply: true, message: 'Нечего применять: план пуст' };
         }
         if (r.current.steps.some((s) => s.dangerous) && !request.body.confirm_dangerous) {
           running = false;

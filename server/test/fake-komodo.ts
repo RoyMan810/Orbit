@@ -5,6 +5,8 @@ import { KomodoError, UpdateFailedError } from '../src/komodo/client.ts';
 interface FakeStack {
   config: Record<string, unknown>;
   files: Map<string, string>;
+  /** Файлы на момент последнего деплоя; null: стек не деплоили (как info.deployed_contents на стенде). */
+  deployed?: Map<string, string> | null;
 }
 
 export function fakeKomodo() {
@@ -18,13 +20,20 @@ export function fakeKomodo() {
       return fn(...a);
     });
   const stack = (n: string) => stacks.get(n)!;
+  const deploy = (n: string) => {
+    stack(n).deployed = new Map(stack(n).files);
+    return update;
+  };
 
   const api = {
     listStacks: rec('listStacks', () => [...stacks.keys()].map((name) => ({ id: `id-${name}`, name }))),
     getStack: rec('getStack', (n: string) => ({
       name: n,
       config: stack(n).config,
-      info: { remote_contents: [...stack(n).files].map(([path, contents]) => ({ path, contents })) },
+      info: {
+        remote_contents: [...stack(n).files].map(([path, contents]) => ({ path, contents })),
+        deployed_contents: stack(n).deployed ? [...stack(n).deployed!].map(([path, contents]) => ({ path, contents })) : null,
+      },
     })),
     createStack: rec('createStack', (name: string, config: object) => {
       // Komodo хранит environment с переводом строки в конце (стенд M2)
@@ -38,8 +47,8 @@ export function fakeKomodo() {
       stack(p.stack).files.set(p.file_path, p.contents);
       return update;
     }),
-    deployStack: rec('deployStack', () => update),
-    deployStackIfChanged: rec('deployStackIfChanged', () => update),
+    deployStack: rec('deployStack', (n: string) => deploy(n)),
+    deployStackIfChanged: rec('deployStackIfChanged', (n: string) => deploy(n)),
     destroyStack: rec('destroyStack', () => update),
     waitUpdate: vi.fn(async (u?: { success?: boolean }) => {
       if (u?.success === false) throw new UpdateFailedError(u);
