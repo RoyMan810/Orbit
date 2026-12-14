@@ -92,7 +92,7 @@ export const install: Handler = async (input, deps) => {
     const cfg = need(input).module.config;
     if (!have.ADMIN_PASSWORD) return fail('Нет пароля администратора панели: токен страницы выпускается от его имени');
     const jwt = await adminJwt(c, String(cfg.admin_username), have.ADMIN_PASSWORD);
-    const tok = await c.createToken(jwt, { name: `orbit-subscription-page-${deps.now().toISOString().slice(0, 10)}`, scopes: SUB_TOKEN_SCOPES, expiresInDays: Number(cfg.token_days) });
+    const tok = await c.createToken(jwt, { name: `orbit-subpage-${deps.now().toISOString().slice(0, 10)}`, scopes: SUB_TOKEN_SCOPES, expiresInDays: Number(cfg.token_days) });
     return ok(`Токен страницы выпущен, действует до ${daysUntil(deps, Number(cfg.token_days))}`, { secrets: { SUB_API_TOKEN: tok } });
   }
   return ok();

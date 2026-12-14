@@ -49,8 +49,9 @@ export function fakePanel(opts: { base?: string } = {}) {
     }
     if (method === 'POST' && path === '/api/tokens') {
       if (!isJwt || h['x-remnawave-client-type'] !== 'browser') return json(403);
-      const b = body as { scopes?: string[]; expiresInDays?: number };
-      if (!b.scopes || !b.expiresInDays) return json(400);
+      const b = body as { name?: string; scopes?: string[]; expiresInDays?: number };
+      // как у панели 3.4.11 (проверено на стенде M2): name не длиннее 30 символов
+      if (!b.name || b.name.length > 30 || !b.scopes || !b.expiresInDays) return json(400);
       const token = `api-${++n}`;
       state.tokens.set(token, b.scopes);
       return json(201, { token });
