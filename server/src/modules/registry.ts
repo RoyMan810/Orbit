@@ -23,7 +23,7 @@ export interface PortSpec {
   port: number;
   proto: 'tcp' | 'udp';
 }
-/** Порт роли: фиксированный или из параметров модуля (modules.<id>.config.<config_key>, иначе default). */
+/** Порт роли: фиксированный или из параметров (role_config роли на сервере, затем modules.<id>.config, иначе default). */
 export type RolePortSpec = PortSpec | { config_key: string; default: number; proto: 'tcp' | 'udp' };
 export interface Requirement {
   capability: string;
@@ -39,6 +39,10 @@ export interface RoleSpec {
     project_name: string;
     files: StackFile[];
     secrets?: string[];
+    /** Секреты только для хуков (не в .env): хук может вернуть их в secrets, ядро сохранит Variable сразу. */
+    hook_secrets?: string[];
+    /** Шаблон переменных окружения стека: заменяет строки ИМЯ=[[VARIABLE]] по secrets. */
+    env_template?: string;
     /** Перезагрузка службы без перезапуска контейнера: `docker compose exec <service> sh -c <command>`. Строка только из манифеста. */
     reload?: { service: string; command: string };
   };
@@ -48,6 +52,8 @@ export interface RoleSpec {
   requires?: Requirement[];
   provides?: Provision[];
   optional?: boolean;
+  /** JSON Schema параметров экземпляра роли (servers[].role_config.<роль>). */
+  config_schema?: string;
   network_mode?: string;
   /** Перезапуск роли требует отдельного подтверждения (например, панель). */
   restart_dangerous?: boolean;
@@ -80,6 +86,14 @@ export interface ModuleRegistry {
   configSchema(id: string): Record<string, unknown> | undefined;
   /** Ошибки параметров модуля по его config_schema; пусто, если схемы нет или всё верно. */
   validateConfig(id: string, config: unknown): ErrorObject[];
+  /** Копия параметров модуля с подставленными default из config_schema (без схемы: копия как есть). */
+  configWithDefaults(id: string, config: Record<string, unknown> | undefined): Record<string, unknown>;
+  /** Разобранная config_schema роли. */
+  roleConfigSchema(id: string, role: string): Record<string, unknown> | undefined;
+  /** Ошибки параметров экземпляра роли по её config_schema. */
+  validateRoleConfig(id: string, role: string, config: unknown): ErrorObject[];
+  /** Копия параметров экземпляра роли с подставленными default. */
+  roleConfigWithDefaults(id: string, role: string, config: Record<string, unknown> | undefined): Record<string, unknown>;
 }
 
 export class ModuleLoadError extends Error {
@@ -107,7 +121,9 @@ export function loadModules(dir: string): ModuleRegistry {
   const modules = new Map<string, ModuleManifest>();
   const owners = new Map<string, { module: ModuleManifest; role: RoleSpec }>();
   const configs = new Map<string, { schema: Record<string, unknown>; validate: ValidateFunction }>();
-  const ajv = createAjv(true);
+  // useDefaults меняет проверяемые данные, поэтому проверяется всегда копия
+  const ajv = createAjv(true, true);
+  const roleConfigs = new Map<string, { schema: Record<string, unknown>; validate: ValidateFunction }>();
   const root = resolve(dir);
 
   if (!existsSync(root) || !statSync(root).isDirectory()) throw new ModuleLoadError([`Каталог модулей не найден: ${root}`]);
@@ -162,6 +178,20 @@ export function loadModules(dir: string): ModuleRegistry {
       if (prev) err(`roles.${rn}`, `роль уже объявлена в модуле "${prev.module.id}" (R1)`);
       else owners.set(rn, { module: m, role });
     }
+    for (const [rn, role] of Object.entries(m.roles)) {
+      if (role.stack?.env_template) checkFile(`roles.${rn}.stack.env_template`, role.stack.env_template);
+      if (role.config_schema) {
+        const abs = checkFile(`roles.${rn}.config_schema`, role.config_schema);
+        if (abs) {
+          try {
+            const parsed = JSON.parse(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+            roleConfigs.set(`${m.id}/${rn}`, { schema: parsed, validate: ajv.compile(parsed) });
+          } catch (e) {
+            err(`roles.${rn}.config_schema`, `невалидная JSON Schema: ${(e as Error).message}`);
+          }
+        }
+      }
+    }
     for (const [h, rel] of Object.entries(m.hooks ?? {})) checkFile(`hooks.${h}`, rel);
     for (const k of ['checks', 'images', 'compatibility'] as const) if (m[k]) checkFile(k, m[k]);
     if (m.config_schema) {
@@ -178,15 +208,22 @@ export function loadModules(dir: string): ModuleRegistry {
     modules.set(m.id, m);
   }
   if (errors.length) throw new ModuleLoadError(errors);
+  type Compiled = { validate: ValidateFunction } | undefined;
+  const check = (c: Compiled, config: unknown): { data: unknown; errors: ErrorObject[] } => {
+    const data = structuredClone(config ?? {});
+    return { data, errors: c && !c.validate(data) ? [...(c.validate.errors ?? [])] : [] };
+  };
+  const defaulted = (c: Compiled, config: Record<string, unknown> | undefined) => check(c, config).data as Record<string, unknown>;
   return {
     get: (id) => modules.get(id),
     list: () => [...modules.values()],
     roleOwner: (r) => owners.get(r),
     dirOf: (id) => join(root, id),
     configSchema: (id) => configs.get(id)?.schema,
-    validateConfig: (id, config) => {
-      const c = configs.get(id);
-      return c && !c.validate(config) ? [...(c.validate.errors ?? [])] : [];
-    },
+    validateConfig: (id, config) => check(configs.get(id), config).errors,
+    configWithDefaults: (id, config) => defaulted(configs.get(id), config),
+    roleConfigSchema: (id, role) => roleConfigs.get(`${id}/${role}`)?.schema,
+    validateRoleConfig: (id, role, config) => check(roleConfigs.get(`${id}/${role}`), config).errors,
+    roleConfigWithDefaults: (id, role, config) => defaulted(roleConfigs.get(`${id}/${role}`), config),
   };
 }

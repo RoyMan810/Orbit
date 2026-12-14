@@ -30,8 +30,14 @@ export interface RenderContext {
   server: { id: string; address: string | null };
   /** Имя роли, для которой рендерится шаблон. */
   role: string;
-  /** Параметры модуля из topology.modules[id].config (секретов там нет). */
+  /** Параметры модуля из topology.modules[id].config с подставленными default схемы (секретов там нет). */
   module: { id: string; version: string; config: Record<string, unknown> };
+  /** Параметры этого экземпляра роли (servers[].role_config.<роль>) с подставленными default схемы роли; без схемы {}. */
+  role_config: Record<string, unknown>;
+  /** Для каждой известной роли (ядра и всех модулей): на каких серверах топологии она стоит. Пусто, если не размещена: `{{#if placed_roles.[subscription-page]}}`. */
+  placed_roles: Record<string, string[]>;
+  /** Для каждой известной роли: стоит ли она на этом же сервере (в strict-режиме шаблона нельзя проверить вхождение в список). */
+  local_roles: Record<string, boolean>;
   /** Все домены топологии: ключ → домен. */
   domains: Record<string, string>;
   /** Имя секрета → `[[<ИМЯ Variable>]]`; значение подставит Komodo. */
@@ -106,10 +112,17 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
     for (const c of caps) if (!(c.capability in endpoints)) endpoints[c.capability] = addr;
   }
 
+  const placedRoleNames: Record<string, string[]> = {};
+  for (const name of [...Object.keys(BUILTIN_ROLES), INGRESS_ROLE, ...registry.list().flatMap((m) => Object.keys(m.roles))]) placedRoleNames[name] = [];
+  for (const p of placed) (placedRoleNames[p.name] ??= []).push(p.server.id);
+
   const ctx: RenderContext = {
     server: { id: server.id, address: server.address ?? null },
     role: roleName,
-    module: { id: manifest.id, version: manifest.version, config: topology.modules[manifest.id]?.config ?? {} },
+    module: { id: manifest.id, version: manifest.version, config: registry.configWithDefaults(manifest.id, topology.modules[manifest.id]?.config) },
+    role_config: registry.roleConfigWithDefaults(manifest.id, roleName, server.role_config?.[roleName]),
+    placed_roles: placedRoleNames,
+    local_roles: Object.fromEntries(Object.entries(placedRoleNames).map(([n, ids]) => [n, ids.includes(serverId)])),
     domains: topology.domains,
     secrets,
     endpoints,

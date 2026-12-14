@@ -51,7 +51,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["config_key", "default", "proto"],
-          "description": "Номер порта берётся из modules.<id>.config.<config_key>, иначе default",
+          "description": "Номер порта берётся из servers[].role_config.<роль>.<config_key>, затем из modules.<id>.config.<config_key>, иначе default",
           "properties": { "config_key": { "type": "string", "minLength": 1 }, "default": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" } }
         }
       ]
@@ -92,6 +92,16 @@
               "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
               "description": "Имена секретов, которые роль использует как [[ИМЯ]]"
             },
+            "hook_secrets": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+              "description": "Секреты только для хуков роли: в .env стека не попадают. Хук может вернуть их в secrets, ядро сохранит Variable сразу (создаст или обновит). Имя Variable общее на модуль: <МОДУЛЬ>_<ИМЯ>"
+            },
+            "env_template": {
+              "$ref": "#/definitions/relPath",
+              "description": "Шаблон переменных окружения стека (строки ИМЯ=значение). Если задан, заменяет автоматические строки ИМЯ=[[VARIABLE]] по stack.secrets; секреты в нём только как {{secrets.ИМЯ}}"
+            },
             "reload": {
               "type": "object",
               "additionalProperties": false,
@@ -101,6 +111,7 @@
             }
           }
         },
+        "config_schema": { "$ref": "#/definitions/relPath", "description": "JSON Schema параметров экземпляра роли (topology.servers[].role_config.<роль>); у каждого сервера свои значения" },
         "expose": {
           "oneOf": [
             { "$ref": "#/definitions/expose" },

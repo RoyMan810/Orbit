@@ -6,11 +6,15 @@
 
 - `server.id`, `server.address`: сервер, на котором рендерится роль (`address` может быть `null`);
 - `role`: имя роли; `module.id`, `module.version`, `module.config`: параметры модуля из топологии (секретов там нет);
+- `module.config`: с подставленными `default` из `config_schema` модуля; `role_config`: параметры этого экземпляра роли (`servers[].role_config.<роль>`, схема в `roles.<роль>.config_schema` манифеста) тоже с `default`; без схемы `{}`;
+- `placed_roles`: для каждой известной роли список id серверов топологии, где она стоит (пусто, если не размещена): `{{#if placed_roles.[subscription-page]}}`; `local_roles`: то же для этого сервера, булево (`{{#if local_roles.panel}}`);
 - `domains`: все домены топологии, ключ → домен (`{{domains.panel}}`);
 - `secrets`: имя из `stack.secrets` роли → `[[<МОДУЛЬ>_<ИМЯ>]]` (`{{secrets.APP_SECRET}}`). Значение подставит Komodo из секретной Variable; в `environment` стека те же секреты попадают в `.env` строками `ИМЯ=[[VARIABLE]]`;
 - `endpoints[<capability>]` и `endpoints.roles.<роль>`: адрес роли с `expose`, которая выдаёт эту возможность (`provides` роли или модуля). Правило R2: поставщик на том же сервере → `http://127.0.0.1:<порт>`, на другом → `https://<домен domain_key>`. Для имён с точкой: `{{endpoints.[remnawave.api]}}`;
 - `ingress` (только у роли `ingress`): `type` и `sites[]` = `{domain, domain_key, upstream, kind, role, module, allow}` для всех `expose` ролей сервера, включая controller (Orbit, Komodo); отсортированы по домену. `allow` непуст только у сайтов контроллера (адреса администратора), иначе `null`;
 - `admin_allow_from`: адреса администратора.
+
+`stack.env_template` (путь к шаблону): если задан, `environment` стека рендерится из него и заменяет автоматические строки по `stack.secrets`; секреты в нём как `{{secrets.ИМЯ}}`. `stack.hook_secrets`: секреты только для хуков роли (хук получает их на входе); в `.env` не попадают. Если хук возвращает такой секрет в `secrets`, ядро сразу создаёт или обновляет Variable `<МОДУЛЬ>_<ИМЯ>` (так сохраняется токен, выпущенный в `wire`).
 
 Имя стека Komodo: `<serverId>-<роль>`. Имя секретной Variable: `variableName(moduleId, секрет)`, например `REMNAWAVE_APP_SECRET`.
 
@@ -22,4 +26,4 @@ Golden-тесты: эталоны лежат в `<каталог модуля>/t
 - `stack.reload: {service, command}`: выполняется как `cd <run_directory> && docker compose -p <project> exec -T <service> sh -c '<command>'` через терминал Komodo. Строка берётся только из манифеста;
 - роль `restart_dangerous: true`: шаги, перезапускающие роль, требуют `confirm_dangerous` при применении (ТЗ 5).
 
-Хуки получают на stdin `{hook, module, role, server, context, secrets}` (secrets только из `stack.secrets` роли), отвечают JSON `{status: ok|degraded|fail, message?, secrets?, options?}`; код выхода 0 успех, 10 исход неизвестен, иное ошибка.
+Хуки получают на stdin `{hook, module, role, server, context, secrets}` (secrets только из `stack.secrets` и `stack.hook_secrets` роли), отвечают JSON `{status: ok|degraded|fail, message?, secrets?, options?}`; код выхода 0 успех, 10 исход неизвестен, иное ошибка.

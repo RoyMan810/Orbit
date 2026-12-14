@@ -47,6 +47,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   const issues: Issue[] = [];
   const add = (rule: IssueRule, path: string, message: string, hint: string) => issues.push({ rule, severity: 'error', path, message, hint });
 
+  const fmtPath = (e: { instancePath: string }) => e.instancePath.split('/').slice(1).join('.').replace(/\.(\d+)/g, '[$1]');
+
   const placed: Placed[] = [];
   const bySi: Placed[][] = t.servers.map(() => []);
   const seenIds = new Set<string>();
@@ -58,7 +60,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       continue;
     }
     for (const e of registry.validateConfig(id, m.config ?? {})) {
-      const where = e.instancePath.split('/').slice(1).join('.').replace(/\.(\d+)/g, '[$1]');
+      const where = fmtPath(e);
       const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
       add('schema', `modules.${id}.config${where ? '.' + where : ''}`, `Неверный параметр модуля "${id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах модуля.');
     }
@@ -95,6 +97,26 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       placed.push(p);
       bySi[si].push(p);
     });
+
+    // параметры экземпляров ролей: роль должна стоять на этом сервере, значения проверяются по схеме роли
+    for (const [rn, cfg] of Object.entries(s.role_config ?? {})) {
+      const path = `servers[${si}].role_config.${rn}`;
+      const p = bySi[si].find((x) => x.name === rn);
+      if (!p) {
+        add('R1', path, `Параметры роли "${rn}" заданы, но этой роли нет на сервере "${s.id}".`, 'Добавьте роль на сервер или удалите её параметры.');
+        continue;
+      }
+      if (!p.moduleId) continue;
+      if (!registry.roleConfigSchema(p.moduleId, rn)) {
+        if (Object.keys(cfg).length) add('schema', path, `У роли "${rn}" нет параметров, а они заданы.`, 'Удалите параметры роли.');
+        continue;
+      }
+      for (const e of registry.validateRoleConfig(p.moduleId, rn, cfg)) {
+        const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
+        const where = fmtPath(e);
+        add('schema', `${path}${where ? '.' + where : ''}`, `Неверный параметр роли "${rn}" на сервере "${s.id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах роли.');
+      }
+    }
   });
 
   // ---- R1/R4: ingress на серверах с expose; R5: порты
@@ -113,33 +135,37 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
 
     // занятые порты: ключ port/proto -> роли
-    const taken = new Map<string, { role: string; configKey?: string; moduleId?: string }[]>();
-    const take = (key: string, role: string, configKey?: string, moduleId?: string) => {
+    const taken = new Map<string, { role: string; configKey?: string; moduleId?: string; roleLevel?: boolean }[]>();
+    const take = (key: string, role: string, configKey?: string, moduleId?: string, roleLevel?: boolean) => {
       if (!taken.has(key)) taken.set(key, []);
-      taken.get(key)!.push({ role, configKey, moduleId });
+      taken.get(key)!.push({ role, configKey, moduleId, roleLevel });
     };
     for (const p of mine) {
       for (const port of p.role.ports ?? []) {
         if ('config_key' in port) {
-          const v = p.moduleId ? t.modules[p.moduleId]?.config?.[port.config_key] : undefined;
+          const own = s.role_config?.[p.name]?.[port.config_key];
+          const v = typeof own === 'number' ? own : p.moduleId ? t.modules[p.moduleId]?.config?.[port.config_key] : undefined;
           const num = typeof v === 'number' ? v : port.default;
-          take(`${num}/${port.proto}`, p.name, port.config_key, p.moduleId);
+          const roleProps = p.moduleId ? (registry.roleConfigSchema(p.moduleId, p.name)?.properties as Record<string, unknown> | undefined) : undefined;
+          take(`${num}/${port.proto}`, p.name, port.config_key, p.moduleId, !!roleProps && port.config_key in roleProps);
         } else take(`${port.port}/${port.proto}`, p.name);
       }
       for (const e of asList<ExposeSpec>(p.role.expose)) take(`${e.port}/tcp`, p.name);
     }
     // bridge_port каскада занимает порт на сервере to (vless: tcp, hysteria2: udp)
     for (const l of t.links) if (l.to === s.id) take(`${l.bridge_port}/${l.outbound === 'vless' ? 'tcp' : 'udp'}`, `каскад ${l.id}`);
+    const knobPath = (u: { role: string; configKey?: string; moduleId?: string; roleLevel?: boolean }, si: number) =>
+      u.roleLevel ? `servers[${si}].role_config.${u.role}.${u.configKey}` : `${u.moduleId}.config.${u.configKey}`;
     for (const [key, users] of taken) {
       const owners = users.map((u) => `"${u.role}"`).join(' и ');
       if (users.length > 1) {
         const knob = users.find((u) => u.configKey);
         const hint = knob
-          ? `Смените порт роли "${knob.role}" (параметр ${knob.moduleId}.config.${knob.configKey}) или вынесите одну из ролей на другой сервер.`
+          ? `Смените порт роли "${knob.role}" (параметр ${knobPath(knob, si)}) или вынесите одну из ролей на другой сервер.`
           : 'Смените порт одной из ролей (для каскада: bridge_port) или вынесите одну из них на другой сервер.';
         add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимают сразу роли ${owners}.`, hint);
       } else if (WEB_PORTS.has(key) && users[0].role !== INGRESS_ROLE) {
-        const knob = users[0].configKey ? ` (параметр ${users[0].moduleId}.config.${users[0].configKey})` : '';
+        const knob = users[0].configKey ? ` (параметр ${knobPath(users[0], si)})` : '';
         add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимает "${users[0].role}", а 80 и 443 принадлежат ingress.`, `Смените порт${knob} или вынесите на другой сервер.`);
       }
     }

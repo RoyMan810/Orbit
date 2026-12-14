@@ -51,6 +51,7 @@ export function fakeKomodo() {
       return { name, value: variables.get(name)! };
     }),
     createVariable: rec('createVariable', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
+    updateVariableValue: rec('updateVariableValue', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
     executeTerminal: rec('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
   };
   return { api, stacks, variables, calls };

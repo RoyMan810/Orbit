@@ -122,6 +122,15 @@
           },
           "ingress": {
             "$ref": "#/definitions/name"
+          },
+          "role_config": {
+            "type": "object",
+            "propertyNames": {
+              "$ref": "#/definitions/name"
+            },
+            "additionalProperties": {
+              "type": "object"
+            }
           }
         }
       },

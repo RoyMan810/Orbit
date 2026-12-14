@@ -6,6 +6,8 @@ export interface TopologyServer {
   roles: string[];
   /** Тип ingress (nginx, caddy): модуль ingress-<тип> должен быть в реестре (R4). */
   ingress?: string;
+  /** Параметры экземпляра роли на этом сервере (профиль конфигурации ноды, порт и т. п.); форма: config_schema роли. */
+  role_config?: Record<string, Record<string, unknown>>;
 }
 
 export interface TopologyModule {
