@@ -31,6 +31,10 @@ export type RolePortSpec = PortSpec | { config_key: string; default: number; pro
 export interface Requirement {
   capability: string;
   min?: string | number;
+  /** CR-22: имя секрета потребителя; значение выдаёт хук grant поставщика. */
+  secret?: string;
+  /** CR-22: права для хука grant (ядро их не толкует). */
+  scopes?: string[];
 }
 export interface Provision {
   capability: string;
@@ -67,7 +71,7 @@ export interface RoleSpec {
   /** Роли нужен адрес сервера: без корректного адреса топология невалидна (R1). По умолчанию false. */
   requires_address?: boolean;
 }
-export type HookName = 'install' | 'wire' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
+export type HookName = 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
 export interface ModuleManifest {
   id: string;
   version: string;
@@ -171,7 +175,7 @@ export function loadModules(dir: string): ModuleRegistry {
       const files = role.stack?.files ?? [];
       files.forEach((f, i) => checkFile(`roles.${rn}.stack.files[${i}].template`, f.template));
       if (files.some((f) => f.on_change === 'reload') && !role.stack?.reload) err(`roles.${rn}.stack`, 'есть файл с on_change: reload, но нет stack.reload');
-      if ((role.stack?.secrets?.length ?? 0) > 0 && !m.hooks?.install && !m.hooks?.wire) err(`roles.${rn}.stack.secrets`, 'секреты роли некому выдать: у модуля нет хука install или wire');
+      if ((role.stack?.secrets?.length ?? 0) > 0 && !m.hooks?.install && !m.hooks?.wire && ![...(role.requires ?? []), ...(m.requires ?? [])].some((r) => r.secret)) err(`roles.${rn}.stack.secrets`, 'секреты роли некому выдать: у модуля нет хука install или wire (и нет requires[].secret)');
       if (files.filter((f) => f.compose).length > 1) err(`roles.${rn}.stack.files`, 'compose: true указан у нескольких файлов, нужен не более чем один');
       const paths = new Set<string>();
       for (const f of files) {

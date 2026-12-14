@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type RenderedStack } from '../render/render.ts';
 import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
@@ -172,8 +173,25 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   const steps: Step[] = [];
   // Variable общая на модуль: её создаёт первая по порядку роль, объявившая секрет
   // Секреты writeOnly вносит администратор в форме модуля: Variable создана при сохранении, install и variable.create не нужны
+  // CR-22: секреты потребителя возможности выдаёт хук grant поставщика: тоже без install и variable.create
   const adminSecrets = adminSecretNames(input.topology, st.module, registry);
-  const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
+  const needs = grantNeeds(registry, st.module, role);
+  const granted = new Set(needs.map((n) => n.secret));
+  const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !granted.has(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
+  // grant: Variable потребителя ещё нет; поставщик раньше по orderStacks, его wire уже в плане выше
+  const all = placedRoles(input.topology, registry);
+  for (const n of needs) {
+    const variable = variableName(st.module, n.secret);
+    if (komodo.variables.includes(variable) || scheduled.has(variable)) continue;
+    const prov = capabilityProvider(all, registry, n.capability, st.server);
+    if (!prov?.moduleId || !registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
+    scheduled.add(variable);
+    steps.push(
+      mk('hook', `grant:${n.secret}`, `Хук grant (${prov.moduleId}): выдать секрет ${n.secret} роли ${st.role} на сервере ${st.server} (Variable ${variable})`, {
+        data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability: n.capability, scopes: n.scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable },
+      }),
+    );
+  }
   if (manifest.hooks?.install && (missing.length || !exists)) {
     steps.push(hook('install', `Хук install роли ${st.role}: подготовка${missing.length ? ' и выдача секретов' : ''}`, { secrets: spec.secrets ?? [] }));
   }

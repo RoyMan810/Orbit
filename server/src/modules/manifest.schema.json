@@ -40,7 +40,12 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["capability"],
-        "properties": { "capability": { "$ref": "#/definitions/capability" }, "min": { "type": ["string", "number"], "description": "Минимальная версия" } }
+        "properties": {
+          "capability": { "$ref": "#/definitions/capability" },
+          "min": { "type": ["string", "number"], "description": "Минимальная версия" },
+          "secret": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "CR-22: имя секрета потребителя (UPPER_SNAKE); значение выдаёт хук grant поставщика возможности" },
+          "scopes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "CR-22: права, нужные потребителю; ядро их не толкует, передаёт хуку grant" }
+        }
       }
     },
     "provides": {
@@ -188,6 +193,7 @@
       "properties": {
         "install": { "$ref": "#/definitions/relPath" },
         "wire": { "$ref": "#/definitions/relPath" },
+        "grant": { "$ref": "#/definitions/relPath", "description": "CR-22: выдаёт токен потребителю возможности (вход grant: capability, scopes, consumer)" },
         "health": { "$ref": "#/definitions/relPath" },
         "discover": { "$ref": "#/definitions/relPath" },
         "adopt": { "$ref": "#/definitions/relPath" },
