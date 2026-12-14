@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { loadRoleSecrets, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
+import { loadRoleSecrets, readHealth, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
 import type { ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
@@ -44,7 +44,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     try {
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
-        return buildPlan({ topology, applied, registry, orbitStacks, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
       return { fail: undefined, topology, applied, client, plan, current: await plan() };
     } catch (e) {

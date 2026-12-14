@@ -22,7 +22,7 @@ let k: ReturnType<typeof fakeKomodo>;
 let cookie = '';
 const send = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
 const setDraft = async (t: Topology) => { const r = await send('PUT', '/api/draft', t); expect(r.statusCode, r.body).toBe(200); };
-const getPlan = async () => (await send('GET', '/api/plan')).json() as { steps: { server?: string; id: string; kind: string; stack: string; dangerous: boolean; diff?: string; restarts: string[] }[]; hash: string };
+const getPlan = async () => (await send('GET', '/api/plan')).json() as { steps: { server?: string; id: string; kind: string; stack: string; summary: string; dangerous: boolean; diff?: string; restarts: string[] }[]; hash: string };
 const proc = (id: number) => db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null };
 const waitDone = async (id: number) => {
   await vi.waitFor(() => expect(proc(id).status).not.toBe('running'), { timeout: 5000 });
@@ -91,9 +91,9 @@ describe('план T1', () => {
     expect(plan.steps.map((s) => s.id)).toEqual([
       'main-test-panel:file.write:docker-compose.yml',
       'main-test-panel:stack.deploy',
-      'main-test-panel:hook:health',
       'main-ingress:file.write:conf.d/sites.conf',
       'main-ingress:reload',
+      'main-test-panel:hook:health', // health роли после ingress сервера
     ]);
     expect(plan.steps[0].diff).toContain('-domain: panel.example.com\n+domain: p2.example.com');
     expect(plan.steps[1]).toMatchObject({ dangerous: true, restarts: ['main-test-panel'] });
@@ -106,6 +106,29 @@ describe('план T1', () => {
       "cd '/opt/ingress-test' && docker compose -p 'ingress-test' exec -T 'nginx' sh -c 'nginx -t && nginx -s reload'",
     );
     expect((await getPlan()).steps).toEqual([]);
+  });
+
+  it('прошлый health не ok: повторная проверка в плане, после ok план пуст; роль убрана: записи нет', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    expect((await getPlan()).steps).toEqual([]);
+    db.prepare("UPDATE health_state SET status = 'fail', message = 'заглушки' WHERE stack = 'main-test-panel'").run();
+    const plan = await getPlan();
+    expect(plan.steps.map((s) => s.id)).toEqual(['main-test-panel:hook:health']);
+    expect(plan.steps[0].summary).toContain('Повторить проверку роли');
+    expect(plan.steps[0].summary).toContain('прошлый результат fail (заглушки)');
+    expect((await applyNow()).status).toBe('succeeded');
+    expect((await getPlan()).steps).toEqual([]);
+    // роль убрана из топологии: шаг не появляется, запись очищается
+    db.prepare("UPDATE health_state SET status = 'unknown' WHERE stack = 'main-test-panel'").run();
+    const t = singleServer();
+    t.servers[0].roles = ['controller', 'ingress'];
+    delete t.modules['test-sub'];
+    delete t.modules['test-panel'];
+    await setDraft(t);
+    expect((await getPlan()).steps.some((s) => s.id === 'main-test-panel:hook:health')).toBe(false);
+    await applyNow(true);
+    expect(db.prepare("SELECT 1 FROM health_state WHERE stack = 'main-test-panel'").get()).toBeUndefined();
   });
 
   it('правка мимо Orbit попадает в план (план строится от фактического состояния)', async () => {

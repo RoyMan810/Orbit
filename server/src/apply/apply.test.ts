@@ -18,8 +18,18 @@ function setup(steps: Step[], files: Record<string, string>) {
   const db = openDb(':memory:');
   const run = (replan: () => Promise<Plan> = async () => ({ steps, hash: '' })) =>
     runApply({ db, client: k.api as never, registry: fixtureRegistry(), topology: emptyTopology(), applied: null, plan: { steps, hash: '' }, replan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 } });
-  return { k, run };
+  return { k, run, db };
 }
+
+describe('health_state', () => {
+  const health: Step = { id: 'x:hook:health', server: 'main', stack: 'x', kind: 'hook', summary: 'health', restarts: [], dangerous: false, data: { hook: 'health', module: 'test-panel', role: 'panel' } };
+  it('процедура оборвалась до health: unknown (не ok)', async () => {
+    const { k, run, db } = setup([write('a', 'b', null), health], {});
+    k.api.writeStackFileContents.mockRejectedValue(new KomodoError('/write', 400, 'отказ'));
+    expect(await run()).toBe('failed');
+    expect(db.prepare('SELECT status FROM health_state WHERE stack = ?').get('x')).toMatchObject({ status: 'unknown' });
+  });
+});
 
 describe('reloadCommand', () => {
   it('host_command выполняется на хосте в run_directory без docker compose exec', () => {
