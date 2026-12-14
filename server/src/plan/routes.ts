@@ -180,7 +180,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       const secrets = role ? await loadRoleSecrets(makeClient(request.session!.jwt), registry, manifest.id, role) : {};
       const out = await runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, opts.hook);
       if (out.status === 'fail') return reply.code(502).send({ error: 'hook_failed', message: out.message ?? 'хук options отказал' });
-      return { options: out.options ?? {} };
+      return { options: out.options ?? {}, ...(out.message ? { message: out.message } : {}) };
     } catch (e) {
       if (e instanceof HookError || e instanceof HookUnknownError) return reply.code(502).send({ error: 'hook_failed', message: e.message });
       throw e;

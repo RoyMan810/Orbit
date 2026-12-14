@@ -228,6 +228,11 @@ describe('GET /api/modules/:id/options', () => {
     const res = await send('GET', '/api/modules/test-dummy/options?role=dummy-web&server=main');
     expect(res.json()).toEqual({ options: { region: ['eu', 'us'] } });
   });
+  it('degraded: сообщение хука доходит до ответа', async () => {
+    const res = await send('GET', '/api/modules/test-dummy/options?role=dummy-web&server=degraded-srv');
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ options: { region: ['eu', 'us'] }, message: 'панель недоступна' });
+  });
   it('модуль без хука: пусто; неизвестный модуль: 404', async () => {
     expect((await send('GET', '/api/modules/test-sub/options')).json()).toEqual({ options: {} });
     expect((await send('GET', '/api/modules/none/options')).statusCode).toBe(404);
