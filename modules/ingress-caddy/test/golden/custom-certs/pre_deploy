@@ -1,0 +1,1 @@
+(umask 077 && mkdir -p /opt/orbit/ingress/certs/'a.example.com' && printf %s 'LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJmYWtlCi0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K' | base64 -d > /opt/orbit/ingress/certs/'a.example.com'/fullchain.pem && printf %s [[INGRESS_CADDY_CUSTOM_CERTS_A_EXAMPLE_COM_KEY]] | base64 -d > /opt/orbit/ingress/certs/'a.example.com'/privkey.pem) && true
