@@ -263,7 +263,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         error = error ? `${error}; ${line}` : line;
         continue;
       }
-      error = line;
+      error = error ? `${error}; ${line}` : line; // после мягкого отказа его текст не теряется
       break;
     }
   }
@@ -280,7 +280,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     db.prepare(
       'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
     ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
-    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
+    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
   }
   if (softFail && status === 'succeeded') status = 'failed';
   // unknown: повторное применение пересчитает план, это и есть сверка
