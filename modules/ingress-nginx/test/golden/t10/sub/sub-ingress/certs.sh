@@ -62,8 +62,9 @@ issue() {
       register || { echo "acme.sh --register-account: отказ" >&2; return 1; }
       registered=1
     fi
+    # .acme-issued: выпуск у этого CA уже прошёл (сбой был в --install-cert), повтор без --force и без лишнего дубля у Let's Encrypt
     force=''
-    [ "$marked" -eq 1 ] || force=--force
+    [ "$marked" -eq 1 ] || [ "$(cat "certs/$d/.acme-issued" 2>/dev/null)" = "$ACME_SERVER" ] || force=--force
     rc=0
     # shellcheck disable=SC2086
     acme --issue $force --server "$ACME_SERVER" -d "$d" -w /webroot || rc=$?
@@ -72,6 +73,8 @@ issue() {
       failed=1
       continue
     fi
+    mkdir -p "certs/$d"
+    echo "$ACME_SERVER" > "certs/$d/.acme-issued"
     # --ecc обязателен: ключ по умолчанию ec-256
     if acme --install-cert --ecc -d "$d" --key-file "/certs/$d/privkey.pem" --fullchain-file "/certs/$d/fullchain.pem"; then
       mkdir -p "certs/$d"

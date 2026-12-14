@@ -87,7 +87,8 @@ export function Plan() {
     setEvents([]);
     setResult(null);
     try {
-      const r = await api<{ procedure_id: number }>('/api/apply', 'POST', { hash: plan.hash, confirm_dangerous: plan.steps.some((s) => s.dangerous) });
+      const r = await api<{ procedure_id: number; warnings?: string[] }>('/api/apply', 'POST', { hash: plan.hash, confirm_dangerous: plan.steps.some((s) => s.dangerous) });
+      if (r.warnings?.length) setNotice(r.warnings.join('; '));
       follow(r.procedure_id);
     } catch (e) {
       setBusy(false);

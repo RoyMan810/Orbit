@@ -39,7 +39,7 @@ describe('суточная перезагрузка nginx', () => {
     setApplied(true);
     exec.mockResolvedValue({ lines: ['reloaded'], exitCode: 0 });
     await reloadIngressOnce(base());
-    expect(exec).toHaveBeenCalledWith('ctl', "cd '/opt/orbit/ingress' && { sh ./certs.sh issue-missing || true; }; sh ./certs.sh reload-if-renewed");
+    expect(exec).toHaveBeenCalledWith('ctl', "cd '/opt/orbit/ingress' && { sh ./certs.sh issue-missing || echo issue-failed; } && sh ./certs.sh reload-if-renewed");
     expect(procedures().map((p) => [p.status, p.author])).toEqual([['succeeded', 'scheduler']]);
   });
 
@@ -48,6 +48,14 @@ describe('суточная перезагрузка nginx', () => {
     exec.mockResolvedValue({ lines: ['unchanged'], exitCode: 0 });
     await reloadIngressOnce(base());
     expect(procedures()).toEqual([]);
+  });
+
+  it('сбой выпуска при успешной перезагрузке: процедура failed, а не «ок»', async () => {
+    setApplied(true);
+    exec.mockResolvedValue({ lines: ['acme.sh --issue o.example.com: код 1', 'issue-failed', 'unchanged'], exitCode: 0 });
+    await reloadIngressOnce(base());
+    expect(procedures().map((p) => p.status)).toEqual(['failed']);
+    expect(log.error).toHaveBeenCalled();
   });
 
   it('ошибка скрипта и сбой запроса: журнал и лог, исключения нет', async () => {

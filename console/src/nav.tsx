@@ -23,7 +23,10 @@ export function usePath(): string {
   useEffect(() => {
     const on = () => setPath(location.pathname);
     const warn = (e: BeforeUnloadEvent) => {
-      if (dirty) e.preventDefault();
+      if (dirty) {
+        e.preventDefault();
+        e.returnValue = ''; // часть браузеров требует returnValue
+      }
     };
     addEventListener('popstate', on);
     addEventListener('beforeunload', warn);
