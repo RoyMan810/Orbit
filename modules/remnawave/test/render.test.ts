@@ -103,4 +103,11 @@ describe('remnawave: требования ТЗ и официальной док�
     expect(issues).toHaveLength(1);
     expect(issues[0]).toMatchObject({ rule: 'R5' });
   });
+
+  it('trust_proxy: перевод строки и пробелы отклоняются (инъекция переменных в .env), обычные значения принимаются', () => {
+    const bad = (v: string) => registry.validateRoleConfig('remnawave', 'subscription-page', { trust_proxy: v });
+    expect(bad('1\nAPP_SECRET=x')).not.toEqual([]);
+    expect(bad('1 2')).not.toEqual([]);
+    for (const ok of ['1', 'true', 'loopback, 10.0.0.0/8'.replace(' ', ''), '::1,10.0.0.0/8']) expect(bad(ok)).toEqual([]);
+  });
 });

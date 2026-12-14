@@ -5,6 +5,7 @@
   "properties": {
     "trust_proxy": {
       "type": "string",
+      "pattern": "^[A-Za-z0-9.:,/_-]{1,256}$",
       "default": "1",
       "description": "TRUST_PROXY (Express trust proxy): число доверенных прокси-узлов, true/false, пресеты или адреса. 1 подходит для одного nginx на хосте; перед ним CDN или балансировщик: 2"
     }
