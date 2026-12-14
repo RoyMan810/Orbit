@@ -46,6 +46,7 @@ sed -i "s/^APP_SECRET=.*/APP_SECRET=$(openssl rand -hex 64)/" .env && sed -i "s/
 pw=$(openssl rand -hex 24) && sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$pw/" .env && sed -i "s|^\(DATABASE_URL=\"postgresql://postgres:\)[^\@]*\(@.*\)|\1$pw\2|" .env
 docker compose up -d && docker compose logs -f -t
 ```
+<!-- secretlint-enable -->
 
 Затем руками `FRONT_END_DOMAIN` (домен панели, напр. `panel.yourdomain.com`) и `SUB_PUBLIC_DOMAIN` (`panel.yourdomain.com/api/sub`) [пересказ]. Предупреждения [дословно]: «A reverse proxy is required to run Remnawave Panel properly.»; «Do not expose the services to the public internet. Use only `127.0.0.1` for Remnawave services.»
 
