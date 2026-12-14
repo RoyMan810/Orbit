@@ -43,8 +43,20 @@ export function Plan() {
       } else setError((e as Error).message);
     }
   }, []);
+  // после перезагрузки страницы подключаемся к идущему применению (процедура 'running' в журнале)
   useEffect(() => {
     void load();
+    api<{ procedures: { id: number; kind: string; status: string }[] }>('/api/journal').then(
+      (j) => {
+        const run = j.procedures.find((p) => p.kind === 'apply' && p.status === 'running');
+        if (run) {
+          setBusy(true);
+          setNotice(text.plan.attached);
+          follow(run.id);
+        }
+      },
+      () => undefined,
+    );
     return () => source.current?.close();
   }, [load]);
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { setDirty } from './nav.tsx';
 import type { Issue, ModuleInfo, Topology } from './lib.ts';
 
 export class ApiError extends Error {
@@ -25,11 +26,18 @@ export function useDraft() {
   const [issues, setIssues] = useState<Issue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
+  const [saved, setSaved] = useState('');
+  // несохранённое = отличается от загруженного или сохранённого; план строится по сохранённому
+  useEffect(() => {
+    setDirty(topology !== null && JSON.stringify(topology) !== saved);
+    return () => setDirty(false);
+  }, [topology, saved]);
 
   useEffect(() => {
     Promise.all([api<{ topology: Topology; issues: Issue[] }>('/api/draft'), api<ModuleInfo[]>('/api/modules')]).then(
       ([d, m]) => {
         setTopology(d.topology);
+        setSaved(JSON.stringify(d.topology));
         setIssues(d.issues);
         setModules(m);
       },
@@ -47,11 +55,12 @@ export function useDraft() {
   }, []);
 
   /** true, если сохранено; при 422 ошибки остаются на экране. */
-  const save = useCallback(async (t: Topology, saved: string, rejected: string): Promise<boolean> => {
+  const save = useCallback(async (t: Topology, savedMsg: string, rejected: string): Promise<boolean> => {
     try {
       const d = await api<{ issues: Issue[] }>('/api/draft', 'PUT', t);
       setIssues(d.issues);
-      setStatus(saved);
+      setStatus(savedMsg);
+      setSaved(JSON.stringify(t));
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 422) {

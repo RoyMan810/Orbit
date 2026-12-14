@@ -1,3 +1,4 @@
+import { navigate } from './nav.tsx';
 import { useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { omit, type TModule } from './lib.ts';
@@ -19,7 +20,8 @@ export function Modules() {
       <IssueList issues={d.issues} />
       <p>
         <button onClick={() => void d.validate(t)}>{text.validate}</button>{' '}
-        <button onClick={() => void d.save(t, text.saved, text.saveRejected)}>{text.save}</button> {d.status}
+        <button onClick={() => void d.save(t, text.saved, text.saveRejected)}>{text.save}</button>{' '}
+        <button onClick={() => void d.save(t, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button> {d.status}
       </p>
       {d.modules.length === 0 && <p>{text.modules.none}</p>}
       {d.modules.map((m) => {

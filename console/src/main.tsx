@@ -8,10 +8,12 @@ import { Plan } from './Plan.tsx';
 import { text } from './text.ts';
 import { Setup } from './Setup.tsx';
 import { Login } from './Login.tsx';
+import { Link, usePath } from './nav.tsx';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
 function App() {
   // undefined = проверяем сессию, null = не вошли
+  const path = usePath();
   const [user, setUser] = useState<string | null | undefined>(undefined);
   const check = () =>
     fetch('/api/auth/me')
@@ -28,16 +30,16 @@ function App() {
         <h1>Orbit</h1>
         <nav>
           {([['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
-            <a key={href} href={href} style={{ marginRight: 12, fontWeight: location.pathname === href ? 'bold' : 'normal' }}>{label}</a>
+            <Link key={href} href={href} style={{ marginRight: 12, fontWeight: path === href ? 'bold' : 'normal' }}>{label}</Link>
           ))}
         </nav>
         <span>{user} <button onClick={() => void logout()}>Выйти</button></span>
       </header>
-      <main>{location.pathname === '/journal' && <Journal />}
-        {location.pathname === '/servers' && <Servers />}
-        {location.pathname === '/topology' && <Topology />}
-        {location.pathname === '/modules' && <Modules />}
-        {location.pathname === '/plan' && <Plan />}</main>
+      <main>{path === '/journal' && <Journal />}
+        {path === '/servers' && <Servers />}
+        {path === '/topology' && <Topology />}
+        {path === '/modules' && <Modules />}
+        {path === '/plan' && <Plan />}</main>
     </>
   );
 }

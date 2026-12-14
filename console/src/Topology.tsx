@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { domainKeys, setRole, type TLink, type Topology as T } from './lib.ts';
+import { navigate, Link } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
 
@@ -36,7 +37,8 @@ export function Topology() {
       <p>
         <button onClick={() => void d.validate(t)}>{text.validate}</button>{' '}
         <button onClick={() => void d.save(t, text.saved, text.saveRejected)}>{text.save}</button>{' '}
-        <a href="/plan">{text.topology.toPlan}</a> {d.status}
+        <button onClick={() => void d.save(t, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button>{' '}
+        <Link href="/plan">{text.topology.toPlan}</Link> {d.status}
       </p>
 
       <h3>{text.topology.servers}</h3>
