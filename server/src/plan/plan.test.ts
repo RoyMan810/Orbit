@@ -29,3 +29,12 @@ describe('порядок ingress и хуков', () => {
     for (const i of late) expect(i).toBeGreaterThan(ingressLast);
   });
 });
+
+describe('стек частичного применения', () => {
+  it('сервер, уже убранный из топологии, показан по имени стека, а не id Komodo', () => {
+    const registry = fixtureRegistry();
+    const stack = { config: { server_id: 'k123' } } as never;
+    const p = buildPlan({ topology: singleServer(), applied: null, registry, orbitStacks: ['gone-ingress'], komodo: { stacks: { 'gone-ingress': stack }, variables: [] } });
+    expect(p.steps.find((s) => s.id === 'gone-ingress:stack.remove')!.server).toBe('gone');
+  });
+});
