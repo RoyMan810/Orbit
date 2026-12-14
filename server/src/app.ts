@@ -9,6 +9,7 @@ import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index
 import { loadModules } from './modules/registry.ts';
 import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
+import { startIngressReload } from './scheduler/ingress-reload.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -29,6 +30,8 @@ export async function buildApp(
   const registry = loadModules(config.modulesDir);
 
   markInterruptedProcedures(db);
+  const reload = startIngressReload({ db, config, registry, log: app.log });
+  app.addHook('onClose', async () => reload.stop());
   app.addHook('onClose', async () => db.close());
 
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
