@@ -11,6 +11,7 @@ import { addRevision } from '../journal.ts';
 import { KomodoClient, KomodoError } from '../komodo/client.ts';
 import * as komodoAuth from '../komodo/auth.ts';
 import { routeOf } from '../auth/index.ts';
+import { controllerOptions, ensureControllerDraft } from '../topology/controller.ts';
 
 type WizardClient = Pick<
   KomodoClient,
@@ -419,6 +420,8 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     const state = ['setup.step1', 'setup.step2', 'setup.step3'].map((k) => getSetting(db, k) === '1');
     if (!state.every(Boolean)) return err(reply, 409, 'steps_incomplete', 'Пройдены не все шаги.');
     setSetting(db, 'setup.completed', 'true');
+    // адреса администратора из мастера попадают в firewall.admin_allow_from черновика контроллера (отложено из M1)
+    ensureControllerDraft(db, controllerOptions(config, allowList()));
     await rm(codeFile, { force: true });
     addRevision(db, 'setup', 'Мастер первого запуска завершён');
     sessions.clear();
