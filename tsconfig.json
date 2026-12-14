@@ -16,6 +16,7 @@
   "include": [
     "prototypes/**/*.ts",
     "server/**/*.ts",
+    "modules/**/*.ts",
     "installer/**/*.ts"
   ]
 }

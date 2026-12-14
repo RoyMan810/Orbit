@@ -1,0 +1,8 @@
+# Образы Remnawave, закреплённые по digest (поле digest Docker Hub tags API, 14.12.2026; индекс multi-arch).
+# Шаблоны содержат те же строки образ:тег@digest; соответствие проверяет test/render.test.ts.
+images:
+  - {image: remnawave/backend, tag: 3.4.11, digest: "sha256:a5b9f81fe2cfacec1c41bd2bb43fa1a5980228b81aa2e744be4adffa3a00135b", role: panel}
+  - {image: postgres, tag: "18.4", digest: "sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636", role: panel}
+  - {image: valkey/valkey, tag: 9-alpine, digest: "sha256:ae04a5023e8dcdcf6aee74542ca38e1e55769bad888e7b2fb99c232b6a63b21a", role: panel}
+  - {image: remnawave/node, tag: 3.4.6, digest: "sha256:3d5fde656a36920f53c5c080f2dc821df8318f453803b07c4e5242752a549d69", role: node}
+  - {image: remnawave/subscription-page, tag: 8.0.1, digest: "sha256:ba8445b1e0d1c170cf314686ef638b73cabf42a0c6217d027e6cb958ca161ca6", role: subscription-page}

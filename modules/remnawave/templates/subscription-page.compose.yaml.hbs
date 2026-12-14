@@ -1,0 +1,25 @@
+# Официальный docker-compose-prod.yml remnawave/subscription-page 8.0.1 (bundled и отдельный сервер); отличия: образ по digest.
+# Один шаблон: сеть remnawave-network общая с панелью, если панель на этом же сервере (bundled, external: true),
+# иначе своя (separate-server, external: false), как в docs.rw.
+services:
+  remnawave-subscription-page:
+    image: remnawave/subscription-page:8.0.1@sha256:ba8445b1e0d1c170cf314686ef638b73cabf42a0c6217d027e6cb958ca161ca6
+    container_name: remnawave-subscription-page
+    hostname: remnawave-subscription-page
+    restart: always
+    env_file:
+      - .env
+    ports:
+      - '127.0.0.1:3010:3010'
+    networks:
+      - remnawave-network
+
+networks:
+  remnawave-network:
+    driver: bridge
+{{#if local_roles.panel}}
+    external: true
+{{else}}
+    name: remnawave-network
+    external: false
+{{/if}}

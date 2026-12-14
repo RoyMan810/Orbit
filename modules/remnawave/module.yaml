@@ -1,0 +1,60 @@
+# Модуль remnawave: панель, нода и Subscription Page по официальной документации. Отклонения и хуки: README.md
+id: remnawave
+version: 1.0.0
+config_schema: config_schema.json
+images: images.lock
+compatibility: compat.yaml
+roles:
+  panel:
+    description: Панель Remnawave (backend, PostgreSQL, Valkey) по docs.rw; порты только на 127.0.0.1
+    restart_dangerous: true
+    expose: {port: 3000, kind: http, domain_key: panel}
+    provides:
+      - {capability: remnawave.api}
+    stack:
+      run_directory: /opt/remnawave
+      project_name: remnawave
+      secrets: [APP_SECRET, METRICS_PASS, WEBHOOK_SECRET_HEADER, POSTGRES_PASSWORD]
+      # пароль администратора и токен Orbit нужны только хукам, в .env панели их нет
+      hook_secrets: [ADMIN_PASSWORD, API_TOKEN]
+      env_template: templates/panel.env.hbs
+      files:
+        - {template: templates/panel.compose.yaml.hbs, path: docker-compose.yml, compose: true}
+  node:
+    description: Нода remnawave/node в host-сети; порт управления и профиль задаются для каждого сервера отдельно
+    network_mode: host
+    config_schema: node.config_schema.json
+    ports:
+      - {config_key: node_port, default: 2222, proto: tcp}
+    requires:
+      - {capability: remnawave.api}
+    stack:
+      run_directory: /opt/remnanode
+      project_name: remnanode
+      secrets: [SECRET_KEY]
+      hook_secrets: [API_TOKEN]
+      env_template: templates/node.env.hbs
+      files:
+        - {template: templates/node.compose.yaml.hbs, path: docker-compose.yml, compose: true}
+  subscription-page:
+    description: Subscription Page (необязательно); без неё подписки раздаёт сама панель
+    optional: true
+    config_schema: subscription-page.config_schema.json
+    expose: {port: 3010, kind: http, domain_key: subscription}
+    requires:
+      - {capability: remnawave.api}
+    stack:
+      run_directory: /opt/remnawave/subscription
+      project_name: remnawave-subscription
+      secrets: [SUB_API_TOKEN]
+      # токен страницы выпускается от имени администратора, поэтому хуку нужны пароль администратора и токен Orbit
+      hook_secrets: [ADMIN_PASSWORD, API_TOKEN]
+      env_template: templates/subscription-page.env.hbs
+      files:
+        - {template: templates/subscription-page.compose.yaml.hbs, path: docker-compose.yml, compose: true}
+hooks:
+  install: hooks/install.ts
+  wire: hooks/wire.ts
+  health: hooks/health.ts
+  remove: hooks/remove.ts
+  options: hooks/options.ts
