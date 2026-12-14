@@ -295,7 +295,7 @@ export class KomodoClient {
     return this.call('write', 'AddUserToUserGroup', p);
   }
 
-  /** Права группы на все ресурсы типа, в том числе будущие. */
+  /** Права группы на все ресурсы типа, в том числе будущие. `group`: _id группы. TODO(стенд): подтверждён ли id вместо имени для этого запроса (проверены только имена в UpdatePermissionOnTarget). */
   updatePermissionOnResourceType(p: { group: string; resource_type: 'Server' | 'Stack'; level: 'Read'; specific: string[] }) {
     return this.call('write', 'UpdatePermissionOnResourceType', {
       user_target: { type: 'UserGroup', id: p.group },

@@ -278,11 +278,17 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         const svc = existing ?? (await c.createServiceUser({ username: SERVICE_USER, description: 'Orbit' }));
         // ТЗ 17: права служебного пользователя через группу на тип ресурса (стенд M2): терминал на любом сервере и чтение стеков; изменения идут от администратора
         step = 'права служебного пользователя';
-        const group = (await c.listUserGroups()).find((g) => g.name === SERVICE_GROUP);
-        if (!group) await c.createUserGroup(SERVICE_GROUP);
-        if (!group?.users?.includes(svc._id.$oid)) await c.addUserToUserGroup({ user_group: SERVICE_GROUP, user: SERVICE_USER });
-        await c.updatePermissionOnResourceType({ group: SERVICE_GROUP, resource_type: 'Server', level: 'Read', specific: ['Terminal'] });
-        await c.updatePermissionOnResourceType({ group: SERVICE_GROUP, resource_type: 'Stack', level: 'Read', specific: [] });
+        let group = (await c.listUserGroups()).find((g) => g.name === SERVICE_GROUP);
+        if (!group) {
+          await c.createUserGroup(SERVICE_GROUP);
+          // UpdatePermissionOnResourceType проверен на стенде только по _id группы (имя принимают AddUserToUserGroup и UpdatePermissionOnTarget)
+          group = (await c.listUserGroups()).find((g) => g.name === SERVICE_GROUP);
+          if (!group) throw new Error('группа orbit-service не найдена после создания');
+        }
+        const groupId = group._id.$oid;
+        if (!group.users?.includes(svc._id.$oid)) await c.addUserToUserGroup({ user_group: SERVICE_GROUP, user: SERVICE_USER });
+        await c.updatePermissionOnResourceType({ group: groupId, resource_type: 'Server', level: 'Read', specific: ['Terminal'] });
+        await c.updatePermissionOnResourceType({ group: groupId, resource_type: 'Stack', level: 'Read', specific: [] });
         // готовность ключа: валидный JSON с key и secret; иначе (в т.ч. оборванный файл) выпускаем заново
         if (!(await readKey())) {
           step = 'ключ служебного пользователя';
