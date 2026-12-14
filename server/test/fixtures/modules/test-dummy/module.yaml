@@ -23,3 +23,4 @@ provides:
 config_schema: config_schema.json
 hooks:
   health: hooks/health.ts
+  options: hooks/options.ts

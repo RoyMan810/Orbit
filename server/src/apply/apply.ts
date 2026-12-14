@@ -1,0 +1,163 @@
+// Применение плана (ТЗ 5): шаги по порядку, процедура журнала, ход выполнения в события.
+import { join } from 'node:path';
+import type { Db } from '../db/index.ts';
+import { HookError, HookUnknownError, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
+import { addRevision, finishProcedure } from '../journal.ts';
+import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
+import type { HookName, ModuleRegistry } from '../modules/registry.ts';
+import { unifiedDiff } from '../plan/diff.ts';
+import { PlanError, type Plan, type Step } from '../plan/plan.ts';
+import { buildContext, variableName } from '../render/context.ts';
+import type { Topology } from '../topology/types.ts';
+
+export type ApplyEvent =
+  | { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string }
+  | { type: 'done'; status: 'succeeded' | 'failed' | 'unknown'; error?: string };
+
+export interface ApplyDeps {
+  db: Db;
+  client: StackApi;
+  registry: ModuleRegistry;
+  /** Топология черновика на момент подтверждения. */
+  topology: Topology;
+  applied: Topology | null;
+  plan: Plan;
+  /** Пересчёт плана по свежему состоянию Komodo (сверка после неопределённого ответа). */
+  replan: () => Promise<Plan>;
+  author: string;
+  procedure: number;
+  emit: (e: ApplyEvent) => void;
+  hookOptions?: RunOptions;
+  poll?: { intervalMs?: number; timeoutMs?: number };
+}
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'stack.remove', 'file.write', 'variable.create']);
+
+/** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
+const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+export function reloadCommand(d: { run_directory: string; project_name: string; service: string; command: string }): string {
+  return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service)} sh -c ${q(d.command)}`;
+}
+
+/** Секреты роли для хука: только объявленные в stack.secrets; значения по getVariable от имени администратора. */
+export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const s of registry.get(moduleId)?.roles[role]?.stack?.secrets ?? []) {
+    try {
+      out[s] = (await client.getVariable(variableName(moduleId, s))).value;
+    } catch (e) {
+      // Variable ещё нет (до install): хук получает только существующие секреты
+      if (!(e instanceof KomodoError)) throw e;
+    }
+  }
+  return out;
+}
+
+export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | 'unknown'> {
+  const { db, client, registry, plan } = d;
+  const produced = new Map<string, string>(); // значения секретов от install, только в памяти
+  let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
+  let error: string | undefined;
+
+  const exec = async (s: Step): Promise<string | undefined> => {
+    const data = s.data ?? {};
+    const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
+    switch (s.kind) {
+      case 'variable.create': {
+        const value = produced.get(data.name as string);
+        if (value === undefined) throw new PlanError(`Хук install не вернул значение секрета ${String(data.secret)} (нужна роль с хуком install)`);
+        await client.createVariable({ name: data.name as string, value, is_secret: true });
+        return;
+      }
+      case 'stack.create':
+        await client.createStack(s.stack, data.config as never);
+        return;
+      case 'stack.update':
+        await client.updateStack(s.stack, data.config as never);
+        return;
+      case 'file.write':
+        await wait(await client.writeStackFileContents({ stack: s.stack, file_path: data.path as string, contents: data.contents as string }));
+        return;
+      case 'stack.deploy':
+        await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
+        return;
+      case 'reload': {
+        const r = await client.executeTerminal(s.server, reloadCommand(data as never));
+        if (r.exitCode === null) throw new Error(`Перезагрузка ${String(data.service)}: код выхода не получен`); // исход неизвестен
+        if (r.exitCode !== 0) throw new PlanError(`Перезагрузка ${String(data.service)} не удалась (код ${r.exitCode}): ${r.lines.slice(-3).join(' ')}`);
+        return;
+      }
+      case 'stack.remove':
+        await wait(await client.destroyStack(s.stack));
+        await client.deleteStack(s.stack);
+        return;
+      case 'hook': {
+        const moduleId = data.module as string;
+        const role = data.role as string;
+        const file = join(registry.dirOf(moduleId), registry.get(moduleId)!.hooks![data.hook as HookName]!);
+        // хук remove работает с ролью, которой уже нет в черновике: контекст из применённой топологии
+        const topo = data.applied ? d.applied! : d.topology;
+        const out: HookOutput = await runHook(
+          file,
+          {
+            hook: data.hook as string,
+            module: moduleId,
+            role,
+            server: s.server,
+            context: buildContext(topo, registry, s.server, role),
+            secrets: await loadRoleSecrets(client, registry, moduleId, role),
+          },
+          d.hookOptions,
+        );
+        if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
+        const declared = registry.get(moduleId)!.roles[role].stack?.secrets ?? [];
+        for (const [k, v] of Object.entries(out.secrets ?? {})) if (declared.includes(k)) produced.set(variableName(moduleId, k), v);
+        return out.status === 'degraded' ? out.message : undefined;
+      }
+    }
+  };
+
+  for (const s of plan.steps) {
+    d.emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
+    try {
+      const note = await exec(s);
+      d.emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
+    } catch (e) {
+      let unknown = isUnknownOutcome(e) || e instanceof HookUnknownError;
+      if (e instanceof HookError || e instanceof PlanError) unknown = false;
+      // сверка: запрос мог примениться, хотя ответа нет; если шага в свежем плане уже нет, он выполнен
+      if (unknown && RECONCILABLE.has(s.kind)) {
+        try {
+          const fresh = await d.replan();
+          if (!fresh.steps.some((x) => x.id === s.id)) {
+            d.emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
+            continue;
+          }
+        } catch {
+          // сверка не удалась: остаётся «неизвестно»
+        }
+      }
+      status = unknown ? 'unknown' : 'failed';
+      error = `${s.id}: ${msg(e)}`;
+      d.emit({ type: 'step', id: s.id, summary: s.summary, state: 'error', message: msg(e) });
+      break;
+    }
+  }
+
+  if (status === 'succeeded') {
+    // прежде всего фиксируем применённое состояние: оно нужно следующему плану
+    const before = d.applied ? JSON.stringify(d.applied, null, 2) : '';
+    const after = JSON.stringify(d.topology, null, 2);
+    db.prepare(
+      'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
+    ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
+    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}`, { topology: unifiedDiff(before, after, 'применено', 'черновик'), steps: plan.steps.map((s) => s.id) });
+  }
+  // unknown: повторное применение пересчитает план, это и есть сверка
+  finishProcedure(db, d.procedure, status, error);
+  d.emit({ type: 'done', status, ...(error ? { error } : {}) });
+  return status;
+}

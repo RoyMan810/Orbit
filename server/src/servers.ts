@@ -3,14 +3,14 @@ import type { AuthHandle } from './auth/index.ts';
 import type { Config } from './config.ts';
 import type { Db } from './db/index.ts';
 import { addRevision, finishProcedure, startProcedure } from './journal.ts';
-import { KomodoClient, KomodoError } from './komodo/client.ts';
+import { KomodoClient, KomodoError, type StackApi } from './komodo/client.ts';
 
 /** Часть клиента Komodo, нужная экрану серверов; подменяется в тестах. */
 export type ServersApi = Pick<
   KomodoClient,
   'getVersion' | 'listServers' | 'deleteServer' | 'createOnboardingKey' | 'listOnboardingKeys' | 'deleteOnboardingKey'
 >;
-export type ClientFactory = (jwt: string) => ServersApi;
+export type ClientFactory = (jwt: string) => ServersApi & StackApi;
 
 export const KEY_PREFIX = 'orbit-';
 const KEY_TTL_MS = 30 * 60_000;

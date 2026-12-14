@@ -1,0 +1,235 @@
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildApp } from '../app.ts';
+import { loadConfig } from '../config.ts';
+import { openDb, type Db } from '../db/index.ts';
+import { KomodoError } from '../komodo/client.ts';
+import { fakeKomodo } from '../../test/fake-komodo.ts';
+import { singleServer } from '../../test/topology-fixtures.ts';
+import type { Topology } from '../topology/types.ts';
+
+const config = {
+  ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
+  dataDir: ':memory:',
+  consoleDir: process.cwd(),
+  modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules'),
+  adminAllow: ['198.51.100.7'],
+};
+
+let app: Awaited<ReturnType<typeof buildApp>>;
+let db: Db;
+let k: ReturnType<typeof fakeKomodo>;
+let cookie = '';
+const send = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
+const setDraft = async (t: Topology) => expect((await send('PUT', '/api/draft', t)).statusCode).toBe(200);
+const getPlan = async () => (await send('GET', '/api/plan')).json() as { steps: { id: string; kind: string; stack: string; dangerous: boolean; diff?: string; restarts: string[] }[]; hash: string };
+const proc = (id: number) => db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null };
+const waitDone = async (id: number) => {
+  await vi.waitFor(() => expect(proc(id).status).not.toBe('running'), { timeout: 5000 });
+  return proc(id);
+};
+/** Подтверждает увиденный план и ждёт конца применения. */
+const applyNow = async (confirm = false) => {
+  const plan = await getPlan();
+  const res = await send('POST', '/api/apply', { hash: plan.hash, confirm_dangerous: confirm });
+  if (res.statusCode !== 200) return { res, plan, status: 'rejected', error: null as string | null };
+  return { res, plan, ...(await waitDone(res.json().procedure_id)) };
+};
+
+beforeEach(async () => {
+  k = fakeKomodo();
+  const komodo = {
+    loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
+    completeTotpLogin: vi.fn(),
+    getUser: vi.fn().mockResolvedValue({ username: 'admin' }),
+  };
+  db = openDb(':memory:');
+  app = await buildApp(config, db, komodo as never, () => k.api as never);
+  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
+  cookie = `orbit_session=${login.cookies[0].value}`;
+});
+afterEach(() => app.close());
+
+describe('план T1', () => {
+  it('первое развёртывание: порядок, install перед секретом, значения секретов в плане нет', async () => {
+    await setDraft(singleServer());
+    const plan = await getPlan();
+    const ids = plan.steps.map((s) => s.id);
+    expect(ids.indexOf('main-test-panel:hook:install')).toBeLessThan(ids.indexOf('main-test-panel:variable.create:TEST_PANEL_APP_SECRET'));
+    expect(ids.indexOf('main-test-panel:stack.deploy')).toBeLessThan(ids.indexOf('main-test-sub:stack.create'));
+    expect(ids.indexOf('main-test-sub:stack.deploy')).toBeLessThan(ids.indexOf('main-ingress:stack.create'));
+    expect(plan.steps.filter((s) => s.kind === 'stack.create').map((s) => s.stack)).toEqual(['main-test-panel', 'main-test-sub', 'main-ingress']);
+    expect(plan.steps.find((s) => s.id === 'main-test-panel:file.write:docker-compose.yml')?.diff).toContain('+secret: [[TEST_PANEL_APP_SECRET]]');
+    expect(JSON.stringify(plan)).not.toContain('generated-secret');
+    expect(plan.steps.some((s) => s.dangerous)).toBe(false); // создание ничего не перезапускает
+    expect(plan.hash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('применение, затем повтор: пустой план', async () => {
+    await setDraft(singleServer());
+    const r = await applyNow();
+    expect(r.status).toBe('succeeded');
+    // значение секрета выдал хук install и ушло в Variable
+    expect(k.variables.get('TEST_PANEL_APP_SECRET')).toBe('generated-secret');
+    expect(k.variables.has('UNDECLARED')).toBe(false);
+    expect((await getPlan()).steps).toEqual([]);
+    const applied = db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get();
+    expect(applied).toBeTruthy();
+    expect(db.prepare('SELECT summary FROM revisions').all().length).toBe(1);
+    const events = await send('GET', `/api/procedures/${1}/events`);
+    expect(events.body).toContain('"state":"done"');
+    expect(events.body).toContain('"type":"done","status":"succeeded"');
+  });
+
+  it('изменение домена: file.write с diff, deploy опасной роли, reload ingress', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    const t = singleServer();
+    t.domains.panel = 'p2.example.com';
+    await setDraft(t);
+    const plan = await getPlan();
+    expect(plan.steps.map((s) => s.id)).toEqual([
+      'main-test-panel:file.write:docker-compose.yml',
+      'main-test-panel:stack.deploy',
+      'main-test-panel:hook:health',
+      'main-ingress:file.write:conf.d/sites.conf',
+      'main-ingress:reload',
+    ]);
+    expect(plan.steps[0].diff).toContain('-domain: panel.example.com\n+domain: p2.example.com');
+    expect(plan.steps[1]).toMatchObject({ dangerous: true, restarts: ['main-test-panel'] });
+    // без отдельного подтверждения 400
+    const noConfirm = await send('POST', '/api/apply', { hash: plan.hash });
+    expect(noConfirm.statusCode).toBe(400);
+    const ok = await send('POST', '/api/apply', { hash: plan.hash, confirm_dangerous: true });
+    expect((await waitDone(ok.json().procedure_id)).status).toBe('succeeded');
+    expect((k.api.executeTerminal.mock.calls as unknown as string[][])[0][1]).toBe(
+      "cd '/opt/ingress-test' && docker compose -p 'ingress-test' exec -T 'nginx' sh -c 'nginx -t && nginx -s reload'",
+    );
+    expect((await getPlan()).steps).toEqual([]);
+  });
+
+  it('правка мимо Orbit попадает в план (план строится от фактического состояния)', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    k.stacks.get('main-ingress')!.files.set('conf.d/sites.conf', '# вручную');
+    const plan = await getPlan();
+    expect(plan.steps.map((s) => s.id)).toEqual(['main-ingress:file.write:conf.d/sites.conf', 'main-ingress:reload']);
+  });
+
+  it('удаление роли: stack.remove опасный; чужие стеки не трогаются', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    k.stacks.set('foreign', { config: {}, files: new Map() });
+    const t = singleServer();
+    t.servers[0].roles = ['controller', 'ingress', 'test-panel'];
+    delete t.modules['test-sub'];
+    await setDraft(t);
+    const plan = await getPlan();
+    const rm = plan.steps.find((s) => s.kind === 'stack.remove')!;
+    expect(rm).toMatchObject({ id: 'main-test-sub:stack.remove', dangerous: true });
+    expect(plan.steps.filter((s) => s.kind === 'stack.remove')).toHaveLength(1);
+    expect((await applyNow()).res.statusCode).toBe(400);
+    const r = await applyNow(true);
+    expect(r.status).toBe('succeeded');
+    expect(k.stacks.has('main-test-sub')).toBe(false);
+    expect(k.stacks.has('foreign')).toBe(true);
+    expect(k.calls).toContain('destroyStack:main-test-sub');
+  });
+});
+
+describe('защита применения', () => {
+  it('устаревший хеш: 409', async () => {
+    await setDraft(singleServer());
+    const { hash } = await getPlan();
+    const t = singleServer();
+    t.domains.panel = 'other.example.com';
+    await setDraft(t);
+    const res = await send('POST', '/api/apply', { hash });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toBe('plan_stale');
+  });
+
+  it('ошибки валидации черновика: 409 с issues', async () => {
+    db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('topology', ?, 'a', 'x')").run(
+      JSON.stringify({ ...singleServer(), servers: [{ id: 'main', roles: ['nope'] }] }),
+    );
+    const res = await send('GET', '/api/plan');
+    expect(res.statusCode).toBe(409);
+    expect(res.json().issues.length).toBeGreaterThan(0);
+  });
+
+  it('одновременно одно применение: 409', async () => {
+    await setDraft(singleServer());
+    const { hash } = await getPlan();
+    let release!: () => void;
+    k.api.createStack.mockImplementationOnce(() => new Promise<void>((r) => (release = r)));
+    const first = await send('POST', '/api/apply', { hash });
+    expect(first.statusCode).toBe(200);
+    const second = await send('POST', '/api/apply', { hash });
+    expect(second.statusCode).toBe(409);
+    expect(second.json().error).toBe('apply_running');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    release();
+    await waitDone(first.json().procedure_id);
+  });
+});
+
+describe('сбои', () => {
+  it('сетевой сбой посреди применения: unknown, остальные шаги не выполнены; повтор завершает', async () => {
+    await setDraft(singleServer());
+    k.api.deployStack.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const r = await applyNow();
+    expect(r.status).toBe('unknown');
+    expect(r.error).toContain('main-test-panel:stack.deploy');
+    expect(k.stacks.has('main-test-sub')).toBe(false);
+    expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeUndefined();
+    const again = await applyNow();
+    expect(again.status).toBe('succeeded');
+    expect((await getPlan()).steps).toEqual([]);
+  });
+
+  it('504 на UpdateStack/CreateStack при применившемся запросе: сверка подтверждает шаг', async () => {
+    await setDraft(singleServer());
+    k.api.createStack.mockImplementationOnce(async (name: string, config: object) => {
+      k.stacks.set(name, { config: { ...config, environment: `${(config as { environment: string }).environment}\n` }, files: new Map() });
+      throw new KomodoError('/write', 504, 'gateway timeout');
+    });
+    expect((await applyNow()).status).toBe('succeeded');
+  });
+
+  it('504 без применения: unknown', async () => {
+    await setDraft(singleServer());
+    k.api.createStack.mockRejectedValueOnce(new KomodoError('/write', 504, 'gateway timeout'));
+    expect((await applyNow()).status).toBe('unknown');
+  });
+
+  it('Update с success:false: failed с текстом лога', async () => {
+    await setDraft(singleServer());
+    k.api.deployStack.mockResolvedValueOnce({ status: 'Complete', success: false, logs: [{ stage: 'Compose Up', stderr: 'no space left' }] } as never);
+    const r = await applyNow();
+    expect(r.status).toBe('failed');
+    expect(r.error).toContain('no space left');
+  });
+
+  it('отказ Komodo (500): failed', async () => {
+    await setDraft(singleServer());
+    k.api.createStack.mockRejectedValueOnce(new KomodoError('/write', 500, 'bad'));
+    expect((await applyNow()).status).toBe('failed');
+  });
+
+  it('Komodo недоступен при построении плана: 502', async () => {
+    k.api.listStacks.mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect((await send('GET', '/api/plan')).statusCode).toBe(502);
+  });
+});
+
+describe('GET /api/modules/:id/options', () => {
+  it('значения от хука options', async () => {
+    const res = await send('GET', '/api/modules/test-dummy/options?role=dummy-web&server=main');
+    expect(res.json()).toEqual({ options: { region: ['eu', 'us'] } });
+  });
+  it('модуль без хука: пусто; неизвестный модуль: 404', async () => {
+    expect((await send('GET', '/api/modules/test-sub/options')).json()).toEqual({ options: {} });
+    expect((await send('GET', '/api/modules/none/options')).statusCode).toBe(404);
+  });
+});

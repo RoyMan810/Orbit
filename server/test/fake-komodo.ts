@@ -1,0 +1,57 @@
+// Состояние Komodo в памяти для тестов плана и применения: повторяет формы ответов, проверенные на стенде M2.
+import { vi } from 'vitest';
+import { KomodoError, UpdateFailedError } from '../src/komodo/client.ts';
+
+interface FakeStack {
+  config: Record<string, unknown>;
+  files: Map<string, string>;
+}
+
+export function fakeKomodo() {
+  const stacks = new Map<string, FakeStack>();
+  const variables = new Map<string, string>();
+  const calls: string[] = [];
+  const update = { _id: { $oid: 'u1' }, status: 'Complete', success: true };
+  const rec = <A extends unknown[], R>(name: string, fn: (...a: A) => R) =>
+    vi.fn(async (...a: A) => {
+      calls.push(name + (typeof a[0] === 'string' ? `:${a[0]}` : ''));
+      return fn(...a);
+    });
+  const stack = (n: string) => stacks.get(n)!;
+
+  const api = {
+    listStacks: rec('listStacks', () => [...stacks.keys()].map((name) => ({ id: `id-${name}`, name }))),
+    getStack: rec('getStack', (n: string) => ({
+      name: n,
+      config: stack(n).config,
+      info: { remote_contents: [...stack(n).files].map(([path, contents]) => ({ path, contents })) },
+    })),
+    createStack: rec('createStack', (name: string, config: object) => {
+      // Komodo хранит environment с переводом строки в конце (стенд M2)
+      stacks.set(name, { config: { ...config, environment: `${(config as { environment: string }).environment}\n` }, files: new Map() });
+    }),
+    updateStack: rec('updateStack', (id: string, config: object) => {
+      Object.assign(stack(id).config, config);
+    }),
+    deleteStack: rec('deleteStack', (id: string) => void stacks.delete(id)),
+    writeStackFileContents: rec('writeStackFileContents', (p: { stack: string; file_path: string; contents: string }) => {
+      stack(p.stack).files.set(p.file_path, p.contents);
+      return update;
+    }),
+    deployStack: rec('deployStack', () => update),
+    deployStackIfChanged: rec('deployStackIfChanged', () => update),
+    destroyStack: rec('destroyStack', () => update),
+    waitUpdate: vi.fn(async (u?: { success?: boolean }) => {
+      if (u?.success === false) throw new UpdateFailedError(u);
+      return u;
+    }),
+    listVariables: rec('listVariables', () => [...variables.keys()].map((name) => ({ name, is_secret: true }))),
+    getVariable: rec('getVariable', (name: string) => {
+      if (!variables.has(name)) throw new KomodoError('/read', 500, 'not found');
+      return { name, value: variables.get(name)! };
+    }),
+    createVariable: rec('createVariable', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
+    executeTerminal: rec('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
+  };
+  return { api, stacks, variables, calls };
+}

@@ -87,6 +87,47 @@ export interface KomodoUser {
   enabled?: boolean;
 }
 
+/** Update Komodo: результат execute/* и write/WriteStackFileContents. */
+export interface KomodoUpdate {
+  _id?: { $oid: string };
+  id?: string;
+  status?: string;
+  success?: boolean;
+  logs?: { stage?: string; command?: string; stdout?: string; stderr?: string; success?: boolean }[];
+}
+
+/** Update завершился с success:false: отказ определённый, не «исход неизвестен». */
+export class UpdateFailedError extends Error {
+  constructor(update: KomodoUpdate) {
+    const last = update.logs?.at(-1);
+    super(`Komodo: операция не удалась${last ? `: ${last.stage ?? ''} ${(last.stderr || last.stdout || '').trim()}`.trimEnd() : ''}`);
+    this.name = 'UpdateFailedError';
+  }
+}
+
+export interface StackConfig {
+  server_id: string;
+  files_on_host: boolean;
+  run_directory: string;
+  file_paths: string[];
+  project_name: string;
+  config_files: { path: string; services: string[]; requires: 'None' | 'Redeploy' | 'Restart' }[];
+  environment: string;
+}
+
+/** Нужные Orbit поля GetStack (стенд M2): config и info.remote_contents. */
+export interface KomodoStack {
+  name?: string;
+  config: Partial<StackConfig>;
+  info?: { remote_contents?: { path: string; contents: string }[] | null; remote_errors?: unknown[] | null };
+}
+
+/** Исход неизвестен: сетевой сбой, таймаут или 502/503/504 от nginx на write-запрос (Komodo сам отвечает 500). */
+export function isUnknownOutcome(e: unknown): boolean {
+  if (e instanceof KomodoError) return [502, 503, 504].includes(e.status);
+  return !(e instanceof UpdateFailedError);
+}
+
 export class KomodoClient {
   private readonly opts: KomodoOptions;
   constructor(opts: KomodoOptions) {
@@ -152,9 +193,77 @@ export class KomodoClient {
     return this.call('write', 'CreateVariable', p);
   }
 
-  // TODO(не подтверждено): форма ответа GetVariable (поле is_secret) проверить на стенде.
+  /** Администратор видит значение секретной Variable, служебный пользователь видит `#########` (стенд M2). */
   getVariable(name: string) {
-    return this.call<{ name: string; is_secret?: boolean }>('read', 'GetVariable', { name });
+    return this.call<{ name: string; value: string; is_secret?: boolean }>('read', 'GetVariable', { name });
+  }
+
+  // TODO(не проверено на стенде): форма ответа ListVariables (ожидается [{name, value, is_secret}]).
+  listVariables() {
+    return this.call<{ name: string; is_secret?: boolean }[]>('read', 'ListVariables');
+  }
+
+  // Стеки (T5). Формы запросов: docs/m2/stand-results.md.
+  // TODO(не проверено на стенде): ListStacks без параметров и поля ответа (ожидается [{id, name, ...}]).
+  listStacks() {
+    return this.call<{ id: string; name: string }[]>('read', 'ListStacks');
+  }
+
+  getStack(stack: string) {
+    return this.call<KomodoStack>('read', 'GetStack', { stack });
+  }
+
+  createStack(name: string, config: StackConfig) {
+    return this.call('write', 'CreateStack', { name, config });
+  }
+
+  /** На стенде отвечал 504 через nginx, хотя применился: 502/503/504 = исход неизвестен. */
+  updateStack(id: string, config: Partial<StackConfig>) {
+    return this.call('write', 'UpdateStack', { id, config });
+  }
+
+  deleteStack(id: string) {
+    return this.call('write', 'DeleteStack', { id });
+  }
+
+  writeStackFileContents(p: { stack: string; file_path: string; contents: string }) {
+    return this.call<KomodoUpdate>('write', 'WriteStackFileContents', p);
+  }
+
+  deployStack(stack: string) {
+    return this.call<KomodoUpdate>('execute', 'DeployStack', { stack });
+  }
+
+  // TODO(не проверено на стенде): форма ответа, когда изменений нет (Update не создаётся).
+  deployStackIfChanged(stack: string) {
+    return this.call<KomodoUpdate | undefined>('execute', 'DeployStackIfChanged', { stack });
+  }
+
+  destroyStack(stack: string) {
+    return this.call<KomodoUpdate>('execute', 'DestroyStack', { stack });
+  }
+
+  getUpdate(id: string) {
+    return this.call<KomodoUpdate>('read', 'GetUpdate', { id });
+  }
+
+  /**
+   * execute/* отвечает сразу Update со status InProgress (стенд M2): ждём Complete опросом GetUpdate.
+   * success:false -> UpdateFailedError (отказ определённый); таймаут и сетевой сбой -> обычная Error (исход неизвестен).
+   */
+  async waitUpdate(update: KomodoUpdate | undefined, { intervalMs = 1000, timeoutMs = 10 * 60_000 } = {}): Promise<KomodoUpdate | undefined> {
+    // TODO(не проверено на стенде): поле id Update (ожидается _id.$oid)
+    let u = update;
+    const id = u?._id?.$oid ?? u?.id;
+    if (!u || !id) return u;
+    const deadline = Date.now() + timeoutMs;
+    while (u.status !== 'Complete') {
+      if (Date.now() > deadline) throw new Error(`Komodo: Update ${id} не завершился за ${timeoutMs} мс`);
+      await new Promise((r) => setTimeout(r, intervalMs));
+      u = await this.getUpdate(id);
+    }
+    if (u.success === false) throw new UpdateFailedError(u);
+    return u;
   }
 
   // Запросы мастера (T6), проверены на стенде в T8 (docs/m1/stand-results.md).
@@ -186,3 +295,11 @@ export async function getUser(baseUrl: string, jwt: string): Promise<KomodoUser 
   if (res.status !== 200) return null;
   return (await res.json()) as KomodoUser;
 }
+
+/** Часть клиента, нужная плану и применению; подменяется в тестах. */
+export type StackApi = Pick<
+  KomodoClient,
+  | 'listStacks' | 'getStack' | 'createStack' | 'updateStack' | 'deleteStack' | 'writeStackFileContents'
+  | 'deployStack' | 'deployStackIfChanged' | 'destroyStack' | 'waitUpdate'
+  | 'listVariables' | 'getVariable' | 'createVariable' | 'executeTerminal'
+>;

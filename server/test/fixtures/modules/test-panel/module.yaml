@@ -3,6 +3,7 @@ id: test-panel
 version: 0.1.0
 roles:
   test-panel:
+    restart_dangerous: true
     expose: {port: 3000, kind: http, domain_key: panel}
     stack:
       run_directory: /opt/test-panel
@@ -12,3 +13,6 @@ roles:
         - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
 provides:
   - {capability: test.api}
+hooks:
+  install: hooks/install.ts
+  health: hooks/health.ts

@@ -80,7 +80,9 @@
                 "properties": {
                   "template": { "$ref": "#/definitions/relPath", "description": "Шаблон: путь внутри каталога модуля" },
                   "path": { "type": "string", "pattern": "^(?!/)(?!(?:.*/)?\\.\\.(?:/|$)).+$", "description": "Путь файла относительно run_directory: без ведущего / и без .." },
-                  "compose": { "type": "boolean" }
+                  "compose": { "type": "boolean" },
+                  "on_change": { "enum": ["redeploy", "restart", "reload"], "description": "Что делать при изменении файла (по умолчанию redeploy)" },
+                  "services": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Сервисы compose для on_change: restart" }
                 }
               }
             },
@@ -89,6 +91,13 @@
               "uniqueItems": true,
               "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
               "description": "Имена секретов, которые роль использует как [[ИМЯ]]"
+            },
+            "reload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["service", "command"],
+              "description": "Перезагрузка без перезапуска контейнера (для файлов с on_change: reload)",
+              "properties": { "service": { "type": "string", "minLength": 1 }, "command": { "type": "string", "minLength": 1 } }
             }
           }
         },
@@ -107,7 +116,8 @@
         "requires": { "$ref": "#/definitions/requires", "description": "Возможности, нужные роли (а не всему модулю)" },
         "provides": { "$ref": "#/definitions/provides", "description": "Возможности, которые даёт роль" },
         "optional": { "type": "boolean", "description": "Необязательная роль (ТЗ 7)" },
-        "network_mode": { "type": "string", "description": "Например host" }
+        "network_mode": { "type": "string", "description": "Например host" },
+        "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" }
       },
       "if": { "type": "object", "properties": { "ports": {} }, "required": ["ports"] },
       "then": { "type": "object", "required": ["network_mode"], "properties": { "network_mode": { "const": "host" } } }

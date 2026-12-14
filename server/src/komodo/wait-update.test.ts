@@ -1,0 +1,34 @@
+import { describe, expect, it, vi } from 'vitest';
+import { KomodoClient, KomodoError, UpdateFailedError, isUnknownOutcome } from './client.ts';
+
+const client = () => new KomodoClient({ baseUrl: 'https://k.test', auth: { type: 'jwt', jwt: 'x' } });
+
+describe('waitUpdate', () => {
+  it('опрашивает GetUpdate до Complete', async () => {
+    const c = client();
+    const get = vi.spyOn(c, 'getUpdate').mockResolvedValueOnce({ _id: { $oid: 'u' }, status: 'InProgress' }).mockResolvedValueOnce({ _id: { $oid: 'u' }, status: 'Complete', success: true });
+    const u = await c.waitUpdate({ _id: { $oid: 'u' }, status: 'InProgress' }, { intervalMs: 1 });
+    expect(u?.status).toBe('Complete');
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get).toHaveBeenCalledWith('u');
+  });
+  it('success:false: ошибка с текстом последнего лога, это не «неизвестно»', async () => {
+    const c = client();
+    const e = await c
+      .waitUpdate({ _id: { $oid: 'u' }, status: 'Complete', success: false, logs: [{ stage: 'Compose Up', stderr: 'port is already allocated' }] })
+      .catch((x) => x);
+    expect(e).toBeInstanceOf(UpdateFailedError);
+    expect(e.message).toContain('port is already allocated');
+    expect(isUnknownOutcome(e)).toBe(false);
+  });
+  it('таймаут: исход неизвестен', async () => {
+    const c = client();
+    vi.spyOn(c, 'getUpdate').mockResolvedValue({ _id: { $oid: 'u' }, status: 'InProgress' });
+    const e = await c.waitUpdate({ _id: { $oid: 'u' }, status: 'InProgress' }, { intervalMs: 1, timeoutMs: 20 }).catch((x) => x);
+    expect(isUnknownOutcome(e)).toBe(true);
+  });
+  it('502/503/504 и сеть: неизвестно; 500 Komodo: отказ', () => {
+    expect([504, 502, 500, 400].map((s) => isUnknownOutcome(new KomodoError('/write', s, '')))).toEqual([true, true, false, false]);
+    expect(isUnknownOutcome(new TypeError('fetch failed'))).toBe(true);
+  });
+});

@@ -8,6 +8,7 @@ import { registerServers, type ClientFactory } from './servers.ts';
 import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index.ts';
 import { loadModules } from './modules/registry.ts';
 import { registerTopology } from './topology/routes.ts';
+import { registerPlan } from './plan/routes.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -39,6 +40,7 @@ export async function buildApp(
   app.get('/api/journal', async () => listJournal(db));
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry);
+  registerPlan(app, db, registry, makeClient);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.
