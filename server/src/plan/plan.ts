@@ -241,8 +241,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   }
 
   if (changed && (force || restartAll || restartSvc.size || !exists)) {
-    // стек создаётся на сервере контроллера: проект там уже поднят установщиком (захват)
-    const adopting = !exists && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
+    // ingress на сервере контроллера: проект там уже поднят установщиком (захват)
+    const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
     const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
       mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), первый деплой перезапустит его` : `Запустить стек ${st.name}`, {
