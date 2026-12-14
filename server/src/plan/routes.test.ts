@@ -320,17 +320,15 @@ describe('ревью пакета B', () => {
     expect(ids).toContain('main-test-panel:stack.deploy');
   });
 
-  it('I3: смена модуля ingress: remove старого и create нового, оба опасные', async () => {
+  it('I3: смена модуля ingress: один опасный ingress.switch вместо remove и create (T5)', async () => {
     await setDraft(singleServer());
     await applyNow();
     const t = singleServer();
     t.servers[0].ingress = 'test2';
     await setDraft(t);
     const steps = (await getPlan()).steps.filter((s) => s.stack === 'main-ingress');
-    expect(steps.map((s) => s.id)).toEqual(expect.arrayContaining(['main-ingress:stack.remove', 'main-ingress:stack.create']));
-    expect(steps.find((s) => s.kind === 'stack.remove')!.dangerous).toBe(true);
-    expect(steps.find((s) => s.kind === 'stack.create')!.dangerous).toBe(true);
-    expect(steps.some((s) => s.kind === 'stack.update')).toBe(false);
+    expect(steps[0]).toMatchObject({ id: 'main-ingress:ingress.switch', dangerous: true });
+    expect(steps.some((s) => ['stack.remove', 'stack.create', 'stack.update'].includes(s.kind))).toBe(false);
   });
 
   it('I5: общий секрет двух ролей: одна Variable, значение от первой роли', async () => {

@@ -32,7 +32,7 @@ export function fakeKomodo() {
     listStacks: rec('listStacks', () => [...stacks.entries()].map(([name, s]) => ({ id: `id-${name}`, name, info: { state: s.running ? 'running' : 'down', project_missing: !s.running } }))),
     getStack: rec('getStack', (n: string) => ({
       name: n,
-      config: stack(n).config,
+      config: structuredClone(stack(n).config),
       info: {
         remote_contents: [...stack(n).files].map(([path, contents]) => ({ path, contents })),
         deployed_contents: stack(n).deployed ? [...stack(n).deployed!].map(([path, contents]) => ({ path, contents })) : null,
@@ -64,7 +64,7 @@ export function fakeKomodo() {
     }),
     createVariable: rec('createVariable', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
     updateVariableValue: rec('updateVariableValue', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
-    executeTerminal: rec('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
+    executeTerminal: rec<[server?: string, command?: string], { lines: string[]; exitCode: number | null }>('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
   };
   return { api, stacks, variables, calls };
 }
