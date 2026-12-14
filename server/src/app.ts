@@ -6,6 +6,7 @@ import { defaultKomodo, registerAuth, type KomodoDeps } from './auth/index.ts';
 import { KomodoClient } from './komodo/client.ts';
 import { registerServers, type ClientFactory } from './servers.ts';
 import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index.ts';
+import { loadModules } from './modules/registry.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -21,6 +22,9 @@ export async function buildApp(
     // тела запросов и cookie не логируются: в них пароли, токены и сессии
     logger: { level: config.logLevel, redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
   });
+
+  // битый модуль роняет запуск с понятной ошибкой; к маршрутам реестр подключат следующие задачи
+  loadModules(config.modulesDir);
 
   markInterruptedProcedures(db);
   app.addHook('onClose', async () => db.close());

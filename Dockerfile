@@ -18,13 +18,15 @@ ENV NODE_ENV=production \
     ORBIT_LISTEN_HOST=127.0.0.1 \
     ORBIT_PORT=8080 \
     ORBIT_DATA_DIR=/data \
-    ORBIT_CONSOLE_DIR=/app/console/dist
+    ORBIT_CONSOLE_DIR=/app/console/dist \
+    ORBIT_MODULES_DIR=/app/modules
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY console/package.json console/
 # Только зависимости сервера: интерфейс уже собран
 RUN npm ci --omit=dev -w server
 COPY server server
+COPY modules modules
 COPY --from=build /app/console/dist console/dist
 RUN mkdir /data && chown 10001:10001 /data
 USER 10001:10001

@@ -5,6 +5,8 @@ export interface Config {
   port: number;
   dataDir: string;
   consoleDir: string;
+  /** Каталог модулей (modules/<id>/module.yaml). */
+  modulesDir: string;
   /** https://KOMODO_HOST */
   komodoUrl: string;
   /** Адрес Komodo для агентов (https://<домен Komodo>); по умолчанию равен komodoUrl. */
@@ -43,6 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     host,
     port,
     dataDir: resolve(env.ORBIT_DATA_DIR || './data'),
+    modulesDir: resolve(env.ORBIT_MODULES_DIR || resolve(import.meta.dirname, '../../modules')),
     consoleDir: resolve(env.ORBIT_CONSOLE_DIR || resolve(import.meta.dirname, '../../console/dist')),
   };
 }
