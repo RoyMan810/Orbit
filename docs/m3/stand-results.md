@@ -38,3 +38,18 @@
 | B6 | Маршруты 8080 (`WEB_API_ENABLED=true`, polling) | `/health` 200 и `/health/unified` 200 без `X-API-Key`; `/cabinet/branding` 200; `/webhook` 404 (режим polling); `/docs` 404 |
 | B7 | Кабинет 1.83.0 | Образ nginx, entrypoint `/docker-entrypoint.sh` (стандартные скрипты nginx, своих нет: подстановки `index.html` при старте не найдено), порт 80, USER не задан. SPA fallback внутри: `/`, `/login`, `/любой/путь` → 200 text/html; `/api/...` внутри кабинета тоже отдаёт index.html, поэтому `/api/` обязан проксировать ingress; нет файла `/assets/...` → 404 |
 | R4 | Вызовы панели в коде бота (grep `/api/` по `/app/app` в образе v5.3.0 того же digest) | Ресурсы панели: users, internal-squads, external-squads (в т. ч. bulk-actions и reorder), nodes (enable, disable, restart), hwid-user-devices, subscription-page-configs (create, clone, reorder), hosts, subscriptions (by-short-uuid), system (health, stats, metrics), bandwidth-stats, connections (geocheck), config-profiles (`/inbounds`), subscription-request-history (stats). Пути `/api/agents`, `/api/ban`, `/api/punishments`, `/api/traffic`, `/api/stats`, `/api/settings` относятся к другим интеграциям бота, не к панели. Права токена бота: `users:*`, `internal-squads:*`, `external-squads:*`, `nodes:*`, `hwid-user-devices:*`, `subscription-page-configs:*`, `hosts:read`, `subscriptions:read`, `system:read`, `bandwidth-stats:read`, `connections:read`, `config-profiles:read`, `subscription-request-history:read`. Набор объявляет модуль-потребитель в `requires[].scopes`, хук grant поставщика его выпускает |
+
+### Caddy 2.11.9 (orbit-node2, `/opt/t3-caddy`, host-сеть, свой сертификат лабораторного УЦ на `c1|c2.m3.lab.internal`)
+
+| № | Что | Итог |
+| --- | --- | --- |
+| C1 | `admin unix//run/caddy/admin.sock` (каталог `./run` смонтирован в `/run/caddy`) | Работает: «admin endpoint started address=unix//run/caddy/admin.sock», порт 2019 не слушается. `caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --address unix//run/caddy/admin.sock` → код 0 |
+| C2 | `servers { protocols h1 h2 }` | Слушаются только 80/tcp и 443/tcp (UDP 443 нет) |
+| C3 | Неизвестный SNI и запрос без SNI при своём сертификате | Рукопожатие отклонено: `tlsv1 alert internal error` (alert 80), сертификат не отдаётся. Аналог `ssl_reject_handshake` |
+| C4 | `auto_https disable_redirects` + `http:// { abort }` | Запрос на 80 закрыт без ответа (curl код 52, пустой ответ). Выпуск ACME HTTP-01 при этом не проверен (нет публичного адреса, проверка на VPS) |
+| C5 | Заголовки к upstream | Caddy сам ставит `X-Forwarded-For` (поддельный клиентский заменяется настоящим адресом), `X-Forwarded-Proto: https`, Host без изменений; `X-Real-IP` и `X-Forwarded-Port` через `header_up X-Real-IP {remote_host}`, `header_up X-Forwarded-Port 443` |
+| C6 | `handle_path /api/* { reverse_proxy ... }` | Префикс срезается: `/api/cabinet/x?q=1` → `/cabinet/x?q=1` |
+| C7 | Ограничение по адресам: `@denied not remote_ip <allow> 127.0.0.1 ::1` + `respond @denied 403` в `handle`, перед ним `handle /ws/periphery*` | С хоста (не в allow) `/` → 403, `/ws/periphery` → 200 |
+| C8 | IPv6 | Без `bind` слушает `*:443`, запрос на `[::1]` проходит |
+| C9 | `caddy validate` | Корректный файл: «Valid configuration», код 0. Синтаксическая ошибка или отсутствующий файл сертификата: код 1 сразу |
+| C10 | **`caddy reload` с ошибочной конфигурацией без `grace_period`** | **Висит** (убит по таймауту через 410 с), старая конфигурация продолжает работать. В журнале «servers shutting down with eternal grace period». С глобальным `grace_period 10s` неудачный reload сразу возвращает код 1, удачный проходит. Модуль: `grace_period` обязателен, перед reload всегда `caddy validate` |
