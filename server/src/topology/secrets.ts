@@ -137,6 +137,19 @@ export function markerRevs(t: Topology | null, registry: ModuleRegistry): Map<st
   return out;
 }
 
+/** Ссылки `[[VARIABLE]]` на заданные (с маркером) writeOnly-поля модуля, в форме конфига: `{custom_certs: {<домен>: {key: '[[...]]'}}}`. */
+export function adminSecretRefs(t: Topology, moduleId: string, registry: ModuleRegistry): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const schema = registry.configSchema(moduleId);
+  if (!schema) return out;
+  for (const f of secretFields(schema, t.modules[moduleId]?.config)) {
+    if (!isMarker(f.value)) continue;
+    const parent = f.path.slice(0, -1).reduce<Record<string, unknown>>((o, k) => (o[k] ??= {}) as Record<string, unknown>, out);
+    parent[f.path.at(-1)!] = `[[${variableName(moduleId, secretName(f.path))}]]`;
+  }
+  return out;
+}
+
 /** Имена writeOnly-секретов модуля (Variable создана при сохранении формы, а не install и не планом). */
 export function adminSecretNames(t: Topology, moduleId: string, registry: ModuleRegistry): Set<string> {
   const schema = registry.configSchema(moduleId);

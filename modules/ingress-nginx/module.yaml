@@ -25,5 +25,12 @@ roles:
       reload:
         host_command: sh ./certs.sh reload
       # Курица и яйцо ACME: самоподписанная пара на 1 день для доменов без сертификата (prepare), затем выпуск (issue)
-      pre_deploy: sh ./certs.sh prepare
+      # Свой сертификат из формы (custom_certs): fullchain base64 в команде, ключ из секретной Variable (K3: подстановка [[...]] в pre_deploy, в логах маскируется).
+      # Подкоманды в скобках с umask 077; домены без ключа (маркера нет) не трогаются: файлы доменов Orbit и Komodo кладёт установщик.
+      admin_secrets: true
+      pre_deploy: >-
+        {{#each module.config.custom_certs}}{{#if (lookup this 'key')}}(umask 077 && mkdir -p certs/{{sh @key}} &&
+        printf %s {{sh (b64 fullchain)}} | base64 -d > certs/{{sh @key}}/fullchain.pem &&
+        printf %s {{lookup (lookup ../admin_secrets.custom_certs @key) 'key'}} | base64 -d > certs/{{sh @key}}/privkey.pem) &&
+        {{/if}}{{/each}}sh ./certs.sh prepare
       post_deploy: sh ./certs.sh issue

@@ -52,6 +52,8 @@ export interface RoleSpec {
     env_template?: string;
     /** Перезагрузка без перезапуска контейнера: `docker compose exec <service> sh -c <command>` или `host_command` на хосте в run_directory. Строки только из манифеста. */
     reload?: { service: string; command: string; host_command?: never } | { host_command: string; service?: never; command?: never };
+    /** Секреты формы модуля (writeOnly) доступны в pre_deploy через контекст admin_secrets; смена даёт деплой без перезапуска. */
+    admin_secrets?: boolean;
     /** Шаблон Handlebars команды shell перед compose up (config.pre_deploy стека); рендерится ядром. */
     pre_deploy?: string;
     /** То же после compose up (config.post_deploy). */

@@ -106,9 +106,11 @@ export function secretUiSchema(schema: Record<string, unknown>, value: unknown, 
   const val = isObj(value) ? value : {};
   const field = (sub: unknown, v: unknown): Record<string, unknown> | undefined => {
     if (!isObj(sub)) return undefined;
-    if (sub.writeOnly === true) return { 'ui:widget': 'password', 'ui:help': isSecretMarker(v) ? hints.set : hints.hidden };
+    // схема модуля может задать виджет сама (многострочный PEM не вводится в однострочное поле)
+    const widget = typeof sub['ui:widget'] === 'string' ? sub['ui:widget'] : undefined;
+    if (sub.writeOnly === true) return { 'ui:widget': widget ?? 'password', 'ui:help': isSecretMarker(v) ? hints.set : hints.hidden };
     const inner = secretUiSchema(sub, v, hints);
-    return Object.keys(inner).length ? inner : undefined;
+    return Object.keys(inner).length ? inner : widget ? { 'ui:widget': widget } : undefined;
   };
   for (const [k, sub] of Object.entries(isObj(schema.properties) ? schema.properties : {})) {
     const u = field(sub, val[k]);

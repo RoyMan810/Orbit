@@ -61,6 +61,10 @@ describe('секреты writeOnly в форме', () => {
     expect(ui.certs.additionalProperties).toEqual({ key: { 'ui:widget': 'password', 'ui:help': 'HID' } });
     expect((secretUiSchema(schema, {}, { set: 'SET', hidden: 'HID' }).token as Record<string, unknown>)['ui:help']).toBe('HID');
   });
+  it('secretUiSchema: ui:widget схемы заменяет password и действует на обычное поле', () => {
+    const s = { type: 'object', properties: { pem: { type: 'string', writeOnly: true, 'ui:widget': 'textarea' }, chain: { type: 'string', 'ui:widget': 'textarea' } } };
+    expect(secretUiSchema(s, {}, { set: 'S', hidden: 'H' })).toEqual({ pem: { 'ui:widget': 'textarea', 'ui:help': 'H' }, chain: { 'ui:widget': 'textarea' } });
+  });
   it('dropSecretErrors скрывает required и if по полю с маркером', () => {
     const errs = [{ name: 'required', params: { missingProperty: 'token' } }, { name: 'if' }, { name: 'type' }];
     expect(dropSecretErrors(errs, { token: m })).toEqual([{ name: 'type' }]);

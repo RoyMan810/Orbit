@@ -1,5 +1,6 @@
 import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
+import { adminSecretRefs } from '../topology/secrets.ts';
 import type { Topology, TopologyServer } from '../topology/types.ts';
 
 const INGRESS_ROLE = 'ingress';
@@ -46,6 +47,8 @@ export interface RenderContext {
   domains: Record<string, string>;
   /** Имя секрета → `[[<ИМЯ Variable>]]`; значение подставит Komodo. */
   secrets: Record<string, string>;
+  /** Только при stack.admin_secrets: `[[VARIABLE]]` заданных writeOnly-полей формы модуля в форме его config (для pre_deploy), иначе {}. */
+  admin_secrets: Record<string, unknown>;
   endpoints: Endpoints;
   /** Только у роли ingress: сайты всех ролей этого сервера. */
   ingress?: { type: string; sites: IngressSite[] };
@@ -142,6 +145,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
     local_roles: Object.fromEntries(Object.entries(placedRoleNames).map(([n, ids]) => [n, ids.includes(serverId)])),
     domains: topology.domains,
     secrets,
+    admin_secrets: me.role.stack?.admin_secrets ? adminSecretRefs(topology, manifest.id, registry) : {},
     endpoints,
     admin_allow_from: topology.firewall.admin_allow_from,
   };

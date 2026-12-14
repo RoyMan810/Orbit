@@ -32,6 +32,8 @@ Golden-тесты: эталоны лежат в `<каталог модуля>/t
 Хуки получают на stdin `{hook, module, role, server, context, secrets}` (secrets только из `stack.secrets` и `stack.hook_secrets` роли), отвечают JSON `{status: ok|degraded|fail, message?, secrets?, options?}`; код выхода 0 успех, 10 исход неизвестен, иное ошибка.
 - Хук `options` (CR-18) только читает и возвращает `options: {<имя свойства config_schema верхнего уровня>: [{const, title}]}` (формат `oneOf` JSON Schema; например `{config_profile: [{const: '<uuid>', title: 'Default'}]}`). Консоль (`applyOptions`) подставляет список в `oneOf` поля. При `degraded` отдаётся `options: {}`, поле остаётся свободным вводом. Маршрут `/api/modules/:id/options` при `degraded` отдаёт и `message` хука.
 - `stack.pre_deploy` (манифест): шаблон Handlebars команды shell, рендерится ядром в одну строку (хелпер `sh` экранирует значение для shell) и кладётся в `config.pre_deploy {path:'', command, shell_mode:true}` стека; изменение даёт шаг stack.update.
+- Хелпер `b64` (рядом с `sh`): base64 значения, для многострочных данных в pre_deploy (команда сворачивается в одну строку).
+- `stack.admin_secrets: true`: в контекст попадает `admin_secrets` в форме config модуля со ссылками `[[VARIABLE]]` на заданные writeOnly-поля (`admin_secrets.custom_certs.<домен>.key`; пусто, если секрета нет), чтобы pre_deploy мог их использовать (K3). Смена rev такого секрета, как и смена только pre_deploy, даёт деплой (`force`) без пометки «перезапуск» (compose и .env не менялись, K6) и `reload`, если у стека он есть.
 - `stack.post_deploy`: то же после `compose up` (`config.post_deploy`, проверено на стенде M2; рабочий каталог run_directory);
 
 ### Хук grant и requires[].secret (CR-22)
