@@ -59,7 +59,7 @@ export function fakeKomodo() {
     }),
     listVariables: rec('listVariables', () => [...variables.keys()].map((name) => ({ name, is_secret: true }))),
     getVariable: rec('getVariable', (name: string) => {
-      if (!variables.has(name)) throw new KomodoError('/read', 500, 'not found');
+      if (!variables.has(name)) throw new KomodoError('/read', 500, 'no variable found with given name');
       return { name, value: variables.get(name)! };
     }),
     createVariable: rec('createVariable', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),

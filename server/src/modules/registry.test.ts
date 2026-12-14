@@ -60,7 +60,7 @@ describe('loadModules', () => {
     const errs = (kind: string, paths: string[]) => errorsOf(fixture({ foo: { 'module.yaml': y(kind, paths), 't.hbs': '' } }));
     expect(errs('ws', ['/api/'])).toEqual(['modules/foo/module.yaml: roles.bar.expose[0].routes: маршруты допустимы только у expose вида http и webhook']);
     expect(errs('http', ['/api/', '/api/'])).toEqual(['modules/foo/module.yaml: roles.bar.expose[0].routes: путь "/api/" повторяется']);
-    for (const p of ['/', '/a;b/', '/a{b}/', '/a"b/', '/a$b/', '/a b/', '/api']) expect(errs('http', [p]).length, p).toBeGreaterThan(0);
+    for (const p of ['/', '/a;b/', '/a{b}/', '/a"b/', '/a$b/', '/a b/', '/api', '/../', '/a/./', '/a/../b/']) expect(errs('http', [p]).length, p).toBeGreaterThan(0);
     expect(() => loadModules(fixture({ foo: { 'module.yaml': y('webhook', ['/api/v1.0/', '/a_b-c~/'.replace('_', '')]), 't.hbs': '' } }))).not.toThrow();
   });
 

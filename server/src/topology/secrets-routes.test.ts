@@ -27,7 +27,7 @@ const put = (config: Record<string, unknown>) => {
 const get = () => app.inject({ method: 'GET', url: '/api/draft', headers: { cookie } });
 
 beforeEach(async () => {
-  client = { createVariable: vi.fn().mockResolvedValue({}), updateVariableValue: vi.fn().mockResolvedValue({}), getVariable: vi.fn().mockRejectedValue(new KomodoError('/read', 404, 'none')) };
+  client = { createVariable: vi.fn().mockResolvedValue({}), updateVariableValue: vi.fn().mockResolvedValue({}), getVariable: vi.fn().mockRejectedValue(new KomodoError('/read', 500, 'no variable found with given name')) };
   const komodo = {
     loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
     completeTotpLogin: vi.fn(),

@@ -25,7 +25,7 @@
             "additionalProperties": false,
             "required": ["path", "role"],
             "properties": {
-              "path": { "type": "string", "pattern": "^/([A-Za-z0-9._~-]+/)+$", "description": "Префикс пути: начинается и кончается на /, не корень; без пробелов и ; { } \" $" },
+              "path": { "type": "string", "pattern": "^/((?!\\.\\.?/)[A-Za-z0-9._~-]+/)+$", "description": "Префикс пути: начинается и кончается на /, не корень, без сегментов . и ..; без пробелов и ; { } \" $" },
               "role": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Роль того же модуля; порт берётся из её первого expose" },
               "strip_prefix": { "type": "boolean", "description": "Срезать path из запроса перед передачей роли" }
             }

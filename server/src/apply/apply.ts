@@ -89,7 +89,9 @@ const isHealth = (s: Step) => s.kind === 'hook' && s.data?.hook === 'health';
 
 /** Создаёт секретную Variable или обновляет значение, если она уже есть (повтор хука безопасен). */
 export async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
-  const have = await client.getVariable(name).then(() => true, (e: unknown) => (e instanceof KomodoError ? false : Promise.reject(e)));
+  // K8: отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет»
+  const missing = (e: unknown) => e instanceof KomodoError && e.body.includes('no variable found');
+  const have = await client.getVariable(name).then(() => true, (e: unknown) => (missing(e) ? false : Promise.reject(e)));
   if (have) await client.updateVariableValue({ name, value });
   else await client.createVariable({ name, value, is_secret: true });
 }

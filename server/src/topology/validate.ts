@@ -27,7 +27,14 @@ const validAddress = (a: string) =>
   isIP(a) !== 0 || (a.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(a) && !/(^|\.)\d+$/.test(a));
 
 /** Адрес для requires_address: не loopback, не unspecified, без зоны IPv6 (такой адрес с других хостов недостижим). */
-const reachableAddress = (a: string) => !/^localhost\.?$/i.test(a) && !a.includes('%') && !/^127\./.test(a) && !/^(::1?|0:0:0:0:0:0:0:[01]|0\.0\.0\.0)$/.test(a);
+const reachableAddress = (a: string): boolean => {
+  if (a.includes('%')) return false;
+  const v = isIP(a);
+  if (v === 0) return !/^localhost\.?$/i.test(a);
+  if (v === 4) return !/^(127\.|0\.0\.0\.0$)/.test(a);
+  // URL нормализует IPv6, в том числе IPv4-mapped: ::ffff:127.0.0.1 → [::ffff:7f00:1]
+  return !/^\[(::1?|::ffff:(7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0))\]$/.test(new URL(`http://[${a}]`).hostname);
+};
 
 const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
 
