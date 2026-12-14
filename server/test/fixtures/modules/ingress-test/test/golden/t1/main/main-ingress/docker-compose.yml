@@ -1,0 +1,2 @@
+# ingress-test (test) на main
+network_mode: host

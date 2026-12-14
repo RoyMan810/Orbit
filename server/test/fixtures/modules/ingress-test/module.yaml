@@ -12,3 +12,4 @@ roles:
       project_name: ingress-test
       files:
         - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+        - {template: templates/sites.conf.hbs, path: conf.d/sites.conf}

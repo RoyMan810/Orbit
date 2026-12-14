@@ -7,6 +7,7 @@ roles:
     stack:
       run_directory: /opt/test-panel
       project_name: test-panel
+      secrets: [APP_SECRET]
       files:
         - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
 provides:
