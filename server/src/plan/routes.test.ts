@@ -57,8 +57,10 @@ describe('план T1', () => {
     const ids = plan.steps.map((s) => s.id);
     expect(ids.indexOf('main-test-panel:hook:install')).toBeLessThan(ids.indexOf('main-test-panel:variable.create:TEST_PANEL_APP_SECRET'));
     expect(ids.indexOf('main-test-panel:stack.deploy')).toBeLessThan(ids.indexOf('main-test-sub:stack.create'));
-    expect(ids.indexOf('main-test-sub:stack.deploy')).toBeLessThan(ids.indexOf('main-ingress:stack.create'));
-    expect(plan.steps.filter((s) => s.kind === 'stack.create').map((s) => s.stack)).toEqual(['main-test-panel', 'main-test-sub', 'main-ingress']);
+    // ingress сервера встаёт перед первым wire/health (wire панели), остальной порядок прежний
+    expect(ids.indexOf('main-test-panel:stack.deploy')).toBeLessThan(ids.indexOf('main-ingress:stack.create'));
+    expect(ids.indexOf('main-ingress:stack.create')).toBeLessThan(ids.indexOf('main-test-panel:hook:health'));
+    expect(plan.steps.filter((s) => s.kind === 'stack.create').map((s) => s.stack)).toEqual(['main-test-panel', 'main-ingress', 'main-test-sub']);
     expect(plan.steps.find((s) => s.id === 'main-test-panel:file.write:docker-compose.yml')?.diff).toContain('+secret: [[TEST_PANEL_APP_SECRET]]');
     expect(JSON.stringify(plan)).not.toContain('generated-secret');
     expect(plan.steps.some((s) => s.dangerous)).toBe(false); // создание ничего не перезапускает
@@ -117,6 +119,8 @@ describe('план T1', () => {
     expect(plan.steps.map((s) => s.id)).toEqual(['main-test-panel:hook:health']);
     expect(plan.steps[0].summary).toContain('Повторить проверку роли');
     expect(plan.steps[0].summary).toContain('прошлый результат fail (заглушки)');
+    db.prepare("UPDATE health_state SET status = 'degraded' WHERE stack = 'main-test-panel'").run();
+    expect((await getPlan()).steps.map((s) => s.id)).toEqual(['main-test-panel:hook:health']);
     expect((await applyNow()).status).toBe('succeeded');
     expect((await getPlan()).steps).toEqual([]);
     // роль убрана из топологии: шаг не появляется, запись очищается
@@ -360,7 +364,7 @@ describe('ревью пакета B', () => {
       k.stacks.set(name, { config: { ...config, environment: `${(config as { environment: string }).environment}\n` }, files: new Map() });
     });
     expect((await applyNow()).status).toBe('failed');
-    expect(JSON.parse((db.prepare("SELECT body FROM drafts WHERE id = 'orbit_stacks'").get() as { body: string }).body)).toEqual(['main-test-panel']);
+    expect(JSON.parse((db.prepare("SELECT body FROM drafts WHERE id = 'orbit_stacks'").get() as { body: string }).body)).toEqual(['main-ingress', 'main-test-panel']);
     const t = singleServer();
     t.servers[0].roles = ['controller', 'ingress'];
     t.modules = {};

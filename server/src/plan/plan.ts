@@ -269,7 +269,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
     // роль не менялась, но прошлая проверка не ok (или оборвалась): повторяем, пока не станет ok
     const last = input.health?.[st.name];
     if (manifest.hooks?.health && last && last.status !== 'ok') {
-      steps.push(hook('health', `Повторить проверку роли ${st.role} на сервере ${st.server}: прошлый результат ${last.status}${last.message ? ` (${last.message})` : ''}`));
+      steps.push(hook('health', `Повторить проверку роли ${st.role} на сервере ${st.server}: прошлый результат ${last.status}${last.message ? ` (${last.message})` : ''}`, { retry: true }));
     }
   }
   return steps;
@@ -312,29 +312,42 @@ export function buildPlan(input: PlanInput): Plan {
   const appliedStacks = applied ? stacksOf(applied, registry) : [];
   const scheduled = new Set<string>();
   const steps: Step[] = [];
-  // wire/health ролей сервера идут после шагов его ingress: домен должен попасть в nginx до проверки (upstream по IP, nginx терпит недоступный)
-  const lateHook = (x: Step) => x.kind === 'hook' && (x.data?.hook === 'wire' || x.data?.hook === 'health');
-  const deferred = new Map<string, Step[]>();
-  const add = (st: RenderedStack, list: Step[]) => {
-    if (st.role === 'ingress' || !want.some((w) => w.role === 'ingress' && w.server === st.server)) return void steps.push(...list);
-    steps.push(...list.filter((x) => !lateHook(x)));
-    deferred.set(st.server, [...(deferred.get(st.server) ?? []), ...list.filter(lateHook)]);
-  };
-  for (const st of want) {
+  // шаги ingress сервера идут перед первым хуком wire/health любой роли этого сервера: домен попадает в nginx до проверки
+  // (upstream по IP, nginx терпит недоступный); остальной порядок шагов не меняется
+  const isLate = (x: Step) => x.kind === 'hook' && (x.data?.hook === 'wire' || x.data?.hook === 'health');
+  const done = new Set<string>();
+  const stepsOf = (st: RenderedStack): Step[] => {
     // I3: имя стека не зависит от модуля; при смене модуля старый стек удаляется, новый создаётся (оба опасны)
     const old = appliedStacks.find((a) => a.name === st.name && a.module !== st.module);
     if (old && komodo.stacks[st.name]) {
       const rest = Object.fromEntries(Object.entries(komodo.stacks).filter(([n]) => n !== st.name));
-      steps.push(...removeSteps(old, registry));
       const created = stackSteps(st, { ...input, komodo: { ...komodo, stacks: rest } }, scheduled);
-      add(st, created.map((x) => (x.kind === 'stack.create' ? { ...x, dangerous: true } : x)));
-    } else add(st, stackSteps(st, input, scheduled));
-    if (st.role === 'ingress') {
-      steps.push(...(deferred.get(st.server) ?? []));
-      deferred.delete(st.server);
+      return [...removeSteps(old, registry), ...created.map((x) => (x.kind === 'stack.create' ? { ...x, dangerous: true } : x))];
+    }
+    return stackSteps(st, input, scheduled);
+  };
+  const emit = (st: RenderedStack) => {
+    if (!done.has(st.name)) {
+      done.add(st.name);
+      steps.push(...stepsOf(st));
+    }
+  };
+  for (const st of want) {
+    const ing = want.find((w) => w.role === 'ingress' && w.server === st.server);
+    if (st.role === 'ingress' || !ing) {
+      emit(st);
+      continue;
+    }
+    const list = stepsOf(st);
+    done.add(st.name);
+    const at = list.findIndex(isLate);
+    if (at < 0) steps.push(...list);
+    else {
+      steps.push(...list.slice(0, at));
+      emit(ing);
+      steps.push(...list.slice(at));
     }
   }
-  for (const rest of deferred.values()) steps.push(...rest); // роли без expose, упорядоченные после ingress
   const wanted = new Set(want.map((s) => s.name));
   // роль убрана из топологии: удаляем только стеки, которые Orbit сам применял и которые ещё есть в Komodo
   const gone = appliedStacks.filter((s) => !wanted.has(s.name) && komodo.stacks[s.name]);
