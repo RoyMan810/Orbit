@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { createAjv } from '../ajv.ts';
 import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { capabilityProvider, grantNeeds, placedRoles } from '../render/context.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
 import { configForCheck } from './secrets.ts';
 import schema from './topology.schema.json' with { type: 'json' };
@@ -279,6 +280,20 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   for (const n of needs) {
     if (!provided.has(n.cap)) {
       add('R6', n.path, `Для ${n.who} нужна возможность "${n.cap}", но её никто не предоставляет.`, `Добавьте на один из серверов роль, которая даёт "${n.cap}" (например, роль панели), или уберите зависимую роль.`);
+    }
+  }
+
+  // CR-22: секрет потребителя выдаёт хук grant поставщика; без хука значение взять негде
+  const all = placedRoles(t, registry);
+  const grantSeen = new Set<string>();
+  for (const p of placed) {
+    if (!p.moduleId) continue;
+    for (const n of grantNeeds(registry, p.moduleId, p.role)) {
+      const prov = capabilityProvider(all, registry, n.capability, p.server);
+      const key = `${p.moduleId}/${n.secret}`;
+      if (!prov?.moduleId || registry.get(prov.moduleId)?.hooks?.grant || grantSeen.has(key)) continue;
+      grantSeen.add(key);
+      add('R6', `servers[${p.si}].roles[${p.ri}]`, `Роли "${p.name}" нужен секрет ${n.secret}, но модуль "${prov.moduleId}", предоставляющий "${n.capability}", не умеет его выдавать (нет хука grant).`, `Выберите поставщика с хуком grant или уберите зависимость роли "${p.name}" от "${n.capability}".`);
     }
   }
 

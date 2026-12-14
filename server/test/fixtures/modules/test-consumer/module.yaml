@@ -1,0 +1,13 @@
+# Фикстура CR-22: потребитель возможности test.api, токен которого выдаёт хук grant поставщика
+id: test-consumer
+version: 0.1.0
+roles:
+  test-consumer:
+    requires:
+      - {capability: test.api, secret: API_TOKEN, scopes: ['a:read', 'b:read']}
+    stack:
+      run_directory: /opt/test-consumer
+      project_name: test-consumer
+      secrets: [API_TOKEN]
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}

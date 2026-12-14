@@ -85,6 +85,19 @@ export function placedRoles(t: Topology, registry: ModuleRegistry): PlacedRole[]
   return out;
 }
 
+/** CR-22: требования роли с `secret` (роли и модуля): значение секрета потребителя выдаёт хук grant поставщика. */
+export function grantNeeds(registry: ModuleRegistry, moduleId: string, role: RoleSpec): { capability: string; secret: string; scopes: string[] }[] {
+  return [...(role.requires ?? []), ...(registry.get(moduleId)?.requires ?? [])].flatMap((r) => (r.secret ? [{ capability: r.capability, secret: r.secret, scopes: r.scopes ?? [] }] : []));
+}
+
+/** Поставщик возможности: размещённая роль с expose, которая её provides; локальная (на сервере потребителя) выигрывает, как в endpoints. */
+export function capabilityProvider(placed: PlacedRole[], registry: ModuleRegistry, capability: string, serverId: string): PlacedRole | undefined {
+  const ordered = [...placed.filter((p) => p.server.id === serverId), ...placed.filter((p) => p.server.id !== serverId)];
+  return ordered.find(
+    (p) => p.moduleId && p.name !== INGRESS_ROLE && asList(p.role.expose).length > 0 && [...(p.role.provides ?? []), ...(registry.get(p.moduleId)?.provides ?? [])].some((c) => c.capability === capability),
+  );
+}
+
 export function buildContext(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string): RenderContext {
   const server = topology.servers.find((s) => s.id === serverId);
   if (!server) throw new Error(`Сервер "${serverId}" не найден в топологии`);

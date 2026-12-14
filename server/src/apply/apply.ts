@@ -147,6 +147,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         const file = join(registry.dirOf(moduleId), registry.get(moduleId)!.hooks![data.hook as HookName]!);
         // хук remove работает с ролью, которой уже нет в черновике: контекст из применённой топологии
         const topo = data.applied ? d.applied! : d.topology;
+        const server = (data.server as string | undefined) ?? s.server;
         const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role);
         Object.values(roleSecrets).forEach((v) => known.add(v));
         const out: HookOutput = await runHook(
@@ -155,14 +156,21 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             hook: data.hook as string,
             module: moduleId,
             role,
-            server: s.server,
-            context: buildContext(topo, registry, s.server, role),
+            server,
+            context: buildContext(topo, registry, server, role),
             secrets: roleSecrets,
+            // CR-22: хук grant работает на роли-поставщике, потребитель передаётся отдельно
+            ...(data.hook === 'grant' ? { grant: { capability: data.capability as string, scopes: data.scopes as string[], consumer: data.consumer as never } } : {}),
           },
           hookRunOptions(registry.get(moduleId)!, d.hookOptions),
         );
         Object.values(out.secrets ?? {}).forEach((v) => known.add(v));
+        if (out.secret) known.add(out.secret);
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
+        if (data.hook === 'grant') {
+          if (!out.secret) throw new HookError(`Хук grant (${moduleId}) не вернул secret`);
+          await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
+        }
         const stack = registry.get(moduleId)!.roles[role].stack;
         for (const [k, v] of Object.entries(out.secrets ?? {})) {
           if (stack?.secrets?.includes(k)) { if (!produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v); }
