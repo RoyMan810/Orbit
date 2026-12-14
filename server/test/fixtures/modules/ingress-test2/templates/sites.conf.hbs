@@ -1,0 +1,13 @@
+{{#each ingress.sites}}
+# {{module}}/{{role}} ({{kind}})
+server {
+  server_name {{domain}};
+{{#if allow}}
+{{#each allow}}
+  allow {{this}};
+{{/each}}
+  deny all;
+{{/if}}
+  location / { proxy_pass {{upstream}}; }
+}
+{{/each}}

@@ -1,0 +1,22 @@
+# Фикстура: параметры экземпляра роли, env_template, hook_secrets (отдельный каталог: не попадает в общий реестр фикстур)
+id: test-cfg
+version: 0.1.0
+config_schema: config_schema.json
+roles:
+  cfg:
+    network_mode: host
+    ports:
+      - {config_key: node_port, default: 2222, proto: tcp}
+    config_schema: role_schema.json
+    stack:
+      run_directory: /opt/test-cfg
+      project_name: test-cfg
+      secrets: [ENV_SECRET]
+      hook_secrets: [TOK]
+      env_template: templates/env.hbs
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+hooks:
+  install: hooks/install.ts
+  wire: hooks/wire.ts
+  options: hooks/options.ts

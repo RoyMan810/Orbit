@@ -1,0 +1,33 @@
+# Рендерер: контракт контекста для авторов модулей
+
+Шаблон роли (`*.hbs`) рендерится Handlebars в строгом режиме (`strict`, `noEscape`, только встроенные хелперы): неизвестная переменная роняет рендер (`RenderError`). Логику топологии считает ядро, шаблон только подставляет и перебирает; одни и те же шаблоны работают для 1 и для 10 серверов.
+
+Контекст (тип `RenderContext` в `context.ts`):
+
+- `server.id`, `server.address`: сервер, на котором рендерится роль (`address` может быть `null`);
+- `role`: имя роли; `module.id`, `module.version`, `module.config`: параметры модуля из топологии (секретов там нет);
+- `module.config`: с подставленными `default` из `config_schema` модуля; `role_config`: параметры этого экземпляра роли (`servers[].role_config.<роль>`, схема в `roles.<роль>.config_schema` манифеста) тоже с `default`; без схемы `{}`;
+- `placed_roles`: для каждой известной роли список id серверов топологии, где она стоит (пусто, если не размещена): `{{#if placed_roles.[subscription-page]}}`; `local_roles`: то же для этого сервера, булево (`{{#if local_roles.panel}}`);
+- `domains`: все домены топологии, ключ → домен (`{{domains.panel}}`);
+- `secrets`: имя из `stack.secrets` роли → `[[<МОДУЛЬ>_<ИМЯ>]]` (`{{secrets.APP_SECRET}}`). Значение подставит Komodo из секретной Variable; в `environment` стека те же секреты попадают в `.env` строками `ИМЯ=[[VARIABLE]]`;
+- `endpoints[<capability>]` и `endpoints.roles.<роль>`: адрес роли с `expose`, которая выдаёт эту возможность (`provides` роли или модуля). Правило R2: поставщик на том же сервере → `http://127.0.0.1:<порт>`, на другом → `https://<домен domain_key>`. Для имён с точкой: `{{endpoints.[remnawave.api]}}`;
+- `ingress` (только у роли `ingress`): `type` и `sites[]` = `{domain, domain_key, upstream, kind, role, module, allow}` для всех `expose` ролей сервера, включая controller (Orbit, Komodo); отсортированы по домену. `allow` непуст только у сайтов контроллера (адреса администратора), иначе `null`;
+- `admin_allow_from`: адреса администратора.
+
+`stack.env_template` (путь к шаблону): если задан, `environment` стека рендерится из него и заменяет автоматические строки по `stack.secrets`; секреты в нём как `{{secrets.ИМЯ}}`. `stack.hook_secrets`: секреты только для хуков роли (хук получает их на входе); в `.env` не попадают. Если хук возвращает такой секрет в `secrets`, ядро сразу создаёт или обновляет Variable `<МОДУЛЬ>_<ИМЯ>` (так сохраняется токен, выпущенный в `wire`).
+
+Имя стека Komodo: `<serverId>-<роль>`. Имя секретной Variable: `variableName(moduleId, секрет)`, например `REMNAWAVE_APP_SECRET`.
+
+Golden-тесты: эталоны лежат в `<каталог модуля>/test/golden/<фикстура>/<сервер>/<стек>/<файл>` (`_environment`: строки environment). Обновить: `UPDATE_GOLDEN=1 npm test`, изменения эталонов смотрите в ревью.
+
+## Поля манифеста для плана и применения (T5)
+
+- файл стека `on_change`: `redeploy` (по умолчанию; compose-файл всегда так), `restart` (с `services`: перезапуск этих сервисов через `config_files[].requires: Restart`) или `reload` (команда `stack.reload`, контейнер не перезапускается);
+- `stack.reload: {service, command}`: выполняется как `cd <run_directory> && docker compose -p <project> exec -T <service> sh -c '<command>'` через терминал Komodo. Строка берётся только из манифеста;
+- `stack.reload: {host_command}` (вместо service и command): `cd <run_directory> && <host_command>` в терминале сервера; для служб, чью перезагрузку ведёт скрипт стека (ingress-nginx: `sh ./certs.sh reload`);
+- роль `restart_dangerous: true`: шаги, перезапускающие роль, требуют `confirm_dangerous` при применении (ТЗ 5).
+
+Хуки получают на stdin `{hook, module, role, server, context, secrets}` (secrets только из `stack.secrets` и `stack.hook_secrets` роли), отвечают JSON `{status: ok|degraded|fail, message?, secrets?, options?}`; код выхода 0 успех, 10 исход неизвестен, иное ошибка.
+- Хук `options` (CR-18) только читает и возвращает `options: {<имя свойства config_schema верхнего уровня>: [{const, title}]}` (формат `oneOf` JSON Schema; например `{config_profile: [{const: '<uuid>', title: 'Default'}]}`). Консоль (`applyOptions`) подставляет список в `oneOf` поля. При `degraded` отдаётся `options: {}`, поле остаётся свободным вводом. Маршрут `/api/modules/:id/options` при `degraded` отдаёт и `message` хука.
+- `stack.pre_deploy` (манифест): шаблон Handlebars команды shell, рендерится ядром в одну строку (хелпер `sh` экранирует значение для shell) и кладётся в `config.pre_deploy {path:'', command, shell_mode:true}` стека; изменение даёт шаг stack.update.
+- `stack.post_deploy`: то же после `compose up` (`config.post_deploy`, проверено на стенде M2; рабочий каталог run_directory);

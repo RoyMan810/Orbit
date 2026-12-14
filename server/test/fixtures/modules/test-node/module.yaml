@@ -1,0 +1,13 @@
+# Фикстура: нода
+id: test-node
+version: 0.1.0
+roles:
+  test-node:
+    network_mode: host
+    ports:
+      - {config_key: node_port, default: 2222, proto: tcp}
+    stack:
+      run_directory: /opt/test-node
+      project_name: test-node
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}

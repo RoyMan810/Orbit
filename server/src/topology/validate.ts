@@ -1,0 +1,257 @@
+import { createAjv } from '../ajv.ts';
+import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { BUILTIN_ROLES } from './builtin.ts';
+import schema from './topology.schema.json' with { type: 'json' };
+import type { Issue, IssueRule, Topology } from './types.ts';
+
+const validateShape = createAjv().compile(schema);
+
+const INGRESS_ROLE = 'ingress';
+const WEB_PORTS = new Set(['80/tcp', '443/tcp']);
+
+interface Placed {
+  server: string;
+  si: number;
+  ri: number;
+  name: string;
+  role: RoleSpec;
+  /** Модуль-владелец; у встроенных ролей ядра его нет. */
+  moduleId?: string;
+}
+
+const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
+
+function schemaIssues(t: unknown): Issue[] {
+  validateShape(t);
+  // ошибки веток anyOf шумят (по одной на формат): оставляем итоговую ошибку anyOf
+  const seen = new Set<string>();
+  return (validateShape.errors ?? []).filter((e) => !e.schemaPath.includes('/anyOf/')).filter((e) => e.keyword !== 'anyOf' || (!seen.has(e.instancePath) && seen.add(e.instancePath))).map((e) => {
+    const path = e.instancePath.split('/').slice(1).join('.').replace(/\.(\d+)/g, '[$1]') || '(корень)';
+    const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
+    const missing = e.keyword === 'required' ? ` "${(e.params as { missingProperty: string }).missingProperty}"` : '';
+    return {
+      rule: 'schema' as const,
+      severity: 'error' as const,
+      path,
+      message: `Неверная форма топологии: ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : e.keyword === 'required' ? 'нет обязательного поля' + missing : e.keyword === 'anyOf' ? 'значение должно быть IPv4/IPv6-адресом или подсетью CIDR' : (e.message ?? 'ошибка')}`,
+      hint: 'Исправьте значение поля в форме топологии.',
+    };
+  });
+}
+
+/** Чистая проверка топологии по объявлениям модулей (ТЗ 6, R1-R7). Без БД и сети. */
+export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[] {
+  const shape = schemaIssues(t);
+  if (shape.length) return shape; // дальше доверять структуре нельзя
+
+  const issues: Issue[] = [];
+  const add = (rule: IssueRule, path: string, message: string, hint: string) => issues.push({ rule, severity: 'error', path, message, hint });
+
+  const fmtPath = (e: { instancePath: string }) => e.instancePath.split('/').slice(1).join('.').replace(/\.(\d+)/g, '[$1]');
+
+  const placed: Placed[] = [];
+  const bySi: Placed[][] = t.servers.map(() => []);
+  const seenIds = new Set<string>();
+
+  // модули из modules: неизвестные id и параметры по config_schema
+  for (const [id, m] of Object.entries(t.modules)) {
+    if (!registry.get(id)) {
+      add('R1', `modules.${id}`, `Модуль "${id}" не найден среди установленных.`, 'Уберите модуль или выберите из списка модулей.');
+      continue;
+    }
+    for (const e of registry.validateConfig(id, m.config ?? {})) {
+      const where = fmtPath(e);
+      const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
+      add('schema', `modules.${id}.config${where ? '.' + where : ''}`, `Неверный параметр модуля "${id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах модуля.');
+    }
+  }
+
+  t.servers.forEach((s, si) => {
+    if (seenIds.has(s.id)) add('R6', `servers[${si}].id`, `Идентификатор сервера "${s.id}" повторяется.`, 'У каждого сервера свой уникальный id.');
+    seenIds.add(s.id);
+
+    const seenRoles = new Set<string>();
+    s.roles.forEach((name, ri) => {
+      const path = `servers[${si}].roles[${ri}]`;
+      if (seenRoles.has(name)) return add('R1', path, `Роль "${name}" указана на сервере "${s.id}" дважды.`, 'Уберите повтор.');
+      seenRoles.add(name);
+      let role: RoleSpec | undefined = BUILTIN_ROLES[name];
+      let moduleId: string | undefined;
+      if (!role && name === INGRESS_ROLE) {
+        // роль ingress берём у модуля выбранного типа; без типа или с неизвестным типом это R4
+        if (!s.ingress) return add('R4', path, `На сервере "${s.id}" есть роль ingress, но не выбран тип ingress.`, 'Укажите тип ingress, например nginx.');
+        moduleId = `ingress-${s.ingress}`;
+        role = registry.get(moduleId)?.roles[INGRESS_ROLE];
+        if (!role) return; // неизвестный тип ingress сообщается ниже
+      } else if (!role) {
+        const owner = registry.roleOwner(name);
+        role = owner?.role;
+        moduleId = owner?.module.id;
+      }
+      if (!role) return add('R1', path, `Роль "${name}" неизвестна: её не объявляет ни ядро, ни один модуль.`, 'Выберите роль из списка модулей.');
+      // ingress включается полем сервера, остальные модули должны быть в modules
+      if (moduleId && name !== INGRESS_ROLE && !Object.hasOwn(t.modules, moduleId)) {
+        add('R1', path, `Роль "${name}" принадлежит модулю "${moduleId}", а он не включён.`, `Включите модуль "${moduleId}" в разделе модулей или уберите роль.`);
+      }
+      const p = { server: s.id, si, ri, name, role, moduleId };
+      placed.push(p);
+      bySi[si].push(p);
+    });
+
+    // параметры экземпляров ролей: роль должна стоять на этом сервере, значения проверяются по схеме роли
+    for (const [rn, cfg] of Object.entries(s.role_config ?? {})) {
+      const path = `servers[${si}].role_config.${rn}`;
+      const p = bySi[si].find((x) => x.name === rn);
+      if (!p) {
+        add('R1', path, `Параметры роли "${rn}" заданы, но этой роли нет на сервере "${s.id}".`, 'Добавьте роль на сервер или удалите её параметры.');
+        continue;
+      }
+      if (!p.moduleId) continue;
+      if (!registry.roleConfigSchema(p.moduleId, rn)) {
+        if (Object.keys(cfg).length) add('schema', path, `У роли "${rn}" нет параметров, а они заданы.`, 'Удалите параметры роли.');
+        continue;
+      }
+      for (const e of registry.validateRoleConfig(p.moduleId, rn, cfg)) {
+        const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
+        const where = fmtPath(e);
+        add('schema', `${path}${where ? '.' + where : ''}`, `Неверный параметр роли "${rn}" на сервере "${s.id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах роли.');
+      }
+    }
+  });
+
+  // ---- R1/R4: ingress на серверах с expose; R5: порты
+  t.servers.forEach((s, si) => {
+    const mine = bySi[si];
+    const exposing = mine.filter((p) => asList(p.role.expose).length > 0);
+    const hasIngress = s.roles.includes(INGRESS_ROLE);
+    if (exposing.length && !hasIngress) {
+      add('R4', `servers[${si}].roles`, `Роли ${exposing.map((p) => `"${p.name}"`).join(', ')} публикуются по HTTP, но на сервере "${s.id}" нет роли ingress.`, 'Добавьте роль ingress и выберите её тип или вынесите эти роли на сервер с ingress.');
+    }
+    if (s.ingress && !hasIngress) {
+      add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран тип ingress "${s.ingress}", но роли ingress нет.`, 'Добавьте роль ingress или уберите тип ingress.');
+    }
+    if (s.ingress && !registry.get(`ingress-${s.ingress}`)) {
+      add('R4', `servers[${si}].ingress`, `Тип ingress "${s.ingress}" не поддерживается: нет модуля ingress-${s.ingress}.`, 'Выберите тип ingress из установленных модулей.');
+    }
+
+    // занятые порты: ключ port/proto -> роли
+    const taken = new Map<string, { role: string; configKey?: string; moduleId?: string; roleLevel?: boolean }[]>();
+    const take = (key: string, role: string, configKey?: string, moduleId?: string, roleLevel?: boolean) => {
+      if (!taken.has(key)) taken.set(key, []);
+      taken.get(key)!.push({ role, configKey, moduleId, roleLevel });
+    };
+    for (const p of mine) {
+      for (const port of p.role.ports ?? []) {
+        if ('config_key' in port) {
+          const own = s.role_config?.[p.name]?.[port.config_key];
+          const v = typeof own === 'number' ? own : p.moduleId ? t.modules[p.moduleId]?.config?.[port.config_key] : undefined;
+          const num = typeof v === 'number' ? v : port.default;
+          const roleProps = p.moduleId ? (registry.roleConfigSchema(p.moduleId, p.name)?.properties as Record<string, unknown> | undefined) : undefined;
+          take(`${num}/${port.proto}`, p.name, port.config_key, p.moduleId, !!roleProps && port.config_key in roleProps);
+        } else take(`${port.port}/${port.proto}`, p.name);
+      }
+      for (const e of asList<ExposeSpec>(p.role.expose)) take(`${e.port}/tcp`, p.name);
+    }
+    // bridge_port каскада занимает порт на сервере to (vless: tcp, hysteria2: udp)
+    for (const l of t.links) if (l.to === s.id) take(`${l.bridge_port}/${l.outbound === 'vless' ? 'tcp' : 'udp'}`, `каскад ${l.id}`);
+    const knobPath = (u: { role: string; configKey?: string; moduleId?: string; roleLevel?: boolean }, si: number) =>
+      u.roleLevel ? `servers[${si}].role_config.${u.role}.${u.configKey}` : `${u.moduleId}.config.${u.configKey}`;
+    for (const [key, users] of taken) {
+      const owners = users.map((u) => `"${u.role}"`).join(' и ');
+      if (users.length > 1) {
+        const knob = users.find((u) => u.configKey);
+        const hint = knob
+          ? `Смените порт роли "${knob.role}" (параметр ${knobPath(knob, si)}) или вынесите одну из ролей на другой сервер.`
+          : 'Смените порт одной из ролей (для каскада: bridge_port) или вынесите одну из них на другой сервер.';
+        add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимают сразу роли ${owners}.`, hint);
+      } else if (WEB_PORTS.has(key) && users[0].role !== INGRESS_ROLE) {
+        const knob = users[0].configKey ? ` (параметр ${knobPath(users[0], si)})` : '';
+        add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимает "${users[0].role}", а 80 и 443 принадлежат ingress.`, `Смените порт${knob} или вынесите на другой сервер.`);
+      }
+    }
+  });
+
+  // ---- R6: домены, id серверов, связи, зависимости
+  const byDomain = new Map<string, string[]>();
+  for (const [key, d] of Object.entries(t.domains)) {
+    const k = d.trim().toLowerCase();
+    byDomain.set(k, [...(byDomain.get(k) ?? []), key]);
+  }
+  for (const [d, keys] of byDomain) {
+    if (keys.length > 1) {
+      add('R6', `domains.${keys[1]}`, `Домен ${d} задан сразу для ключей ${keys.map((k) => `"${k}"`).join(' и ')}.`, 'Каждому сайту нужен свой домен: измените один из них.');
+    }
+  }
+  const reported = new Set<string>();
+  for (const p of placed) {
+    for (const e of asList<ExposeSpec>(p.role.expose)) {
+      if (!e.domain_key || Object.hasOwn(t.domains, e.domain_key) || reported.has(e.domain_key)) continue;
+      reported.add(e.domain_key);
+      add('R6', `domains.${e.domain_key}`, `Для роли "${p.name}" (сервер "${p.server}") не задан домен "${e.domain_key}".`, `Укажите домен для ключа "${e.domain_key}" в разделе доменов.`);
+    }
+  }
+
+  // один domain_key обслуживает ровно одно размещение (две роли или одна роль на двух серверах)
+  const byKey = new Map<string, Placed[]>();
+  for (const p of placed) {
+    for (const k of new Set(asList<ExposeSpec>(p.role.expose).flatMap((e) => (e.domain_key ? [e.domain_key] : [])))) byKey.set(k, [...(byKey.get(k) ?? []), p]);
+  }
+  for (const [k, ps] of byKey) {
+    if (ps.length > 1) {
+      add('R6', `servers[${ps[1].si}].roles[${ps[1].ri}]`, `Домен "${k}" не может обслуживать сразу ${ps.map((p) => `роль "${p.name}" на сервере "${p.server}"`).join(' и ')}.`, 'Оставьте роль с этим доменом на одном сервере или разведите роли по разным доменам.');
+    }
+  }
+
+  // ТЗ 17: сайты контроллера открыты только с адресов администратора; пустой список закрыл бы их для всех, а в шаблоне без этой проверки открыл бы
+  if (t.servers.some((s) => s.roles.includes('controller')) && t.firewall.admin_allow_from.length === 0) {
+    add('R6', 'firewall.admin_allow_from', 'Список адресов администратора пуст, а сайты Orbit и Komodo доступны только с них.', 'Укажите хотя бы один адрес или подсеть администратора (ТЗ 17).');
+  }
+
+  for (const id of Object.keys(t.firewall.per_server ?? {})) {
+    if (!seenIds.has(id)) add('R6', `firewall.per_server.${id}`, `Правила файрвола заданы для несуществующего сервера "${id}".`, 'Выберите сервер из списка серверов топологии или удалите запись.');
+  }
+
+  const linkIds = new Set<string>();
+  t.links.forEach((l, li) => {
+    if (linkIds.has(l.id)) add('R6', `links[${li}].id`, `Идентификатор связи "${l.id}" повторяется.`, 'У каждой связи свой id.');
+    linkIds.add(l.id);
+    for (const end of ['from', 'to'] as const) {
+      if (!seenIds.has(l[end])) add('R6', `links[${li}].${end}`, `Конец связи "${l.id}" (${end}) указывает на несуществующий сервер "${l[end]}".`, 'Выберите сервер из списка серверов топологии.');
+    }
+  });
+
+  // поставщики: возможности размещённых ролей и модулей, у которых размещена хотя бы одна роль
+  const provided = new Set<string>();
+  const activeModules = new Set(placed.flatMap((p) => (p.moduleId ? [p.moduleId] : [])));
+  for (const p of placed) for (const c of p.role.provides ?? []) provided.add(c.capability);
+  for (const id of activeModules) for (const c of registry.get(id)?.provides ?? []) provided.add(c.capability);
+  // shortcut: сравниваются только имена возможностей, min-версии не проверяются; до M3, когда появится compat.yaml
+  const needs: { cap: string; who: string; path: string }[] = [];
+  for (const p of placed) {
+    for (const r of p.role.requires ?? []) needs.push({ cap: r.capability, who: `роли "${p.name}"`, path: `servers[${p.si}].roles[${p.ri}]` });
+  }
+  const firstOf = new Map<string, Placed>();
+  for (const p of placed) if (p.moduleId && !firstOf.has(p.moduleId)) firstOf.set(p.moduleId, p);
+  for (const id of activeModules) {
+    for (const r of registry.get(id)?.requires ?? []) {
+      const first = firstOf.get(id)!;
+      needs.push({ cap: r.capability, who: `модуля "${id}"`, path: `servers[${first.si}].roles[${first.ri}]` });
+    }
+  }
+  for (const n of needs) {
+    if (!provided.has(n.cap)) {
+      add('R6', n.path, `Для ${n.who} нужна возможность "${n.cap}", но её никто не предоставляет.`, `Добавьте на один из серверов роль, которая даёт "${n.cap}" (например, роль панели), или уберите зависимую роль.`);
+    }
+  }
+
+  // ---- R7: каскады
+  const incoming = new Set(t.links.map((l) => l.to));
+  t.links.forEach((l, li) => {
+    if (l.from === l.to) add('R7', `links[${li}]`, `Связь "${l.id}" замыкает сервер "${l.from}" на себя.`, 'Концы каскада должны быть разными серверами.');
+    else if (incoming.has(l.from)) {
+      add('R7', `links[${li}]`, `Связь "${l.id}" образует цепочку: сервер "${l.from}" одновременно выход одного каскада и вход другого.`, 'Цепочки из трёх и более серверов не поддерживаются: оставьте каскад из двух серверов.');
+    }
+  });
+
+  return issues;
+}

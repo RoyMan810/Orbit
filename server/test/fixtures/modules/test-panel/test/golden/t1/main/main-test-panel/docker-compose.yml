@@ -1,0 +1,4 @@
+# test-panel на main
+listen: 127.0.0.1:3000
+secret: [[TEST_PANEL_APP_SECRET]]
+domain: panel.example.com

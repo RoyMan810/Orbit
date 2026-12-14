@@ -28,5 +28,9 @@
 | CR-15 | acme.sh, HTTP-01 и DNS-01, порт 80 контроллера для HTTP-01 | 1.2 (13.12.2026) |
 | CR-16 | Свой сертификат вместо ACME, домены в команде установки | 1.2 (13.12.2026) |
 | CR-17 | Отдельные домены Orbit и Komodo | 1.2 (13.12.2026) |
+| CR-18 | Хук options для форм модулей | 1.3 (14.12.2026) |
+| CR-19 | Секрет панели Remnawave 3.4.11: APP_SECRET | 1.3 (14.12.2026) |
+| CR-20 | Docker в команде подключения сервера | 1.4 (14.12.2026) |
+| CR-21 | Права служебного пользователя Komodo по фактам стенда | 1.4 (14.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. Следующий номер: CR-18.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. Следующий номер: CR-22.

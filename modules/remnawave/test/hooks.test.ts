@@ -1,0 +1,366 @@
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { buildContext } from '../../../server/src/render/context.ts';
+import { variableName } from '../../../server/src/render/context.ts';
+import type { HookInput } from '../../../server/src/hooks/runner.ts';
+import { execute, type Handler } from '../hooks/lib/io.ts';
+import { hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
+import { redactInbound } from '../hooks/lib/panel.ts';
+import { fakePanel } from './fake-panel.ts';
+import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
+
+const registry = makeRegistry();
+const run = (h: Handler, p: ReturnType<typeof fakePanel>, input: HookInput) => execute(h, input, p.deps);
+const input = (hook: string, role: string, server: string, topo = t1(), secrets: Record<string, string> = {}): HookInput => ({
+  hook,
+  module: 'remnawave',
+  role,
+  server,
+  context: buildContext(topo, registry, server, role),
+  secrets,
+});
+const out = (r: { out?: string }) => JSON.parse(r.out!) as { status: string; message?: string; secrets?: Record<string, string>; options?: Record<string, unknown> };
+
+/** Панель с администратором и токеном Orbit, как после wire роли panel. */
+async function wired(panel = fakePanel()) {
+  const i = input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' });
+  const r = out(await run(wire, panel, i));
+  return { panel, secrets: { ADMIN_PASSWORD: 'Pw-1', API_TOKEN: r.secrets!.API_TOKEN } };
+}
+
+describe('install panel', () => {
+  it('генерирует недостающие секреты в формате инструкции, существующие не трогает', async () => {
+    const p = fakePanel();
+    const r = out(await run(install, p, input('install', 'panel', 'main')));
+    expect(r.status).toBe('ok');
+    const s = r.secrets!;
+    expect(Object.keys(s).sort()).toEqual(['ADMIN_PASSWORD', 'APP_SECRET', 'METRICS_PASS', 'POSTGRES_PASSWORD', 'TELEGRAM_BOT_TOKEN', 'WEBHOOK_SECRET_HEADER']);
+    expect(s.APP_SECRET).toMatch(/^[0-9a-f]{128}$/); // openssl rand -hex 64
+    expect(s.POSTGRES_PASSWORD).toMatch(/^[0-9a-f]{48}$/); // openssl rand -hex 24
+    expect(s.WEBHOOK_SECRET_HEADER).toMatch(/^[0-9a-f]{64}$/); // .env.sample: ровно 64
+    expect(s.ADMIN_PASSWORD).toMatch(/^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)[A-Za-z0-9]{32}$/);
+    // повтор с готовыми секретами: нового нет
+    const again = out(await run(install, p, input('install', 'panel', 'main', t1(), s)));
+    expect(again.secrets).toEqual({});
+    // не выдаёт чужие секреты
+    expect(Object.keys(s).every((k) => variableName('remnawave', k).startsWith('REMNAWAVE_'))).toBe(true);
+    expect(p.calls).toEqual([]); // панель не нужна
+  });
+});
+
+describe('wire panel', () => {
+  it('регистрирует администратора, выпускает токен с явными scopes и сроком', async () => {
+    const p = fakePanel();
+    const r = out(await run(wire, p, input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' })));
+    expect(r.status).toBe('ok');
+    expect(p.state.admins).toEqual([{ username: 'orbit-admin', password: 'Pw-1' }]);
+    const tokenCall = p.calls.find((c) => c.path === '/api/tokens')!;
+    expect(tokenCall.headers['x-remnawave-client-type']).toBe('browser');
+    expect(tokenCall.body).toMatchObject({ expiresInDays: 3650 });
+    expect((tokenCall.body as { scopes: string[] }).scopes).toContain('nodes:*');
+    expect(r.message).toContain('2036-12-11'); // 14.12.2026 + 3650 дней (с високосными)
+    expect(p.state.tokens.has(r.secrets!.API_TOKEN)).toBe(true);
+    // все запросы с заголовками обратного прокси
+    expect(p.calls.every((c) => c.headers['x-forwarded-for'] && c.headers['x-forwarded-proto'])).toBe(true);
+  });
+
+  it('повтор с действительным токеном ничего не делает', async () => {
+    const { panel, secrets } = await wired();
+    const before = panel.calls.length;
+    const r = out(await run(wire, panel, input('wire', 'panel', 'main', t1(), secrets)));
+    expect(r).toMatchObject({ status: 'ok', message: 'Токен Orbit действителен' });
+    expect(r.secrets).toBeUndefined();
+    expect(panel.calls.slice(before).map((c) => c.path)).toEqual(['/api/auth/status', '/api/system/metadata']);
+  });
+
+  it('токен отозван: вход существующим администратором и новый токен, второй администратор не создаётся', async () => {
+    const { panel, secrets } = await wired();
+    panel.state.tokens.delete(secrets.API_TOKEN);
+    const r = out(await run(wire, panel, input('wire', 'panel', 'main', t1(), secrets)));
+    expect(r.secrets!.API_TOKEN).not.toBe(secrets.API_TOKEN);
+    expect(panel.state.admins).toHaveLength(1);
+  });
+
+  it('чужой администратор: отказ с понятным текстом, без пароля в сообщении', async () => {
+    const p = fakePanel();
+    p.state.admins.push({ username: 'orbit-admin', password: 'other' });
+    const r = out(await run(wire, p, input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' })));
+    expect(r.status).toBe('fail');
+    expect(r.message).toContain('REMNAWAVE_ADMIN_PASSWORD');
+    expect(r.message).not.toContain('Pw-1');
+  });
+
+  it('обрыв после POST /api/tokens: код 10, повтор безопасен', async () => {
+    const p = fakePanel();
+    p.state.dropAfterWrite = 'POST /api/tokens';
+    const first = await run(wire, p, input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' }));
+    expect(first.code).toBe(10);
+    expect(first.out).toBeUndefined();
+    const second = out(await run(wire, p, input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' })));
+    expect(second.status).toBe('ok');
+    expect(p.state.admins).toHaveLength(1);
+  });
+
+  it('обрыв после register: код 10, повтор входит как администратор', async () => {
+    const p = fakePanel();
+    p.state.dropAfterWrite = 'POST /api/auth/register';
+    expect((await run(wire, p, input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' }))).code).toBe(10);
+    const second = out(await run(wire, p, input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' })));
+    expect(second.status).toBe('ok');
+    expect(p.calls.filter((c) => c.path === '/api/auth/register')).toHaveLength(1);
+  });
+
+  it('панель не поднялась за отведённое время: fail, а не код 10 (ничего не записывалось)', async () => {
+    const p = fakePanel();
+    p.state.down = true;
+    const r = await run(wire, p, input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' }));
+    expect(r.code).toBe(0);
+    expect(out(r).status).toBe('fail');
+  });
+
+  it('адрес панели: loopback, затем публичный домен', async () => {
+    const p = fakePanel({ base: 'https://panel.example.com' });
+    const r = out(await run(wire, p, input('wire', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' })));
+    expect(r.status).toBe('ok');
+    expect(p.calls[0].path).toBe('http://127.0.0.1:3000/api/auth/status'); // loopback не ответил, дальше публичный домен
+    expect(p.calls[1].path).toBe('/api/auth/status');
+  });
+});
+
+describe('health', () => {
+  it('panel: ok, токен отклонён или панель недоступна: fail', async () => {
+    const { panel, secrets } = await wired();
+    expect(out(await run(health, panel, input('health', 'panel', 'main', t1(), secrets))).status).toBe('ok');
+    panel.state.tokens.delete(secrets.API_TOKEN);
+    expect(out(await run(health, panel, input('health', 'panel', 'main', t1(), secrets)))).toMatchObject({ status: 'fail', message: expect.stringContaining('Токен') });
+    panel.state.down = true;
+    expect(out(await run(health, panel, input('health', 'panel', 'main', t1(), secrets))).status).toBe('fail');
+  });
+
+  it('node: connected -> ok; ждёт подключения, по таймауту fail с портом', async () => {
+    const { panel, secrets } = await wired();
+    const i = input('wire', 'node', 'main', t1(), secrets);
+    await run(wire, panel, i);
+    expect(out(await run(health, panel, { ...i, hook: 'health' })).status).toBe('ok');
+    (panel.state.nodes[0] as { isConnected: boolean }).isConnected = false;
+    const r = out(await run(health, panel, { ...i, hook: 'health' }));
+    expect(r.status).toBe('fail');
+    expect(r.message).toContain('2222');
+  });
+
+  it('node: нет в панели -> fail, отключена -> degraded', async () => {
+    const { panel, secrets } = await wired();
+    const i = input('health', 'node', 'main', t1(), secrets);
+    expect(out(await run(health, panel, i)).status).toBe('fail');
+    await run(wire, panel, { ...i, hook: 'wire' });
+    (panel.state.nodes[0] as { isDisabled: boolean }).isDisabled = true;
+    expect(out(await run(health, panel, i)).status).toBe('degraded');
+  });
+});
+
+describe('node', () => {
+  // ноды на отдельных серверах: панель по публичному домену
+  const remote = () => wired(fakePanel({ base: 'https://panel.example.com' }));
+
+  it('install: SECRET_KEY из keygen по токену Orbit, повтор не выпускает новый', async () => {
+    const { panel, secrets } = await remote();
+    const r = out(await run(install, panel, input('install', 'node', 'main', t1(), secrets)));
+    expect(r.secrets!.SECRET_KEY).toMatch(/^key-/);
+    const again = out(await run(install, panel, input('install', 'node', 'main', t1(), { ...secrets, SECRET_KEY: 'have' })));
+    expect(again.secrets).toBeUndefined();
+    expect(out(await run(install, panel, input('install', 'node', 'main', t1(), {}))).status).toBe('fail');
+  });
+
+  it('wire: создаёт ноду с явным портом и профилем, повтор ничего не меняет, смена порта идёт PATCH', async () => {
+    const { panel, secrets } = await remote();
+    const i = input('wire', 'node', 'node2', t2(), secrets);
+    panel.state.nodes.length = 0;
+    expect(out(await run(wire, panel, i)).status).toBe('ok');
+    const create = panel.calls.find((c) => c.method === 'POST' && c.path === '/api/nodes')!;
+    expect(create.body).toEqual({
+      name: 'de-exit',
+      address: '203.0.113.22',
+      port: 2223,
+      configProfile: { activeConfigProfileUuid: PROFILE, activeInbounds: ['in-1'] },
+    });
+    const n = panel.calls.length;
+    expect(out(await run(wire, panel, i)).message).toContain('уже настроена');
+    expect(panel.calls.slice(n).some((c) => c.method !== 'GET')).toBe(false);
+    // порт изменён в топологии
+    const t = t2();
+    t.servers[2].role_config!.node.node_port = 2300;
+    const r = out(await run(wire, panel, input('wire', 'node', 'node2', t, secrets)));
+    expect(r.message).toContain('port');
+    expect(panel.calls.filter((c) => c.method === 'PATCH').map((c) => c.body)).toEqual([{ uuid: panel.state.nodes[0].uuid, port: 2300 }]);
+    expect(panel.state.nodes).toHaveLength(1);
+  });
+
+  it('wire: имя по умолчанию id сервера; без профиля и без адреса fail', async () => {
+    const { panel, secrets } = await remote();
+    expect(out(await run(wire, panel, input('wire', 'node', 'node1', t2(), secrets))).status).toBe('ok');
+    expect(panel.state.nodes[0].name).toBe('node1');
+    const t = t2();
+    delete t.servers[1].role_config;
+    expect(out(await run(wire, panel, input('wire', 'node', 'node1', t, secrets)))).toMatchObject({ status: 'fail', message: expect.stringContaining('профиль') });
+  });
+
+  it('wire: обрыв после POST /api/nodes -> код 10, повтор находит ноду и не дублирует', async () => {
+    const { panel, secrets } = await remote();
+    panel.state.dropAfterWrite = 'POST /api/nodes';
+    const i = input('wire', 'node', 'node1', t2(), secrets);
+    expect((await run(wire, panel, i)).code).toBe(10);
+    expect(panel.state.nodes).toHaveLength(1);
+    expect(out(await run(wire, panel, i)).status).toBe('ok');
+    expect(panel.state.nodes).toHaveLength(1);
+  });
+
+  it('remove: удаляет ноду; повтор и недоступная панель не ошибка', async () => {
+    const { panel, secrets } = await remote();
+    await run(wire, panel, input('wire', 'node', 'node1', t2(), secrets));
+    const i = input('remove', 'node', 'node1', t2(), secrets);
+    expect(out(await run(remove, panel, i)).message).toContain('удалена');
+    expect(panel.state.nodes).toEqual([]);
+    expect(out(await run(remove, panel, i)).status).toBe('ok');
+    panel.state.down = true;
+    expect(out(await run(remove, panel, i)).status).toBe('degraded');
+    expect(out(await run(remove, panel, { ...i, role: 'panel' })).status).toBe('ok');
+  });
+
+  it('options: профили панели как {const, title}, без тел профилей', async () => {
+    const { panel, secrets } = await remote();
+    const r = await run(options, panel, input('options', 'node', 'node1', t2(), secrets));
+    expect(out(r).options).toEqual({ config_profile: [{ const: PROFILE, title: 'main-profile' }] });
+    expect(r.out).not.toContain('SECRET-REALITY-KEY');
+    const empty = out(await run(options, panel, input('options', 'node', 'node1', t2(), {})));
+    expect(empty).toMatchObject({ status: 'degraded', options: {} });
+  });
+});
+
+describe('subscription-page', () => {
+  it('install: токен страницы с минимальными scopes от имени администратора', async () => {
+    const { panel, secrets } = await wired();
+    const r = out(await run(install, panel, input('install', 'subscription-page', 'main', t1(), secrets)));
+    const tok = r.secrets!.SUB_API_TOKEN;
+    expect(panel.state.tokens.get(tok)).toEqual(['subscriptions:read', 'subscription-page-configs:read', 'system:read']);
+    expect(out(await run(install, panel, input('install', 'subscription-page', 'main', t1(), { ...secrets, SUB_API_TOKEN: tok }))).secrets).toBeUndefined();
+  });
+
+  it('wire: служебный пользователь monitor, повтор не дублирует; без сквада degraded', async () => {
+    const { panel, secrets } = await wired();
+    const i = input('wire', 'subscription-page', 'main', t1(), secrets);
+    expect(out(await run(wire, panel, i)).status).toBe('degraded');
+    expect(panel.state.users).toHaveLength(1);
+    expect(panel.state.users[0]).toMatchObject({ username: 'monitor', expireAt: '2999-12-31T23:59:59.000Z' });
+    expect(out(await run(wire, panel, i)).message).toContain('уже есть');
+    expect(panel.state.users).toHaveLength(1);
+  });
+
+  it('wire: со сквадом orbit-monitor пользователь в нём и статус ok', async () => {
+    const { panel, secrets } = await wired();
+    panel.state.squads.push({ uuid: 'sq-1', name: 'orbit-monitor' });
+    expect(out(await run(wire, panel, input('wire', 'subscription-page', 'main', t1(), secrets))).status).toBe('ok');
+    expect(panel.state.users[0].activeInternalSquads).toEqual(['sq-1']);
+  });
+
+  async function withMonitor() {
+    const { panel, secrets } = await wired();
+    panel.state.squads.push({ uuid: 'sq-1', name: 'orbit-monitor' });
+    const i = input('health', 'subscription-page', 'main', t1(), secrets);
+    await run(wire, panel, { ...i, hook: 'wire' });
+    return { panel, i };
+  }
+
+  it('health: подписка с рабочими конфигурациями ok, клиентский User-Agent и формат /json', async () => {
+    const { panel, i } = await withMonitor();
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'ok' });
+    const sub = panel.calls.find((c) => c.path.includes('/json'))!;
+    expect(sub.path).toMatch(/^http:\/\/127\.0\.0\.1:3010\/short\d+\/json$/);
+    expect(sub.headers['user-agent']).toMatch(/^Xray-core\//);
+  });
+
+  it('health: страница ещё стартует (502, сетевая ошибка), затем 200 -> ok; прочие коды без повторов', async () => {
+    const { panel, i } = await withMonitor();
+    const good = panel.state.sub;
+    const real = panel.deps.fetch;
+    let n = 0;
+    panel.deps.fetch = async (u, init) => {
+      if (String(u).endsWith('/json') && n < 100 && n++ < 2) {
+        if (n === 1) throw new TypeError('fetch failed: ECONNREFUSED');
+        panel.state.sub = { status: 502, body: '' };
+      } else if (n < 100) panel.state.sub = good;
+      return real(u, init);
+    };
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'ok' });
+    expect(n).toBe(3);
+    n = 100; // дальше без подмен
+    panel.state.sub = { status: 403, body: '' };
+    const before = panel.calls.length;
+    expect(out(await run(health, panel, i)).status).toBe('fail');
+    expect(panel.calls.slice(before).filter((c) => c.path.endsWith('/json'))).toHaveLength(1);
+  });
+
+  it('health: 200 с заглушками не ok (ТЗ 8.4)', async () => {
+    const { panel, i } = await withMonitor();
+    panel.state.sub.body = JSON.stringify([{ outbounds: [{ settings: { vnext: [{ address: '0.0.0.0', port: 1 }] } }] }]);
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('заглушк') });
+    panel.state.sub = { status: 403, body: '' };
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('403') });
+    panel.state.sub = { status: 200, body: 'dmxlc3M6Ly8=' };
+    expect(out(await run(health, panel, i)).message).toContain('не Xray JSON');
+  });
+
+  it('health: пользователь не ACTIVE -> fail; префикс попадает в путь', async () => {
+    const { panel, i } = await withMonitor();
+    const t = t1();
+    t.modules.remnawave.config = { subscription_prefix: 's' };
+    const withPrefix = { ...i, context: buildContext(t, registry, 'main', 'subscription-page') };
+    await run(health, panel, withPrefix);
+    expect(panel.calls.at(-1)!.path).toMatch(/\/s\/short\d+\/json$/);
+    (panel.state.users[0] as { status: string }).status = 'EXPIRED';
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('EXPIRED') });
+  });
+});
+
+describe('вспомогательное', () => {
+  it('hasWorkingConfigs различает заглушку, рабочий вариант и не-JSON', () => {
+    const vless = (address: string, port = 443) => JSON.stringify({ outbounds: [{ protocol: 'vless', settings: { vnext: [{ address, port }] } }] });
+    expect(hasWorkingConfigs(vless('0.0.0.0', 1))).toBe(false);
+    expect(hasWorkingConfigs(vless('a.example.com'))).toBe(true);
+    expect(hasWorkingConfigs(JSON.stringify({ outbounds: [{ protocol: 'trojan', settings: { servers: [{ address: 'b.example.com', port: 443 }] } }] }))).toBe(true);
+    // заглушка с dns.servers и freedom не даёт ложного ok
+    const stub = { dns: { servers: ['8.8.8.8', { address: '1.1.1.1', port: 53 }] }, outbounds: [{ protocol: 'freedom', settings: { address: 'x.example.com' } }, { protocol: 'vless', settings: { vnext: [{ address: '0.0.0.0', port: 1 }] } }] };
+    expect(hasWorkingConfigs(JSON.stringify([stub]))).toBe(false);
+    expect(hasWorkingConfigs('vless://...')).toBeNull();
+  });
+  it('loopback панели только если роль на сервере контроллера (хуки идут с контроллера)', () => {
+    const t = t2();
+    t.servers[0].roles = ['controller', 'ingress'];
+    t.servers[1].roles = ['panel', 'node'];
+    t.servers[1].role_config = { node: { config_profile: PROFILE } };
+    const own = (x: ReturnType<typeof t2>, role: string, server: string) => panelUrls(buildContext(x, registry, server, role));
+    expect(own(t, 'node', 'node1')).toEqual(['https://panel.example.com']);
+    expect(own(t1(), 'node', 'main')[0]).toBe('http://127.0.0.1:3000');
+  });
+  it('findNode не ищет по адресу "null"', async () => {
+    const t = t1();
+    t.servers[0].address = undefined;
+    const { panel, secrets } = await wired();
+    const i = { ...input('health', 'node', 'main', t, secrets) };
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдена') });
+  });
+  it('redactInbound скрывает закрытые ключи', () => {
+    expect(JSON.stringify(redactInbound({ rawInbound: { privateKey: 'K', certificates: [{ key: 'T' }] } }))).not.toMatch(/"K"|"T"/);
+  });
+  it('хуки запускаются как процессы: node <файл>, JSON на stdin, вывод JSON (без сети: install panel)', () => {
+    const file = resolve(import.meta.dirname, '../hooks/install.ts');
+    const i = input('install', 'panel', 'main');
+    const r = spawnSync(process.execPath, [file], { input: JSON.stringify(i), encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(JSON.parse(r.stdout).secrets.APP_SECRET).toMatch(/^[0-9a-f]{128}$/);
+    expect(r.stderr).toBe('');
+  });
+  it('топология T3: страница на отдельном сервере получает адрес панели по домену', () => {
+    expect(buildContext(t3(), registry, 'sub', 'subscription-page').endpoints['remnawave.api']).toBe('https://panel.example.com');
+  });
+});

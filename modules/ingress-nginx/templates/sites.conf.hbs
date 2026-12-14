@@ -1,0 +1,114 @@
+# Сайты ingress-nginx на {{server.id}}: проксирование на 127.0.0.1 (R3). Создаётся Orbit.
+{{#*inline "acme_http01"}}
+# Порт 80: только проверка домена ACME HTTP-01, остальное закрыто без ответа (ТЗ 11)
+server {
+    listen 80 default_server;
+{{#if @root.module.config.ipv6}}
+    listen [::]:80 default_server;
+{{/if}}
+    server_name _;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+
+    location / {
+        return 444;
+    }
+}
+
+{{/inline}}
+{{#*inline "acme_dns01"}}
+{{/inline}}
+{{#*inline "custom"}}
+{{/inline}}
+{{! Заголовки прокси: набор docs.rw (панель и подписка) плюс Upgrade/Connection для WebSocket }}
+{{#*inline "proxy"}}
+proxy_pass {{upstream}};
+proxy_http_version 1.1;
+proxy_set_header Host $host;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection $orbit_connection_upgrade;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-Host $host;
+proxy_set_header X-Forwarded-Port $server_port;
+proxy_set_header X-Real-IP $remote_addr;
+{{/inline}}
+{{! ТЗ 10, 17: ограничение на общем 443 по адресам; restricted=false: без ограничения; пустой allow у restricted даёт только deny all }}
+{{#*inline "access"}}
+{{#if restricted}}
+{{#each allow}}
+allow {{this}};
+{{/each}}
+deny all;
+{{/if}}
+{{/inline}}
+{{! Тип сайта выбирает ядро (kind). ws с allow: Komodo, агенты подключаются с любых адресов (M0, С-П11-5) }}
+{{#*inline "http"}}
+{{> access}}
+location / {
+    {{> proxy}}
+}
+{{/inline}}
+{{#*inline "webhook"}}
+{{> http}}
+{{/inline}}
+{{#*inline "ws"}}
+{{#if restricted}}
+# Orbit обращается к Komodo с этого же сервера по loopback
+allow 127.0.0.1;
+allow ::1;
+{{/if}}
+{{> access}}
+{{#if restricted}}
+# Агенты Komodo приходят с неизвестных заранее адресов и проходят проверку парой ключей;
+# входящий 443 по адресам серверов режет UFW (ТЗ 11)
+location /ws/periphery {
+    allow all;
+    {{> proxy}}
+}
+{{/if}}
+location / {
+    {{> proxy}}
+}
+{{/inline}}
+map $http_upgrade $orbit_connection_upgrade {
+    default upgrade;
+    ""      close;
+}
+
+{{> (lookup module.config 'cert_mode')}}
+# Неизвестные домены на 443: рукопожатие отклоняется без раскрытия сервисов
+server {
+    listen 443 ssl default_server;
+{{#if @root.module.config.ipv6}}
+    listen [::]:443 ssl default_server;
+{{/if}}
+    server_name _;
+    ssl_reject_handshake on;
+}
+{{#each ingress.sites}}
+
+# {{module}}/{{role}} ({{kind}})
+server {
+    listen 443 ssl;
+{{#if @root.module.config.ipv6}}
+    listen [::]:443 ssl;
+{{/if}}
+    server_name {{domain}};
+
+    ssl_certificate /etc/nginx/certs/{{domain}}/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/{{domain}}/privkey.pem;
+
+    {{> (lookup . 'kind')}}
+{{#if (lookup @root.module.config.extra_config domain)}}
+{{#unless restricted}}
+
+    {{{lookup @root.module.config.extra_config domain}}}
+{{/unless}}
+{{/if}}
+}
+{{/each}}

@@ -1,0 +1,155 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, ApiError } from './api.ts';
+import { IssueList } from './Issues.tsx';
+import { groupSteps, parseDiff, type Issue } from './lib.ts';
+import { text } from './text.ts';
+
+interface Step { id: string; server: string; stack: string; kind: string; summary: string; diff?: string; restarts: string[]; dangerous: boolean }
+interface PlanData { steps: Step[]; hash: string }
+type Ev = { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string } | { type: 'done'; status: 'succeeded' | 'failed' | 'unknown'; error?: string };
+
+const lineStyle = { add: { background: '#e6ffec', color: '#116329' }, del: { background: '#ffebe9', color: '#82071e' }, hunk: { color: '#0550ae' }, meta: { fontWeight: 'bold' }, ctx: {} } as const;
+
+/** Unified diff с подсветкой +/− (без библиотек). */
+export function Diff({ diff }: { diff: string }) {
+  return (
+    <pre style={{ margin: 0, overflowX: 'auto', fontSize: 12 }}>
+      {parseDiff(diff).map((l, i) => <div key={i} data-kind={l.kind} style={lineStyle[l.kind]}>{l.text || ' '}</div>)}
+    </pre>
+  );
+}
+
+export function Plan() {
+  const [plan, setPlan] = useState<PlanData | null>(null);
+  const [issues, setIssues] = useState<Issue[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [events, setEvents] = useState<Ev[]>([]);
+  const [result, setResult] = useState<Extract<Ev, { type: 'done' }> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const source = useRef<EventSource | null>(null);
+
+  const load = useCallback(async () => {
+    setError(null);
+    setIssues([]);
+    try {
+      setPlan(await api<PlanData>('/api/plan'));
+    } catch (e) {
+      setPlan(null);
+      if (e instanceof ApiError && Array.isArray(e.body.issues)) {
+        setIssues(e.body.issues as Issue[]);
+        setError(text.plan.invalid);
+      } else setError((e as Error).message);
+    }
+  }, []);
+  // после перезагрузки страницы подключаемся к идущему применению (процедура 'running' в журнале)
+  useEffect(() => {
+    void load();
+    api<{ procedures: { id: number; kind: string; status: string }[] }>('/api/journal').then(
+      (j) => {
+        const run = j.procedures.find((p) => p.kind === 'apply' && p.status === 'running');
+        if (run) {
+          setBusy(true);
+          setNotice(text.plan.attached);
+          follow(run.id);
+        }
+      },
+      () => undefined,
+    );
+    return () => source.current?.close();
+  }, [load]);
+
+  const follow = (id: number) => {
+    const es = new EventSource(`/api/procedures/${id}/events`);
+    source.current = es;
+    es.onmessage = (m) => {
+      const e = JSON.parse(m.data as string) as Ev;
+      if (e.type === 'done') {
+        setResult(e);
+        setBusy(false);
+        es.close();
+      } else setEvents((x) => [...x, e]);
+    };
+    // обрыв соединения не равен итогу: исход смотрим в журнале или сверкой
+    es.onerror = () => {
+      es.close();
+      setBusy(false);
+      setNotice('Связь с ходом выполнения потеряна: итог смотрите в журнале или нажмите «Сверить»');
+    };
+  };
+
+  const apply = async () => {
+    if (!plan) return;
+    setConfirming(false);
+    setBusy(true);
+    setNotice(null);
+    setEvents([]);
+    setResult(null);
+    try {
+      const r = await api<{ procedure_id: number; warnings?: string[] }>('/api/apply', 'POST', { hash: plan.hash, confirm_dangerous: plan.steps.some((s) => s.dangerous) });
+      if (r.warnings?.length) setNotice(r.warnings.join('; '));
+      follow(r.procedure_id);
+    } catch (e) {
+      setBusy(false);
+      if (e instanceof ApiError && e.status === 409 && Array.isArray(e.body.issues)) {
+        setIssues(e.body.issues as Issue[]);
+        setError(text.plan.invalid);
+      } else if (e instanceof ApiError && e.status === 409 && e.body.error === 'plan_stale') {
+        setNotice(text.plan.stale);
+        await load();
+      } else setError((e as Error).message);
+    }
+  };
+
+  const dangerous = plan?.steps.filter((s) => s.dangerous) ?? [];
+  return (
+    <>
+      <h2>{text.nav.plan}</h2>
+      {error && <p role="alert">{error}</p>}
+      {issues.length > 0 && <IssueList issues={issues} />}
+      {notice && <p role="status">{notice}</p>}
+      {plan && (plan.steps.length === 0 ? <p>{text.plan.empty}</p> : groupSteps(plan.steps).map((srv) => (
+        <section key={srv.server}>
+          <h3>{srv.server}</h3>
+          {srv.stacks.map((st) => (
+            <div key={st.stack}>
+              <h4>{st.stack}</h4>
+              {st.steps.map((s) => (
+                <div key={s.id} style={s.dangerous ? { borderLeft: '4px solid #b00020', paddingLeft: 8 } : { paddingLeft: 12 }}>
+                  {s.dangerous && <strong style={{ color: '#b00020' }}>{text.plan.dangerous} </strong>}
+                  {s.summary}
+                  {s.restarts.length > 0 && <div><small>{text.plan.restarts}: {s.restarts.join(', ')}</small></div>}
+                  {s.diff && <details><summary>diff</summary><Diff diff={s.diff} /></details>}
+                </div>
+              ))}
+            </div>
+          ))}
+        </section>
+      )))}
+      <p>
+        <button onClick={() => void load()} disabled={busy}>{text.plan.refresh}</button>{' '}
+        <button disabled={!plan || plan.steps.length === 0 || busy} onClick={() => (dangerous.length ? setConfirming(true) : void apply())}>{text.plan.apply}</button>
+      </p>
+      {confirming && (
+        <div role="alertdialog" style={{ border: '2px solid #b00020', padding: 12 }}>
+          <strong>{text.plan.confirmTitle}</strong>
+          <ul>{dangerous.map((s) => <li key={s.id}>{s.server} / {s.stack}: {s.summary}</li>)}</ul>
+          <button onClick={() => void apply()}>{text.plan.confirmOk}</button> <button onClick={() => setConfirming(false)}>{text.plan.cancel}</button>
+        </div>
+      )}
+      {(events.length > 0 || busy) && (
+        <>
+          <h3>{text.plan.running}</h3>
+          <ul>{events.map((e, i) => e.type === 'step' && <li key={i}>{e.state === 'start' ? '…' : e.state === 'done' ? 'ok' : 'ошибка'} {e.summary}{e.message ? `: ${e.message}` : ''}</li>)}</ul>
+        </>
+      )}
+      {result && (
+        <p role="status">
+          <strong>{text.plan[result.status]}</strong>{result.error ? `: ${result.error}` : ''}{' '}
+          {result.status === 'unknown' && <button onClick={() => void load()}>{text.plan.reconcile}</button>}
+        </p>
+      )}
+    </>
+  );
+}

@@ -1,0 +1,53 @@
+// Топология контроллера: Orbit, Komodo и их ingress nginx как экземпляр модуля ingress-nginx (ТЗ 4.1).
+// Одна функция для CLI установщика и для черновика Orbit, чтобы файлы совпадали байт в байт.
+import type { Config } from '../config.ts';
+import type { Db } from '../db/index.ts';
+import { addRevision } from '../journal.ts';
+import { emptyTopology, type Topology } from './types.ts';
+
+export interface ControllerOptions {
+  /** Имя сервера контроллера в Komodo (и id в топологии). */
+  serverName: string;
+  orbitDomain: string;
+  komodoDomain: string;
+  adminAllow: string[];
+  certMode: 'acme_http01' | 'custom';
+  acmeEmail?: string;
+  acmeServer?: 'letsencrypt' | 'letsencrypt_test';
+  /** false: на хосте нет IPv6 (/proc/net/if_inet6), nginx не должен слушать [::]; по умолчанию true. */
+  ipv6?: boolean;
+}
+
+export function controllerTopology(o: ControllerOptions): Topology {
+  const t = emptyTopology(o.adminAllow);
+  t.servers = [{ id: o.serverName, roles: ['controller', 'ingress'], ingress: 'nginx' }];
+  t.domains = { controller: o.orbitDomain, komodo: o.komodoDomain };
+  t.modules = {
+    'ingress-nginx': {
+      config: {
+        cert_mode: o.certMode,
+        ...(o.acmeEmail ? { acme_email: o.acmeEmail } : {}),
+        ...(o.certMode === 'acme_http01' ? { acme_server: o.acmeServer ?? 'letsencrypt' } : {}),
+        ipv6: o.ipv6 !== false,
+        extra_config: {},
+      },
+    },
+  };
+  return t;
+}
+
+/** Параметры из окружения Orbit (задаёт установщик) и актуальные адреса администратора; null: ingress установщиком не ставился. */
+export function controllerOptions(config: Config, adminAllow: string[]): ControllerOptions | null {
+  if (!config.controller || !config.orbitDomain) return null;
+  return { ...config.controller, orbitDomain: config.orbitDomain, komodoDomain: new URL(config.komodoUrl).hostname, adminAllow };
+}
+
+/** Черновик контроллера, если Orbit ещё ничего не применял и черновика нет; true, если создан. */
+export function ensureControllerDraft(db: Db, options: ControllerOptions | null, author = 'setup'): boolean {
+  if (!options) return false;
+  const has = (id: string) => !!db.prepare('SELECT 1 FROM drafts WHERE id = ?').get(id);
+  if (has('topology') || has('applied')) return false;
+  db.prepare('INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?)').run('topology', JSON.stringify(controllerTopology(options)), author, new Date().toISOString());
+  addRevision(db, author, 'Автоматически создан черновик топологии контроллера (ingress nginx установщика)');
+  return true;
+}

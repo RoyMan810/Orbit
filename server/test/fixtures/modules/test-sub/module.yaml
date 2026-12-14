@@ -1,0 +1,13 @@
+# Фикстура: роль с зависимостью на уровне роли
+id: test-sub
+version: 0.1.0
+roles:
+  test-sub:
+    expose: {port: 3010, kind: http, domain_key: subscription}
+    requires:
+      - {capability: test.api}
+    stack:
+      run_directory: /opt/test-sub
+      project_name: test-sub
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}

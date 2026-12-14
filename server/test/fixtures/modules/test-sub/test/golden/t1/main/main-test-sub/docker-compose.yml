@@ -1,0 +1,4 @@
+# test-sub
+listen: 127.0.0.1:3010
+panel_api: http://127.0.0.1:3000
+panel_by_role: http://127.0.0.1:3000

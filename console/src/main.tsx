@@ -2,12 +2,18 @@ import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Journal } from './Journal.tsx';
 import { Servers } from './Servers.tsx';
+import { Topology } from './Topology.tsx';
+import { Modules } from './Modules.tsx';
+import { Plan } from './Plan.tsx';
+import { text } from './text.ts';
 import { Setup } from './Setup.tsx';
 import { Login } from './Login.tsx';
+import { Link, usePath } from './nav.tsx';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
 function App() {
   // undefined = проверяем сессию, null = не вошли
+  const path = usePath();
   const [user, setUser] = useState<string | null | undefined>(undefined);
   const check = () =>
     fetch('/api/auth/me')
@@ -23,12 +29,17 @@ function App() {
       <header>
         <h1>Orbit</h1>
         <nav>
-          <a href="/servers">Серверы</a> <a href="/journal">Журнал</a>
+          {([['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
+            <Link key={href} href={href} style={{ marginRight: 12, fontWeight: path === href ? 'bold' : 'normal' }}>{label}</Link>
+          ))}
         </nav>
         <span>{user} <button onClick={() => void logout()}>Выйти</button></span>
       </header>
-      <main>{location.pathname === '/journal' && <Journal />}
-        {location.pathname === '/servers' && <Servers />}</main>
+      <main>{path === '/journal' && <Journal />}
+        {path === '/servers' && <Servers />}
+        {path === '/topology' && <Topology />}
+        {path === '/modules' && <Modules />}
+        {path === '/plan' && <Plan />}</main>
     </>
   );
 }

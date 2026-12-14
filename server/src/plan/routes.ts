@@ -1,0 +1,223 @@
+import type { FastifyInstance } from 'fastify';
+import { loadRoleSecrets, readHealth, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
+import type { ClientFactory } from '../servers.ts';
+import type { Db } from '../db/index.ts';
+import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
+import { finishProcedure, startProcedure } from '../journal.ts';
+import type { ModuleRegistry } from '../modules/registry.ts';
+import { buildContext, placedRoles } from '../render/context.ts';
+import { RenderError } from '../render/render.ts';
+import { emptyTopology, type Topology } from '../topology/types.ts';
+import { validateTopology } from '../topology/validate.ts';
+import { join } from 'node:path';
+import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
+
+interface Run {
+  events: ApplyEvent[];
+  done: boolean;
+  listeners: Set<(e: ApplyEvent) => void>;
+}
+
+export interface PlanOptions {
+  hook?: RunOptions;
+  poll?: { intervalMs?: number; timeoutMs?: number };
+}
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: PlanOptions = {}) {
+  const runs = new Map<number, Run>();
+  let running = false;
+
+  const readTopology = (id: string): Topology | null => {
+    const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string } | undefined;
+    return row ? (JSON.parse(row.body) as Topology) : null;
+  };
+
+  /** Ошибка плана для ответа, либо план. */
+  async function computePlan(jwt: string) {
+    const topology = readTopology('topology') ?? emptyTopology();
+    const issues = validateTopology(topology, registry);
+    if (issues.some((i) => i.severity === 'error')) return { fail: { code: 409, body: { error: 'draft_invalid', issues } } };
+    const applied = readTopology('applied');
+    const client = makeClient(jwt);
+    try {
+      const plan = async (): Promise<Plan> => {
+        const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
+        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+      };
+      return { fail: undefined, topology, applied, client, plan, current: await plan() };
+    } catch (e) {
+      if (e instanceof RenderError || e instanceof PlanError) return { fail: { code: 422, body: { error: 'plan_failed', message: e.message } } };
+      app.log.warn({ err: msg(e) }, 'построение плана не удалось');
+      return { fail: { code: 502, body: { error: 'komodo_unavailable', message: 'Komodo не ответил, план не построен' } } };
+    }
+  }
+
+  app.get('/api/plan', async (request, reply) => {
+    const r = await computePlan(request.session!.jwt);
+    if (r.fail) return reply.code(r.fail.code).send(r.fail.body);
+    return r.current;
+  });
+
+  app.post<{ Body: { hash: string; confirm_dangerous?: boolean } }>(
+    '/api/apply',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['hash'],
+          additionalProperties: false,
+          properties: { hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (running) return reply.code(409).send({ error: 'apply_running', message: 'Уже идёт применение' });
+      running = true; // выставляем до первого await: два запроса подряд не пройдут оба
+      try {
+        const r = await computePlan(request.session!.jwt);
+        if (r.fail) {
+          running = false;
+          return reply.code(r.fail.code).send(r.fail.body);
+        }
+        if (r.current.hash !== request.body.hash) {
+          running = false;
+          return reply.code(409).send({ error: 'plan_stale', message: 'План устарел, обновите' });
+        }
+        if (r.current.steps.length === 0) {
+          running = false;
+          return { procedure_id: null, nothing_to_apply: true, message: 'Нечего применять: план пуст' };
+        }
+        if (r.current.steps.some((s) => s.dangerous) && !request.body.confirm_dangerous) {
+          running = false;
+          return reply.code(400).send({ error: 'confirm_dangerous', message: 'В плане есть опасные шаги, нужно отдельное подтверждение' });
+        }
+        const checked = await checkOptions(r.topology, request.session!.jwt);
+        if (checked.errors.length) {
+          running = false;
+          return reply.code(400).send({ error: 'option_invalid', message: checked.errors.join('; ') });
+        }
+        checked.warnings.forEach((w) => request.log.warn({}, w));
+        const author = request.session!.username;
+        const procedure = startProcedure(db, 'apply', author, { plan: r.current });
+        const run: Run = { events: [], done: false, listeners: new Set() };
+        runs.set(procedure, run);
+        const emit = (e: ApplyEvent) => {
+          run.events.push(e);
+          if (e.type === 'done') run.done = true;
+          run.listeners.forEach((l) => l(e));
+        };
+        void runApply({
+          db,
+          client: r.client,
+          registry,
+          topology: r.topology,
+          applied: r.applied,
+          plan: r.current,
+          replan: r.plan,
+          author,
+          procedure,
+          emit,
+          hookOptions: opts.hook,
+          poll: opts.poll,
+        })
+          .catch((e) => {
+            finishProcedure(db, procedure, 'unknown', msg(e));
+            emit({ type: 'done', status: 'unknown', error: msg(e) });
+          })
+          .finally(() => {
+            running = false;
+            if (runs.size > 20) runs.delete(runs.keys().next().value!);
+          });
+        return { procedure_id: procedure, ...(checked.warnings.length ? { warnings: checked.warnings } : {}) };
+      } catch (e) {
+        running = false;
+        throw e;
+      }
+    },
+  );
+
+  // SSE без плагинов: события шагов и итог; завершённые процедуры отдают итог из журнала
+  app.get<{ Params: { id: string } }>('/api/procedures/:id/events', async (request, reply) => {
+    const id = Number(request.params.id);
+    const run = runs.get(id);
+    const row = db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null } | undefined;
+    if (!row) return reply.code(404).send({ error: 'not_found' });
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    const send = (e: ApplyEvent) => raw.write(`data: ${JSON.stringify(e)}\n\n`);
+    if (!run) {
+      send({ type: 'done', status: row.status as never, ...(row.error ? { error: row.error } : {}) });
+      return raw.end();
+    }
+    run.events.forEach(send);
+    if (run.done) return raw.end();
+    const listener = (e: ApplyEvent) => {
+      send(e);
+      if (e.type === 'done') raw.end();
+    };
+    run.listeners.add(listener);
+    raw.on('close', () => run.listeners.delete(listener));
+  });
+
+  // CR-18: хук options со списком допустимых значений; контекст роли берётся из черновика
+  async function callOptions(manifest: NonNullable<ReturnType<typeof registry.get>>, rel: string, role: string, server: string, jwt: string) {
+    const topology = readTopology('topology');
+    // роли ещё может не быть в топологии (форма открыта до размещения): тогда контекст любой уже размещённой роли модуля
+    // (адреса и домены в нём те же; панель для options ноды ищется по ним)
+    let context = null;
+    const attempts = topology ? [[server, role], ...placedRoles(topology, registry).filter((p) => p.moduleId === manifest.id).map((p) => [p.server.id, p.name])] : [];
+    for (const [s, r] of attempts) {
+      try {
+        context = buildContext(topology!, registry, s, r);
+        break;
+      } catch {
+        // эта роль не размещена или без стека: пробуем следующую
+      }
+    }
+    const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role) : {};
+    return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, hookRunOptions(manifest, opts.hook));
+  }
+
+  /** CR-18: «перед применением значение проверяется снова». Ошибки значений; хук недоступен: предупреждение, не отказ. */
+  async function checkOptions(topology: Topology, jwt: string): Promise<{ errors: string[]; warnings: string[] }> {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    for (const p of placedRoles(topology, registry)) {
+      const manifest = p.moduleId ? registry.get(p.moduleId) : undefined;
+      const rel = manifest?.hooks?.options;
+      if (!manifest || !rel) continue;
+      try {
+        const out = await callOptions(manifest, rel, p.name, p.server.id, jwt);
+        if (out.status === 'fail') throw new Error(out.message ?? 'хук options отказал');
+        for (const [field, list] of Object.entries(out.options ?? {})) {
+          if (!Array.isArray(list) || !list.length) continue;
+          const allowed = list.map((x) => (x && typeof x === 'object' ? (x as { const?: unknown }).const : x));
+          const value = p.server.role_config?.[p.name]?.[field] ?? topology.modules[manifest.id]?.config?.[field];
+          if (value !== undefined && !allowed.includes(value)) errors.push(`Сервер ${p.server.id}, роль ${p.name}: значение ${field}=${JSON.stringify(value)} нет в списке допустимых (${allowed.map(String).join(', ')})`);
+        }
+      } catch (e) {
+        warnings.push(`Сервер ${p.server.id}, роль ${p.name}: допустимые значения не проверены (хук options недоступен: ${msg(e)})`);
+      }
+    }
+    return { errors, warnings };
+  }
+
+  app.get<{ Params: { id: string }; Querystring: { role?: string; server?: string } }>('/api/modules/:id/options', async (request, reply) => {
+    const manifest = registry.get(request.params.id);
+    if (!manifest) return reply.code(404).send({ error: 'not_found' });
+    const rel = manifest.hooks?.options;
+    if (!rel) return { options: {} };
+    const { role = '', server = '' } = request.query;
+    try {
+      const out = await callOptions(manifest, rel, role, server, request.session!.jwt);
+      if (out.status === 'fail') return reply.code(502).send({ error: 'hook_failed', message: out.message ?? 'хук options отказал' });
+      return { options: out.options ?? {}, ...(out.message ? { message: out.message } : {}) };
+    } catch (e) {
+      if (e instanceof HookError || e instanceof HookUnknownError) return reply.code(502).send({ error: 'hook_failed', message: e.message });
+      throw e;
+    }
+  });
+}

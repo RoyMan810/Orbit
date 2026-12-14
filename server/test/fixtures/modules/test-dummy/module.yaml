@@ -1,0 +1,27 @@
+# Фикстура для тестов ядра и golden-тестов рендерера; в продукте не используется.
+id: test-dummy
+version: 0.1.0
+roles:
+  dummy-web:
+    description: Тестовая веб-роль
+    stack:
+      run_directory: /opt/dummy-web
+      project_name: dummy-web
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+        - {template: templates/app.conf.hbs, path: app.conf}
+      secrets: [DUMMY_TOKEN]
+    expose: {port: 8080, kind: http, domain_key: dummy}
+  dummy-agent:
+    description: Тестовый агент в host-сети
+    network_mode: host
+    ports:
+      - {port: 7000, proto: tcp}
+requires: []
+provides:
+  - {capability: dummy.api}
+config_schema: config_schema.json
+hooks:
+  install: hooks/install.ts
+  health: hooks/health.ts
+  options: hooks/options.ts

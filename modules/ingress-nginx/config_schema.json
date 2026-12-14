@@ -1,0 +1,22 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "cert_mode": {
+      "enum": ["acme_http01", "custom"],
+      "default": "acme_http01",
+      "description": "Способ получения сертификата: ACME HTTP-01 (порт 80) или свой сертификат. DNS-01 пока не поддерживается"
+    },
+    "acme_email": { "type": "string", "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", "description": "Адрес для учётной записи ACME (Let's Encrypt), формат email; нужен при acme_*" },
+    "acme_server": { "enum": ["letsencrypt", "letsencrypt_test"], "default": "letsencrypt", "description": "Сервер ACME: боевой Let's Encrypt или staging (letsencrypt_test, для проверки на VPS; сертификаты staging не доверенные)" },
+    "dns_provider": { "type": "string", "pattern": "^dns_[a-z0-9_]+$", "description": "Имя dns-хука acme.sh для DNS-01, например dns_cf" },
+    "ipv6": { "type": "boolean", "default": true, "description": "Слушать IPv6 (listen [::]); выключите на хосте без IPv6, иначе nginx не стартует" },
+    "extra_config": {
+      "type": "object",
+      "default": {},
+      "additionalProperties": { "type": "string", "pattern": "^[^{}]*$" },
+      "description": "Дополнительная конфигурация домена: домен → директивы nginx в его server-блоке (только директивы без блоков, фигурные скобки запрещены; проверяются тем же nginx -t; для сайтов контроллера не применяются)"
+    }
+  }
+}

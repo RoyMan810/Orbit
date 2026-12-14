@@ -1,0 +1,25 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "config_profile": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Профиль конфигурации панели для этой ноды (UUID). Список профилей берётся у панели хуком options. Обязателен для создания ноды в панели"
+    },
+    "node_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "default": 2222,
+      "description": "NODE_PORT: порт управления нодой. Передаётся в панель всегда явно, иначе панель подключается на 443"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "description": "Имя ноды в панели. Пусто: идентификатор сервера"
+    }
+  }
+}

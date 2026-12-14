@@ -6,6 +6,10 @@ import { defaultKomodo, registerAuth, type KomodoDeps } from './auth/index.ts';
 import { KomodoClient } from './komodo/client.ts';
 import { registerServers, type ClientFactory } from './servers.ts';
 import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index.ts';
+import { loadModules } from './modules/registry.ts';
+import { registerTopology } from './topology/routes.ts';
+import { registerPlan } from './plan/routes.ts';
+import { startIngressReload } from './scheduler/ingress-reload.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -22,7 +26,12 @@ export async function buildApp(
     logger: { level: config.logLevel, redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
   });
 
+  // битый модуль роняет запуск с понятной ошибкой
+  const registry = loadModules(config.modulesDir);
+
   markInterruptedProcedures(db);
+  const reload = startIngressReload({ db, config, registry, log: app.log });
+  app.addHook('onClose', async () => reload.stop());
   app.addHook('onClose', async () => db.close());
 
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
@@ -33,6 +42,8 @@ export async function buildApp(
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
   registerServers(app, config, db, makeClient, auth);
+  registerTopology(app, config, db, registry);
+  registerPlan(app, db, registry, makeClient);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

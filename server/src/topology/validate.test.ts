@@ -1,0 +1,239 @@
+import { describe, expect, it } from 'vitest';
+import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
+import type { Topology } from './types.ts';
+import { validateTopology } from './validate.ts';
+
+const reg = fixtureRegistry();
+const check = (t: Topology) => validateTopology(t, reg);
+
+function twoServers(): Topology {
+  return {
+    ...singleServer(),
+    servers: [
+      { id: 'ctl', address: '203.0.113.10', roles: ['controller', 'ingress', 'monitoring'], ingress: 'test' },
+      { id: 'main', address: '203.0.113.11', roles: ['test-panel', 'test-sub', 'ingress'], ingress: 'test' },
+      { id: 'ru1', roles: ['test-node'] },
+      { id: 'de1', roles: ['test-node'] },
+    ],
+    modules: { 'test-panel': {}, 'test-sub': {}, 'test-node': {} },
+    links: [{ id: 'ru1-de1', kind: 'cascade', from: 'ru1', to: 'de1', outbound: 'vless', bridge_port: 9999, expected_exit_ip: '203.0.113.22' }],
+  };
+}
+
+describe('validateTopology: допустимые топологии', () => {
+  it('T1: всё на одном сервере', () => expect(check(singleServer())).toEqual([]));
+  it('T2: контроллер отдельно, main с panel+sub+ingress, две ноды', () => expect(check(twoServers())).toEqual([]));
+  it('10 серверов по тем же правилам', () => {
+    const t = twoServers();
+    for (let i = 0; i < 6; i++) t.servers.push({ id: `n${i}`, roles: ['test-node'] });
+    expect(t.servers).toHaveLength(10);
+    expect(check(t)).toEqual([]);
+  });
+  it('нода на другом порту уживается с ingress', () => {
+    const t = singleServer();
+    t.servers[0].roles.push('test-node');
+    t.modules['test-node'] = { config: { node_port: 2223 } };
+    expect(check(t)).toEqual([]);
+  });
+});
+
+describe('validateTopology: сценарии A15', () => {
+  it('дубль домена', () => {
+    const t = singleServer();
+    t.domains.subscription = 'PANEL.example.com';
+    const [i, ...rest] = check(t);
+    expect(rest).toEqual([]);
+    expect(i.rule).toBe('R6');
+    expect(i.message).toBe('Домен panel.example.com задан сразу для ключей "panel" и "subscription".');
+  });
+
+  it('конфликт портов: нода на 443 и ingress на одном сервере', () => {
+    const t = singleServer();
+    t.servers[0].roles.push('test-node');
+    t.modules['test-node'] = { config: { node_port: 443 } };
+    const [i, ...rest] = check(t);
+    expect(rest).toEqual([]);
+    expect(i.rule).toBe('R5');
+    expect(i.message).toContain('Порт 443/tcp на сервере "main" занимают сразу роли "ingress" и "test-node"');
+    expect(i.hint).toContain('Смените порт роли "test-node" (параметр test-node.config.node_port) или вынесите одну из ролей на другой сервер');
+  });
+
+  it('цепочка из трёх серверов', () => {
+    const t = twoServers();
+    t.servers.push({ id: 'fi1', roles: ['test-node'] });
+    t.links.push({ id: 'de1-fi1', kind: 'cascade', from: 'de1', to: 'fi1', outbound: 'vless', bridge_port: 9998, expected_exit_ip: '203.0.113.23' });
+    const [i, ...rest] = check(t);
+    expect(rest).toEqual([]);
+    expect(i.rule).toBe('R7');
+    expect(i.message).toContain('образует цепочку');
+    expect(i.hint).toContain('Цепочки из трёх и более серверов не поддерживаются');
+  });
+
+  it('test-sub без test-panel: отсутствующая зависимость', () => {
+    const t = singleServer();
+    t.servers[0].roles = t.servers[0].roles.filter((r) => r !== 'test-panel');
+    delete t.modules['test-panel'];
+    const [i, ...rest] = check(t);
+    expect(rest).toEqual([]);
+    expect(i.rule).toBe('R6');
+    expect(i.message).toBe('Для роли "test-sub" нужна возможность "test.api", но её никто не предоставляет.');
+    expect(i.path).toBe('servers[0].roles[2]');
+  });
+});
+
+describe('validateTopology: прочие правила', () => {
+  it('форма: лишнее поле, остальные правила не запускаются', () => {
+    const t = { ...singleServer(), zzz: 1 } as unknown as Topology;
+    const issues = check(t);
+    expect(issues).toHaveLength(1);
+    expect(issues[0].rule).toBe('schema');
+  });
+  it('R1: неизвестная роль и выключенный модуль', () => {
+    const t = singleServer();
+    t.servers[0].roles.push('ghost');
+    delete t.modules['test-sub'];
+    const rules = check(t).map((i) => `${i.rule}:${i.path}`);
+    expect(rules).toContain('R1:servers[0].roles[4]');
+    expect(rules).toContain('R1:servers[0].roles[3]');
+  });
+  it('R4: expose без ingress и неизвестный тип ingress', () => {
+    const t = singleServer();
+    t.servers[0].roles = ['controller'];
+    delete t.servers[0].ingress;
+    expect(check(t).map((i) => i.rule)).toEqual(['R4']);
+    const u = singleServer();
+    u.servers[0].ingress = 'caddy';
+    expect(check(u)[0]).toMatchObject({ rule: 'R4', path: 'servers[0].ingress' });
+  });
+  it('R5: нода на 443 без ingress тоже отклоняется', () => {
+    const t = twoServers();
+    t.modules['test-node'] = { config: { node_port: 443 } };
+    expect(check(t)).toMatchObject([{ rule: 'R5' }, { rule: 'R5' }]);
+  });
+  it('R6: нет домена, дубль id сервера, несуществующий конец связи', () => {
+    const t = twoServers();
+    delete t.domains.subscription;
+    t.servers[3].id = 'ru1';
+    const msgs = check(t).map((i) => i.rule + ' ' + i.message);
+    expect(msgs.some((m) => m.includes('не задан домен "subscription"'))).toBe(true);
+    expect(msgs.some((m) => m.includes('"ru1" повторяется'))).toBe(true);
+    t.links[0].to = 'zz';
+    expect(check(t).some((i) => i.path === 'links[0].to')).toBe(true);
+  });
+  it('R7: связь на себя', () => {
+    const t = twoServers();
+    t.links[0].to = 'ru1';
+    expect(check(t)[0]).toMatchObject({ rule: 'R7' });
+  });
+});
+
+describe('validateTopology: недоверенные строки (схема)', () => {
+  const msgs = (t: Topology) => check(t).map((i) => `${i.rule} ${i.path}`);
+  it('инъекция в домене', () => {
+    const t = singleServer();
+    t.domains.panel = 'a.com;\n include /x;';
+    expect(msgs(t)).toEqual(['schema domains.panel']);
+    for (const bad of ['a.com/path', 'a.com:8080', '*.a.com', 'a b.com', '', 'a'.repeat(254)]) {
+      t.domains.panel = bad;
+      expect(check(t)[0]?.rule, bad).toBe('schema');
+    }
+  });
+  it('инъекция в admin_allow_from и ssh.allow_from', () => {
+    const t = singleServer();
+    t.firewall.admin_allow_from = ['1.2.3.4; allow all'];
+    expect(check(t)).toMatchObject([{ rule: 'schema', path: 'firewall.admin_allow_from[0]' }]);
+    t.firewall.admin_allow_from = ['1.2.3.4', '10.0.0.0/8', '2001:db8::1', '2001:db8::/32'];
+    expect(check(t)).toEqual([]);
+    t.firewall.admin_allow_from = ['10.0.0.0/33'];
+    expect(check(t)).toHaveLength(1);
+    t.firewall.admin_allow_from = ['1.1.1.1'];
+    t.firewall.ssh = { allow_from: ['any'] };
+    expect(check(t)).toHaveLength(1);
+  });
+  it('address, expected_exit_ip, local_dir, id', () => {
+    const t = twoServers();
+    t.servers[0].address = 'host.example.com';
+    t.links[0].expected_exit_ip = '1.2.3.4; x';
+    t.links[0].id = 'Bad Id';
+    t.servers[1].id = '-x';
+    t.backups = { local_dir: '/var/../etc' };
+    expect(msgs(t).sort()).toEqual(['schema backups.local_dir', 'schema links[0].expected_exit_ip', 'schema links[0].id', 'schema servers[0].address', 'schema servers[1].id']);
+    t.backups = { local_dir: '/var/backups/orbit' };
+    expect(check(t).some((i) => i.path === 'backups.local_dir')).toBe(false);
+  });
+  it('maxItems для серверов', () => {
+    const t = singleServer();
+    for (let i = 0; i < 200; i++) t.servers.push({ id: `s${i}`, roles: [] });
+    expect(check(t)).toMatchObject([{ rule: 'schema', path: 'servers' }]);
+  });
+});
+
+describe('validateTopology: ingress, модули, домены, порты', () => {
+  it('ingress без типа и тип без роли: R4', () => {
+    const t = singleServer();
+    delete t.servers[0].ingress;
+    expect(check(t)).toMatchObject([{ rule: 'R4', path: 'servers[0].roles[1]' }]);
+    const u = singleServer();
+    u.servers[0].roles = u.servers[0].roles.filter((r) => r !== 'ingress');
+    expect(check(u).filter((i) => i.path === 'servers[0].ingress')).toMatchObject([{ rule: 'R4' }]);
+  });
+  it('обе ingress-фикстуры дают валидный тип', () => {
+    const t = singleServer();
+    t.servers[0].ingress = 'test2';
+    expect(check(t)).toEqual([]);
+  });
+  it('неизвестный модуль и неверный config', () => {
+    const t = singleServer();
+    t.modules.ghost = {};
+    t.modules['test-dummy'] = { config: { replicas: 0, zzz: 1 } };
+    expect(check(t).map((i) => `${i.rule} ${i.path}`)).toEqual(['R1 modules.ghost', 'schema modules.test-dummy.config', 'schema modules.test-dummy.config.replicas']);
+    t.modules['test-dummy'] = { config: { replicas: 2 } };
+    delete t.modules.ghost;
+    expect(check(t)).toEqual([]);
+  });
+  it('роль без включённого модуля: R1', () => {
+    const t = singleServer();
+    delete t.modules['test-panel'];
+    expect(check(t).some((i) => i.rule === 'R1' && i.message.includes('не включён'))).toBe(true);
+  });
+  it('R6: один domain_key на двух серверах', () => {
+    const t = twoServers();
+    t.servers[2].roles = ['test-panel'];
+    t.servers[2].ingress = undefined;
+    t.servers[2].roles.push('ingress');
+    t.servers[2].ingress = 'test';
+    t.servers[1].roles.push('test-sub');
+    const i = check(t).filter((x) => x.message.includes('не может обслуживать'));
+    expect(i).toHaveLength(1);
+    expect(i[0].rule).toBe('R6');
+  });
+  it('R5: bridge_port каскада = 443 или порту ноды', () => {
+    const t = twoServers();
+    t.links[0].bridge_port = 443;
+    expect(check(t)).toMatchObject([{ rule: 'R5' }]);
+    t.links[0].bridge_port = 2222; // node_port по умолчанию у test-node на сервере to
+    expect(check(t)).toMatchObject([{ rule: 'R5' }]);
+    t.links[0].outbound = 'hysteria2'; // udp: с tcp-портом ноды не пересекается
+    expect(check(t)).toEqual([]);
+  });
+  it('firewall.per_server: неизвестный сервер и плохой id', () => {
+    const t = singleServer();
+    t.firewall.per_server = { ghost: { ssh: { port: 22 } } };
+    expect(check(t)).toMatchObject([{ rule: 'R6', path: 'firewall.per_server.ghost' }]);
+    t.firewall.per_server = { 'Bad Id': {} };
+    expect(check(t)[0].rule).toBe('schema');
+  });
+  it('все issues имеют severity', () => {
+    const t = singleServer();
+    t.domains.subscription = t.domains.panel;
+    expect(check(t).every((i) => i.severity === 'error')).toBe(true);
+  });
+});
+
+describe('validateTopology: B1', () => {
+  it('пустой admin_allow_from при роли controller: ошибка R6', () => {
+    const t = singleServer();
+    t.firewall.admin_allow_from = [];
+    expect(check(t)).toMatchObject([{ rule: 'R6', severity: 'error', path: 'firewall.admin_allow_from' }]);
+  });
+});

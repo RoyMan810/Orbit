@@ -1,0 +1,290 @@
+// Применение плана (ТЗ 5): шаги по порядку, процедура журнала, ход выполнения в события.
+import { join, posix } from 'node:path';
+import type { Db } from '../db/index.ts';
+import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
+import { addRevision, finishProcedure } from '../journal.ts';
+import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
+import type { HookName, ModuleRegistry } from '../modules/registry.ts';
+import { unifiedDiff } from '../plan/diff.ts';
+import { orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
+import { buildContext, variableName } from '../render/context.ts';
+import type { Topology } from '../topology/types.ts';
+
+export type ApplyEvent =
+  | { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string }
+  | { type: 'done'; status: 'succeeded' | 'failed' | 'unknown'; error?: string };
+
+export interface ApplyDeps {
+  db: Db;
+  client: StackApi;
+  registry: ModuleRegistry;
+  /** Топология черновика на момент подтверждения. */
+  topology: Topology;
+  applied: Topology | null;
+  plan: Plan;
+  /** Пересчёт плана по свежему состоянию Komodo (сверка после неопределённого ответа). */
+  replan: () => Promise<Plan>;
+  author: string;
+  procedure: number;
+  emit: (e: ApplyEvent) => void;
+  hookOptions?: RunOptions;
+  poll?: { intervalMs?: number; timeoutMs?: number };
+}
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'stack.remove', 'file.write', 'variable.create']);
+
+/** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
+const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+export function reloadCommand(d: { run_directory: string; project_name: string; service?: string; command?: string; host_command?: string }): string {
+  // host_command: скрипт стека на хосте (строка из манифеста), контейнер не нужен
+  if (d.host_command) return `cd ${q(d.run_directory)} && ${d.host_command}`;
+  return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service!)} sh -c ${q(d.command!)}`;
+}
+
+/** Секреты роли для хука: только объявленные в stack.secrets; значения по getVariable от имени администратора. */
+export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  const stack = registry.get(moduleId)?.roles[role]?.stack;
+  for (const s of [...(stack?.secrets ?? []), ...(stack?.hook_secrets ?? [])]) {
+    try {
+      out[s] = (await client.getVariable(variableName(moduleId, s))).value;
+    } catch (e) {
+      // Variable ещё нет (до install): хук получает только существующие секреты
+      if (!(e instanceof KomodoError)) throw e;
+    }
+  }
+  return out;
+}
+
+/** I8: имена стеков, созданных Orbit (drafts.orbit_stacks, JSON-массив): учёт сирот при частичном применении. */
+export function readOrbitStacks(db: Db): string[] {
+  const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get('orbit_stacks') as { body: string } | undefined;
+  return row ? (JSON.parse(row.body) as string[]) : [];
+}
+
+function writeOrbitStacks(db: Db, author: string, names: string[]): void {
+  db.prepare(
+    'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
+  ).run('orbit_stacks', JSON.stringify([...new Set(names)].sort()), author, new Date().toISOString());
+}
+
+/** Последние результаты health по стеку для плана. */
+export function readHealth(db: Db): Record<string, { status: string; message: string | null }> {
+  const rows = db.prepare('SELECT stack, status, message FROM health_state').all() as { stack: string; status: string; message: string | null }[];
+  return Object.fromEntries(rows.map((r) => [r.stack, { status: r.status, message: r.message }]));
+}
+
+function writeHealth(db: Db, stack: string, status: 'ok' | 'degraded' | 'fail' | 'unknown', message?: string): void {
+  db.prepare(
+    'INSERT INTO health_state (stack, status, message, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(stack) DO UPDATE SET status = excluded.status, message = excluded.message, updated_at = excluded.updated_at',
+  ).run(stack, status, message ?? null, new Date().toISOString());
+}
+
+const isHealth = (s: Step) => s.kind === 'hook' && s.data?.hook === 'health';
+
+/** Создаёт секретную Variable или обновляет значение, если она уже есть (повтор хука безопасен). */
+async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
+  const have = await client.getVariable(name).then(() => true, (e: unknown) => (e instanceof KomodoError ? false : Promise.reject(e)));
+  if (have) await client.updateVariableValue({ name, value });
+  else await client.createVariable({ name, value, is_secret: true });
+}
+
+export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | 'unknown'> {
+  const { db, client, registry, plan } = d;
+  const produced = new Map<string, string>(); // значения секретов от install, только в памяти
+  // I6: все значения секретов, известные процедуре; в тексты ошибок, события, журнал они не попадают
+  const known = new Set<string>();
+  const scrub = (t: string) => [...known].reduce((acc, v) => (v ? acc.split(v).join('***') : acc), t);
+  const emit = (e: ApplyEvent) =>
+    d.emit(e.type === 'step' && e.message ? { ...e, message: scrub(e.message) } : e.type === 'done' && e.error ? { ...e, error: scrub(e.error) } : e);
+  // I1: записанные в этой процедуре файлы с прежним содержимым (null: файла не было)
+  const written: { stack: string; path: string; previous: string | null; contents: string }[] = [];
+  let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
+  let error: string | undefined;
+  let softFail = false;
+
+  const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
+  const exec = async (s: Step): Promise<string | undefined> => {
+    const data = s.data ?? {};
+    const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
+    switch (s.kind) {
+      case 'variable.create': {
+        const value = produced.get(data.name as string);
+        if (value === undefined) throw new PlanError(`Хук install не вернул значение секрета ${String(data.secret)} (нужна роль с хуком install)`);
+        known.add(value);
+        await client.createVariable({ name: data.name as string, value, is_secret: true });
+        return;
+      }
+      case 'stack.create':
+        await client.createStack(s.stack, data.config as never);
+        return;
+      case 'stack.update':
+        await client.updateStack(s.stack, data.config as never);
+        return;
+      case 'file.write':
+        await wait(await client.writeStackFileContents({ stack: s.stack, file_path: data.path as string, contents: data.contents as string }));
+        written.push(writtenOf(s));
+        return;
+      case 'stack.deploy':
+        await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
+        return;
+      case 'reload': {
+        const r = await client.executeTerminal(s.server, reloadCommand(data as never));
+        if (r.exitCode === null) throw new Error(`Перезагрузка ${String(data.service ?? 'скрипт')}: код выхода не получен`); // исход неизвестен
+        if (r.exitCode !== 0) throw new PlanError(`Перезагрузка ${String(data.service ?? 'скрипт')} не удалась (код ${r.exitCode}): ${r.lines.slice(-3).join(' ')}`);
+        return;
+      }
+      case 'stack.remove':
+        await wait(await client.destroyStack(s.stack));
+        await client.deleteStack(s.stack);
+        return;
+      case 'hook': {
+        const moduleId = data.module as string;
+        const role = data.role as string;
+        const file = join(registry.dirOf(moduleId), registry.get(moduleId)!.hooks![data.hook as HookName]!);
+        // хук remove работает с ролью, которой уже нет в черновике: контекст из применённой топологии
+        const topo = data.applied ? d.applied! : d.topology;
+        const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role);
+        Object.values(roleSecrets).forEach((v) => known.add(v));
+        const out: HookOutput = await runHook(
+          file,
+          {
+            hook: data.hook as string,
+            module: moduleId,
+            role,
+            server: s.server,
+            context: buildContext(topo, registry, s.server, role),
+            secrets: roleSecrets,
+          },
+          hookRunOptions(registry.get(moduleId)!, d.hookOptions),
+        );
+        Object.values(out.secrets ?? {}).forEach((v) => known.add(v));
+        if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
+        const stack = registry.get(moduleId)!.roles[role].stack;
+        for (const [k, v] of Object.entries(out.secrets ?? {})) {
+          if (stack?.secrets?.includes(k)) { if (!produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v); }
+          // hook_secrets (например, токен, выпущенный в wire) нельзя отложить до variable.create: сохраняем сразу
+          else if (stack?.hook_secrets?.includes(k)) await saveVariable(client, variableName(moduleId, k), v);
+        }
+        return out.status === 'degraded' ? out.message : undefined;
+      }
+    }
+  };
+
+  // учёт стеков Orbit (I8): после каждого подтверждённого create/remove, а не в конце процедуры
+  const track = (s: Step) => {
+    if (s.kind === 'stack.create') writeOrbitStacks(db, d.author, [...readOrbitStacks(db), s.stack]);
+    if (s.kind === 'stack.remove') writeOrbitStacks(db, d.author, readOrbitStacks(db).filter((n) => n !== s.stack));
+  };
+
+  /** I1: после отказа nginx -t (или deploy) возвращает файлы стека к содержимому из плана; новые файлы остаются. */
+  const rollback = async (stack: string): Promise<string> => {
+    const mine = written.filter((w) => w.stack === stack);
+    const restored: string[] = [];
+    const failedBack: string[] = [];
+    // сверка: если файл на сервере уже другой (правка мимо Orbit), откат его не затрёт
+    let remote: { path: string; contents: string }[] | undefined;
+    let dir = '';
+    try {
+      const have = await client.getStack(stack);
+      remote = have.info?.remote_contents ?? undefined;
+      dir = have.config.run_directory ?? '';
+    } catch {
+      // текущее содержимое не прочитано: ниже файлы не перезаписываются
+    }
+    const foreign: string[] = [];
+    for (const w of mine.filter((x) => x.previous !== null).reverse()) {
+      const cur = remote?.find((c) => c.path === w.path || c.path === posix.join(dir, w.path))?.contents;
+      if (cur !== w.contents) {
+        foreign.push(w.path);
+        continue;
+      }
+      try {
+        await client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll);
+        restored.push(w.path);
+      } catch {
+        failedBack.push(w.path);
+      }
+    }
+    const fresh = mine.filter((x) => x.previous === null).map((x) => x.path);
+    return [
+      restored.length ? `Возвращено прежнее содержимое: ${restored.join(', ')}.` : '',
+      foreign.length ? `НЕ возвращено (на сервере другое содержимое или оно не прочитано, файл не перезаписан): ${foreign.join(', ')}.` : '',
+      failedBack.length ? `НЕ удалось вернуть: ${failedBack.join(', ')}, проверьте файлы на сервере.` : '',
+      fresh.length ? `Новые файлы оставлены на диске (удаление файла через Komodo не проверено): ${fresh.join(', ')}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  };
+
+  // до цикла: если Orbit упадёт между deploy и проверкой, прошлое «ok» не должно остаться
+  for (const s of plan.steps) if (isHealth(s)) writeHealth(db, s.stack, 'unknown', 'проверка не завершена');
+
+  for (const s of plan.steps) {
+    emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
+    try {
+      const note = await exec(s);
+      track(s);
+      if (isHealth(s)) writeHealth(db, s.stack, note ? 'degraded' : 'ok', note ? scrub(String(note)) : undefined);
+      emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
+    } catch (e) {
+      let unknown = isUnknownOutcome(e) || e instanceof HookUnknownError;
+      if (e instanceof HookError || e instanceof PlanError) unknown = false;
+      // сверка: запрос мог примениться, хотя ответа нет; если шага в свежем плане уже нет, он выполнен
+      if (unknown && RECONCILABLE.has(s.kind)) {
+        try {
+          const fresh = await d.replan();
+          if (!fresh.steps.some((x) => x.id === s.id)) {
+            track(s);
+            if (s.kind === 'file.write') written.push(writtenOf(s)); // подтверждено сверкой: откат должен знать и об этой записи
+            emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
+            continue;
+          }
+        } catch {
+          // сверка не удалась: остаётся «неизвестно»
+        }
+      }
+      if (isHealth(s)) writeHealth(db, s.stack, e instanceof HookError ? 'fail' : 'unknown', scrub(msg(e)));
+      // повтор health уже применённой роли не блокирует остальные шаги: итог failed, но процедура доходит до конца
+      const soft = Boolean(s.data?.retry) && !unknown;
+      if (!soft) status = unknown ? 'unknown' : 'failed';
+      let text = msg(e);
+      if (!unknown && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
+        const back = await rollback(s.stack);
+        if (back) text += ` ${back}`;
+      }
+      const line = scrub(`${s.id}: ${text}`);
+      emit({ type: 'step', id: s.id, summary: s.summary, state: 'error', message: text });
+      if (soft) {
+        softFail = true;
+        error = error ? `${error}; ${line}` : line;
+        continue;
+      }
+      error = error ? `${error}; ${line}` : line; // после мягкого отказа его текст не теряется
+      break;
+    }
+  }
+
+  if (status === 'succeeded') {
+    // роли нет в топологии: запись о проверке не нужна
+    const names = orbitStackNames(d.topology, null, registry);
+    for (const r of db.prepare('SELECT stack FROM health_state').all() as { stack: string }[]) {
+      if (!names.includes(r.stack)) db.prepare('DELETE FROM health_state WHERE stack = ?').run(r.stack);
+    }
+    // прежде всего фиксируем применённое состояние: оно нужно следующему плану
+    const before = d.applied ? JSON.stringify(d.applied, null, 2) : '';
+    const after = JSON.stringify(d.topology, null, 2);
+    db.prepare(
+      'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
+    ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
+    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
+  }
+  if (softFail && status === 'succeeded') status = 'failed';
+  // unknown: повторное применение пересчитает план, это и есть сверка
+  finishProcedure(db, d.procedure, status, error);
+  emit({ type: 'done', status, ...(error ? { error } : {}) });
+  return status;
+}

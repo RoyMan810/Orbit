@@ -65,6 +65,7 @@ describe('POST /api/servers', () => {
   it('команда с версией Core и ключом; журнал без ключа', async () => {
     const res = await send('POST', '/api/servers', { name: 'n1' });
     const { command, expiresAt } = res.json();
+    expect(command).toMatch(/^\{ command -v docker >\/dev\/null \|\| curl -fsSL https:\/\/get\.docker\.com \| sh; \} && curl -fsSL /);
     expect(command).toContain('--version v2.3.4');
     expect(command).toContain('komodo/v2.3.4/config/periphery.config.toml');
     expect(command).toContain('--core-address https://pub.test --connect-as n1 --onboarding-key ' + SECRET);
@@ -141,7 +142,7 @@ describe('уборка ключей: устойчивость', () => {
     expect(api.listOnboardingKeys).toHaveBeenCalled();
   });
   it('команда использует curl -fsSL', async () => {
-    expect((await send('POST', '/api/servers', { name: 'n1' })).json().command).toMatch(/^curl -fsSL /);
+    expect((await send('POST', '/api/servers', { name: 'n1' })).json().command).toMatch(/^\{ command -v docker/);
   });
 });
 

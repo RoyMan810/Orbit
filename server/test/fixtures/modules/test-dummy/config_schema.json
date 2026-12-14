@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "title": { "type": "string", "description": "Заголовок" },
+    "replicas": { "type": "integer", "minimum": 1, "default": 1 },
+    "debug": { "type": "boolean", "default": false },
+    "region": { "type": "string", "description": "Значения даёт хук options" }
+  }
+}

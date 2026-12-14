@@ -1,0 +1,167 @@
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { loadModules, ModuleLoadError } from './registry.ts';
+
+const realDir = resolve(import.meta.dirname, '../../test/fixtures/modules');
+
+// Создаёт каталог модулей; files: имя модуля -> {относительный путь: содержимое}
+function fixture(files: Record<string, Record<string, string>>): string {
+  const root = mkdtempSync(join(tmpdir(), 'orbit-mods-'));
+  for (const [mod, fs] of Object.entries(files)) {
+    for (const [p, c] of Object.entries(fs)) {
+      mkdirSync(join(root, mod, p, '..'), { recursive: true });
+      writeFileSync(join(root, mod, p), c);
+    }
+  }
+  return root;
+}
+const errorsOf = (dir: string): string[] => {
+  try {
+    loadModules(dir);
+  } catch (e) {
+    expect(e).toBeInstanceOf(ModuleLoadError);
+    return (e as ModuleLoadError).errors;
+  }
+  throw new Error('ожидалась ModuleLoadError');
+};
+const base = (extra = '', id = 'foo', role = 'bar') =>
+  `id: ${id}\nversion: 1.0.0\nroles:\n  ${role}:\n    stack:\n      run_directory: /opt/x\n      project_name: x\n      files:\n        - {template: t.hbs, path: c.yml}\n${extra}`;
+
+describe('loadModules', () => {
+  it('загружает test-dummy', () => {
+    const reg = loadModules(realDir);
+    const m = reg.get('test-dummy');
+    expect(m?.provides).toEqual([{ capability: 'dummy.api' }]);
+    expect(reg.roleOwner('dummy-agent')?.role.ports).toEqual([{ port: 7000, proto: 'tcp' }]);
+    expect(reg.list().length).toBeGreaterThan(0);
+  });
+
+  it('порт из параметров и requires на уровне роли', () => {
+    const reg = loadModules(realDir);
+    expect(reg.roleOwner('test-node')?.role.ports).toEqual([{ config_key: 'node_port', default: 2222, proto: 'tcp' }]);
+    expect(reg.roleOwner('test-sub')?.role.requires).toEqual([{ capability: 'test.api' }]);
+  });
+
+  it('порт без номера и config_key отклоняется', () => {
+    const y = base().replace('    stack:', '    ports:\n      - {proto: tcp}\n    stack:');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': y, 't.hbs': '' } })).length).toBeGreaterThan(0);
+  });
+
+  it('id не совпадает с каталогом', () => {
+    const d = fixture({ foo: { 'module.yaml': base('', 'other'), 't.hbs': '' } });
+    expect(errorsOf(d)).toEqual(['modules/foo/module.yaml: id: "other" не совпадает с именем каталога "foo"']);
+  });
+
+  it('лишнее поле', () => {
+    const d = fixture({ foo: { 'module.yaml': base('zzz: 1\n'), 't.hbs': '' } });
+    expect(errorsOf(d)).toEqual(['modules/foo/module.yaml: (корень): лишнее поле "zzz"']);
+  });
+
+  it('нет шаблона', () => {
+    const d = fixture({ foo: { 'module.yaml': base() } });
+    expect(errorsOf(d)).toEqual(['modules/foo/module.yaml: roles.bar.stack.files[0].template: файл не найден']);
+  });
+
+  it('путь через ..', () => {
+    const y = base().replace('t.hbs', '../x.hbs');
+    const d = fixture({ foo: { 'module.yaml': y } });
+    expect(errorsOf(d)[0]).toContain('выходит за каталог модуля');
+  });
+
+  it('дубль роли в двух модулях', () => {
+    const d = fixture({
+      foo: { 'module.yaml': base(), 't.hbs': '' },
+      baz: { 'module.yaml': base('', 'baz'), 't.hbs': '' },
+    });
+    expect(errorsOf(d)).toEqual(['modules/foo/module.yaml: roles.bar: роль уже объявлена в модуле "baz" (R1)']);
+  });
+
+  it('невалидная config_schema', () => {
+    const d = fixture({ foo: { 'module.yaml': base('config_schema: s.json\n'), 't.hbs': '', 's.json': '{"type":"nonsense"}' } });
+    expect(errorsOf(d)[0]).toContain('config_schema: невалидная JSON Schema');
+  });
+
+  it('собирает несколько ошибок в одно исключение', () => {
+    const d = fixture({
+      foo: { 'module.yaml': base('zzz: 1\n') },
+      baz: { 'module.yaml': base('', 'oops') },
+    });
+    expect(errorsOf(d).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('несуществующий каталог модулей', () => {
+    expect(errorsOf(join(tmpdir(), 'orbit-no-such-dir'))[0]).toContain('Каталог модулей не найден');
+  });
+
+  it('пустой каталог и файлы в корне допустимы', () => {
+    const d = fixture({});
+    expect(loadModules(d).list()).toEqual([]);
+    writeFileSync(join(d, 'README.md'), 'x');
+    expect(loadModules(d).list()).toEqual([]);
+  });
+
+  it('две ingress-фикстуры грузятся вместе, владельца у ingress нет', () => {
+    const reg = loadModules(realDir);
+    expect(reg.get('ingress-test')?.roles.ingress).toBeDefined();
+    expect(reg.get('ingress-test2')?.roles.ingress).toBeDefined();
+    expect(reg.roleOwner('ingress')).toBeUndefined();
+  });
+
+  it('роль ingress у модуля не ingress-*, роль ядра', () => {
+    const host = (role: string) => base('', 'foo', role).replace('    stack:', '    network_mode: host\n    stack:');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': base('', 'foo', 'ingress'), 't.hbs': '' } } ))[0]).toContain('только модулям ingress-*');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': host('controller'), 't.hbs': '' } }))[0]).toContain('занято ядром');
+  });
+
+  it('config_schema с ui:* и format не роняет загрузку и проверяет значения', () => {
+    const s = JSON.stringify({ type: 'object', properties: { host: { type: 'string', format: 'hostname', 'ui:widget': 'text' } } });
+    const reg = loadModules(fixture({ foo: { 'module.yaml': base('config_schema: s.json\n'), 't.hbs': '', 's.json': s } }));
+    expect(reg.configSchema('foo')).toMatchObject({ type: 'object' });
+    expect(reg.validateConfig('foo', { host: 'a.example.com' })).toEqual([]);
+    expect(reg.validateConfig('foo', { host: 'a b' })).toHaveLength(1);
+    expect(reg.validateConfig('nope', {})).toEqual([]);
+  });
+
+  it('ports только при network_mode: host', () => {
+    const y = base().replace('    stack:', '    ports:\n      - {port: 80, proto: tcp}\n    stack:');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': y, 't.hbs': '' } })).join('\n')).toContain('ports допустимы только при network_mode: host');
+    const ok = y.replace('    ports:', '    network_mode: host\n    ports:');
+    expect(loadModules(fixture({ foo: { 'module.yaml': ok, 't.hbs': '' } })).list()).toHaveLength(1);
+  });
+
+  it('пути файлов стека: .., абсолютный, дубли, два compose', () => {
+    const one = (f: string) => errorsOf(fixture({ foo: { 'module.yaml': base().replace('{template: t.hbs, path: c.yml}', f), 't.hbs': '' } }));
+    expect(one('{template: t.hbs, path: ../c.yml}')[0]).toContain('files[0].path');
+    expect(one('{template: t.hbs, path: /etc/c.yml}')[0]).toContain('files[0].path');
+    expect(one('{template: t.hbs, path: a/../c.yml}')[0]).toContain('files[0].path');
+    const two = base().replace('        - {template: t.hbs, path: c.yml}', '        - {template: t.hbs, path: c.yml, compose: true}\n        - {template: t.hbs, path: c.yml, compose: true}');
+    expect(errorsOf(fixture({ foo: { 'module.yaml': two, 't.hbs': '' } }))).toEqual([
+      'modules/foo/module.yaml: roles.bar.stack.files: compose: true указан у нескольких файлов, нужен не более чем один',
+      'modules/foo/module.yaml: roles.bar.stack.files: путь "c.yml" повторяется',
+    ]);
+  });
+
+  it('симлинк наружу отклоняется', () => {
+    const d = fixture({ foo: { 'module.yaml': base(), 'out/x': '' } });
+    const outside = fixture({ x: { 't.hbs': 'secret' } });
+    try {
+      symlinkSync(join(outside, 'x', 't.hbs'), join(d, 'foo', 't.hbs'));
+    } catch {
+      return; // нет прав на симлинки (Windows без developer mode)
+    }
+    expect(errorsOf(d)[0]).toContain('символическую ссылку');
+  });
+});
+
+describe('loadModules: проверки взаимосвязи полей', () => {
+  it('on_change: reload без stack.reload', () => {
+    const dir = fixture({ foo: { 'module.yaml': base().replace('path: c.yml}', 'path: c.yml, on_change: reload}'), 't.hbs': '' } });
+    expect(errorsOf(dir).join('\n')).toContain('нет stack.reload');
+  });
+  it('секрет роли без хука install и wire', () => {
+    const dir = fixture({ foo: { 'module.yaml': base().replace('      files:', '      secrets: [TOKEN]\n      files:'), 't.hbs': '' } });
+    expect(errorsOf(dir).join('\n')).toContain('нет хука install или wire');
+  });
+});
