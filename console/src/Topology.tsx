@@ -46,6 +46,7 @@ export function Topology() {
         <fieldset key={s.id}>
           <legend>{s.id}</legend>
           <FieldIssues issues={d.issues} path={`servers[${i}]`} />
+          <FieldIssues issues={d.issues} path={`servers[${i}].address`} />
           <label>{text.topology.address} <input value={s.address ?? ''} onChange={(e) => edit({ ...t, servers: t.servers.map((x, n) => (n === i ? { ...x, address: e.target.value } : x)) })} /></label>{' '}
           <label>{text.topology.ingress}{' '}
             <select value={s.ingress ?? ''} onChange={(e) => edit({ ...t, servers: t.servers.map((x, n) => (n === i ? { ...x, ingress: e.target.value || undefined } : x)) })}>

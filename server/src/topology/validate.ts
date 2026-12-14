@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { createAjv } from '../ajv.ts';
 import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
@@ -18,6 +19,10 @@ interface Placed {
   /** Модуль-владелец; у встроенных ролей ядра его нет. */
   moduleId?: string;
 }
+
+/** IPv4, IPv6 или имя хоста (метки a-z0-9 и дефис через точку, до 253 знаков; последняя метка не только из цифр, иначе это кривой IPv4). */
+const validAddress = (a: string) =>
+  isIP(a) !== 0 || (a.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(a) && !/(^|\.)\d+$/.test(a));
 
 const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
 
@@ -97,6 +102,15 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       placed.push(p);
       bySi[si].push(p);
     });
+
+    // адрес: нужен ролям с requires_address, любой заданный адрес должен быть корректным
+    const needAddr = bySi[si].filter((p) => p.role.requires_address);
+    const addr = s.address ?? '';
+    if (addr ? !validAddress(addr) : needAddr.length) {
+      const bad = addr ? `${needAddr.length ? ', но' : ''} "${addr}" не IPv4, IPv6 и не имя хоста` : ', но он не указан';
+      const msg = needAddr.length ? `${needAddr.map((p) => `Роль "${p.name}" модуля ${p.moduleId}`).join(', ')} требует адрес сервера "${s.id}"${bad}.` : `Адрес сервера "${s.id}":${bad}.`;
+      add('R1', `servers[${si}].address`, msg, 'Укажите публичный IPv4, IPv6 или имя хоста сервера, например 203.0.113.5 или node1.example.com.');
+    }
 
     // параметры экземпляров ролей: роль должна стоять на этом сервере, значения проверяются по схеме роли
     for (const [rn, cfg] of Object.entries(s.role_config ?? {})) {

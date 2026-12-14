@@ -25,6 +25,7 @@ Golden-тесты: эталоны лежат в `<каталог модуля>/t
 - файл стека `on_change`: `redeploy` (по умолчанию; compose-файл всегда так), `restart` (с `services`: перезапуск этих сервисов через `config_files[].requires: Restart`) или `reload` (команда `stack.reload`, контейнер не перезапускается);
 - `stack.reload: {service, command}`: выполняется как `cd <run_directory> && docker compose -p <project> exec -T <service> sh -c '<command>'` через терминал Komodo. Строка берётся только из манифеста;
 - `stack.reload: {host_command}` (вместо service и command): `cd <run_directory> && <host_command>` в терминале сервера; для служб, чью перезагрузку ведёт скрипт стека (ingress-nginx: `sh ./certs.sh reload`);
+- роль `requires_address: true` (по умолчанию false): у сервера с такой ролью должен быть корректный адрес (IPv4, IPv6 или имя хоста), иначе ошибка R1 до применения;
 - роль `restart_dangerous: true`: шаги, перезапускающие роль, требуют `confirm_dangerous` при применении (ТЗ 5).
 
 Хуки получают на stdin `{hook, module, role, server, context, secrets}` (secrets только из `stack.secrets` и `stack.hook_secrets` роли), отвечают JSON `{status: ok|degraded|fail, message?, secrets?, options?}`; код выхода 0 успех, 10 исход неизвестен, иное ошибка.

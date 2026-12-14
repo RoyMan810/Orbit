@@ -17,6 +17,9 @@ roles:
     network_mode: host
     ports:
       - {port: 7000, proto: tcp}
+  dummy-addr:
+    description: Тестовая роль, которой нужен адрес сервера
+    requires_address: true
 requires: []
 provides:
   - {capability: dummy.api}

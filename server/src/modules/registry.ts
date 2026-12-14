@@ -61,6 +61,8 @@ export interface RoleSpec {
   network_mode?: string;
   /** Перезапуск роли требует отдельного подтверждения (например, панель). */
   restart_dangerous?: boolean;
+  /** Роли нужен адрес сервера: без корректного адреса топология невалидна (R1). По умолчанию false. */
+  requires_address?: boolean;
 }
 export type HookName = 'install' | 'wire' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
 export interface ModuleManifest {
