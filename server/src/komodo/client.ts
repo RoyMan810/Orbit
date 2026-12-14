@@ -113,13 +113,20 @@ export interface StackConfig {
   project_name: string;
   config_files: { path: string; services: string[]; requires: 'None' | 'Redeploy' | 'Restart' }[];
   environment: string;
+  /** Команда на хосте в run_directory перед compose up (стенд M2: shell_mode true, Komodo дописывает перевод строки). */
+  pre_deploy?: { path: string; command: string; shell_mode: boolean };
 }
 
 /** Нужные Orbit поля GetStack (стенд M2): config и info.remote_contents. */
 export interface KomodoStack {
   name?: string;
   config: Partial<StackConfig>;
-  info?: { remote_contents?: { path: string; contents: string }[] | null; remote_errors?: unknown[] | null };
+  info?: {
+    remote_contents?: { path: string; contents: string }[] | null;
+    /** Файлы на момент последнего деплоя; null у стека, который не деплоили. */
+    deployed_contents?: { path: string; contents: string }[] | null;
+    remote_errors?: unknown[] | null;
+  };
 }
 
 /** Исход неизвестен: сетевой сбой, таймаут или 502/503/504 от nginx на write-запрос (Komodo сам отвечает 500). */
@@ -260,7 +267,12 @@ export class KomodoClient {
     while (u.status !== 'Complete') {
       if (Date.now() > deadline) throw new Error(`Komodo: Update ${id} не завершился за ${timeoutMs} мс`);
       await new Promise((r) => setTimeout(r, intervalMs));
-      u = await this.getUpdate(id);
+      try {
+        u = await this.getUpdate(id);
+      } catch (e) {
+        // операция принята, а ответ не прочитан (5xx, сеть, истёкший JWT): отказом это не считается
+        throw new Error(`Komodo: Update ${id} принят, но его состояние не прочитано, исход неизвестен: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+      }
     }
     if (u.success === false) throw new UpdateFailedError(u);
     return u;
