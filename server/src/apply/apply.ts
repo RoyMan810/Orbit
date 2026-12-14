@@ -104,7 +104,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const written: { stack: string; path: string; previous: string | null; contents: string }[] = [];
   let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
   let error: string | undefined;
-  let failedId: string | undefined;
+  let softFail = false;
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   const exec = async (s: Step): Promise<string | undefined> => {
@@ -220,6 +220,9 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       .join(' ');
   };
 
+  // до цикла: если Orbit упадёт между deploy и проверкой, прошлое «ok» не должно остаться
+  for (const s of plan.steps) if (isHealth(s)) writeHealth(db, s.stack, 'unknown', 'проверка не завершена');
+
   for (const s of plan.steps) {
     emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
     try {
@@ -245,22 +248,26 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         }
       }
       if (isHealth(s)) writeHealth(db, s.stack, e instanceof HookError ? 'fail' : 'unknown', scrub(msg(e)));
-      status = unknown ? 'unknown' : 'failed';
+      // повтор health уже применённой роли не блокирует остальные шаги: итог failed, но процедура доходит до конца
+      const soft = Boolean(s.data?.retry) && !unknown;
+      if (!soft) status = unknown ? 'unknown' : 'failed';
       let text = msg(e);
       if (!unknown && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
         const back = await rollback(s.stack);
         if (back) text += ` ${back}`;
       }
-      failedId = s.id;
-      error = scrub(`${s.id}: ${text}`);
+      const line = scrub(`${s.id}: ${text}`);
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'error', message: text });
+      if (soft) {
+        softFail = true;
+        error = error ? `${error}; ${line}` : line;
+        continue;
+      }
+      error = line;
       break;
     }
   }
 
-  // процедура оборвалась до health: проверка не выполнена, это «неизвестно», а не «ок»
-  const reached = new Set(plan.steps.slice(0, plan.steps.findIndex((s) => s.id === failedId) + 1).map((s) => s.id));
-  for (const s of plan.steps) if (failedId && isHealth(s) && !reached.has(s.id)) writeHealth(db, s.stack, 'unknown', 'процедура прервалась до проверки');
   if (status === 'succeeded') {
     // роли нет в топологии: запись о проверке не нужна
     const names = orbitStackNames(d.topology, null, registry);
@@ -275,6 +282,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
     addRevision(db, d.author, `Применено: шагов ${plan.steps.length}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
   }
+  if (softFail && status === 'succeeded') status = 'failed';
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
   emit({ type: 'done', status, ...(error ? { error } : {}) });

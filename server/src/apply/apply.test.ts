@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
-import { fixtureRegistry } from '../../test/topology-fixtures.ts';
+import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { openDb } from '../db/index.ts';
 import { KomodoError } from '../komodo/client.ts';
 import type { Plan, Step } from '../plan/plan.ts';
-import { emptyTopology } from '../topology/types.ts';
 import { reloadCommand, runApply } from './apply.ts';
 
 const write = (path: string, contents: string, previous: string | null): Step => ({
@@ -12,22 +11,57 @@ const write = (path: string, contents: string, previous: string | null): Step =>
 });
 const reload: Step = { id: 'x:reload', server: 'main', stack: 'x', kind: 'reload', summary: 'reload', restarts: [], dangerous: false, data: { run_directory: '/opt/x', project_name: 'x', host_command: 'sh ./certs.sh reload' } };
 
-function setup(steps: Step[], files: Record<string, string>) {
+function setup(steps: Step[], files: Record<string, string>, healthHook?: string) {
   const k = fakeKomodo();
   k.stacks.set('x', { config: { run_directory: '/opt/x' }, files: new Map(Object.entries(files)) });
   const db = openDb(':memory:');
+  const registry = fixtureRegistry();
+  // хук health роли test-panel подменяется файлом из server/test/fixtures/hooks
+  if (healthHook) registry.get('test-panel')!.hooks!.health = `../../hooks/${healthHook}`;
   const run = (replan: () => Promise<Plan> = async () => ({ steps, hash: '' })) =>
-    runApply({ db, client: k.api as never, registry: fixtureRegistry(), topology: emptyTopology(), applied: null, plan: { steps, hash: '' }, replan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 } });
+    runApply({ db, client: k.api as never, registry, topology: singleServer(), applied: null, plan: { steps, hash: '' }, replan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 } });
   return { k, run, db };
 }
 
 describe('health_state', () => {
-  const health: Step = { id: 'x:hook:health', server: 'main', stack: 'x', kind: 'hook', summary: 'health', restarts: [], dangerous: false, data: { hook: 'health', module: 'test-panel', role: 'panel' } };
+  const health: Step = { id: 'main-test-panel:hook:health', server: 'main', stack: 'main-test-panel', kind: 'hook', summary: 'health', restarts: [], dangerous: false, data: { hook: 'health', module: 'test-panel', role: 'test-panel' } };
   it('процедура оборвалась до health: unknown (не ok)', async () => {
     const { k, run, db } = setup([write('a', 'b', null), health], {});
     k.api.writeStackFileContents.mockRejectedValue(new KomodoError('/write', 400, 'отказ'));
     expect(await run()).toBe('failed');
-    expect(db.prepare('SELECT status FROM health_state WHERE stack = ?').get('x')).toMatchObject({ status: 'unknown' });
+    expect(db.prepare('SELECT status FROM health_state WHERE stack = ?').get('main-test-panel')).toMatchObject({ status: 'unknown' });
+  });
+
+  it('до цикла все health-шаги получают unknown; прошлый ok роли вне плана не перетирается', async () => {
+    const { k, run, db } = setup([write('a', 'b', null), health], {});
+    for (const st of ['main-test-panel', 'z']) db.prepare("INSERT INTO health_state (stack, status, updated_at) VALUES (?, 'ok', '')").run(st);
+    k.api.writeStackFileContents.mockRejectedValue(new KomodoError('/write', 400, 'отказ'));
+    await run();
+    const st = (n: string) => (db.prepare('SELECT status FROM health_state WHERE stack = ?').get(n) as { status: string }).status;
+    expect([st('main-test-panel'), st('z')]).toEqual(['unknown', 'ok']);
+  });
+
+  it('degraded: запись degraded, процедура succeeded', async () => {
+    const { run, db } = setup([health], {}, 'degraded.ts');
+    expect(await run()).toBe('succeeded');
+    expect(db.prepare('SELECT status, message FROM health_state WHERE stack = ?').get('main-test-panel')).toMatchObject({ status: 'degraded', message: 'проверить не удалось' });
+  });
+
+  describe('повтор health при стабильном отказе', () => {
+    const retry: Step = { ...health, id: 'main-test-panel:hook:health', data: { ...health.data, retry: true } };
+    it('не прерывает процедуру: следующие шаги выполнены, итог failed, applied записано', async () => {
+      const { k, run, db } = setup([retry, write('a', 'new', 'old')], { a: 'old' }, 'exit3.ts');
+      expect(await run()).toBe('failed');
+      expect(k.stacks.get('x')!.files.get('a')).toBe('new');
+      expect(db.prepare('SELECT status FROM health_state WHERE stack = ?').get('main-test-panel')).toMatchObject({ status: 'fail' });
+      expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeTruthy();
+    });
+    it('обычный health в составе изменения роли прерывает процедуру', async () => {
+      const { k, run, db } = setup([health, write('a', 'new', 'old')], { a: 'old' }, 'exit3.ts');
+      expect(await run()).toBe('failed');
+      expect(k.stacks.get('x')!.files.get('a')).toBe('old');
+      expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeUndefined();
+    });
   });
 });
 
@@ -75,7 +109,7 @@ describe('откат файлов', () => {
     const events: string[] = [];
     const db = openDb(':memory:');
     const status = await runApply({
-      db, client: k.api as never, registry: fixtureRegistry(), topology: emptyTopology(), applied: null, plan: { steps: [write('a', 'new-a', 'old-a'), reload], hash: '' },
+      db, client: k.api as never, registry: fixtureRegistry(), topology: singleServer(), applied: null, plan: { steps: [write('a', 'new-a', 'old-a'), reload], hash: '' },
       replan: vi.fn(), author: 'a', procedure: 1, emit: (e) => e.type === 'done' && events.push(e.error ?? ''),
     });
     expect(status).toBe('failed');
