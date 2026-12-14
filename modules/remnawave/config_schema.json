@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "admin_username": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{3,36}$",
+      "default": "orbit-admin",
+      "description": "Логин первого администратора панели (создаётся через API, пока администраторов нет); пароль генерирует Orbit и хранит как секрет Komodo"
+    },
+    "panel_notifications": {
+      "type": "boolean",
+      "default": false,
+      "description": "Telegram-уведомления самой панели. По умолчанию выключены, чтобы не дублировать уведомления Orbit"
+    },
+    "token_days": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 36500,
+      "default": 3650,
+      "description": "Срок действия API-токена Orbit в днях (бессрочных токенов в панели нет); дату истечения Orbit показывает в интерфейсе"
+    },
+    "subscription_prefix": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]*$",
+      "default": "",
+      "description": "CUSTOM_SUB_PREFIX страницы подписки: путь без / в начале и конце; панель получает тот же путь в SUB_PUBLIC_DOMAIN. Пусто: страница в корне домена"
+    }
+  }
+}

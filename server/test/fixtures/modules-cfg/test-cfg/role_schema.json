@@ -1,0 +1,8 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "node_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 2222 },
+    "name": { "type": "string", "default": "n" }
+  }
+}

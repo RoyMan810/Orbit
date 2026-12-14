@@ -21,7 +21,7 @@ export interface RenderedStack {
   /** Путь compose-файла относительно run_directory. */
   compose_path: string;
   files: RenderedFile[];
-  /** Строки `ИМЯ=[[VARIABLE]]`: Komodo подставит секреты и запишет .env. */
+  /** Строки `ИМЯ=значение` (секреты как `[[VARIABLE]]`: Komodo подставит их и запишет .env). Из stack.env_template или по stack.secrets. */
   environment: string;
   /** Имена секретных Variables Komodo. */
   secrets: string[];
@@ -76,6 +76,14 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
       throw new RenderError(p.moduleId, roleName, 'stack.pre_deploy', (e as Error).message);
     }
   }
+  let environment = secrets.map((s) => `${s}=[[${variableName(p.moduleId!, s)}]]`).join('\n');
+  if (spec.env_template) {
+    try {
+      environment = hbs.compile(readFileSync(join(dir, spec.env_template), 'utf8'), { strict: true, noEscape: true })(ctx).trim();
+    } catch (e) {
+      throw new RenderError(p.moduleId, roleName, spec.env_template, (e as Error).message);
+    }
+  }
   return {
     name: `${serverId}-${roleName}`,
     server: serverId,
@@ -85,7 +93,7 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
     project_name: spec.project_name,
     compose_path: (spec.files.find((f) => f.compose) ?? spec.files[0]).path,
     files,
-    environment: secrets.map((s) => `${s}=[[${variableName(p.moduleId!, s)}]]`).join('\n'),
+    environment,
     secrets: secrets.map((s) => variableName(p.moduleId!, s)),
     pre_deploy,
   };

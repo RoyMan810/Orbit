@@ -45,7 +45,8 @@ export function reloadCommand(d: { run_directory: string; project_name: string; 
 /** Секреты роли для хука: только объявленные в stack.secrets; значения по getVariable от имени администратора. */
 export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const s of registry.get(moduleId)?.roles[role]?.stack?.secrets ?? []) {
+  const stack = registry.get(moduleId)?.roles[role]?.stack;
+  for (const s of [...(stack?.secrets ?? []), ...(stack?.hook_secrets ?? [])]) {
     try {
       out[s] = (await client.getVariable(variableName(moduleId, s))).value;
     } catch (e) {
@@ -66,6 +67,13 @@ function writeOrbitStacks(db: Db, author: string, names: string[]): void {
   db.prepare(
     'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
   ).run('orbit_stacks', JSON.stringify([...new Set(names)].sort()), author, new Date().toISOString());
+}
+
+/** Создаёт секретную Variable или обновляет значение, если она уже есть (повтор хука безопасен). */
+async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
+  const have = await client.getVariable(name).then(() => true, (e: unknown) => (e instanceof KomodoError ? false : Promise.reject(e)));
+  if (have) await client.updateVariableValue({ name, value });
+  else await client.createVariable({ name, value, is_secret: true });
 }
 
 export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | 'unknown'> {
@@ -137,8 +145,12 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         );
         Object.values(out.secrets ?? {}).forEach((v) => known.add(v));
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
-        const declared = registry.get(moduleId)!.roles[role].stack?.secrets ?? [];
-        for (const [k, v] of Object.entries(out.secrets ?? {})) if (declared.includes(k) && !produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v);
+        const stack = registry.get(moduleId)!.roles[role].stack;
+        for (const [k, v] of Object.entries(out.secrets ?? {})) {
+          if (stack?.secrets?.includes(k)) { if (!produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v); }
+          // hook_secrets (например, токен, выпущенный в wire) нельзя отложить до variable.create: сохраняем сразу
+          else if (stack?.hook_secrets?.includes(k)) await saveVariable(client, variableName(moduleId, k), v);
+        }
         return out.status === 'degraded' ? out.message : undefined;
       }
     }

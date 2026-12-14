@@ -5,7 +5,7 @@ import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, runHook, type RunOptions } from '../hooks/runner.ts';
 import { finishProcedure, startProcedure } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { buildContext } from '../render/context.ts';
+import { buildContext, placedRoles } from '../render/context.ts';
 import { RenderError } from '../render/render.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
@@ -164,11 +164,17 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     if (!rel) return { options: {} };
     const { role = '', server = '' } = request.query;
     const topology = readTopology('topology');
+    // роли ещё может не быть в топологии (форма открыта до размещения): тогда контекст любой уже размещённой роли модуля
+    // (адреса и домены в нём те же; панель для options ноды ищется по ним)
     let context = null;
-    try {
-      context = topology ? buildContext(topology, registry, server, role) : null;
-    } catch {
-      // роли ещё нет в топологии: форма открыта до размещения, контекста нет
+    const attempts = topology ? [[server, role], ...placedRoles(topology, registry).filter((p) => p.moduleId === manifest.id).map((p) => [p.server.id, p.name])] : [];
+    for (const [s, r] of attempts) {
+      try {
+        context = buildContext(topology!, registry, s, r);
+        break;
+      } catch {
+        // эта роль не размещена или без стека: пробуем следующую
+      }
     }
     try {
       const secrets = role ? await loadRoleSecrets(makeClient(request.session!.jwt), registry, manifest.id, role) : {};
