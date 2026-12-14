@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { loadRoleSecrets, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
 import type { ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
-import { HookError, HookUnknownError, runHook, type RunOptions } from '../hooks/runner.ts';
+import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
 import { finishProcedure, startProcedure } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
@@ -178,7 +178,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     }
     try {
       const secrets = role ? await loadRoleSecrets(makeClient(request.session!.jwt), registry, manifest.id, role) : {};
-      const out = await runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, opts.hook);
+      const out = await runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, hookRunOptions(manifest, opts.hook));
       if (out.status === 'fail') return reply.code(502).send({ error: 'hook_failed', message: out.message ?? 'хук options отказал' });
       return { options: out.options ?? {}, ...(out.message ? { message: out.message } : {}) };
     } catch (e) {

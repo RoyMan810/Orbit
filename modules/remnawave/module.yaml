@@ -53,6 +53,8 @@ roles:
       env_template: templates/subscription-page.env.hbs
       files:
         - {template: templates/subscription-page.compose.yaml.hbs, path: docker-compose.yml, compose: true}
+# wire панели ждёт её старта до 45 с и делает запросы; connected ноды ждёт до 45 с
+hooks_timeout_s: 300
 hooks:
   install: hooks/install.ts
   wire: hooks/wire.ts

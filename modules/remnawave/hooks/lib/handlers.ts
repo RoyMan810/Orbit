@@ -3,7 +3,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import type { Handler, HookInput, HookOutput } from './io.ts';
 import { fetchSubscription, PanelClient, PanelError, type Deps } from './panel.ts';
 
-const READY_MS = 45_000; // хук живёт не дольше 60 с (runner.ts): запас на остальное
+const READY_MS = 45_000; // хук живёт не дольше hooks_timeout_s манифеста (300 с)
 const CONNECT_MS = 45_000;
 const ORBIT_TOKEN_SCOPES = ['nodes:*', 'keygen:read', 'config-profiles:read', 'users:*', 'subscriptions:read', 'system:read', 'internal-squads:read', 'hosts:read'];
 /** Минимум по стенду (С-П3-10); в документации scopes страницы не названы. */

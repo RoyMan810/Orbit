@@ -1,7 +1,7 @@
 // Применение плана (ТЗ 5): шаги по порядку, процедура журнала, ход выполнения в события.
 import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
-import { HookError, HookUnknownError, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
+import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
@@ -144,7 +144,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             context: buildContext(topo, registry, s.server, role),
             secrets: roleSecrets,
           },
-          d.hookOptions,
+          hookRunOptions(registry.get(moduleId)!, d.hookOptions),
         );
         Object.values(out.secrets ?? {}).forEach((v) => known.add(v));
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);

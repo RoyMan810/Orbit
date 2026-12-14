@@ -81,6 +81,7 @@ describe('черновик контроллера', () => {
     expect(ensureControllerDraft(db, null)).toBe(false);
     expect(ensureControllerDraft(db, { ...opts, certMode: 'custom' })).toBe(true);
     expect(ensureControllerDraft(db, opts)).toBe(false);
+    expect(db.prepare('SELECT author, summary FROM revisions').all()).toEqual([{ author: 'setup', summary: expect.stringContaining('черновик топологии контроллера') }]);
     const db2 = openDb(':memory:');
     db2.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', '{}', 'a', 'x')").run();
     expect(ensureControllerDraft(db2, opts)).toBe(false);
