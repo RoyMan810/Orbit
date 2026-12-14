@@ -50,3 +50,6 @@
 | `ListUpdates {query}` | Элементы содержат `id` строкой; `GetUpdate` отдаёт `_id.$oid` |
 | Пути в `remote_contents` | Относительные, как записаны в `file_paths`/`config_files` |
 | `config.pre_deploy {path:"", command, shell_mode:true}` | Команда выполняется перед `compose up` при `DeployStack`, рабочий каталог `run_directory`, `&&`/`||` работают (временный стек `t0c`, удалён). Komodo добавляет к команде `\n` в конце |
+| `config.post_deploy {path:"", command, shell_mode:true}` | Выполняется после `compose up` (этап «Post Deploy» в Update), рабочий каталог `run_directory`; `docker compose -p <проект> exec -T <сервис> …` из него работает (временный стек `t0f`, удалён) |
+| Образ acme.sh `--entrypoint openssl` | `docker run --rm --entrypoint openssl <образ acme.sh с digest> req -x509 -newkey ec …` создаёт самоподписанную пару: в образе есть openssl |
+| Разовый сбой деплоя | Первый `DeployStack` стека `t0e` завершился `success:false` с «Timed out waiting for message / deadline has elapsed» без этапов compose; повтор на таком же стеке прошёл. Это сбой связи Core с Periphery, Orbit показывает его как отказ шага с текстом и повтор применения его исправляет |
