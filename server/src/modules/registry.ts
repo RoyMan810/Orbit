@@ -8,6 +8,9 @@ export interface StackFile {
   template: string;
   path: string;
   compose?: boolean;
+  /** Что делать при изменении файла: redeploy (по умолчанию), restart сервисов `services` или reload (команда `stack.reload`). */
+  on_change?: 'redeploy' | 'restart' | 'reload';
+  services?: string[];
 }
 export interface ExposeSpec {
   port: number;
@@ -29,7 +32,14 @@ export interface Provision {
 }
 export interface RoleSpec {
   description?: string;
-  stack?: { run_directory: string; project_name: string; files: StackFile[]; secrets?: string[] };
+  stack?: {
+    run_directory: string;
+    project_name: string;
+    files: StackFile[];
+    secrets?: string[];
+    /** Перезагрузка службы без перезапуска контейнера: `docker compose exec <service> sh -c <command>`. Строка только из манифеста. */
+    reload?: { service: string; command: string };
+  };
   expose?: ExposeSpec | ExposeSpec[];
   /** Порты, занимаемые ролью на хосте (R5). */
   ports?: RolePortSpec[];
@@ -37,6 +47,8 @@ export interface RoleSpec {
   provides?: Provision[];
   optional?: boolean;
   network_mode?: string;
+  /** Перезапуск роли требует отдельного подтверждения (например, панель). */
+  restart_dangerous?: boolean;
 }
 export type HookName = 'install' | 'wire' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
 export interface ModuleManifest {

@@ -10,6 +10,7 @@ roles:
     stack:
       run_directory: /opt/ingress-test
       project_name: ingress-test
+      reload: {service: nginx, command: "nginx -t && nginx -s reload"}
       files:
         - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
-        - {template: templates/sites.conf.hbs, path: conf.d/sites.conf}
+        - {template: templates/sites.conf.hbs, path: conf.d/sites.conf, on_change: reload}

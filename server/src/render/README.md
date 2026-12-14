@@ -15,3 +15,11 @@
 Имя стека Komodo: `<serverId>-<роль>`. Имя секретной Variable: `variableName(moduleId, секрет)`, например `REMNAWAVE_APP_SECRET`.
 
 Golden-тесты: эталоны лежат в `<каталог модуля>/test/golden/<фикстура>/<сервер>/<стек>/<файл>` (`_environment`: строки environment). Обновить: `UPDATE_GOLDEN=1 npm test`, изменения эталонов смотрите в ревью.
+
+## Поля манифеста для плана и применения (T5)
+
+- файл стека `on_change`: `redeploy` (по умолчанию; compose-файл всегда так), `restart` (с `services`: перезапуск этих сервисов через `config_files[].requires: Restart`) или `reload` (команда `stack.reload`, контейнер не перезапускается);
+- `stack.reload: {service, command}`: выполняется как `cd <run_directory> && docker compose -p <project> exec -T <service> sh -c '<command>'` через терминал Komodo. Строка берётся только из манифеста;
+- роль `restart_dangerous: true`: шаги, перезапускающие роль, требуют `confirm_dangerous` при применении (ТЗ 5).
+
+Хуки получают на stdin `{hook, module, role, server, context, secrets}` (secrets только из `stack.secrets` роли), отвечают JSON `{status: ok|degraded|fail, message?, secrets?, options?}`; код выхода 0 успех, 10 исход неизвестен, иное ошибка.
