@@ -11,10 +11,11 @@ import { addRevision } from '../journal.ts';
 import { KomodoClient, KomodoError } from '../komodo/client.ts';
 import * as komodoAuth from '../komodo/auth.ts';
 import { routeOf } from '../auth/index.ts';
+import { controllerOptions, ensureControllerDraft } from '../topology/controller.ts';
 
 type WizardClient = Pick<
   KomodoClient,
-  | 'listUsers'
+  | 'listUsers' | 'listUserGroups' | 'createUserGroup' | 'addUserToUserGroup' | 'updatePermissionOnResourceType'
   | 'createServiceUser' | 'createApiKeyForServiceUser' | 'createVariable' | 'getVariable' | 'updateVariableValue'
 >;
 
@@ -42,6 +43,7 @@ export const defaultWizardDeps: WizardDeps = {
 
 const BOOTSTRAP_USER = 'orbit-bootstrap';
 const SERVICE_USER = 'orbit-service';
+const SERVICE_GROUP = 'orbit-service';
 const SESSION_TTL_MS = 60 * 60_000;
 const MAX_FAILS = 5;
 const FAIL_WINDOW_MS = 15 * 60_000;
@@ -273,8 +275,14 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         const c = deps.client(url, s.adminJwt);
         const users = await c.listUsers();
         const existing = users.find((u) => u.username === SERVICE_USER);
-        // TODO(M2): права служебного пользователя (ТЗ 17: Read + Attach + Terminal на серверы); формы запросов прав Komodo не проверены
         const svc = existing ?? (await c.createServiceUser({ username: SERVICE_USER, description: 'Orbit' }));
+        // ТЗ 17: права служебного пользователя через группу на тип ресурса (стенд M2): терминал на любом сервере и чтение стеков; изменения идут от администратора
+        step = 'права служебного пользователя';
+        const group = (await c.listUserGroups()).find((g) => g.name === SERVICE_GROUP);
+        if (!group) await c.createUserGroup(SERVICE_GROUP);
+        if (!group?.users?.includes(svc._id.$oid)) await c.addUserToUserGroup({ user_group: SERVICE_GROUP, user: SERVICE_USER });
+        await c.updatePermissionOnResourceType({ group: SERVICE_GROUP, resource_type: 'Server', level: 'Read', specific: ['Terminal'] });
+        await c.updatePermissionOnResourceType({ group: SERVICE_GROUP, resource_type: 'Stack', level: 'Read', specific: [] });
         // готовность ключа: валидный JSON с key и secret; иначе (в т.ч. оборванный файл) выпускаем заново
         if (!(await readKey())) {
           step = 'ключ служебного пользователя';
@@ -419,6 +427,8 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     const state = ['setup.step1', 'setup.step2', 'setup.step3'].map((k) => getSetting(db, k) === '1');
     if (!state.every(Boolean)) return err(reply, 409, 'steps_incomplete', 'Пройдены не все шаги.');
     setSetting(db, 'setup.completed', 'true');
+    // адреса администратора из мастера попадают в firewall.admin_allow_from черновика контроллера (отложено из M1)
+    ensureControllerDraft(db, controllerOptions(config, allowList()));
     await rm(codeFile, { force: true });
     addRevision(db, 'setup', 'Мастер первого запуска завершён');
     sessions.clear();

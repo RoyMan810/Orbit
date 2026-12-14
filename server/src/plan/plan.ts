@@ -66,9 +66,12 @@ export function orbitStackNames(topology: Topology, applied: Topology | null, re
 
 /** Читает из Komodo то, что нужно плану. */
 export async function fetchKomodoState(client: StackApi, names: string[]): Promise<KomodoState> {
-  const existing = new Set((await client.listStacks()).map((s) => s.name));
+  const existing = new Map((await client.listStacks()).map((s) => [s.name, s]));
   const stacks: Record<string, KomodoStack> = {};
-  for (const n of names) if (existing.has(n)) stacks[n] = await client.getStack(n);
+  for (const n of names) {
+    const item = existing.get(n);
+    if (item) stacks[n] = { ...(await client.getStack(n)), running: item.info?.state === 'running' && item.info.project_missing === false };
+  }
   return { stacks, variables: (await client.listVariables()).map((v) => v.name) };
 }
 
@@ -121,6 +124,7 @@ function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>):
       })),
     environment: st.environment,
     pre_deploy: { path: '', command: st.pre_deploy, shell_mode: true },
+    post_deploy: { path: '', command: st.post_deploy, shell_mode: true },
   };
 }
 
@@ -134,6 +138,7 @@ function configDiff(want: StackConfig, have: Partial<StackConfig>): string[] {
     config_files: (c.config_files ?? []).map((f) => ({ path: f.path, services: f.services ?? [], requires: f.requires ?? 'None' })),
     environment: (c.environment ?? '').trim(), // Komodo добавляет перевод строки в конце
     pre_deploy: (c.pre_deploy?.command ?? '').trimEnd(), // и здесь
+    post_deploy: (c.post_deploy?.command ?? '').trimEnd(),
   });
   const w = norm(want);
   const h = norm(have);
@@ -221,7 +226,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   // TODO(не проверено на стенде): deployed_contents у не деплоенного стека (ожидается null)
   const deployed = have?.info?.deployed_contents;
   if (exists && deployed !== undefined && !restartAll && !restartSvc.size && !force) {
-    const stale = deployed === null || st.files.some((f) => {
+    // deployed null и проект уже запущен (принятая установка, например nginx контроллера): файлы совпадают, деплой не нужен
+    const stale = deployed === null ? !have.running : st.files.some((f) => {
       const file = spec.files.find((x) => x.path === f.path)!;
       if (f.path !== st.compose_path && file.on_change === 'reload') return false;
       return deployed.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents !== f.contents;
@@ -247,7 +253,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   if (needReload && exists) {
     if (!spec.reload) throw new PlanError(`Модуль ${st.module}, роль ${st.role}: файл с on_change: reload, но у стека нет reload`);
     steps.push(
-      mk('reload', '', `Перезагрузить ${spec.reload.service} в стеке ${st.name} без перезапуска контейнера`, {
+      mk('reload', '', `Перезагрузить ${spec.reload.service ?? 'службу скриптом'} в стеке ${st.name} без перезапуска контейнера`, {
         data: { run_directory: st.run_directory, project_name: st.project_name, ...spec.reload },
       }),
     );
@@ -312,11 +318,13 @@ export function buildPlan(input: PlanInput): Plan {
   steps.push(...gone.reverse().flatMap((s) => removeSteps(s, registry)));
   // I8: стеки, созданные частичным применением, но не попавшие в applied; роли о них ядро не знает, хука remove нет
   const known = new Set([...wanted, ...appliedStacks.map((s) => s.name)]);
+  // сервер Orbit по имени стека `<сервер>-<роль>`: id сервера из топологии или применённой топологии (длинные id первыми)
+  const serverIds = [...new Set([...topology.servers, ...(applied?.servers ?? [])].map((s) => s.id))].sort((x, y) => y.length - x.length);
   for (const name of input.orbitStacks ?? []) {
     if (known.has(name) || !komodo.stacks[name]) continue;
     steps.push({
       id: `${name}:stack.remove`,
-      server: String(komodo.stacks[name].config.server_id ?? ''),
+      server: serverIds.find((id) => name.startsWith(`${id}-`)) ?? String(komodo.stacks[name].config.server_id ?? ''),
       stack: name,
       kind: 'stack.remove',
       summary: `Удалить стек ${name}: создан Orbit при неполном применении, в топологии его нет`,

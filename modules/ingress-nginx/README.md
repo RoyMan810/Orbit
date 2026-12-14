@@ -7,7 +7,7 @@
 - `nginx`: официальный образ `nginx:1.30.9` (тот же тег и digest, что у установщика, `installer/templates/orbit.compose.yaml`); TLS-параметры, gzip и заголовки прокси взяты из docs.rw `reverse-proxies/nginx` (`docs/m2/remnawave-official.md`, раздел 5).
 - `acme`: образ `ghcr.io/acmesh-official/acme.sh` (тот же digest), `command: daemon`; только при `cert_mode` acme_*.
 
-Файлы стека: `compose.yaml`, `conf/nginx.conf`, `conf/conf.d/sites.conf`. Каталог `conf` монтируется целиком: однофайловый bind-mount не видит замену файла (другой inode).
+Файлы стека: `compose.yaml`, `conf/nginx.conf`, `conf/conf.d/sites.conf`, `certs.sh` (сертификаты и перезагрузка, см. ниже). Каталог `conf` монтируется целиком: однофайловый bind-mount не видит замену файла (другой inode).
 
 ## Отклонения от официальных инструкций (записываются)
 
@@ -18,7 +18,7 @@
 | Свой `nginx.conf`, запуск с `-c` | `worker_shutdown_timeout` живёт в main-контексте (WebSocket агентов Komodo, M0) |
 | Webroot (HTTP-01) вместо standalone TLS-ALPN-01 из docs.rw | 443 занят общим nginx (R4); порт 8443 из docs.rw не нужен |
 | Один сертификат на домен, `/etc/nginx/certs/<домен>/` | топология произвольна, домены добавляются независимо |
-| Без `docker.sock` в acme | ADR 0003: перезагрузку nginx делает планировщик Orbit |
+| Без `docker.sock` в acme | ADR 0003: перезагрузку nginx делает скрипт `certs.sh` по команде Orbit (после применения и раз в сутки планировщиком) |
 | `X-Forwarded-For $remote_addr` вместо `$proxy_add_x_forwarded_for` | nginx смотрит в интернет напрямую; клиентский заголовок не доверяем. Добавлены `X-Forwarded-Host/Port` (нужны подписке, docs.rw) для всех сайтов: общий набор, отдельного механизма для Remnawave не потребовалось |
 | Нет `http2 on`, OCSP stapling, `reuseport` из docs.rw | не проверено на стенде для WebSocket Komodo; вернуть после проверки |
 
@@ -30,34 +30,35 @@
 - Дополнительная конфигурация домена (`extra_config`) вставляется в конец его server-блока (кроме сайтов контроллера); проверяется общим `nginx -t`.
 - IPv6: `listen [::]` всегда.
 
-## Сертификаты
+## Сертификаты и перезагрузка: `certs.sh`
+
+Файл стека `certs.sh` (POSIX sh, `set -eu`, шаблон `templates/certs.sh.hbs`) хранит внутри себя список доменов, `cert_mode`, `acme_email` и `acme_server`. Команды стека поэтому постоянны, и смена доменов даёт только `file.write` и перезагрузку, а не `stack.update` с опасным перезапуском ingress (замечание ревью):
+
+| Где | Команда |
+|---|---|
+| `stack.pre_deploy` | `sh ./certs.sh prepare` |
+| `stack.post_deploy` | `sh ./certs.sh issue` |
+| `stack.reload.host_command` (изменение `conf/*` или `certs.sh`) | `sh ./certs.sh reload` |
+| суточный планировщик Orbit | `sh ./certs.sh reload-if-renewed` |
+
+Режимы:
+- `prepare`: для каждого домена без `certs/<домен>/fullchain.pem` и `privkey.pem` самоподписанная пара на 1 день (`docker run --rm --entrypoint openssl` образа acme.sh, тот же digest, что в compose). При `custom` ничего: отсутствие своего сертификата не маскируется заглушкой.
+- `issue` (только `acme_http01`): `acme.sh --register-account -m <acme_email> --server <acme_server>` (повтор безопасен), по каждому домену `--issue -w /webroot` (код 2 «ещё действителен» не ошибка) и `--install-cert --ecc -d <домен> --key-file /certs/<домен>/privkey.pem --fullchain-file /certs/<домен>/fullchain.pem`, затем перезагрузка nginx. Отказ выпуска одного домена не мешает остальным, итоговый код ненулевой.
+- `reload`: `prepare`, `nginx -t` и `nginx -s reload` (`-c /etc/nginx/orbit/nginx.conf`), затем `issue` для новых доменов.
+- `reload-if-renewed`: перезагрузка, только если какой-либо `certs/*/fullchain.pem` новее метки `.orbit-reloaded` (или метки нет); метка ставится после каждой успешной перезагрузки. Вывод: `reloaded` или `unchanged`.
 
 `cert_mode`:
-- `acme_http01` (по умолчанию): порт 80, webroot.
-- `acme_dns01`: порт 80 закрыт, нужен `dns_provider` (имя хука acme.sh, например `dns_cf`) и ключ провайдера.
-- `custom`: Orbit ждёт файлы `/opt/orbit/ingress/certs/<домен>/fullchain.pem` и `privkey.pem`. Загрузка своего сертификата отдельной процедурой в M3+, в M2 файлы кладутся вручную.
+- `acme_http01` (по умолчанию): порт 80, webroot. `acme_server`: `letsencrypt` (по умолчанию) или `letsencrypt_test` (staging для проверки на VPS).
+- `acme_dns01`: порт 80 закрыт, нужен `dns_provider`; `certs.sh issue` при DNS-01 пока ничего не выпускает (открытый вопрос ниже), заглушка `prepare` создаётся.
+- `custom`: Orbit ждёт файлы `/opt/orbit/ingress/certs/<домен>/fullchain.pem` и `privkey.pem`. Установщик контроллера копирует свой сертификат в каталог каждого домена. Загрузка своего сертификата отдельной процедурой в M3+.
 
-Команды выпуска (как в `installer/install.sh`; в M2 их выполняет хук модуля через терминал Komodo после деплоя стека; сам хук пишут T7/T8):
-
-```
-docker exec orbit-acme acme.sh --register-account -m <acme_email> --server letsencrypt
-docker exec orbit-acme acme.sh --issue --server letsencrypt -d <домен> -w /webroot      # HTTP-01
-docker exec orbit-acme acme.sh --issue --server letsencrypt -d <домен> --dns <dns_provider>   # DNS-01
-docker exec orbit-acme acme.sh --install-cert --ecc -d <домен> \
-  --key-file /certs/<домен>/privkey.pem --fullchain-file /certs/<домен>/fullchain.pem
-```
-
-`--ecc` обязателен (ключ по умолчанию ec-256). Код 2 у `--issue` значит «ещё действителен», не ошибка. Продление делает acme.sh по cron в контейнере; перезагрузку nginx после него выполняет планировщик Orbit (ADR 0003).
+`--ecc` обязателен (ключ по умолчанию ec-256). Продление делает acme.sh по cron в контейнере; перезагрузку nginx после него выполняет суточный планировщик Orbit (`reload-if-renewed`, ADR 0003, права Server `Read` + `Terminal`). Команды выполняются в терминале Komodo на хосте (на контроллере терминал открывается внутри контейнера Periphery: поэтому установщик монтирует `/opt` в Periphery).
 
 ## Перезагрузка
 
-Команда: `nginx -c /etc/nginx/orbit/nginx.conf -t && nginx -c /etc/nginx/orbit/nginx.conf -s reload` в сервисе `nginx`. Без `-c` проверка `nginx -t` смотрит не наш конфиг. Файлы `conf/*` объявлены с `on_change: reload`, команда задана в `stack.reload` манифеста. Если `nginx -t` отказал, ядро возвращает файлы к прежнему содержимому, процедура завершается `failed` с текстом nginx; новые файлы остаются на диске.
+Файлы `conf/*` и `certs.sh` объявлены с `on_change: reload`, команда задана в `stack.reload.host_command` манифеста (`cd <run_directory> && sh ./certs.sh reload`). Если `nginx -t` отказал, скрипт завершается с ошибкой, ядро возвращает файлы к прежнему содержимому (если на сервере их не меняли мимо Orbit), процедура завершается `failed` с текстом nginx; новые файлы остаются на диске.
 
 Роль ingress помечена `restart_dangerous: true`: перезапуск ingress контроллера отрезает администратора, нужно отдельное подтверждение.
-
-## Первый запуск при ACME (`pre_deploy`)
-
-При `acme_http01`/`acme_dns01` блоки 443 ссылаются на сертификаты, которых ещё нет: nginx не стартует, HTTP-01 невозможен. Поэтому `stack.pre_deploy` (Komodo выполняет его на хосте в `run_directory` перед `compose up`) для каждого домена из `ingress.sites`, у которого нет `certs/<домен>/fullchain.pem` и `privkey.pem`, создаёт самоподписанную пару на 1 день: `docker run --rm --entrypoint openssl` образа acme.sh (тот же digest, что в compose). Домены экранируются кавычками shell. При `custom` команды нет: отсутствие своего сертификата не маскируется заглушкой. Дальше хук выпуска (T7) заменяет пару настоящим сертификатом (`acme.sh --install-cert` перезаписывает файлы) и перезагружает nginx.
 
 ## Ограничения доступа и extra_config
 

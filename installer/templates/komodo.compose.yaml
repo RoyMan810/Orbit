@@ -68,6 +68,9 @@ services:
       - /proc:/proc
       # Путь внутри и снаружи контейнера должен совпадать
       - ${PERIPHERY_ROOT_DIRECTORY:-/etc/komodo}:${PERIPHERY_ROOT_DIRECTORY:-/etc/komodo}
+      # Orbit: стеки по официальным каталогам (/opt/remnawave, /opt/orbit/ingress) на контроллере; без этого запись вне /etc/komodo
+      # уходит внутрь контейнера Periphery, а bind-пути compose считаются на хосте (стенд M2, docs/m2/stand-results.md). Путь тот же внутри и снаружи.
+      - /opt:/opt
 
 volumes:
   postgres-data:

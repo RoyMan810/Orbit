@@ -1,5 +1,5 @@
 // Применение плана (ТЗ 5): шаги по порядку, процедура журнала, ход выполнения в события.
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
@@ -38,8 +38,10 @@ const RECONCILABLE = new Set(['stack.create', 'stack.update', 'stack.remove', 'f
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-export function reloadCommand(d: { run_directory: string; project_name: string; service: string; command: string }): string {
-  return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service)} sh -c ${q(d.command)}`;
+export function reloadCommand(d: { run_directory: string; project_name: string; service?: string; command?: string; host_command?: string }): string {
+  // host_command: скрипт стека на хосте (строка из манифеста), контейнер не нужен
+  if (d.host_command) return `cd ${q(d.run_directory)} && ${d.host_command}`;
+  return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service!)} sh -c ${q(d.command!)}`;
 }
 
 /** Секреты роли для хука: только объявленные в stack.secrets; значения по getVariable от имени администратора. */
@@ -85,10 +87,11 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const emit = (e: ApplyEvent) =>
     d.emit(e.type === 'step' && e.message ? { ...e, message: scrub(e.message) } : e.type === 'done' && e.error ? { ...e, error: scrub(e.error) } : e);
   // I1: записанные в этой процедуре файлы с прежним содержимым (null: файла не было)
-  const written: { stack: string; path: string; previous: string | null }[] = [];
+  const written: { stack: string; path: string; previous: string | null; contents: string }[] = [];
   let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
   let error: string | undefined;
 
+  const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   const exec = async (s: Step): Promise<string | undefined> => {
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
@@ -108,15 +111,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         return;
       case 'file.write':
         await wait(await client.writeStackFileContents({ stack: s.stack, file_path: data.path as string, contents: data.contents as string }));
-        written.push({ stack: s.stack, path: data.path as string, previous: (data.previous as string | null) ?? null });
+        written.push(writtenOf(s));
         return;
       case 'stack.deploy':
         await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
         return;
       case 'reload': {
         const r = await client.executeTerminal(s.server, reloadCommand(data as never));
-        if (r.exitCode === null) throw new Error(`Перезагрузка ${String(data.service)}: код выхода не получен`); // исход неизвестен
-        if (r.exitCode !== 0) throw new PlanError(`Перезагрузка ${String(data.service)} не удалась (код ${r.exitCode}): ${r.lines.slice(-3).join(' ')}`);
+        if (r.exitCode === null) throw new Error(`Перезагрузка ${String(data.service ?? 'скрипт')}: код выхода не получен`); // исход неизвестен
+        if (r.exitCode !== 0) throw new PlanError(`Перезагрузка ${String(data.service ?? 'скрипт')} не удалась (код ${r.exitCode}): ${r.lines.slice(-3).join(' ')}`);
         return;
       }
       case 'stack.remove':
@@ -167,7 +170,23 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     const mine = written.filter((w) => w.stack === stack);
     const restored: string[] = [];
     const failedBack: string[] = [];
+    // сверка: если файл на сервере уже другой (правка мимо Orbit), откат его не затрёт
+    let remote: { path: string; contents: string }[] | undefined;
+    let dir = '';
+    try {
+      const have = await client.getStack(stack);
+      remote = have.info?.remote_contents ?? undefined;
+      dir = have.config.run_directory ?? '';
+    } catch {
+      // текущее содержимое не прочитано: ниже файлы не перезаписываются
+    }
+    const foreign: string[] = [];
     for (const w of mine.filter((x) => x.previous !== null).reverse()) {
+      const cur = remote?.find((c) => c.path === w.path || c.path === posix.join(dir, w.path))?.contents;
+      if (cur !== w.contents) {
+        foreign.push(w.path);
+        continue;
+      }
       try {
         await client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll);
         restored.push(w.path);
@@ -178,6 +197,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     const fresh = mine.filter((x) => x.previous === null).map((x) => x.path);
     return [
       restored.length ? `Возвращено прежнее содержимое: ${restored.join(', ')}.` : '',
+      foreign.length ? `НЕ возвращено (на сервере другое содержимое или оно не прочитано, файл не перезаписан): ${foreign.join(', ')}.` : '',
       failedBack.length ? `НЕ удалось вернуть: ${failedBack.join(', ')}, проверьте файлы на сервере.` : '',
       fresh.length ? `Новые файлы оставлены на диске (удаление файла через Komodo не проверено): ${fresh.join(', ')}.` : '',
     ]
@@ -200,6 +220,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           const fresh = await d.replan();
           if (!fresh.steps.some((x) => x.id === s.id)) {
             track(s);
+            if (s.kind === 'file.write') written.push(writtenOf(s)); // подтверждено сверкой: откат должен знать и об этой записи
             emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
             continue;
           }
@@ -209,7 +230,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       }
       status = unknown ? 'unknown' : 'failed';
       let text = msg(e);
-      if (!unknown && (s.kind === 'reload' || s.kind === 'stack.deploy')) {
+      if (!unknown && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
         const back = await rollback(s.stack);
         if (back) text += ` ${back}`;
       }

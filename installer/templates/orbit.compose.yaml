@@ -1,5 +1,5 @@
-# Orbit, Gatus, nginx и acme.sh контроллера. Создаётся установщиком (installer/install.sh).
-# nginx входит в профиль "ingress" (при занятых портах 80/443 не запускается), acme в профиль "acme" (только при выпуске через ACME).
+# Orbit и Gatus контроллера. Создаётся установщиком (installer/install.sh).
+# nginx и acme.sh контроллера живут в отдельном стеке /opt/orbit/ingress (проект orbit-ingress, модуль ingress-nginx): их рендерит образ Orbit.
 
 services:
   orbit:
@@ -21,6 +21,11 @@ services:
       ORBIT_DOMAIN: @@ORBIT_DOMAIN@@
       ORBIT_ADMIN_ALLOW: "@@ADMIN_ALLOW@@"
       ORBIT_SECRETS_DIR: /secrets
+      # Сведения об ingress установщика: по ним Orbit строит черновик топологии контроллера (пусто: ingress установщиком не ставился)
+      ORBIT_CONTROLLER_SERVER: "@@SERVER_NAME@@"
+      ORBIT_CERT_MODE: "@@CERT_MODE@@"
+      ORBIT_ACME_EMAIL: "@@ACME_EMAIL@@"
+      ORBIT_ACME_SERVER: "@@ACME_SERVER@@"
     volumes:
       - ./data:/data
       # Orbit: на запись, мастер пишет ключ служебного пользователя и удаляет одноразовые файлы
@@ -36,30 +41,3 @@ services:
       - 127.0.0.1:8081:8080
     volumes:
       - ./gatus/config.yaml:/config/config.yaml:ro
-
-  nginx:
-    profiles: ["ingress"]
-    container_name: orbit-nginx
-    # Orbit: закреплён по digest (тег 1.30.9)
-    image: nginx:1.30.9@sha256:b179244a74b5b647730df8d34d15de47fc5bcdc670b698b7a4f5599b0fcff5dc
-    restart: unless-stopped
-    # Orbit: host-сеть, один ingress на сервер (R3); службы за ним только на 127.0.0.1
-    network_mode: host
-    # Orbit: конфигурация каталогом и свой nginx.conf ради worker_shutdown_timeout (main-контекст)
-    command: ["nginx", "-c", "/etc/nginx/orbit/nginx.conf", "-g", "daemon off;"]
-    volumes:
-      - ./nginx/conf:/etc/nginx/orbit:ro
-      - ./nginx/certs:/etc/nginx/certs:ro
-      - ./nginx/webroot:/var/www/acme:ro
-
-  acme:
-    profiles: ["acme"]
-    container_name: orbit-acme
-    # Orbit: закреплён по digest
-    image: ghcr.io/acmesh-official/acme.sh:latest@sha256:d8a64b9bc7e1b830c76d129219d0b52572ee9994ec7d6ddd1508c94b6ba84b1b
-    restart: unless-stopped
-    command: daemon
-    volumes:
-      - ./acme:/acme.sh
-      - ./nginx/webroot:/webroot
-      - ./nginx/certs:/certs

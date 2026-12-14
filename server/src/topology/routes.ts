@@ -3,6 +3,7 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { getSetting } from '../setup/index.ts';
+import { controllerOptions, ensureControllerDraft } from './controller.ts';
 import { emptyTopology, type Topology } from './types.ts';
 import { validateTopology } from './validate.ts';
 
@@ -15,6 +16,8 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
   };
 
   app.get('/api/draft', async () => {
+    // ТЗ 4.1: ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
+    ensureControllerDraft(db, controllerOptions(config, adminAllow()));
     const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(DRAFT_ID) as { body: string } | undefined;
     const topology = row ? (JSON.parse(row.body) as Topology) : emptyTopology(adminAllow());
     return { topology, issues: validateTopology(topology, registry) };

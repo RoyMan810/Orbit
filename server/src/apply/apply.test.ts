@@ -1,0 +1,75 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fakeKomodo } from '../../test/fake-komodo.ts';
+import { fixtureRegistry } from '../../test/topology-fixtures.ts';
+import { openDb } from '../db/index.ts';
+import { KomodoError } from '../komodo/client.ts';
+import type { Plan, Step } from '../plan/plan.ts';
+import { emptyTopology } from '../topology/types.ts';
+import { reloadCommand, runApply } from './apply.ts';
+
+const write = (path: string, contents: string, previous: string | null): Step => ({
+  id: `x:file.write:${path}`, server: 'main', stack: 'x', kind: 'file.write', summary: path, restarts: [], dangerous: false, data: { path, contents, previous },
+});
+const reload: Step = { id: 'x:reload', server: 'main', stack: 'x', kind: 'reload', summary: 'reload', restarts: [], dangerous: false, data: { run_directory: '/opt/x', project_name: 'x', host_command: 'sh ./certs.sh reload' } };
+
+function setup(steps: Step[], files: Record<string, string>) {
+  const k = fakeKomodo();
+  k.stacks.set('x', { config: { run_directory: '/opt/x' }, files: new Map(Object.entries(files)) });
+  const db = openDb(':memory:');
+  const run = (replan: () => Promise<Plan> = async () => ({ steps, hash: '' })) =>
+    runApply({ db, client: k.api as never, registry: fixtureRegistry(), topology: emptyTopology(), applied: null, plan: { steps, hash: '' }, replan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 } });
+  return { k, run };
+}
+
+describe('reloadCommand', () => {
+  it('host_command выполняется на хосте в run_directory без docker compose exec', () => {
+    expect(reloadCommand({ run_directory: "/opt/o'x", project_name: 'p', host_command: 'sh ./certs.sh reload' })).toBe("cd '/opt/o'\\''x' && sh ./certs.sh reload");
+  });
+});
+
+describe('откат файлов', () => {
+  it('определённый отказ file.write возвращает уже записанные файлы стека', async () => {
+    const { k, run } = setup([write('a', 'new-a', 'old-a'), write('b', 'new-b', 'old-b')], { a: 'old-a', b: 'old-b' });
+    const orig = k.api.writeStackFileContents.getMockImplementation()!;
+    k.api.writeStackFileContents.mockImplementation(async (p) => {
+      if (p.file_path === 'b') throw new KomodoError('/write', 500, 'bad');
+      return orig(p);
+    });
+    expect(await run()).toBe('failed');
+    expect(k.stacks.get('x')!.files.get('a')).toBe('old-a');
+  });
+
+  it('запись, подтверждённая сверкой после 504, тоже откатывается', async () => {
+    const steps = [write('a', 'new-a', 'old-a'), write('b', 'new-b', 'old-b'), reload];
+    const { k, run } = setup(steps, { a: 'old-a', b: 'old-b' });
+    const orig = k.api.writeStackFileContents.getMockImplementation()!;
+    k.api.writeStackFileContents.mockImplementation(async (p) => {
+      const r = await orig(p);
+      if (p.file_path === 'a') throw new KomodoError('/write', 504, 'timeout'); // записано, ответа нет
+      return r;
+    });
+    k.api.executeTerminal.mockResolvedValueOnce({ lines: ['nginx: bad'], exitCode: 1 });
+    // сверка: шага записи a в свежем плане уже нет
+    const status = await run(async () => ({ steps: steps.slice(1), hash: '' }));
+    expect(status).toBe('failed');
+    expect(k.stacks.get('x')!.files.get('a')).toBe('old-a');
+    expect(k.stacks.get('x')!.files.get('b')).toBe('old-b');
+  });
+
+  it('файл изменён мимо Orbit: откат его не перезаписывает и говорит об этом', async () => {
+    const { k } = setup([write('a', 'new-a', 'old-a'), reload], { a: 'old-a' });
+    k.api.executeTerminal.mockImplementationOnce(async () => {
+      k.stacks.get('x')!.files.set('a', 'manual');
+      return { lines: ['fail'], exitCode: 1 };
+    });
+    const events: string[] = [];
+    const db = openDb(':memory:');
+    const status = await runApply({
+      db, client: k.api as never, registry: fixtureRegistry(), topology: emptyTopology(), applied: null, plan: { steps: [write('a', 'new-a', 'old-a'), reload], hash: '' },
+      replan: vi.fn(), author: 'a', procedure: 1, emit: (e) => e.type === 'done' && events.push(e.error ?? ''),
+    });
+    expect(status).toBe('failed');
+    expect(k.stacks.get('x')!.files.get('a')).toBe('manual');
+    expect(events[0]).toContain('НЕ возвращено');
+  });
+});

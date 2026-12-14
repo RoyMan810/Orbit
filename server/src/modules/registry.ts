@@ -43,10 +43,12 @@ export interface RoleSpec {
     hook_secrets?: string[];
     /** Шаблон переменных окружения стека: заменяет строки ИМЯ=[[VARIABLE]] по secrets. */
     env_template?: string;
-    /** Перезагрузка службы без перезапуска контейнера: `docker compose exec <service> sh -c <command>`. Строка только из манифеста. */
-    reload?: { service: string; command: string };
+    /** Перезагрузка без перезапуска контейнера: `docker compose exec <service> sh -c <command>` или `host_command` на хосте в run_directory. Строки только из манифеста. */
+    reload?: { service: string; command: string; host_command?: never } | { host_command: string; service?: never; command?: never };
     /** Шаблон Handlebars команды shell перед compose up (config.pre_deploy стека); рендерится ядром. */
     pre_deploy?: string;
+    /** То же после compose up (config.post_deploy). */
+    post_deploy?: string;
   };
   expose?: ExposeSpec | ExposeSpec[];
   /** Порты, занимаемые ролью на хосте (R5). */
