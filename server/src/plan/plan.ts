@@ -355,12 +355,15 @@ export function buildPlan(input: PlanInput): Plan {
   // I8: стеки, созданные частичным применением, но не попавшие в applied; роли о них ядро не знает, хука remove нет
   const known = new Set([...wanted, ...appliedStacks.map((s) => s.name)]);
   // сервер Orbit по имени стека `<сервер>-<роль>`: id сервера из топологии или применённой топологии (длинные id первыми)
+  // сервер уже убран из топологии и не попал в applied: отрезаем известную роль, а не показываем id Komodo
+  const roleNames = registry.list().flatMap((m) => Object.keys(m.roles)).sort((x, y) => y.length - x.length);
+  const serverFromName = (n: string) => roleNames.filter((r) => n.endsWith(`-${r}`) && n.length > r.length + 1).map((r) => n.slice(0, -r.length - 1))[0];
   const serverIds = [...new Set([...topology.servers, ...(applied?.servers ?? [])].map((s) => s.id))].sort((x, y) => y.length - x.length);
   for (const name of input.orbitStacks ?? []) {
     if (known.has(name) || !komodo.stacks[name]) continue;
     steps.push({
       id: `${name}:stack.remove`,
-      server: serverIds.find((id) => name.startsWith(`${id}-`)) ?? String(komodo.stacks[name].config.server_id ?? ''),
+      server: serverIds.find((id) => name.startsWith(`${id}-`)) ?? serverFromName(name) ?? String(komodo.stacks[name].config.server_id ?? ''),
       stack: name,
       kind: 'stack.remove',
       summary: `Удалить стек ${name}: создан Orbit при неполном применении, в топологии его нет`,
