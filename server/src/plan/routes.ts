@@ -1,0 +1,177 @@
+import type { FastifyInstance } from 'fastify';
+import { loadRoleSecrets, runApply, type ApplyEvent } from '../apply/apply.ts';
+import type { ClientFactory } from '../servers.ts';
+import type { Db } from '../db/index.ts';
+import { HookError, HookUnknownError, runHook, type RunOptions } from '../hooks/runner.ts';
+import { finishProcedure, startProcedure } from '../journal.ts';
+import type { ModuleRegistry } from '../modules/registry.ts';
+import { buildContext } from '../render/context.ts';
+import { RenderError } from '../render/render.ts';
+import { emptyTopology, type Topology } from '../topology/types.ts';
+import { validateTopology } from '../topology/validate.ts';
+import { join } from 'node:path';
+import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
+
+interface Run {
+  events: ApplyEvent[];
+  done: boolean;
+  listeners: Set<(e: ApplyEvent) => void>;
+}
+
+export interface PlanOptions {
+  hook?: RunOptions;
+  poll?: { intervalMs?: number; timeoutMs?: number };
+}
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: PlanOptions = {}) {
+  const runs = new Map<number, Run>();
+  let running = false;
+
+  const readTopology = (id: string): Topology | null => {
+    const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string } | undefined;
+    return row ? (JSON.parse(row.body) as Topology) : null;
+  };
+
+  /** Ошибка плана для ответа, либо план. */
+  async function computePlan(jwt: string) {
+    const topology = readTopology('topology') ?? emptyTopology();
+    const issues = validateTopology(topology, registry);
+    if (issues.length) return { fail: { code: 409, body: { error: 'draft_invalid', issues } } };
+    const applied = readTopology('applied');
+    const client = makeClient(jwt);
+    try {
+      const plan = async (): Promise<Plan> =>
+        buildPlan({ topology, applied, registry, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry)) });
+      return { fail: undefined, topology, applied, client, plan, current: await plan() };
+    } catch (e) {
+      if (e instanceof RenderError || e instanceof PlanError) return { fail: { code: 422, body: { error: 'plan_failed', message: e.message } } };
+      app.log.warn({ err: msg(e) }, 'построение плана не удалось');
+      return { fail: { code: 502, body: { error: 'komodo_unavailable', message: 'Komodo не ответил, план не построен' } } };
+    }
+  }
+
+  app.get('/api/plan', async (request, reply) => {
+    const r = await computePlan(request.session!.jwt);
+    if (r.fail) return reply.code(r.fail.code).send(r.fail.body);
+    return r.current;
+  });
+
+  app.post<{ Body: { hash: string; confirm_dangerous?: boolean } }>(
+    '/api/apply',
+    {
+      schema: {
+        body: {
+          type: 'object',
+          required: ['hash'],
+          additionalProperties: false,
+          properties: { hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      if (running) return reply.code(409).send({ error: 'apply_running', message: 'Уже идёт применение' });
+      running = true; // выставляем до первого await: два запроса подряд не пройдут оба
+      try {
+        const r = await computePlan(request.session!.jwt);
+        if (r.fail) {
+          running = false;
+          return reply.code(r.fail.code).send(r.fail.body);
+        }
+        if (r.current.hash !== request.body.hash) {
+          running = false;
+          return reply.code(409).send({ error: 'plan_stale', message: 'План устарел, обновите' });
+        }
+        if (r.current.steps.some((s) => s.dangerous) && !request.body.confirm_dangerous) {
+          running = false;
+          return reply.code(400).send({ error: 'confirm_dangerous', message: 'В плане есть опасные шаги, нужно отдельное подтверждение' });
+        }
+        const author = request.session!.username;
+        const procedure = startProcedure(db, 'apply', author, { plan: r.current });
+        const run: Run = { events: [], done: false, listeners: new Set() };
+        runs.set(procedure, run);
+        const emit = (e: ApplyEvent) => {
+          run.events.push(e);
+          if (e.type === 'done') run.done = true;
+          run.listeners.forEach((l) => l(e));
+        };
+        void runApply({
+          db,
+          client: r.client,
+          registry,
+          topology: r.topology,
+          applied: r.applied,
+          plan: r.current,
+          replan: r.plan,
+          author,
+          procedure,
+          emit,
+          hookOptions: opts.hook,
+          poll: opts.poll,
+        })
+          .catch((e) => {
+            finishProcedure(db, procedure, 'unknown', msg(e));
+            emit({ type: 'done', status: 'unknown', error: msg(e) });
+          })
+          .finally(() => {
+            running = false;
+            if (runs.size > 20) runs.delete(runs.keys().next().value!);
+          });
+        return { procedure_id: procedure };
+      } catch (e) {
+        running = false;
+        throw e;
+      }
+    },
+  );
+
+  // SSE без плагинов: события шагов и итог; завершённые процедуры отдают итог из журнала
+  app.get<{ Params: { id: string } }>('/api/procedures/:id/events', async (request, reply) => {
+    const id = Number(request.params.id);
+    const run = runs.get(id);
+    const row = db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null } | undefined;
+    if (!row) return reply.code(404).send({ error: 'not_found' });
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    const send = (e: ApplyEvent) => raw.write(`data: ${JSON.stringify(e)}\n\n`);
+    if (!run) {
+      send({ type: 'done', status: row.status as never, ...(row.error ? { error: row.error } : {}) });
+      return raw.end();
+    }
+    run.events.forEach(send);
+    if (run.done) return raw.end();
+    const listener = (e: ApplyEvent) => {
+      send(e);
+      if (e.type === 'done') raw.end();
+    };
+    run.listeners.add(listener);
+    raw.on('close', () => run.listeners.delete(listener));
+  });
+
+  // CR-18: допустимые значения полей config_schema от хука options
+  app.get<{ Params: { id: string }; Querystring: { role?: string; server?: string } }>('/api/modules/:id/options', async (request, reply) => {
+    const manifest = registry.get(request.params.id);
+    if (!manifest) return reply.code(404).send({ error: 'not_found' });
+    const rel = manifest.hooks?.options;
+    if (!rel) return { options: {} };
+    const { role = '', server = '' } = request.query;
+    const topology = readTopology('topology');
+    let context = null;
+    try {
+      context = topology ? buildContext(topology, registry, server, role) : null;
+    } catch {
+      // роли ещё нет в топологии: форма открыта до размещения, контекста нет
+    }
+    try {
+      const secrets = role ? await loadRoleSecrets(makeClient(request.session!.jwt), registry, manifest.id, role) : {};
+      const out = await runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, opts.hook);
+      if (out.status === 'fail') return reply.code(502).send({ error: 'hook_failed', message: out.message ?? 'хук options отказал' });
+      return { options: out.options ?? {} };
+    } catch (e) {
+      if (e instanceof HookError || e instanceof HookUnknownError) return reply.code(502).send({ error: 'hook_failed', message: e.message });
+      throw e;
+    }
+  });
+}

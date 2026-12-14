@@ -1,0 +1,279 @@
+// План (ТЗ 5): желаемое состояние (рендер черновика) против применённого и фактического состояния Komodo.
+// План нигде не хранится: считается по запросу, подтверждение передаёт его хеш (ADR 0003).
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
+import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { renderTopology, type RenderedStack } from '../render/render.ts';
+import type { Topology } from '../topology/types.ts';
+import { unifiedDiff } from './diff.ts';
+
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove';
+
+export interface Step {
+  /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
+  id: string;
+  server: string;
+  stack: string;
+  kind: StepKind;
+  /** Описание для человека. */
+  summary: string;
+  diff?: string;
+  /** Что перезапустится (имя стека целиком или сервисы). */
+  restarts: string[];
+  dangerous: boolean;
+  /** Параметры для применения; секретных значений нет. */
+  data?: Record<string, unknown>;
+}
+
+export interface Plan {
+  steps: Step[];
+  hash: string;
+}
+
+/** Фактическое состояние Komodo для плана: стеки Orbit (по имени) и имена Variables. */
+export interface KomodoState {
+  stacks: Record<string, KomodoStack>;
+  variables: string[];
+}
+
+export interface PlanInput {
+  topology: Topology;
+  /** Последняя применённая топология; null при первом развёртывании. */
+  applied: Topology | null;
+  registry: ModuleRegistry;
+  komodo: KomodoState;
+}
+
+/** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
+export class PlanError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'PlanError';
+  }
+}
+
+const stacksOf = (t: Topology, registry: ModuleRegistry): RenderedStack[] =>
+  Object.values(renderTopology(t, registry).servers).flatMap((s) => s.stacks);
+
+/** Стеки Orbit = стеки желаемого и применённого состояния; чужие стеки Komodo не читаются и не трогаются. */
+export function orbitStackNames(topology: Topology, applied: Topology | null, registry: ModuleRegistry): string[] {
+  return [...new Set([...stacksOf(topology, registry), ...(applied ? stacksOf(applied, registry) : [])].map((s) => s.name))];
+}
+
+/** Читает из Komodo то, что нужно плану. */
+export async function fetchKomodoState(client: StackApi, names: string[]): Promise<KomodoState> {
+  const existing = new Set((await client.listStacks()).map((s) => s.name));
+  const stacks: Record<string, KomodoStack> = {};
+  for (const n of names) if (existing.has(n)) stacks[n] = await client.getStack(n);
+  return { stacks, variables: (await client.listVariables()).map((v) => v.name) };
+}
+
+const roleOf = (st: RenderedStack, registry: ModuleRegistry): RoleSpec => registry.get(st.module)!.roles[st.role];
+
+/** Поставщики раньше потребителей (provides/requires), ingress сервера после ролей с expose на нём. */
+function orderStacks(stacks: RenderedStack[], registry: ModuleRegistry): RenderedStack[] {
+  const caps = (st: RenderedStack) => {
+    const m = registry.get(st.module)!;
+    const r = m.roles[st.role];
+    return {
+      provides: [...(r.provides ?? []), ...(m.provides ?? [])].map((x) => x.capability),
+      requires: [...(r.requires ?? []), ...(m.requires ?? [])].map((x) => x.capability),
+      exposes: r.expose !== undefined,
+    };
+  };
+  const info = new Map(stacks.map((s) => [s, caps(s)]));
+  const deps = (s: RenderedStack) =>
+    stacks.filter((t) => {
+      if (t === s || t.module === s.module) return false;
+      if (s.role === 'ingress') return t.server === s.server && t.role !== 'ingress' && info.get(t)!.exposes;
+      return info.get(s)!.requires.some((c) => info.get(t)!.provides.includes(c));
+    });
+  const out: RenderedStack[] = [];
+  const seen = new Set<RenderedStack>(); // отметка при входе: цикл зависимостей обрывается, не зависает
+  const visit = (s: RenderedStack) => {
+    if (seen.has(s)) return;
+    seen.add(s);
+    deps(s).forEach(visit);
+    out.push(s);
+  };
+  stacks.forEach(visit);
+  return out;
+}
+
+function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>): StackConfig {
+  return {
+    server_id: st.server,
+    files_on_host: true,
+    run_directory: st.run_directory,
+    file_paths: [st.compose_path],
+    project_name: st.project_name,
+    config_files: spec.files
+      .filter((f) => f.path !== st.compose_path)
+      .map((f) => ({
+        path: f.path,
+        services: f.on_change === 'restart' ? (f.services ?? []) : [],
+        // TODO(не проверено на стенде): "None" для on_change: reload (проверены только Redeploy и Restart)
+        requires: f.on_change === 'restart' ? 'Restart' : f.on_change === 'reload' ? 'None' : 'Redeploy',
+      })),
+    environment: st.environment,
+  };
+}
+
+/** Поля, по которым фактическая конфигурация стека отличается от желаемой (server_id не сравниваем: Komodo может хранить id). */
+function configDiff(want: StackConfig, have: Partial<StackConfig>): string[] {
+  const norm = (c: Partial<StackConfig>) => ({
+    files_on_host: !!c.files_on_host,
+    run_directory: c.run_directory ?? '',
+    file_paths: c.file_paths ?? [],
+    project_name: c.project_name ?? '',
+    config_files: (c.config_files ?? []).map((f) => ({ path: f.path, services: f.services ?? [], requires: f.requires ?? 'None' })),
+    environment: (c.environment ?? '').trim(), // Komodo добавляет перевод строки в конце
+  });
+  const w = norm(want);
+  const h = norm(have);
+  return (Object.keys(w) as (keyof typeof w)[]).filter((k) => JSON.stringify(w[k]) !== JSON.stringify(h[k]));
+}
+
+function stackSteps(st: RenderedStack, input: PlanInput): Step[] {
+  const { registry, komodo } = input;
+  const manifest = registry.get(st.module)!;
+  const role = roleOf(st, registry);
+  const spec = role.stack!;
+  const have = komodo.stacks[st.name];
+  const exists = !!have;
+  const want = desiredConfig(st, spec);
+  const mk = (kind: StepKind, suffix: string, summary: string, extra: Partial<Step> = {}): Step => ({
+    id: `${st.name}:${kind}${suffix ? `:${suffix}` : ''}`,
+    server: st.server,
+    stack: st.name,
+    kind,
+    summary,
+    restarts: [],
+    dangerous: false,
+    ...extra,
+  });
+  const hook = (name: string, summary: string, data: Record<string, unknown> = {}) =>
+    mk('hook', name, summary, { data: { hook: name, module: st.module, role: st.role, ...data } });
+
+  const steps: Step[] = [];
+  const missing = spec.secrets?.filter((s, i) => !komodo.variables.includes(st.secrets[i])) ?? [];
+  if (manifest.hooks?.install && (missing.length || !exists)) {
+    steps.push(hook('install', `Хук install роли ${st.role}: подготовка${missing.length ? ' и выдача секретов' : ''}`, { secrets: spec.secrets ?? [] }));
+  }
+  for (const s of missing) {
+    const name = st.secrets[spec.secrets!.indexOf(s)];
+    steps.push(mk('variable.create', name, `Создать секретную Variable ${name} (значение выдаёт хук install, в плане его нет)`, { data: { name, secret: s } }));
+  }
+
+  let force = false; // DeployStack вместо DeployStackIfChanged
+  let restartAll = false;
+  const restartSvc = new Set<string>();
+  let needReload = false;
+  let changed = false;
+
+  if (!exists) {
+    steps.push(mk('stack.create', '', `Создать стек ${st.name} на сервере ${st.server} (${st.run_directory})`, { data: { config: want } }));
+    force = true;
+    changed = true;
+  } else {
+    const fields = configDiff(want, have.config);
+    if (fields.length) {
+      const pick = (c: Partial<StackConfig>) => JSON.stringify(Object.fromEntries(fields.map((k) => [k, c[k as keyof StackConfig]])), null, 2);
+      steps.push(
+        mk('stack.update', '', `Изменить конфигурацию стека ${st.name}: ${fields.join(', ')}`, {
+          diff: unifiedDiff(pick(have.config), pick(want), 'сейчас', 'будет'),
+          data: { config: want },
+        }),
+      );
+      changed = true;
+      if (fields.some((f) => f !== 'config_files')) force = restartAll = true;
+    }
+  }
+
+  const remote = have?.info?.remote_contents ?? [];
+  for (const f of st.files) {
+    const cur = remote.find((c) => c.path === f.path || c.path === join(st.run_directory, f.path))?.contents;
+    if (cur === f.contents) continue;
+    const file = spec.files.find((x) => x.path === f.path)!;
+    const mode = f.path === st.compose_path ? 'redeploy' : (file.on_change ?? 'redeploy');
+    steps.push(
+      mk('file.write', f.path, `${cur === undefined ? 'Записать новый' : 'Изменить'} файл ${f.path} (стек ${st.name})`, {
+        diff: unifiedDiff(cur ?? '', f.contents, `${f.path} (сейчас)`, `${f.path} (будет)`),
+        data: { path: f.path, contents: f.contents },
+      }),
+    );
+    changed = true;
+    if (mode === 'reload') needReload = true;
+    else if (mode === 'restart' && file.services?.length) file.services.forEach((s) => restartSvc.add(s));
+    else restartAll = true;
+  }
+
+  if (changed && (force || restartAll || restartSvc.size || !exists)) {
+    const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
+    steps.push(
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}` : `Запустить стек ${st.name}`, {
+        restarts,
+        dangerous: restarts.length > 0 && !!role.restart_dangerous,
+        data: { force },
+      }),
+    );
+  }
+  if (needReload && exists) {
+    if (!spec.reload) throw new PlanError(`Модуль ${st.module}, роль ${st.role}: файл с on_change: reload, но у стека нет reload`);
+    steps.push(
+      mk('reload', '', `Перезагрузить ${spec.reload.service} в стеке ${st.name} без перезапуска контейнера`, {
+        data: { run_directory: st.run_directory, project_name: st.project_name, ...spec.reload },
+      }),
+    );
+  }
+  if (changed) {
+    if (manifest.hooks?.wire) steps.push(hook('wire', `Хук wire роли ${st.role}: связать с остальными ролями`));
+    if (manifest.hooks?.health) steps.push(hook('health', `Хук health роли ${st.role}: проверка после применения`));
+  }
+  return steps;
+}
+
+function removeSteps(st: RenderedStack, registry: ModuleRegistry): Step[] {
+  const manifest = registry.get(st.module);
+  const base = { server: st.server, stack: st.name, restarts: [] as string[] };
+  const steps: Step[] = [];
+  if (manifest?.hooks?.remove) {
+    steps.push({
+      ...base,
+      id: `${st.name}:hook:remove`,
+      kind: 'hook',
+      summary: `Хук remove роли ${st.role}: подготовка к удалению`,
+      dangerous: false,
+      data: { hook: 'remove', module: st.module, role: st.role, applied: true },
+    });
+  }
+  steps.push({
+    ...base,
+    id: `${st.name}:stack.remove`,
+    kind: 'stack.remove',
+    summary: `Удалить стек ${st.name} (роль ${st.role} убрана из топологии): контейнеры будут остановлены и удалены`,
+    dangerous: true,
+  });
+  return steps;
+}
+
+/** JSON с отсортированными ключами: хеш не зависит от порядка полей. */
+function canonical(x: unknown): string {
+  return JSON.stringify(x, (_k, v: unknown) =>
+    v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v,
+  );
+}
+
+export function buildPlan(input: PlanInput): Plan {
+  const { topology, applied, registry, komodo } = input;
+  const want = orderStacks(stacksOf(topology, registry), registry);
+  const steps = want.flatMap((st) => stackSteps(st, input));
+  const wanted = new Set(want.map((s) => s.name));
+  if (applied) {
+    // роль убрана из топологии: удаляем только стеки, которые Orbit сам применял и которые ещё есть в Komodo
+    const gone = stacksOf(applied, registry).filter((s) => !wanted.has(s.name) && komodo.stacks[s.name]);
+    steps.push(...gone.reverse().flatMap((s) => removeSteps(s, registry)));
+  }
+  return { steps, hash: createHash('sha256').update(canonical(steps)).digest('hex') };
+}
