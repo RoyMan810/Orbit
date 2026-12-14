@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -51,7 +51,7 @@ describe('ingress-nginx', () => {
   it('заглушка на 443 всегда; порт 80 только при acme_http01', () => {
     expect(site(t1())).toContain('ssl_reject_handshake on;');
     expect(site(t1())).toContain('listen 80 default_server;');
-    for (const mode of ['acme_dns01', 'custom']) {
+    for (const mode of ['custom']) {
       const s = site(withNginx(topologyFixtures.t1(), { cert_mode: mode, extra_config: {} }));
       expect(s).not.toContain('listen 80');
       expect(s).toContain('ssl_reject_handshake on;');
@@ -60,7 +60,6 @@ describe('ingress-nginx', () => {
   it('acme в compose только при acme_*', () => {
     const compose = (mode: string) => renderRole(withNginx(topologyFixtures.t1(), { cert_mode: mode, extra_config: {} }), registry, 'main', 'ingress')!.files[0].contents;
     expect(compose('acme_http01')).toContain('acme.sh');
-    expect(compose('acme_dns01')).toContain('acme.sh');
     expect(compose('custom')).not.toContain('orbit-acme');
     expect(compose('custom')).not.toContain('docker.sock');
   });
@@ -107,6 +106,11 @@ describe('ingress-nginx', () => {
     const compose = renderRole(withNginx(topologyFixtures.t1()), registry, 'main', 'ingress')!.files[0].contents;
     expect(c).toContain(`'${/image: (ghcr\.io\/acmesh-official\S+)/.exec(compose)![1]}'`);
     expect(certs(cfg('custom'))).toContain("MODE='custom'");
+  });
+
+  it('acme_dns01 отклоняется проверкой конфигурации (не реализован)', () => {
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'acme_dns01' })).not.toEqual([]);
+    expect(registry.configSchema('ingress-nginx')!.properties).toHaveProperty('cert_mode.description', expect.stringContaining('DNS-01 пока не поддерживается'));
   });
 
   it('acme_server: staging через config, значение вне enum отклоняется', () => {
@@ -186,5 +190,41 @@ describe.skipIf(!hasSh)('certs.sh с поддельным docker', () => {
     expect(bad.run('issue').status).not.toBe(0);
     expect(bad.calls().some((x) => x.includes('--install-cert'))).toBe(false);
     expect(setup(cfg('custom')).run('issue').status).toBe(0);
+  });
+
+  it('reload: сбой выпуска не роняет шаг (код 0), nginx перезагружен; сбой nginx -t роняет', () => {
+    const t = setup(cfg('acme_http01', { acme_email: 'a@example.com' }), 'case "$*" in *--issue*) exit 1;; esac');
+    const r = t.run('reload');
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain('предупреждение');
+    expect(existsSync(join(t.dir, '.orbit-reloaded'))).toBe(true);
+  });
+
+  it('issue: аккаунт регистрируется один раз; маркер .acme-server: нет или другой сервер -> --force, совпадает -> без --force', () => {
+    const t = setup(cfg('acme_http01', { acme_email: 'a@example.com' }));
+    expect(t.run('issue').status).toBe(0);
+    expect(t.calls().filter((c) => c.includes('--register-account'))).toHaveLength(1);
+    expect(t.calls().filter((c) => c.includes('--issue')).every((c) => c.includes('--force'))).toBe(true);
+    expect(readFileSync(join(t.dir, 'certs/panel.example.com/.acme-server'), 'utf8').trim()).toBe('letsencrypt');
+    writeFileSync(join(t.dir, 'calls.log'), '');
+    expect(t.run('issue').status).toBe(0);
+    expect(t.calls().filter((c) => c.includes('--register-account'))).toHaveLength(0);
+    expect(t.calls().filter((c) => c.includes('--issue')).some((c) => c.includes('--force'))).toBe(false);
+    // смена CA: маркер отличается
+    writeFileSync(join(t.dir, 'certs.sh'), certs(cfg('acme_http01', { acme_email: 'a@example.com', acme_server: 'letsencrypt_test' })));
+    writeFileSync(join(t.dir, 'calls.log'), '');
+    t.run('issue');
+    expect(t.calls().filter((c) => c.includes('--issue')).every((c) => c.includes('--force'))).toBe(true);
+  });
+
+  it('issue-missing: домены с актуальной отметкой пропускаются, без работы reload не вызывается', () => {
+    const t = setup(cfg('acme_http01', { acme_email: 'a@example.com' }));
+    t.run('issue');
+    writeFileSync(join(t.dir, 'calls.log'), '');
+    expect(t.run('issue-missing').status).toBe(0);
+    expect(t.calls().filter(Boolean)).toEqual([]);
+    rmSync(join(t.dir, 'certs/panel.example.com/.acme-server'));
+    t.run('issue-missing');
+    expect(t.calls().filter((c) => c.includes('--issue'))).toHaveLength(1);
   });
 });

@@ -1,6 +1,7 @@
 // Суточная перезагрузка nginx (ADR 0003): acme.sh продлевает сертификат по cron, а nginx о новом файле не знает.
 // Orbit раз в сутки от имени служебного пользователя (Server Read + Terminal) выполняет на каждом сервере с ingress nginx
-// `cd <run_directory> && sh ./certs.sh reload-if-renewed`; скрипт перезагружает nginx, только если сертификат новее метки.
+// `cd <run_directory> && { sh ./certs.sh issue-missing || true; }; sh ./certs.sh reload-if-renewed`;
+// issue-missing повторяет первый выпуск для доменов без настоящего сертификата (сбой не роняет проход); скрипт перезагружает nginx, только если сертификат новее метки.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.ts';
@@ -60,7 +61,7 @@ export async function reloadIngressOnce(o: IngressReloadOptions): Promise<void> 
         finishProcedure(o.db, id, status, error);
       };
       try {
-        const r = await client.executeTerminal(s.id, `cd ${q(dir)} && sh ./certs.sh reload-if-renewed`);
+        const r = await client.executeTerminal(s.id, `cd ${q(dir)} && { sh ./certs.sh issue-missing || true; }; sh ./certs.sh reload-if-renewed`);
         if (r.exitCode === null) {
           // код выхода не получен: перезагрузка могла выполниться
           record('unknown', `Сервер ${s.id}: код выхода не получен`);
