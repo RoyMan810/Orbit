@@ -14,7 +14,7 @@ export function renderControllerIngress(argv: string[], modulesDir = process.env
     args: argv,
     options: {
       out: { type: 'string' }, 'orbit-domain': { type: 'string' }, 'komodo-domain': { type: 'string' }, 'admin-allow': { type: 'string' },
-      'cert-mode': { type: 'string' }, 'acme-email': { type: 'string' }, 'acme-server': { type: 'string' }, 'server-name': { type: 'string' },
+      'cert-mode': { type: 'string' }, 'acme-email': { type: 'string' }, 'acme-server': { type: 'string' }, 'server-name': { type: 'string' }, 'no-ipv6': { type: 'boolean' },
     },
   });
   for (const k of ['out', 'orbit-domain', 'komodo-domain', 'admin-allow', 'cert-mode', 'server-name'] as const) if (!v[k]) throw new Error(`не задан --${k}`);
@@ -25,6 +25,7 @@ export function renderControllerIngress(argv: string[], modulesDir = process.env
     komodoDomain: v['komodo-domain']!,
     adminAllow: v['admin-allow']!.split(',').map((a) => a.trim()).filter(Boolean),
     certMode: v['cert-mode'],
+    ipv6: !v['no-ipv6'],
     acmeEmail: v['acme-email'],
     acmeServer: v['acme-server'] as 'letsencrypt' | 'letsencrypt_test' | undefined,
   });

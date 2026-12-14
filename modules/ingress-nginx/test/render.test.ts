@@ -108,6 +108,13 @@ describe('ingress-nginx', () => {
     expect(certs(cfg('custom'))).toContain("MODE='custom'");
   });
 
+  it('ipv6: false убирает listen [::], по умолчанию true', () => {
+    expect(site(t1())).toContain('listen [::]:443 ssl;');
+    const off = site(withNginx(topologyFixtures.t1(), { cert_mode: 'acme_http01', ipv6: false, extra_config: {} }));
+    expect(off).not.toContain('[::]');
+    expect(off).toContain('listen 443 ssl;');
+    expect(off).toContain('listen 80 default_server;');
+  });
   it('acme_dns01 отклоняется проверкой конфигурации (не реализован)', () => {
     expect(registry.validateConfig('ingress-nginx', { cert_mode: 'acme_dns01' })).not.toEqual([]);
     expect(registry.configSchema('ingress-nginx')!.properties).toHaveProperty('cert_mode.description', expect.stringContaining('DNS-01 пока не поддерживается'));

@@ -50,6 +50,16 @@ describe('installer', () => {
     expect(sh).not.toMatch(/nginx-(http|default)\.conf|templates\/nginx\.conf|"\$TPL\/nginx\.conf"/);
   });
 
+  it('повторный запуск не перерендеривает ingress под управлением Orbit; IPv6 передаётся рендеру', () => {
+    const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
+    const mark = sh.indexOf('[ -e "$INGRESS/.orbit-installed" ]');
+    expect(mark).toBeGreaterThan(0);
+    expect(mark).toBeLessThan(sh.indexOf('render-controller-ingress.ts'));
+    expect(sh).toContain('touch "$INGRESS/.orbit-installed"');
+    expect(sh).toContain('--no-ipv6');
+    expect(read('orbit.compose.yaml')).toContain('ORBIT_IPV6');
+  });
+
   it('Periphery контроллера видит /opt по тому же пути', () => {
     const yaml = read('komodo.compose.yaml');
     expect(yaml.slice(yaml.indexOf('  periphery:'))).toMatch(/^\s+- \/opt:\/opt$/m);

@@ -11,6 +11,7 @@
     "acme_email": { "type": "string", "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", "description": "Адрес для учётной записи ACME (Let's Encrypt), формат email; нужен при acme_*" },
     "acme_server": { "enum": ["letsencrypt", "letsencrypt_test"], "default": "letsencrypt", "description": "Сервер ACME: боевой Let's Encrypt или staging (letsencrypt_test, для проверки на VPS; сертификаты staging не доверенные)" },
     "dns_provider": { "type": "string", "pattern": "^dns_[a-z0-9_]+$", "description": "Имя dns-хука acme.sh для DNS-01, например dns_cf" },
+    "ipv6": { "type": "boolean", "default": true, "description": "Слушать IPv6 (listen [::]); выключите на хосте без IPv6, иначе nginx не стартует" },
     "extra_config": {
       "type": "object",
       "default": {},

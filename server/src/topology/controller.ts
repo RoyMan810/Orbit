@@ -13,6 +13,8 @@ export interface ControllerOptions {
   certMode: 'acme_http01' | 'custom';
   acmeEmail?: string;
   acmeServer?: 'letsencrypt' | 'letsencrypt_test';
+  /** false: на хосте нет IPv6 (/proc/net/if_inet6), nginx не должен слушать [::]; по умолчанию true. */
+  ipv6?: boolean;
 }
 
 export function controllerTopology(o: ControllerOptions): Topology {
@@ -25,6 +27,7 @@ export function controllerTopology(o: ControllerOptions): Topology {
         cert_mode: o.certMode,
         ...(o.acmeEmail ? { acme_email: o.acmeEmail } : {}),
         ...(o.certMode === 'acme_http01' ? { acme_server: o.acmeServer ?? 'letsencrypt' } : {}),
+        ipv6: o.ipv6 !== false,
         extra_config: {},
       },
     },
