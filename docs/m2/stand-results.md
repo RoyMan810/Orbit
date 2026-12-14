@@ -32,3 +32,20 @@
 | `DeleteUserGroup {id:<имя>}` | 500 «failed to query db for UserGroups»: нужен `_id` группы, а не имя |
 
 Вывод для Orbit: служебный пользователь получает права через группу `orbit-service` на тип ресурса: Server `Read` + `Terminal` (перезагрузка nginx и фоновые команды) и Stack `Read` (чтение состояния). Изменения (деплой, запись файлов, Variables) Orbit делает от имени вошедшего администратора.
+
+### Дополнительно: запросы, на которые опирается план (T5)
+
+Временный стек `t0b`, Variable `T0B_SECRET` и группа `t0-orbit-svc` после проверки удалены (группа удалена `DeleteUserGroup {id: <_id>}`).
+
+| Запрос | Итог |
+| --- | --- |
+| `CreateStack` с `server_id: "ctl"` (имя) | Принимается: Komodo сохраняет id сервера. `ListStacks` отдаёт `[{id, type, name, template, tags, info:{server_id, server_name, files_on_host, state, project_missing, missing_files, …}}]` |
+| `config_files[].requires: "None"` | Принимается и хранится как значение по умолчанию: поле в ответе отсутствует |
+| `ListVariables` (администратор) | `[{name, value, is_secret}]`, **значения секретных Variables открытым текстом**. Ответ нельзя логировать и писать в журнал. Для проверки наличия Orbit берёт только `name` |
+| `GetVariable {name}` (администратор) | `{name, description?, value, is_secret}` со значением |
+| `UpdateStack {id: <имя>, config: <полный config из GetStack>}` | 200 за ~1 с. Таймаут 504 был только при смене `run_directory` |
+| `DeployStackIfChanged` без изменений | 200, тело похоже на Update (`operation: "DeployStack"`, `status: "InProgress"`), но **без `_id`**, а в `ListUpdates` записи не появляется. Отсутствие `_id` значит «деплой не нужен» |
+| `DeployStackIfChanged` после смены только `environment` | Деплой не запускается: изменение `.env` не замечается. Нужен явный `DeployStack` |
+| `DeployStack`, когда файла из `config_files` нет на диске | Update `success: false`, этап «Validate Files»: «A file doesn't exist after writing stack». Все файлы пишутся до деплоя |
+| `ListUpdates {query}` | Элементы содержат `id` строкой; `GetUpdate` отдаёт `_id.$oid` |
+| Пути в `remote_contents` | Относительные, как записаны в `file_paths`/`config_files` |
