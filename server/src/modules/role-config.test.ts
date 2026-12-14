@@ -99,6 +99,13 @@ describe('hook_secrets: wire сохраняет секрет сразу', () => 
   });
   afterEach(() => app.close());
 
+  it('options для ещё не размещённой роли получает контекст размещённой роли модуля', async () => {
+    expect((await send('PUT', '/api/draft', topo())).statusCode).toBe(200);
+    expect(await applyNow()).toBe('succeeded');
+    const res = await send('GET', '/api/modules/test-cfg/options?role=cfg&server=new-server');
+    expect(res.json()).toEqual({ options: { ctx_server: ['a'] } });
+  });
+
   it('первый wire создаёт Variable, повторный обновляет; значение в .env стека не попадает', async () => {
     expect((await send('PUT', '/api/draft', topo())).statusCode).toBe(200);
     expect(await applyNow()).toBe('succeeded');

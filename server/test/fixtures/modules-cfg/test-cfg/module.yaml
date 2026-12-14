@@ -19,3 +19,4 @@ roles:
 hooks:
   install: hooks/install.ts
   wire: hooks/wire.ts
+  options: hooks/options.ts
