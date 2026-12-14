@@ -48,6 +48,8 @@ export interface RoleSpec {
     env_template?: string;
     /** Перезагрузка без перезапуска контейнера: `docker compose exec <service> sh -c <command>` или `host_command` на хосте в run_directory. Строки только из манифеста. */
     reload?: { service: string; command: string; host_command?: never } | { host_command: string; service?: never; command?: never };
+    /** Суточная команда планировщика на хосте в run_directory (например, перезагрузка после продления сертификата); строка только из манифеста. */
+    scheduled_reload?: { host_command: string };
     /** Шаблон Handlebars команды shell перед compose up (config.pre_deploy стека); рендерится ядром. */
     pre_deploy?: string;
     /** То же после compose up (config.post_deploy). */

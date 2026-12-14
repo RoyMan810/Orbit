@@ -118,6 +118,13 @@
               "description": "Шаблон переменных окружения стека (строки ИМЯ=значение). Если задан, заменяет автоматические строки ИМЯ=[[VARIABLE]] по stack.secrets; секреты в нём только как {{secrets.ИМЯ}}"
             },
             "post_deploy": { "type": "string", "minLength": 1, "description": "Шаблон Handlebars команды shell: Komodo выполняет её на хосте в run_directory после compose up (stack.post_deploy)" },
+            "scheduled_reload": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["host_command"],
+              "description": "Команда, которую планировщик раз в сутки выполняет на хосте в run_directory на каждом сервере с этой ролью (вывод: reloaded, unchanged, issue-failed)",
+              "properties": { "host_command": { "type": "string", "minLength": 1 } }
+            },
             "reload": {
               "type": "object",
               "additionalProperties": false,
