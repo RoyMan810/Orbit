@@ -1,0 +1,34 @@
+# Модуль ingress-caddy: альтернатива ingress-nginx, один ingress на сервер (R3, R4). Документация и отклонения: README.md
+id: ingress-caddy
+version: 0.1.0
+config_schema: config_schema.json
+roles:
+  ingress:
+    description: Caddy в host-сети на 80/443, проксирует к службам на 127.0.0.1
+    network_mode: host
+    # Перезапуск ingress контроллера отрезает администратора от Orbit
+    restart_dangerous: true
+    ports:
+      - {port: 80, proto: tcp}
+      - {port: 443, proto: tcp}
+    stack:
+      run_directory: /opt/orbit/ingress-caddy
+      project_name: orbit-ingress-caddy
+      # Каталог conf монтируется целиком: однофайловый bind-mount теряет обновления при замене файла (inode)
+      files:
+        - {template: templates/compose.yaml.hbs, path: compose.yaml, compose: true}
+        - {template: templates/Caddyfile.hbs, path: conf/Caddyfile, on_change: reload}
+      # validate перед reload обязателен: без grace_period reload с ошибочной конфигурацией виснет (стенд C10); --force нужен
+      # после смены только файлов сертификатов. scheduled_reload не задан: Caddy продлевает ACME-сертификаты сам, без перезагрузки.
+      reload:
+        host_command: >-
+          docker compose -p orbit-ingress-caddy exec -T caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile &&
+          docker compose -p orbit-ingress-caddy exec -T caddy caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --address unix//run/caddy/admin.sock --force
+      # Свой сертификат из формы (custom_certs): fullchain base64 в команде, ключ из секретной Variable (подстановка [[...]], в логах маскируется).
+      # Файлы кладутся в общий с ingress-nginx каталог /opt/orbit/ingress/certs/<домен>/ (там же сертификаты установщика). Домены без ключа не трогаются.
+      admin_secrets: true
+      pre_deploy: >-
+        {{#each module.config.custom_certs}}{{#if (lookup this 'key')}}(umask 077 && mkdir -p /opt/orbit/ingress/certs/{{sh @key}} &&
+        printf %s {{sh (b64 fullchain)}} | base64 -d > /opt/orbit/ingress/certs/{{sh @key}}/fullchain.pem &&
+        printf %s {{lookup (lookup ../admin_secrets.custom_certs @key) 'key'}} | base64 -d > /opt/orbit/ingress/certs/{{sh @key}}/privkey.pem) &&
+        {{/if}}{{/each}}true
