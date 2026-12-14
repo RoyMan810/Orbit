@@ -1,7 +1,9 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { Ajv, type ErrorObject } from 'ajv';
+import type { ErrorObject, ValidateFunction } from 'ajv';
 import { parse } from 'yaml';
+import { createAjv } from '../ajv.ts';
+import { BUILTIN_ROLES } from '../topology/builtin.ts';
 import schema from './manifest.schema.json' with { type: 'json' };
 
 export interface StackFile {
@@ -58,10 +60,14 @@ export interface ModuleManifest {
 export interface ModuleRegistry {
   get(id: string): ModuleManifest | undefined;
   list(): ModuleManifest[];
-  /** Единственный модуль, владеющий ролью (R1). */
+  /** Единственный модуль, владеющий ролью (R1). У роли ingress владельца нет: её объявляет каждый модуль ingress-*. */
   roleOwner(role: string): { module: ModuleManifest; role: RoleSpec } | undefined;
   /** Каталог модуля (для чтения config_schema и шаблонов). */
   dirOf(id: string): string;
+  /** Разобранная config_schema модуля (читается один раз при загрузке). */
+  configSchema(id: string): Record<string, unknown> | undefined;
+  /** Ошибки параметров модуля по его config_schema; пусто, если схемы нет или всё верно. */
+  validateConfig(id: string, config: unknown): ErrorObject[];
 }
 
 export class ModuleLoadError extends Error {
@@ -73,12 +79,13 @@ export class ModuleLoadError extends Error {
   }
 }
 
-const ajv = new Ajv({ allErrors: true });
-const validateManifest = ajv.compile(schema);
+const validateManifest = createAjv().compile(schema);
+const INGRESS_ROLE = 'ingress';
 
 function fmt(e: ErrorObject): string {
   const where = e.instancePath.split('/').slice(1).join('.').replace(/\.(\d+)/g, '[$1]') || '(корень)';
   if (e.keyword === 'additionalProperties') return `${where}: лишнее поле "${(e.params as { additionalProperty: string }).additionalProperty}"`;
+  if (e.keyword === 'if') return `${where}: ports допустимы только при network_mode: host (R3); остальные роли публикуются через expose и ingress`;
   if (e.keyword === 'required') return `${where}: нет обязательного поля "${(e.params as { missingProperty: string }).missingProperty}"`;
   return `${where}: ${e.message}`;
 }
@@ -87,12 +94,17 @@ export function loadModules(dir: string): ModuleRegistry {
   const errors: string[] = [];
   const modules = new Map<string, ModuleManifest>();
   const owners = new Map<string, { module: ModuleManifest; role: RoleSpec }>();
+  const configs = new Map<string, { schema: Record<string, unknown>; validate: ValidateFunction }>();
+  const ajv = createAjv(true);
   const root = resolve(dir);
 
-  const names = existsSync(root) ? readdirSync(root).filter((n) => existsSync(join(root, n, 'module.yaml'))).sort() : [];
+  if (!existsSync(root) || !statSync(root).isDirectory()) throw new ModuleLoadError([`Каталог модулей не найден: ${root}`]);
+  // файлы в корне (README) пропускаются: модуль это только каталог с module.yaml
+  const names = readdirSync(root).filter((n) => existsSync(join(root, n, 'module.yaml'))).sort();
   for (const name of names) {
     const label = `modules/${name}/module.yaml`;
     const modDir = join(root, name);
+    const realModDir = realpathSync(modDir);
     const err = (path: string, msg: string) => errors.push(`${label}: ${path}: ${msg}`);
     let raw: unknown;
     try {
@@ -108,15 +120,32 @@ export function loadModules(dir: string): ModuleRegistry {
     const m = raw as unknown as ModuleManifest;
     if (m.id !== name) err('id', `"${m.id}" не совпадает с именем каталога "${name}"`);
 
-    // файл модуля должен лежать внутри его каталога
+    // файл модуля должен лежать внутри его каталога (в том числе после раскрытия симлинков)
     const checkFile = (path: string, rel: string): string | undefined => {
       const abs = resolve(modDir, rel);
       if (!abs.startsWith(modDir + sep)) return void err(path, `путь "${rel}" выходит за каталог модуля`);
       if (!existsSync(abs) || !statSync(abs).isFile()) return void err(path, 'файл не найден');
+      if (!realpathSync(abs).startsWith(realModDir + sep)) return void err(path, `путь "${rel}" через символическую ссылку выходит за каталог модуля`);
       return abs;
     };
     for (const [rn, role] of Object.entries(m.roles)) {
-      role.stack?.files.forEach((f, i) => checkFile(`roles.${rn}.stack.files[${i}].template`, f.template));
+      const files = role.stack?.files ?? [];
+      files.forEach((f, i) => checkFile(`roles.${rn}.stack.files[${i}].template`, f.template));
+      if (files.filter((f) => f.compose).length > 1) err(`roles.${rn}.stack.files`, 'compose: true указан у нескольких файлов, нужен не более чем один');
+      const paths = new Set<string>();
+      for (const f of files) {
+        if (paths.has(f.path)) err(`roles.${rn}.stack.files`, `путь "${f.path}" повторяется`);
+        paths.add(f.path);
+      }
+      if (rn in BUILTIN_ROLES) {
+        err(`roles.${rn}`, `имя роли занято ядром Orbit`);
+        continue;
+      }
+      if (rn === INGRESS_ROLE) {
+        // общая роль: её объявляют только модули ingress-*, дублей и владельца нет
+        if (!m.id.startsWith('ingress-')) err(`roles.${rn}`, 'роль ingress разрешена только модулям ingress-* (R4)');
+        continue;
+      }
       const prev = owners.get(rn);
       if (prev) err(`roles.${rn}`, `роль уже объявлена в модуле "${prev.module.id}" (R1)`);
       else owners.set(rn, { module: m, role });
@@ -127,7 +156,8 @@ export function loadModules(dir: string): ModuleRegistry {
       const abs = checkFile('config_schema', m.config_schema);
       if (abs) {
         try {
-          new Ajv().compile(JSON.parse(readFileSync(abs, 'utf8')));
+          const parsed = JSON.parse(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+          configs.set(m.id, { schema: parsed, validate: ajv.compile(parsed) });
         } catch (e) {
           err('config_schema', `невалидная JSON Schema: ${(e as Error).message}`);
         }
@@ -136,5 +166,15 @@ export function loadModules(dir: string): ModuleRegistry {
     modules.set(m.id, m);
   }
   if (errors.length) throw new ModuleLoadError(errors);
-  return { get: (id) => modules.get(id), list: () => [...modules.values()], roleOwner: (r) => owners.get(r), dirOf: (id) => join(root, id) };
+  return {
+    get: (id) => modules.get(id),
+    list: () => [...modules.values()],
+    roleOwner: (r) => owners.get(r),
+    dirOf: (id) => join(root, id),
+    configSchema: (id) => configs.get(id)?.schema,
+    validateConfig: (id, config) => {
+      const c = configs.get(id);
+      return c && !c.validate(config) ? [...(c.validate.errors ?? [])] : [];
+    },
+  };
 }

@@ -62,6 +62,8 @@ export type IssueRule = 'schema' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7
 
 export interface Issue {
   rule: IssueRule;
+  /** error блокирует сохранение черновика, warning только показывается. */
+  severity: 'error' | 'warning';
   /** Путь к полю топологии, например servers[1].roles[0]. */
   path: string;
   message: string;

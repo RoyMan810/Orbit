@@ -3,88 +3,235 @@
   "title": "Топология Orbit (ТЗ 6); секретов нет",
   "type": "object",
   "additionalProperties": false,
-  "required": ["version", "servers", "modules", "domains", "links", "firewall"],
+  "required": [
+    "version",
+    "servers",
+    "modules",
+    "domains",
+    "links",
+    "firewall"
+  ],
   "definitions": {
-    "name": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
-    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$"
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
     "thresholds": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "failure": { "type": "integer", "minimum": 1 }, "success": { "type": "integer", "minimum": 1 } }
+      "properties": {
+        "failure": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "success": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
     },
-    "addrList": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "addrList": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/definitions/ipOrCidr"
+      }
+    },
     "ssh": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "port": { "$ref": "#/definitions/port" }, "allow_from": { "$ref": "#/definitions/addrList" } }
+      "properties": {
+        "port": {
+          "$ref": "#/definitions/port"
+        },
+        "allow_from": {
+          "$ref": "#/definitions/addrList"
+        }
+      }
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+      "description": "Идентификатор сервера или связи"
+    },
+    "hostname": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$",
+      "description": "Имя хоста без схемы, пути, порта, пробелов и *"
+    },
+    "ip": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "ipv4"
+        },
+        {
+          "type": "string",
+          "format": "ipv6"
+        }
+      ]
+    },
+    "ipOrCidr": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/ip"
+        },
+        {
+          "type": "string",
+          "pattern": "^((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)/(3[0-2]|[12]?\\d)$"
+        },
+        {
+          "type": "string",
+          "pattern": "^[0-9A-Fa-f:]{2,39}/(12[0-8]|1[01]\\d|[1-9]?\\d)$"
+        }
+      ]
     }
   },
   "properties": {
-    "version": { "const": 1 },
+    "version": {
+      "const": 1
+    },
     "servers": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "roles"],
+        "required": [
+          "id",
+          "roles"
+        ],
         "properties": {
-          "id": { "$ref": "#/definitions/name" },
-          "address": { "type": "string", "minLength": 1 },
-          "roles": { "type": "array", "items": { "$ref": "#/definitions/name" } },
-          "ingress": { "$ref": "#/definitions/name" }
+          "id": {
+            "$ref": "#/definitions/id"
+          },
+          "address": {
+            "$ref": "#/definitions/ip"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/name"
+            },
+            "maxItems": 200
+          },
+          "ingress": {
+            "$ref": "#/definitions/name"
+          }
         }
-      }
+      },
+      "maxItems": 200
     },
     "modules": {
       "type": "object",
-      "propertyNames": { "$ref": "#/definitions/name" },
+      "propertyNames": {
+        "$ref": "#/definitions/name"
+      },
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "version": { "type": "string" },
-          "auto_update": { "type": "boolean" },
-          "allow_latest": { "type": "boolean" },
-          "config": { "type": "object" }
+          "version": {
+            "type": "string"
+          },
+          "auto_update": {
+            "type": "boolean"
+          },
+          "allow_latest": {
+            "type": "boolean"
+          },
+          "config": {
+            "type": "object"
+          }
         }
       }
     },
     "domains": {
       "type": "object",
-      "propertyNames": { "$ref": "#/definitions/name" },
-      "additionalProperties": { "type": "string", "minLength": 1 }
+      "propertyNames": {
+        "$ref": "#/definitions/name"
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/hostname"
+      }
     },
     "links": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "kind", "from", "to", "outbound", "bridge_port", "expected_exit_ip"],
+        "required": [
+          "id",
+          "kind",
+          "from",
+          "to",
+          "outbound",
+          "bridge_port",
+          "expected_exit_ip"
+        ],
         "properties": {
-          "id": { "type": "string", "minLength": 1 },
-          "kind": { "const": "cascade" },
-          "from": { "type": "string", "minLength": 1 },
-          "to": { "type": "string", "minLength": 1 },
-          "outbound": { "enum": ["vless", "hysteria2"] },
-          "bridge_port": { "$ref": "#/definitions/port" },
-          "expected_exit_ip": { "type": "string", "minLength": 1 },
-          "thresholds": { "$ref": "#/definitions/thresholds" }
+          "id": {
+            "$ref": "#/definitions/id"
+          },
+          "kind": {
+            "const": "cascade"
+          },
+          "from": {
+            "$ref": "#/definitions/id"
+          },
+          "to": {
+            "$ref": "#/definitions/id"
+          },
+          "outbound": {
+            "enum": [
+              "vless",
+              "hysteria2"
+            ]
+          },
+          "bridge_port": {
+            "$ref": "#/definitions/port"
+          },
+          "expected_exit_ip": {
+            "$ref": "#/definitions/ip"
+          },
+          "thresholds": {
+            "$ref": "#/definitions/thresholds"
+          }
         }
-      }
+      },
+      "maxItems": 200
     },
     "firewall": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["admin_allow_from"],
+      "required": [
+        "admin_allow_from"
+      ],
       "properties": {
-        "ssh": { "$ref": "#/definitions/ssh" },
-        "admin_allow_from": { "$ref": "#/definitions/addrList" },
+        "ssh": {
+          "$ref": "#/definitions/ssh"
+        },
+        "admin_allow_from": {
+          "$ref": "#/definitions/addrList"
+        },
         "per_server": {
           "type": "object",
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,
-            "properties": { "ssh": { "$ref": "#/definitions/ssh" } }
+            "properties": {
+              "ssh": {
+                "$ref": "#/definitions/ssh"
+              }
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/definitions/id"
           }
         }
       }
@@ -93,33 +240,72 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "schedule": { "type": "string" },
+        "schedule": {
+          "type": "string"
+        },
         "retention": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "daily": { "type": "integer", "minimum": 0 },
-            "weekly": { "type": "integer", "minimum": 0 },
-            "monthly": { "type": "integer", "minimum": 0 },
-            "pre_update": { "type": "integer", "minimum": 0 }
+            "daily": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "weekly": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "monthly": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "pre_update": {
+              "type": "integer",
+              "minimum": 0
+            }
           }
         },
-        "local_dir": { "type": "string" },
-        "telegram": { "type": "boolean" }
+        "local_dir": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^/(?:(?!\\.\\.(?:/|$))[A-Za-z0-9._@+-]+/?)*$",
+          "description": "Абсолютный путь без .."
+        },
+        "telegram": {
+          "type": "boolean"
+        }
       }
     },
     "maintenance": {
       "type": "object",
       "additionalProperties": false,
-      "properties": { "update_window_minutes": { "type": "integer", "minimum": 0 }, "windows": { "type": "array" } }
+      "properties": {
+        "update_window_minutes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "windows": {
+          "type": "array"
+        }
+      }
     },
     "monitoring": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "points": { "type": "array", "items": { "type": "string" } },
-        "interval_seconds": { "type": "integer", "minimum": 1 },
-        "thresholds": { "$ref": "#/definitions/thresholds" }
+        "points": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "interval_seconds": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "thresholds": {
+          "$ref": "#/definitions/thresholds"
+        }
       }
     },
     "notifications": {
@@ -129,10 +315,31 @@
         "telegram": {
           "type": "object",
           "additionalProperties": false,
-          "properties": { "chat_id": { "type": ["integer", "string", "null"] }, "topic_id": { "type": ["integer", "null"] } }
+          "properties": {
+            "chat_id": {
+              "type": [
+                "integer",
+                "string",
+                "null"
+              ]
+            },
+            "topic_id": {
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
         },
-        "panel_notifications": { "type": "boolean" },
-        "deadman_url": { "type": ["string", "null"] }
+        "panel_notifications": {
+          "type": "boolean"
+        },
+        "deadman_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     }
   }
