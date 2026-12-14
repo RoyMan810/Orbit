@@ -49,6 +49,12 @@ describe('loadModules', () => {
     expect(errorsOf(fixture({ foo: { 'module.yaml': y, 't.hbs': '' } })).length).toBeGreaterThan(0);
   });
 
+  it('routes: неизвестная роль и роль без expose', () => {
+    const y = (extra: string) => base('').replace('    stack:', `    expose: {port: 3000, kind: http, routes: [{path: /api/, role: ${extra}}]}\n    stack:`);
+    expect(errorsOf(fixture({ foo: { 'module.yaml': y('ghost'), 't.hbs': '' } }))).toEqual(['modules/foo/module.yaml: roles.bar.expose[0].routes: роль "ghost" не объявлена в модуле "foo"']);
+    expect(() => loadModules(fixture({ foo: { 'module.yaml': y('bar'), 't.hbs': '' } }))).not.toThrow();
+  });
+
   it('id не совпадает с каталогом', () => {
     const d = fixture({ foo: { 'module.yaml': base('', 'other'), 't.hbs': '' } });
     expect(errorsOf(d)).toEqual(['modules/foo/module.yaml: id: "other" не совпадает с именем каталога "foo"']);

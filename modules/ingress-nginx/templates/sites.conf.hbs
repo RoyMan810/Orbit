@@ -27,6 +27,9 @@ server {
 {{! Заголовки прокси: набор docs.rw (панель и подписка) плюс Upgrade/Connection для WebSocket }}
 {{#*inline "proxy"}}
 proxy_pass {{upstream}};
+{{> proxy_headers}}
+{{/inline}}
+{{#*inline "proxy_headers"}}
 proxy_http_version 1.1;
 proxy_set_header Host $host;
 proxy_set_header Upgrade $http_upgrade;
@@ -49,6 +52,13 @@ deny all;
 {{! Тип сайта выбирает ядро (kind). ws с allow: Komodo, агенты подключаются с любых адресов (M0, С-П11-5) }}
 {{#*inline "http"}}
 {{> access}}
+{{! Маршруты по путям (expose.routes) идут раньше location /; слэш после upstream срезает совпавший префикс }}
+{{#each routes}}
+location {{path}} {
+    proxy_pass {{upstream}}{{#if strip_prefix}}/{{/if}};
+    {{> proxy_headers}}
+}
+{{/each}}
 location / {
     {{> proxy}}
 }

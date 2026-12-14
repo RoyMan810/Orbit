@@ -1,0 +1,24 @@
+# Фикстура: роль с маршрутами по путям (expose.routes); в T1/T2/T10 не размещается
+id: test-cabinet
+version: 0.1.0
+roles:
+  test-cabinet:
+    expose:
+      port: 3020
+      kind: http
+      domain_key: cabinet
+      routes:
+        - {path: /api/, role: test-cabinet-api, strip_prefix: true}
+        - {path: /api/v2/, role: test-cabinet-api}
+    stack:
+      run_directory: /opt/test-cabinet
+      project_name: test-cabinet
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+  test-cabinet-api:
+    expose: {port: 3021, kind: http}
+    stack:
+      run_directory: /opt/test-cabinet-api
+      project_name: test-cabinet-api
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}

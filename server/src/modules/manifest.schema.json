@@ -16,7 +16,21 @@
       "properties": {
         "port": { "$ref": "#/definitions/port" },
         "kind": { "enum": ["http", "webhook", "ws"], "description": "Тип публикуемого порта; по нему ingress строит конфигурацию прокси" },
-        "domain_key": { "type": "string", "minLength": 1, "description": "Ключ домена в topology.domains" }
+        "domain_key": { "type": "string", "minLength": 1, "description": "Ключ домена в topology.domains" },
+        "routes": {
+          "type": "array",
+          "description": "Маршруты по путям на домене этой роли: путь → другая роль того же модуля (например, /api/ → бот)",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "role"],
+            "properties": {
+              "path": { "type": "string", "pattern": "^/([^/\\s]+/)*$", "description": "Префикс пути: начинается и кончается на /" },
+              "role": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Роль того же модуля; порт берётся из её первого expose" },
+              "strip_prefix": { "type": "boolean", "description": "Срезать path из запроса перед передачей роли" }
+            }
+          }
+        }
       }
     },
     "requires": {

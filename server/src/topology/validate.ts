@@ -148,6 +148,13 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       add('R4', `servers[${si}].ingress`, `Тип ingress "${s.ingress}" не поддерживается: нет модуля ingress-${s.ingress}.`, 'Выберите тип ingress из установленных модулей.');
     }
 
+    // expose.routes: роль-цель должна стоять на том же сервере (upstream только 127.0.0.1)
+    for (const p of exposing) {
+      for (const r of new Set(asList<ExposeSpec>(p.role.expose).flatMap((e) => (e.routes ?? []).map((x) => x.role)))) {
+        if (!s.roles.includes(r)) add('R4', `servers[${si}].roles`, `Роль "${p.name}" на сервере "${s.id}" направляет часть путей в роль "${r}", но её на этом сервере нет.`, `Разместите роль ${r} на том же сервере.`);
+      }
+    }
+
     // занятые порты: ключ port/proto -> роли
     const taken = new Map<string, { role: string; configKey?: string; moduleId?: string; roleLevel?: boolean }[]>();
     const take = (key: string, role: string, configKey?: string, moduleId?: string, roleLevel?: boolean) => {

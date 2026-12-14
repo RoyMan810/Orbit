@@ -13,7 +13,7 @@ const modDir = resolve(import.meta.dirname, '..');
 // реестр: настоящий ingress-nginx плюс модули-фикстуры (панель, подписка, нода)
 const root = mkdtempSync(join(tmpdir(), 'orbit-ingress-'));
 cpSync(modDir, join(root, 'ingress-nginx'), { recursive: true });
-for (const m of ['test-panel', 'test-sub', 'test-node']) cpSync(resolve(modDir, '../../server/test/fixtures/modules', m), join(root, m), { recursive: true });
+for (const m of ['test-panel', 'test-sub', 'test-node', 'test-cabinet']) cpSync(resolve(modDir, '../../server/test/fixtures/modules', m), join(root, m), { recursive: true });
 const registry = loadModules(root);
 
 function withNginx(t: Topology, config: Record<string, unknown> = { cert_mode: 'acme_http01', extra_config: {} }): Topology {
@@ -36,6 +36,22 @@ describe('ingress-nginx golden', () => {
       expectGolden(join(modDir, 'test/golden', name), files);
     });
   }
+});
+
+describe('ingress-nginx: маршруты по путям', () => {
+  const cabinet = () => {
+    const t = withNginx(topologyFixtures.t1());
+    t.servers[0].roles.push('test-cabinet', 'test-cabinet-api');
+    t.modules['test-cabinet'] = {};
+    t.domains.cabinet = 'cabinet.example.com';
+    return t;
+  };
+  it('golden: location по путям перед location /, со срезанием префикса и без', () => {
+    expectGolden(join(modDir, 'test/golden/routes'), { 'sites.conf': site(cabinet()) });
+  });
+  it('сайты без routes не получают лишних location', () => {
+    expect(site(withNginx(topologyFixtures.t1()))).not.toContain('location /api/');
+  });
 });
 
 describe('ingress-nginx', () => {

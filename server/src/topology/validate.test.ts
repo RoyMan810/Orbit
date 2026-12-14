@@ -35,6 +35,29 @@ describe('validateTopology: адрес сервера (requires_address)', () =>
   it('роль без флага с пустым адресом проходит', () => expect(check(withAddr(undefined, ['dummy-agent']))).toEqual([]));
 });
 
+describe('validateTopology: expose.routes', () => {
+  const withCabinet = (api: string) => {
+    const t = singleServer();
+    t.servers = [
+      { id: 'main', address: '203.0.113.11', roles: ['controller', 'ingress', 'test-cabinet'], ingress: 'test' },
+      { id: 'other', address: '203.0.113.12', roles: [api] },
+    ];
+    t.modules = { 'test-cabinet': {} };
+    t.domains.cabinet = 'cabinet.example.com';
+    return t;
+  };
+  it('R4: роль-цель маршрута на другом сервере', () => {
+    const issues = check(withCabinet('test-cabinet-api'));
+    expect(issues[0]).toMatchObject({ rule: 'R4', path: 'servers[0].roles', severity: 'error', hint: 'Разместите роль test-cabinet-api на том же сервере.' });
+  });
+  it('на том же сервере без замечаний', () => {
+    const t = withCabinet('test-node');
+    t.servers[0].roles.push('test-cabinet-api');
+    t.modules['test-node'] = {};
+    expect(check(t)).toEqual([]);
+  });
+});
+
 describe('validateTopology: допустимые топологии', () => {
   it('T1: всё на одном сервере', () => expect(check(singleServer())).toEqual([]));
   it('T2: контроллер отдельно, main с panel+sub+ingress, две ноды', () => expect(check(twoServers())).toEqual([]));
