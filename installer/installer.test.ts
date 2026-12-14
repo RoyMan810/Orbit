@@ -35,11 +35,33 @@ describe('installer', () => {
     expect(yaml).toContain('condition: service_healthy');
   });
 
-  it('шаблоны nginx содержат нужные директивы', () => {
-    expect(read('nginx-default.conf')).toContain('ssl_reject_handshake on');
+  it('шаблон сайтов (фрагмент для чужого nginx) содержит нужные директивы', () => {
     expect(read('nginx-sites.conf')).toContain('proxy_set_header Upgrade');
     expect(read('nginx-sites.conf')).toContain('X-Forwarded-Proto');
-    expect(read('nginx.conf')).toContain('worker_shutdown_timeout');
+  });
+
+  it('nginx и acme контроллера не в compose Orbit: их рендерит образ Orbit по модулю ingress-nginx', () => {
+    const compose = read('orbit.compose.yaml');
+    expect(compose).not.toMatch(/^\s+(nginx|acme):/m);
+    expect(compose).toContain('ORBIT_CERT_MODE');
+    const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
+    expect(sh).toContain('render-controller-ingress.ts');
+    expect(sh).toContain('docker compose -p orbit-ingress up -d');
+    expect(sh).not.toMatch(/nginx-(http|default)\.conf|templates\/nginx\.conf|"\$TPL\/nginx\.conf"/);
+  });
+
+  it('Periphery контроллера видит /opt по тому же пути', () => {
+    const yaml = read('komodo.compose.yaml');
+    expect(yaml.slice(yaml.indexOf('  periphery:'))).toMatch(/^\s+- \/opt:\/opt$/m);
+  });
+
+  it('все поля @@KEY@@ шаблонов определены в VARS установщика', () => {
+    const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
+    for (const name of readdirSync(templates)) {
+      for (const [, key] of read(name).matchAll(/@@([A-Z0-9_]+)@@/g)) {
+        expect(sh, `${name}: @@${key}@@`).toMatch(new RegExp(`\\[${key}\\]=`));
+      }
+    }
   });
 
   it('Orbit ходит в Komodo через loopback и работает от uid 10001', () => {
