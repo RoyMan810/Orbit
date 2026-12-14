@@ -62,7 +62,7 @@ describe('remnawave: требования ТЗ и официальной док�
       expect(text).not.toContain('[[REMNAWAVE_ADMIN_PASSWORD]]');
       expect(text).not.toContain('[[REMNAWAVE_API_TOKEN]]');
     }
-    expect(stack(t1(), 'main', 'panel').secrets).toEqual(['REMNAWAVE_APP_SECRET', 'REMNAWAVE_METRICS_PASS', 'REMNAWAVE_WEBHOOK_SECRET_HEADER', 'REMNAWAVE_POSTGRES_PASSWORD']);
+    expect(stack(t1(), 'main', 'panel').secrets).toEqual(['REMNAWAVE_APP_SECRET', 'REMNAWAVE_METRICS_PASS', 'REMNAWAVE_WEBHOOK_SECRET_HEADER', 'REMNAWAVE_POSTGRES_PASSWORD', 'REMNAWAVE_TELEGRAM_BOT_TOKEN']);
   });
 
   it('SUB_PUBLIC_DOMAIN: со страницей её домен (и префикс), без неё /api/sub панели', () => {

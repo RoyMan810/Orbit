@@ -1,7 +1,10 @@
+import { cpSync, mkdtempSync, appendFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { expectGolden } from '../../test/golden.ts';
 import { fixtureRegistry, singleServer, topologyFixtures, twoServers } from '../../test/topology-fixtures.ts';
+import { loadModules } from '../modules/registry.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { buildContext, variableName } from './context.ts';
 import { RenderError, renderRole, renderTopology } from './render.ts';
@@ -9,6 +12,17 @@ import { RenderError, renderRole, renderTopology } from './render.ts';
 const registry = fixtureRegistry();
 const file = (t: ReturnType<typeof singleServer>, server: string, role: string, path: string) =>
   renderRole(t, registry, server, role)!.files.find((f) => f.path === path)!.contents;
+
+describe('ссылки на секреты', () => {
+  it('[[ИМЯ]] вне stack.secrets стека: ошибка рендера', () => {
+    const root = mkdtempSync(join(tmpdir(), 'orbit-undeclared-'));
+    cpSync(join(registry.dirOf('test-panel'), '..'), root, { recursive: true });
+    const reg = loadModules(root);
+    expect(renderRole(singleServer(), reg, 'main', 'test-panel')).not.toBeNull();
+    appendFileSync(join(root, 'test-panel/templates/compose.yaml.hbs'), '# [[ORBIT_TELEGRAM_BOT_TOKEN]]\n');
+    expect(() => renderRole(singleServer(), reg, 'main', 'test-panel')).toThrow(/ORBIT_TELEGRAM_BOT_TOKEN.*не объявлен/);
+  });
+});
 
 describe('golden', () => {
   for (const [name, make] of Object.entries(topologyFixtures)) {
