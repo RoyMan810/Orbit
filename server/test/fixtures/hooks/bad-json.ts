@@ -1,0 +1,1 @@
+console.log('не json');

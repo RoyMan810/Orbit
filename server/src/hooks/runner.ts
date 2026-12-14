@@ -1,0 +1,110 @@
+// Исполнитель хуков модулей (ТЗ 7): исполняемый файл, JSON на stdin и stdout, код выхода 0 / 10 / иное.
+import { spawn } from 'node:child_process';
+import type { RenderContext } from '../render/context.ts';
+
+export interface HookInput {
+  hook: string;
+  module: string;
+  role: string;
+  server: string;
+  /** RenderContext роли без секретов (секреты в нём только как `[[ИМЯ]]`). */
+  context: RenderContext | null;
+  /** Только объявленные ролью в stack.secrets: ИМЯ -> значение. */
+  secrets: Record<string, string>;
+}
+
+export interface HookOutput {
+  status: 'ok' | 'degraded' | 'fail';
+  message?: string;
+  secrets?: Record<string, string>;
+  options?: Record<string, unknown>;
+}
+
+/** Хук отказал определённо (ненулевой код, не JSON, status fail, таймаут): исход известен, это ошибка. */
+export class HookError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HookError';
+  }
+}
+
+/** Код выхода 10: хук не знает, что получилось; нужна сверка (процедура unknown). */
+export class HookUnknownError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HookUnknownError';
+  }
+}
+
+export interface RunOptions {
+  timeoutMs?: number;
+  maxOutputBytes?: number;
+}
+
+const STATUSES = ['ok', 'degraded', 'fail'];
+
+/** Окружение хука минимальное: без секретов Orbit (SESSION, токены Komodo и т. п.). */
+function hookEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const k of ['PATH', 'NODE_EXTRA_CA_CERTS', 'SYSTEMROOT']) if (process.env[k]) env[k] = process.env[k];
+  return env;
+}
+
+export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, maxOutputBytes = 1_000_000 }: RunOptions = {}): Promise<HookOutput> {
+  const [cmd, args] = file.endsWith('.ts') ? [process.execPath, [file]] : [file, []];
+  const label = `хук ${input.hook} (${input.module})`;
+  // значения секретов не должны попасть в текст ошибки через stderr
+  const mask = (t: string) => Object.values(input.secrets).reduce((acc, v) => (v ? acc.split(v).join('***') : acc), t);
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { env: hookEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    let size = 0;
+    let settled = false;
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      done(() => reject(new HookUnknownError(`${label}: таймаут ${timeoutMs} мс, исход неизвестен`)));
+    }, timeoutMs);
+
+    child.stdout.on('data', (d: Buffer) => {
+      size += d.length;
+      if (size > maxOutputBytes) {
+        child.kill('SIGKILL');
+        done(() => reject(new HookError(`${label}: вывод больше ${maxOutputBytes} байт`)));
+        return;
+      }
+      out += d.toString('utf8');
+    });
+    child.stderr.on('data', (d: Buffer) => {
+      if (err.length < 4000) err += d.toString('utf8');
+    });
+    child.on('error', (e) => done(() => reject(new HookError(`${label}: не запущен: ${e.message}`))));
+    child.on('close', (code) =>
+      done(() => {
+        const tail = mask(err).trim().slice(-500);
+        if (code === 10) return reject(new HookUnknownError(`${label}: исход неизвестен, нужна сверка${tail ? `: ${tail}` : ''}`));
+        if (code !== 0) return reject(new HookError(`${label}: код выхода ${code}${tail ? `: ${tail}` : ''}`));
+        let parsed: HookOutput;
+        try {
+          parsed = JSON.parse(out) as HookOutput;
+        } catch {
+          return reject(new HookError(`${label}: вывод не JSON`));
+        }
+        if (!parsed || typeof parsed !== 'object' || !STATUSES.includes(parsed.status)) {
+          return reject(new HookError(`${label}: в выводе нет допустимого status`));
+        }
+        resolve(parsed);
+      }),
+    );
+    // stdin не логируется; EPIPE, если хук закрыл вход, не роняет процесс
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(input));
+  });
+}
