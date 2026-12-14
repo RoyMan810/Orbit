@@ -77,6 +77,10 @@ describe('безопасность запросов', () => {
     mockFetch(new Response('', { status: 302, headers: { Location: 'https://evil.test' } }));
     await expect(keyClient.getVersion()).rejects.toBeInstanceOf(KomodoError);
   });
+  it('http допустим только на loopback', () => {
+    for (const h of ['127.0.0.1:9120', '[::1]:9120', 'localhost']) expect(() => new KomodoClient({ baseUrl: `http://${h}`, auth: { type: 'jwt', jwt: 'J' } })).not.toThrow();
+    expect(() => new KomodoClient({ baseUrl: 'http://127.0.0.1.evil.test', auth: { type: 'jwt', jwt: 'J' } })).toThrow(/https/);
+  });
   it('не-https baseUrl отклоняется', async () => {
     const f = mockFetch(new Response('{}'));
     expect(() => new KomodoClient({ baseUrl: 'http://k.test', auth: { type: 'jwt', jwt: 'J' } })).toThrow(/https/);

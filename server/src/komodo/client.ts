@@ -26,9 +26,11 @@ export class KomodoError extends Error {
   }
 }
 
-/** ТЗ 17: Komodo только по HTTPS (иначе ключи и пароль уйдут открытым текстом). */
+/** ТЗ 17: Komodo только по HTTPS (иначе ключи и пароль уйдут открытым текстом); http допустим только на loopback (контроллер, мимо ingress). */
 export function assertHttps(baseUrl: string): void {
-  if (new URL(baseUrl).protocol !== 'https:') throw new Error('Komodo: baseUrl должен быть https');
+  const u = new URL(baseUrl);
+  if (u.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname)) return;
+  if (u.protocol !== 'https:') throw new Error('Komodo: baseUrl должен быть https');
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;

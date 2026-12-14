@@ -4,6 +4,7 @@ import { fixtureRegistry } from '../../test/topology-fixtures.ts';
 import { openDb } from '../db/index.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames } from '../plan/plan.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
+import { UpdateFailedError, KomodoError } from '../komodo/client.ts';
 import { runApply } from './apply.ts';
 
 const topo = (ingress: string): Topology => ({
@@ -75,5 +76,59 @@ describe('смена типа ingress', () => {
     const deploy = k.api.deployStack.getMockImplementation()!;
     k.api.deployStack.mockImplementationOnce(deploy).mockRejectedValueOnce(new Error('обрыв'));
     expect(await run()).toBe('unknown');
+  });
+});
+
+describe('смена ingress: определённый сбой после switch и повтор после прерывания', () => {
+  const lifecycle = (k: Awaited<ReturnType<typeof setup>>['k']) => k.calls.filter((c) => /^(destroyStack|updateStack|deployStack):/.test(c));
+
+  it('сбой file.write: откат на прежний ingress, итог failed', async () => {
+    const { k, run, oldConfig } = await setup();
+    k.api.writeStackFileContents.mockRejectedValueOnce(new KomodoError('/write', 400, 'нельзя'));
+    expect(await run()).toBe('failed');
+    expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory, project_name: oldConfig.project_name });
+    expect(lifecycle(k)).toEqual(['destroyStack:main-ingress', 'updateStack:main-ingress', 'destroyStack:main-ingress', 'updateStack:main-ingress', 'deployStack:main-ingress']);
+  });
+
+  it('сбой deploy нового стека: откат на прежний ingress, итог failed', async () => {
+    const { k, run, oldConfig } = await setup();
+    const deploy = k.api.deployStack.getMockImplementation()!;
+    k.api.deployStack.mockRejectedValueOnce(new UpdateFailedError({ success: false } as never)).mockImplementation(deploy);
+    expect(await run()).toBe('failed');
+    expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
+    expect(lifecycle(k).slice(-3)).toEqual(['destroyStack:main-ingress', 'updateStack:main-ingress', 'deployStack:main-ingress']);
+  });
+
+  it('сбой file.write и сбой посреди отката: unknown', async () => {
+    const { k, run } = await setup();
+    k.api.writeStackFileContents.mockRejectedValueOnce(new KomodoError('/write', 400, 'нельзя'));
+    k.api.deployStack.mockRejectedValueOnce(new Error('обрыв'));
+    expect(await run()).toBe('unknown');
+  });
+
+  it('повтор после прерванного switch: принудительный DeployStack и проверка сайтов без отката', async () => {
+    const { k, run, plan } = await setup();
+    // прерывание сразу после switch: конфигурация новая, файлов нет
+    k.api.writeStackFileContents.mockRejectedValueOnce(new Error('обрыв'));
+    expect(await run()).toBe('unknown');
+    const steps = (await plan()).steps.filter((s) => s.stack === 'main-ingress');
+    expect(steps.map((s) => s.kind)).toContain('file.write');
+    expect(steps.at(-1)!.kind).toBe('stack.deploy');
+    expect(steps.at(-1)!.data).toMatchObject({ force: true, verify: true });
+    k.calls.length = 0;
+    expect(await run()).toBe('succeeded');
+    expect(lifecycle(k)).toEqual(['deployStack:main-ingress']);
+    expect(k.api.executeTerminal.mock.calls.map((c) => String(c[1])).filter(curl)).toHaveLength(2);
+  });
+
+  it('повтор после прерванного switch: сайты не отвечают, итог failed, отката нет', async () => {
+    const { k, run } = await setup();
+    k.api.writeStackFileContents.mockRejectedValueOnce(new Error('обрыв'));
+    expect(await run()).toBe('unknown');
+    k.api.executeTerminal.mockImplementation(async (_s?: string, c?: string) => ({ lines: curl(c) ? ['000'] : ['ok'], exitCode: 0 }));
+    k.calls.length = 0;
+    expect(await run()).toBe('failed');
+    expect(lifecycle(k)).toEqual(['deployStack:main-ingress']);
+    expect(k.stacks.get('main-ingress')!.config.run_directory).toBe('/opt/ingress-test2');
   });
 });
