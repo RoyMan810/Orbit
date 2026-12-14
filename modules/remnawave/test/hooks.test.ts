@@ -279,6 +279,27 @@ describe('subscription-page', () => {
     expect(sub.headers['user-agent']).toMatch(/^Xray-core\//);
   });
 
+  it('health: страница ещё стартует (502, сетевая ошибка), затем 200 -> ok; прочие коды без повторов', async () => {
+    const { panel, i } = await withMonitor();
+    const good = panel.state.sub;
+    const real = panel.deps.fetch;
+    let n = 0;
+    panel.deps.fetch = async (u, init) => {
+      if (String(u).endsWith('/json') && n++ < 2) {
+        if (n === 1) throw new TypeError('fetch failed: ECONNREFUSED');
+        panel.state.sub = { status: 502, body: '' };
+      } else panel.state.sub = good;
+      return real(u, init);
+    };
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'ok' });
+    expect(n).toBe(3);
+    n = 100;
+    panel.state.sub = { status: 403, body: '' };
+    const before = panel.calls.length;
+    expect(out(await run(health, panel, i)).status).toBe('fail');
+    expect(panel.calls.slice(before).filter((c) => c.path.endsWith('/json'))).toHaveLength(1);
+  });
+
   it('health: 200 с заглушками не ok (ТЗ 8.4)', async () => {
     const { panel, i } = await withMonitor();
     panel.state.sub.body = JSON.stringify([{ outbounds: [{ settings: { vnext: [{ address: '0.0.0.0', port: 1 }] } }] }]);

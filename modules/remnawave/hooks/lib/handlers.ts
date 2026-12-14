@@ -5,6 +5,8 @@ import { fetchSubscription, PanelClient, PanelError, type Deps } from './panel.t
 
 const READY_MS = 45_000; // хук живёт не дольше hooks_timeout_s манифеста (300 с)
 const CONNECT_MS = 45_000;
+const SUB_READY_MS = 60_000; // контейнер страницы может ещё стартовать после deploy
+const STARTING = [502, 503, 504];
 const ORBIT_TOKEN_SCOPES = ['nodes:*', 'keygen:read', 'config-profiles:read', 'users:*', 'subscriptions:read', 'system:read', 'internal-squads:read', 'hosts:read'];
 /** Минимум по стенду (С-П3-10); в документации scopes страницы не названы. */
 const SUB_TOKEN_SCOPES = ['subscriptions:read', 'subscription-page-configs:read', 'system:read'];
@@ -229,9 +231,16 @@ export const health: Handler = async (input, deps) => {
     // сначала loopback сервера страницы, затем публичный адрес (ingress может быть ещё не применён)
     const bases = [loopbackOk(ctx) ? 'http://127.0.0.1:3010' : '', ctx.domains.subscription ? `https://${ctx.domains.subscription}` : ''].filter(Boolean);
     const errors: string[] = [];
+    const deadline = deps.now().getTime() + SUB_READY_MS;
     for (const b of bases) {
       try {
-        const r = await fetchSubscription(deps, `${b}${path}`, CLIENT_UA);
+        let r = await fetchSubscription(deps, `${b}${path}`, CLIENT_UA).catch((e: unknown) => e as Error);
+        // сетевая ошибка и 502/503/504: страница ещё стартует, повторяем до дедлайна; прочие коды сразу результат
+        while ((r instanceof Error || STARTING.includes(r.status)) && deps.now().getTime() < deadline) {
+          await deps.sleep(3000);
+          r = await fetchSubscription(deps, `${b}${path}`, CLIENT_UA).catch((e: unknown) => e as Error);
+        }
+        if (r instanceof Error) throw r;
         if (r.status !== 200) return fail(`Подписка ${MONITOR_USER}: HTTP ${r.status} (${b})`);
         const working = hasWorkingConfigs(r.body);
         if (working === null) return fail(`Подписка ${MONITOR_USER}: ответ не Xray JSON (${b})`);
