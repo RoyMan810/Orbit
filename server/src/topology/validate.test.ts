@@ -20,6 +20,21 @@ function twoServers(): Topology {
   };
 }
 
+describe('validateTopology: адрес сервера (requires_address)', () => {
+  const withAddr = (address?: string, roles = ['dummy-addr']) => {
+    const t = singleServer();
+    t.servers.push({ id: 'n1', ...(address === undefined ? {} : { address }), roles });
+    t.modules['test-dummy'] = {};
+    return t;
+  };
+  const addrIssues = (t: Topology) => check(t).filter((i) => i.path === 'servers[1].address');
+  it('пустой адрес', () => expect(addrIssues(withAddr())).toMatchObject([{ rule: 'R1', severity: 'error', message: expect.stringContaining('"dummy-addr" модуля test-dummy требует адрес сервера "n1"') }]));
+  it('пустая строка', () => expect(addrIssues(withAddr(''))).toHaveLength(1));
+  it.each(['1.2.3', 'foo bar'])('некорректный "%s"', (a) => expect(addrIssues(withAddr(a))).toHaveLength(1));
+  it.each(['203.0.113.5', '2001:db8::1', 'node1.example.com'])('корректный "%s"', (a) => expect(check(withAddr(a))).toEqual([]));
+  it('роль без флага с пустым адресом проходит', () => expect(check(withAddr(undefined, ['dummy-agent']))).toEqual([]));
+});
+
 describe('validateTopology: допустимые топологии', () => {
   it('T1: всё на одном сервере', () => expect(check(singleServer())).toEqual([]));
   it('T2: контроллер отдельно, main с panel+sub+ingress, две ноды', () => expect(check(twoServers())).toEqual([]));
@@ -150,14 +165,13 @@ describe('validateTopology: недоверенные строки (схема)',
     t.firewall.ssh = { allow_from: ['any'] };
     expect(check(t)).toHaveLength(1);
   });
-  it('address, expected_exit_ip, local_dir, id', () => {
+  it('expected_exit_ip, local_dir, id', () => {
     const t = twoServers();
-    t.servers[0].address = 'host.example.com';
     t.links[0].expected_exit_ip = '1.2.3.4; x';
     t.links[0].id = 'Bad Id';
     t.servers[1].id = '-x';
     t.backups = { local_dir: '/var/../etc' };
-    expect(msgs(t).sort()).toEqual(['schema backups.local_dir', 'schema links[0].expected_exit_ip', 'schema links[0].id', 'schema servers[0].address', 'schema servers[1].id']);
+    expect(msgs(t).sort()).toEqual(['schema backups.local_dir', 'schema links[0].expected_exit_ip', 'schema links[0].id', 'schema servers[1].id']);
     t.backups = { local_dir: '/var/backups/orbit' };
     expect(check(t).some((i) => i.path === 'backups.local_dir')).toBe(false);
   });

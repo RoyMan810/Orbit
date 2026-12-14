@@ -111,7 +111,9 @@
             "$ref": "#/definitions/id"
           },
           "address": {
-            "$ref": "#/definitions/ip"
+            "type": "string",
+            "maxLength": 253,
+            "description": "IPv4, IPv6 или имя хоста; формат проверяет validateTopology"
           },
           "roles": {
             "type": "array",

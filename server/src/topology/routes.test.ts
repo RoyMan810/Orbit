@@ -71,7 +71,7 @@ describe('/api/modules', () => {
     const list = (await send('GET', '/api/modules')).json() as { id: string; roles: { name: string }[]; config_schema: unknown }[];
     expect(list.map((m) => m.id)).toContain('test-node');
     const dummy = list.find((m) => m.id === 'test-dummy')!;
-    expect(dummy.roles.map((r) => r.name)).toEqual(['dummy-web', 'dummy-agent']);
+    expect(dummy.roles.map((r) => r.name)).toEqual(['dummy-web', 'dummy-agent', 'dummy-addr']);
     expect(dummy.config_schema).toMatchObject({ type: 'object' });
   });
 

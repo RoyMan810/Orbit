@@ -134,7 +134,8 @@
         "provides": { "$ref": "#/definitions/provides", "description": "Возможности, которые даёт роль" },
         "optional": { "type": "boolean", "description": "Необязательная роль (ТЗ 7)" },
         "network_mode": { "type": "string", "description": "Например host" },
-        "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" }
+        "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
+        "requires_address": { "type": "boolean", "description": "Роли нужен адрес сервера (IPv4, IPv6 или имя хоста); проверяется до применения (R1)" }
       },
       "if": { "type": "object", "properties": { "ports": {} }, "required": ["ports"] },
       "then": { "type": "object", "required": ["network_mode"], "properties": { "network_mode": { "const": "host" } } }
