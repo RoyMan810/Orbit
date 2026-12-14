@@ -93,6 +93,12 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
           running = false;
           return reply.code(400).send({ error: 'confirm_dangerous', message: 'В плане есть опасные шаги, нужно отдельное подтверждение' });
         }
+        const checked = await checkOptions(r.topology, request.session!.jwt);
+        if (checked.errors.length) {
+          running = false;
+          return reply.code(400).send({ error: 'option_invalid', message: checked.errors.join('; ') });
+        }
+        checked.warnings.forEach((w) => request.log.warn({}, w));
         const author = request.session!.username;
         const procedure = startProcedure(db, 'apply', author, { plan: r.current });
         const run: Run = { events: [], done: false, listeners: new Set() };
@@ -124,7 +130,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
             running = false;
             if (runs.size > 20) runs.delete(runs.keys().next().value!);
           });
-        return { procedure_id: procedure };
+        return { procedure_id: procedure, ...(checked.warnings.length ? { warnings: checked.warnings } : {}) };
       } catch (e) {
         running = false;
         throw e;
@@ -156,13 +162,8 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     raw.on('close', () => run.listeners.delete(listener));
   });
 
-  // CR-18: допустимые значения полей config_schema от хука options
-  app.get<{ Params: { id: string }; Querystring: { role?: string; server?: string } }>('/api/modules/:id/options', async (request, reply) => {
-    const manifest = registry.get(request.params.id);
-    if (!manifest) return reply.code(404).send({ error: 'not_found' });
-    const rel = manifest.hooks?.options;
-    if (!rel) return { options: {} };
-    const { role = '', server = '' } = request.query;
+  // CR-18: хук options со списком допустимых значений; контекст роли берётся из черновика
+  async function callOptions(manifest: NonNullable<ReturnType<typeof registry.get>>, rel: string, role: string, server: string, jwt: string) {
     const topology = readTopology('topology');
     // роли ещё может не быть в топологии (форма открыта до размещения): тогда контекст любой уже размещённой роли модуля
     // (адреса и домены в нём те же; панель для options ноды ищется по ним)
@@ -176,9 +177,42 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         // эта роль не размещена или без стека: пробуем следующую
       }
     }
+    const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role) : {};
+    return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, hookRunOptions(manifest, opts.hook));
+  }
+
+  /** CR-18: «перед применением значение проверяется снова». Ошибки значений; хук недоступен: предупреждение, не отказ. */
+  async function checkOptions(topology: Topology, jwt: string): Promise<{ errors: string[]; warnings: string[] }> {
+    const errors: string[] = [];
+    const warnings: string[] = [];
+    for (const p of placedRoles(topology, registry)) {
+      const manifest = p.moduleId ? registry.get(p.moduleId) : undefined;
+      const rel = manifest?.hooks?.options;
+      if (!manifest || !rel) continue;
+      try {
+        const out = await callOptions(manifest, rel, p.name, p.server.id, jwt);
+        if (out.status === 'fail') throw new Error(out.message ?? 'хук options отказал');
+        for (const [field, list] of Object.entries(out.options ?? {})) {
+          if (!Array.isArray(list) || !list.length) continue;
+          const allowed = list.map((x) => (x && typeof x === 'object' ? (x as { const?: unknown }).const : x));
+          const value = p.server.role_config?.[p.name]?.[field] ?? topology.modules[manifest.id]?.config?.[field];
+          if (value !== undefined && !allowed.includes(value)) errors.push(`Сервер ${p.server.id}, роль ${p.name}: значение ${field}=${JSON.stringify(value)} нет в списке допустимых (${allowed.map(String).join(', ')})`);
+        }
+      } catch (e) {
+        warnings.push(`Сервер ${p.server.id}, роль ${p.name}: допустимые значения не проверены (хук options недоступен: ${msg(e)})`);
+      }
+    }
+    return { errors, warnings };
+  }
+
+  app.get<{ Params: { id: string }; Querystring: { role?: string; server?: string } }>('/api/modules/:id/options', async (request, reply) => {
+    const manifest = registry.get(request.params.id);
+    if (!manifest) return reply.code(404).send({ error: 'not_found' });
+    const rel = manifest.hooks?.options;
+    if (!rel) return { options: {} };
+    const { role = '', server = '' } = request.query;
     try {
-      const secrets = role ? await loadRoleSecrets(makeClient(request.session!.jwt), registry, manifest.id, role) : {};
-      const out = await runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, hookRunOptions(manifest, opts.hook));
+      const out = await callOptions(manifest, rel, role, server, request.session!.jwt);
       if (out.status === 'fail') return reply.code(502).send({ error: 'hook_failed', message: out.message ?? 'хук options отказал' });
       return { options: out.options ?? {}, ...(out.message ? { message: out.message } : {}) };
     } catch (e) {
