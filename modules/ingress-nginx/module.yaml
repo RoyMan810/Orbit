@@ -1,0 +1,23 @@
+# Модуль ingress-nginx: один ingress на сервер (R3, R4). Документация и отклонения: README.md
+id: ingress-nginx
+version: 0.1.0
+config_schema: config_schema.json
+roles:
+  ingress:
+    description: nginx в host-сети на 80/443, проксирует к службам на 127.0.0.1
+    network_mode: host
+    ports:
+      - {port: 80, proto: tcp}
+      - {port: 443, proto: tcp}
+    stack:
+      run_directory: /opt/orbit/ingress
+      project_name: orbit-ingress
+      # Каталог conf монтируется целиком: однофайловый bind-mount теряет обновления при замене файла (inode)
+      files:
+        - {template: templates/compose.yaml.hbs, path: compose.yaml, compose: true}
+        - {template: templates/nginx.conf.hbs, path: conf/nginx.conf}
+        - {template: templates/sites.conf.hbs, path: conf/conf.d/sites.conf}
+      # TODO(T5): после изменения файлов conf/* ядро выполняет перезагрузку. Поля пока нет в схеме манифеста;
+      # ожидается files[].on_change и stack.reload: {service: nginx, command: "nginx -c /etc/nginx/orbit/nginx.conf -t && nginx -c /etc/nginx/orbit/nginx.conf -s reload"}
+      # (-c обязателен: без него nginx -t проверяет не наш конфиг).
+      # Секрет DNS_API_TOKEN (DNS-01) не объявлен: секреты стека безусловны, см. README, «Открытые вопросы».
