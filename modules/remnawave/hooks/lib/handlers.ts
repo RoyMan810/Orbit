@@ -1,5 +1,5 @@
 // Обработчики хуков модуля remnawave. Хук один на все роли, роль берётся из входа.
-import { randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import type { Handler, HookInput, HookOutput } from './io.ts';
 import { fetchSubscription, PanelClient, PanelError, type Deps } from './panel.ts';
 
@@ -97,6 +97,32 @@ export const install: Handler = async (input, deps) => {
     return ok(`Токен страницы выпущен, действует до ${daysUntil(deps, Number(cfg.token_days))}`, { secrets: { SUB_API_TOKEN: tok } });
   }
   return ok();
+};
+
+// ---- grant (CR-22)
+
+const TOKEN_NAME_MAX = 30; // панель отвечает 400 на имя токена длиннее 30 знаков (стенд M2)
+
+/** `orbit-<модуль>-<роль>`; длинное имя режется с детерминированным хвостом-хешем, чтобы имена разных потребителей не совпали. */
+export function grantTokenName(module: string, role: string): string {
+  const full = `orbit-${module}-${role}`;
+  if (full.length <= TOKEN_NAME_MAX) return full;
+  const tail = createHash('sha256').update(full).digest('hex').slice(0, 6);
+  return `${full.slice(0, TOKEN_NAME_MAX - 7)}-${tail}`;
+}
+
+export const grant: Handler = async (input, deps) => {
+  const g = input.grant;
+  if (!g) return fail('В входе хука нет данных grant');
+  if (!g.scopes.length) return fail(`Потребитель ${g.consumer.module}/${g.consumer.role} не объявил права (requires[].scopes): токен без явных scopes получил бы полный доступ`);
+  if (!input.secrets.ADMIN_PASSWORD) return fail('Нет пароля администратора панели: токен выпускается от его имени');
+  const cfg = need(input).module.config;
+  const c = clientOf(input, deps);
+  await c.waitReady(READY_MS);
+  const jwt = await adminJwt(c, String(cfg.admin_username), input.secrets.ADMIN_PASSWORD);
+  const days = Number(cfg.token_days);
+  const token = await c.createToken(jwt, { name: grantTokenName(g.consumer.module, g.consumer.role), scopes: g.scopes, expiresInDays: days });
+  return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}, действует до ${daysUntil(deps, days)}`, secret: token };
 };
 
 // ---- wire

@@ -60,6 +60,7 @@ hooks_timeout_s: 300
 hooks:
   install: hooks/install.ts
   wire: hooks/wire.ts
+  grant: hooks/grant.ts
   health: hooks/health.ts
   remove: hooks/remove.ts
   options: hooks/options.ts

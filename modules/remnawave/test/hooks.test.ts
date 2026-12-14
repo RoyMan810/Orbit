@@ -5,7 +5,7 @@ import { buildContext } from '../../../server/src/render/context.ts';
 import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
-import { hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
+import { grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
 import { redactInbound } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
@@ -362,5 +362,40 @@ describe('вспомогательное', () => {
   });
   it('топология T3: страница на отдельном сервере получает адрес панели по домену', () => {
     expect(buildContext(t3(), registry, 'sub', 'subscription-page').endpoints['remnawave.api']).toBe('https://panel.example.com');
+  });
+});
+
+describe('grant (CR-22)', () => {
+  const g = (consumer: { module: string; role: string }, scopes: string[]): HookInput => ({
+    ...input('grant', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' }),
+    grant: { capability: 'remnawave.api', scopes, consumer: { ...consumer, server: 'main' } },
+  });
+  const secretOf = (r: { out?: string }) => (JSON.parse(r.out!) as { secret?: string }).secret!;
+
+  it('выпускает токен с явными scopes и коротким именем', async () => {
+    const { panel } = await wired();
+    const r = await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read', 'system:read']));
+    expect(out(r).status).toBe('ok');
+    expect(panel.state.tokens.get(secretOf(r))).toEqual(['users:read', 'system:read']);
+    const call = panel.calls.filter((c) => c.path === '/api/tokens').at(-1)!;
+    expect(call.body).toMatchObject({ name: 'orbit-bedolaga-bot', scopes: ['users:read', 'system:read'] });
+    expect(r.out).not.toContain('Pw-1');
+  });
+
+  it('длинное имя режется до 30 знаков, имена разных потребителей не совпадают', () => {
+    const a = grantTokenName('bedolaga-cabinet', 'cabinet-frontend');
+    const b = grantTokenName('bedolaga-cabinet', 'cabinet-frontend2');
+    expect(a.length).toBeLessThanOrEqual(30);
+    expect(a).not.toBe(b);
+    expect(a).toBe(grantTokenName('bedolaga-cabinet', 'cabinet-frontend'));
+    expect(grantTokenName('a', 'b')).toBe('orbit-a-b');
+  });
+
+  it('пустые scopes: fail без запросов к панели', async () => {
+    const panel = fakePanel();
+    const r = out(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, [])));
+    expect(r.status).toBe('fail');
+    expect(r.message).toContain('не объявил права');
+    expect(panel.calls).toEqual([]);
   });
 });
