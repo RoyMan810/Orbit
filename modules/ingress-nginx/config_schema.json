@@ -1,0 +1,20 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "cert_mode": {
+      "enum": ["acme_http01", "acme_dns01", "custom"],
+      "default": "acme_http01",
+      "description": "Способ получения сертификата: ACME HTTP-01 (порт 80), ACME DNS-01 (порт 80 закрыт) или свой сертификат"
+    },
+    "acme_email": { "type": "string", "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", "description": "Адрес для учётной записи ACME (Let's Encrypt), формат email; нужен при acme_*" },
+    "dns_provider": { "type": "string", "pattern": "^dns_[a-z0-9_]+$", "description": "Имя dns-хука acme.sh для DNS-01, например dns_cf" },
+    "extra_config": {
+      "type": "object",
+      "default": {},
+      "additionalProperties": { "type": "string" },
+      "description": "Дополнительная конфигурация домена: домен → директивы nginx в его server-блоке (проверяются тем же nginx -t)"
+    }
+  }
+}
