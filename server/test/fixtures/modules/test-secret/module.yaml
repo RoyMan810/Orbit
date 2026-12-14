@@ -1,0 +1,15 @@
+# Фикстура: секреты от администратора (поля config_schema с writeOnly) и обычный секрет install
+id: test-secret
+version: 0.1.0
+config_schema: config_schema.json
+roles:
+  test-secret:
+    restart_dangerous: true
+    stack:
+      run_directory: /opt/test-secret
+      project_name: test-secret
+      secrets: [BOT_TOKEN, API_KEY, CERTS_PANEL_EXAMPLE_COM_KEY]
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+hooks:
+  install: hooks/install.ts

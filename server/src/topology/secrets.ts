@@ -1,0 +1,129 @@
+// Секреты, которые вводит администратор: поля config_schema модуля с `writeOnly: true` (ADR 0004).
+// Значение уходит в секретную Variable Komodo при сохранении черновика, в топологии остаётся маркер.
+import type { ModuleRegistry } from '../modules/registry.ts';
+import { variableName } from '../render/context.ts';
+import type { Topology } from './types.ts';
+
+export interface SecretMarker {
+  $secret: 'set';
+  /** Метка смены секрета (мс эпохи): отличие от применённой топологии даёт перезапуск ролей в плане. */
+  rev: number;
+}
+
+export interface SecretField {
+  path: string[];
+  schema: Record<string, unknown>;
+  value: unknown;
+}
+
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+
+export const isMarker = (x: unknown): x is SecretMarker => isObj(x) && x.$secret === 'set' && typeof x.rev === 'number';
+
+/**
+ * writeOnly-поля схемы на любой глубине: properties всегда, additionalProperties-словарь по ключам из данных.
+ * shortcut: $ref, allOf/oneOf и массивы не обходятся; добавить, когда схема модуля начнёт их использовать.
+ */
+export function secretFields(schema: Record<string, unknown>, data: unknown, path: string[] = []): SecretField[] {
+  const out: SecretField[] = [];
+  const obj = isObj(data) ? data : {};
+  const props = isObj(schema.properties) ? schema.properties : {};
+  const visit = (key: string, sub: unknown) => {
+    if (!isObj(sub)) return;
+    if (sub.writeOnly === true) out.push({ path: [...path, key], schema: sub, value: obj[key] });
+    else out.push(...secretFields(sub, obj[key], [...path, key]));
+  };
+  for (const [k, s] of Object.entries(props)) visit(k, s);
+  if (isObj(schema.additionalProperties)) for (const k of Object.keys(obj)) if (!(k in props)) visit(k, schema.additionalProperties);
+  return out;
+}
+
+/** Имя секрета: путь полей в UPPER_SNAKE (всё, кроме [A-Za-z0-9], заменяется на `_`). */
+export const secretName = (path: string[]): string => path.join('_').replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
+
+const getAt = (o: Record<string, unknown>, path: string[]): unknown => path.reduce<unknown>((a, k) => (isObj(a) ? a[k] : undefined), o);
+function setAt(o: Record<string, unknown>, path: string[], v: unknown) {
+  const parent = getAt(o, path.slice(0, -1));
+  if (!isObj(parent)) return;
+  if (v === undefined) delete parent[path.at(-1)!];
+  else parent[path.at(-1)!] = v;
+}
+
+export interface SecretWrite {
+  moduleId: string;
+  path: string[];
+  /** Имя Variable Komodo. */
+  variable: string;
+  /** Значение для Variable (base64, если у поля contentEncoding: base64). */
+  value: string;
+}
+
+/**
+ * Разбирает топологию при сохранении. `merged`: заданные строки остаются (для проверки схемы), пустые и пропущенные
+ * поля заменены маркером из прошлого черновика («не менять»). `writes`: что записать в Variables.
+ */
+export function collectSecretWrites(topology: Topology, prev: Topology | null, registry: ModuleRegistry): { merged: Topology; writes: SecretWrite[]; errors: string[] } {
+  const merged = structuredClone(topology);
+  const writes: SecretWrite[] = [];
+  const errors: string[] = [];
+  for (const [id, m] of Object.entries(merged?.modules ?? {})) {
+    const schema = registry.configSchema(id);
+    if (!schema || !isObj(m?.config)) continue;
+    for (const f of secretFields(schema, m.config)) {
+      const old = getAt((prev?.modules[id]?.config ?? {}) as Record<string, unknown>, f.path);
+      if (isMarker(f.value)) continue;
+      if (typeof f.value === 'string' && f.value !== '') {
+        const b64 = f.schema.contentEncoding === 'base64';
+        const where = `поле ${f.path.join('.')} модуля ${id}`;
+        // K4: Komodo отвечает 400 на управляющие символы в значении Variable
+        // eslint-disable-next-line no-control-regex
+        if (!b64 && /[\u0000-\u001f\u007f]/.test(f.value)) {
+          errors.push(`Секрет (${where}) содержит управляющие символы (например, перевод строки); Komodo такие значения не принимает.`);
+          continue;
+        }
+        writes.push({ moduleId: id, path: f.path, variable: variableName(id, secretName(f.path)), value: b64 ? Buffer.from(f.value, 'utf8').toString('base64') : f.value });
+      } else setAt(m.config, f.path, isMarker(old) ? old : undefined);
+    }
+  }
+  return { merged, writes, errors };
+}
+
+/** Заменяет введённые значения маркерами (топология для БД и ответов). */
+export function sealSecrets(merged: Topology, writes: SecretWrite[], rev = Date.now()): Topology {
+  const out = structuredClone(merged);
+  for (const w of writes) setAt(out.modules[w.moduleId].config!, w.path, { $secret: 'set', rev } satisfies SecretMarker);
+  return out;
+}
+
+/** Метки смены секретов топологии: `<модуль>/<имя секрета>` → rev. */
+export function markerRevs(t: Topology | null, registry: ModuleRegistry): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const [id, m] of Object.entries(t?.modules ?? {})) {
+    const schema = registry.configSchema(id);
+    if (schema) for (const f of secretFields(schema, m.config)) if (isMarker(f.value)) out.set(`${id}/${secretName(f.path)}`, f.value.rev);
+  }
+  return out;
+}
+
+/** Имена writeOnly-секретов модуля (Variable создана при сохранении формы, а не install и не планом). */
+export function adminSecretNames(t: Topology, moduleId: string, registry: ModuleRegistry): Set<string> {
+  const schema = registry.configSchema(moduleId);
+  return new Set(schema ? secretFields(schema, t.modules[moduleId]?.config).map((f) => secretName(f.path)) : []);
+}
+
+/**
+ * Параметры для проверки по config_schema: маркер и пустая строка вынуты из данных (маркер считается заданным значением).
+ * `required`: по ошибке схемы required находит writeOnly-поле и говорит, задан ли секрет (маркер) или нет.
+ */
+export function configForCheck(schema: Record<string, unknown>, config: Record<string, unknown>) {
+  const plain = structuredClone(config);
+  const fields = secretFields(schema, plain);
+  for (const f of fields) if (isMarker(f.value) || f.value === '') setAt(plain, f.path, undefined);
+  const required = (e: { keyword: string; instancePath: string; params: Record<string, unknown> }) => {
+    if (e.keyword !== 'required') return undefined;
+    const path = [...e.instancePath.split('/').slice(1), String(e.params.missingProperty)].join('\u0000');
+    const f = fields.find((x) => x.path.join('\u0000') === path);
+    return f && { field: f, set: isMarker(f.value) };
+  };
+  return { plain, required };
+}

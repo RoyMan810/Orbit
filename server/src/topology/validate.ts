@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { createAjv } from '../ajv.ts';
 import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
+import { configForCheck } from './secrets.ts';
 import schema from './topology.schema.json' with { type: 'json' };
 import type { Issue, IssueRule, Topology } from './types.ts';
 
@@ -64,7 +65,19 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       add('R1', `modules.${id}`, `Модуль "${id}" не найден среди установленных.`, 'Уберите модуль или выберите из списка модулей.');
       continue;
     }
-    for (const e of registry.validateConfig(id, m.config ?? {})) {
+    const schema = registry.configSchema(id);
+    const sec = schema ? configForCheck(schema, m.config ?? {}) : null;
+    const errors = registry.validateConfig(id, sec?.plain ?? m.config ?? {});
+    // writeOnly: маркер = значение задано; required по такому полю проверяем сами, `if` (if/then) из-за него пропускаем
+    const secretErrors = errors.map((e) => sec?.required(e as never));
+    for (const r of secretErrors) {
+      if (r && !r.set) {
+        const label = typeof r.field.schema.title === 'string' ? r.field.schema.title : r.field.path.join('.');
+        add('schema', `modules.${id}.config.${r.field.path.join('.')}`, `Задайте «${label}» в форме модуля ${id}.`, 'Введите значение в поле формы модуля: оно сохраняется как секрет и больше не показывается.');
+      }
+    }
+    for (const [i, e] of errors.entries()) {
+      if (secretErrors[i] || (e.keyword === 'if' && secretErrors.some(Boolean))) continue;
       const where = fmtPath(e);
       const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
       add('schema', `modules.${id}.config${where ? '.' + where : ''}`, `Неверный параметр модуля "${id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах модуля.');

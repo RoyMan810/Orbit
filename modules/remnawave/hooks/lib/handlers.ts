@@ -77,9 +77,8 @@ export const install: Handler = async (input, deps) => {
       WEBHOOK_SECRET_HEADER: () => randomBytes(32).toString('hex'),
       POSTGRES_PASSWORD: () => randomBytes(24).toString('hex'),
       ADMIN_PASSWORD: genPassword,
-      TELEGRAM_BOT_TOKEN: () => '', // необязательный: пустая Variable
     };
-    for (const [k, f] of Object.entries(gen)) if (have[k] === undefined || (!have[k] && k !== 'TELEGRAM_BOT_TOKEN')) out[k] = f();
+    for (const [k, f] of Object.entries(gen)) if (!have[k]) out[k] = f();
     return ok(Object.keys(out).length ? `Выданы секреты: ${Object.keys(out).join(', ')}` : 'Секреты уже есть', { secrets: out });
   }
   const token = have.API_TOKEN;

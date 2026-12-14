@@ -68,6 +68,57 @@ export function applyOptions(schema: Record<string, unknown>, options: Record<st
   return { ...rest, properties: out };
 }
 
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+/** Маркер секрета в черновике (writeOnly-поля, ADR 0004): значения секретов Console не получает. */
+export const isSecretMarker = (x: unknown): boolean => isObj(x) && x.$secret === 'set';
+
+/** Копия значения без маркеров секретов: в форме поле пустое, а не объект там, где схема ждёт строку. */
+export function hideMarkers(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(hideMarkers);
+  if (!isObj(v)) return v;
+  return Object.fromEntries(Object.entries(v).filter(([, x]) => !isSecretMarker(x)).map(([k, x]) => [k, hideMarkers(x)]));
+}
+
+/** Возвращает маркеры из original туда, где форма оставила поле пустым («не менять»); введённое значение побеждает. */
+export function restoreMarkers(form: unknown, original: unknown): unknown {
+  if (!isObj(form) || !isObj(original)) return form;
+  const out = { ...form };
+  for (const [k, o] of Object.entries(original)) {
+    if (isSecretMarker(o)) {
+      if (out[k] === undefined || out[k] === '') out[k] = o;
+    } else out[k] = restoreMarkers(out[k], o);
+  }
+  return out;
+}
+
+/** Ошибки required по полям с маркером (секрет задан) и вызванные ими if/then не показываем. */
+export function dropSecretErrors<E extends { name?: string; params?: Record<string, unknown> }>(errors: E[], value: unknown): E[] {
+  const keys = new Set<string>();
+  const collect = (v: unknown) => isObj(v) && Object.entries(v).forEach(([k, x]) => (isSecretMarker(x) ? keys.add(k) : collect(x)));
+  collect(value);
+  const secret = (e: E) => e.name === 'required' && keys.has(String(e.params?.missingProperty));
+  return errors.some(secret) ? errors.filter((e) => !secret(e) && e.name !== 'if') : errors;
+}
+
+/** uiSchema для writeOnly-полей по схеме (без кода модуля): поле пароля и подсказка; additionalProperties-словари тоже. */
+export function secretUiSchema(schema: Record<string, unknown>, value: unknown, hints: { set: string; hidden: string }): Record<string, unknown> {
+  const ui: Record<string, unknown> = {};
+  const val = isObj(value) ? value : {};
+  const field = (sub: unknown, v: unknown): Record<string, unknown> | undefined => {
+    if (!isObj(sub)) return undefined;
+    if (sub.writeOnly === true) return { 'ui:widget': 'password', 'ui:help': isSecretMarker(v) ? hints.set : hints.hidden };
+    const inner = secretUiSchema(sub, v, hints);
+    return Object.keys(inner).length ? inner : undefined;
+  };
+  for (const [k, sub] of Object.entries(isObj(schema.properties) ? schema.properties : {})) {
+    const u = field(sub, val[k]);
+    if (u) ui[k] = u;
+  }
+  const dict = field(schema.additionalProperties, undefined);
+  if (dict) ui.additionalProperties = dict;
+  return ui;
+}
+
 /** Добавляет роль серверу (без дублей) либо убирает её вместе с role_config. Возвращает новую топологию. */
 export function setRole(t: Topology, serverId: string, role: string, on: boolean): Topology {
   return {

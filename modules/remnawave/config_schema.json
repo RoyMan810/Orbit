@@ -2,6 +2,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
+  "if": { "properties": { "panel_notifications": { "const": true } }, "required": ["panel_notifications"] },
+  "then": { "required": ["telegram_bot_token"] },
   "properties": {
     "admin_username": {
       "type": "string",
@@ -13,6 +15,12 @@
       "type": "boolean",
       "default": false,
       "description": "Telegram-уведомления самой панели. По умолчанию выключены, чтобы не дублировать уведомления Orbit"
+    },
+    "telegram_bot_token": {
+      "type": "string",
+      "title": "Токен бота панели",
+      "writeOnly": true,
+      "description": "TELEGRAM_BOT_TOKEN панели (нужен при panel_notifications). Хранится как секрет Komodo, после сохранения не показывается"
     },
     "token_days": {
       "type": "integer",

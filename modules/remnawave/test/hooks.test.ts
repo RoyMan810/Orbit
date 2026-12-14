@@ -35,7 +35,7 @@ describe('install panel', () => {
     const r = out(await run(install, p, input('install', 'panel', 'main')));
     expect(r.status).toBe('ok');
     const s = r.secrets!;
-    expect(Object.keys(s).sort()).toEqual(['ADMIN_PASSWORD', 'APP_SECRET', 'METRICS_PASS', 'POSTGRES_PASSWORD', 'TELEGRAM_BOT_TOKEN', 'WEBHOOK_SECRET_HEADER']);
+    expect(Object.keys(s).sort()).toEqual(['ADMIN_PASSWORD', 'APP_SECRET', 'METRICS_PASS', 'POSTGRES_PASSWORD', 'WEBHOOK_SECRET_HEADER']);
     expect(s.APP_SECRET).toMatch(/^[0-9a-f]{128}$/); // openssl rand -hex 64
     expect(s.POSTGRES_PASSWORD).toMatch(/^[0-9a-f]{48}$/); // openssl rand -hex 24
     expect(s.WEBHOOK_SECRET_HEADER).toMatch(/^[0-9a-f]{64}$/); // .env.sample: ровно 64
