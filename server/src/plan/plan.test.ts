@@ -19,3 +19,13 @@ describe('захват контроллера', () => {
     expect(d.dangerous).toBe(false);
   });
 });
+
+describe('порядок ingress и хуков', () => {
+  it('wire/health ролей сервера идут после шагов ingress этого сервера', () => {
+    const ids = plan().steps.map((s) => s.id);
+    const ingressLast = Math.max(...ids.map((id, i) => (id.startsWith('main-ingress:') && !id.includes(':hook:') ? i : -1)));
+    const late = ids.map((id, i) => (/:hook:(wire|health)$/.test(id) && !id.startsWith('main-ingress') ? i : -1)).filter((i) => i >= 0);
+    expect(late.length).toBeGreaterThan(0);
+    for (const i of late) expect(i).toBeGreaterThan(ingressLast);
+  });
+});

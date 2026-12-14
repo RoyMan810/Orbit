@@ -6,7 +6,7 @@ import { addRevision, finishProcedure } from '../journal.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
-import { PlanError, type Plan, type Step } from '../plan/plan.ts';
+import { orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { buildContext, variableName } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
 
@@ -71,6 +71,20 @@ function writeOrbitStacks(db: Db, author: string, names: string[]): void {
   ).run('orbit_stacks', JSON.stringify([...new Set(names)].sort()), author, new Date().toISOString());
 }
 
+/** Последние результаты health по стеку для плана. */
+export function readHealth(db: Db): Record<string, { status: string; message: string | null }> {
+  const rows = db.prepare('SELECT stack, status, message FROM health_state').all() as { stack: string; status: string; message: string | null }[];
+  return Object.fromEntries(rows.map((r) => [r.stack, { status: r.status, message: r.message }]));
+}
+
+function writeHealth(db: Db, stack: string, status: 'ok' | 'degraded' | 'fail' | 'unknown', message?: string): void {
+  db.prepare(
+    'INSERT INTO health_state (stack, status, message, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(stack) DO UPDATE SET status = excluded.status, message = excluded.message, updated_at = excluded.updated_at',
+  ).run(stack, status, message ?? null, new Date().toISOString());
+}
+
+const isHealth = (s: Step) => s.kind === 'hook' && s.data?.hook === 'health';
+
 /** Создаёт секретную Variable или обновляет значение, если она уже есть (повтор хука безопасен). */
 async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
   const have = await client.getVariable(name).then(() => true, (e: unknown) => (e instanceof KomodoError ? false : Promise.reject(e)));
@@ -90,6 +104,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const written: { stack: string; path: string; previous: string | null; contents: string }[] = [];
   let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
   let error: string | undefined;
+  let failedId: string | undefined;
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   const exec = async (s: Step): Promise<string | undefined> => {
@@ -210,6 +225,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     try {
       const note = await exec(s);
       track(s);
+      if (isHealth(s)) writeHealth(db, s.stack, note ? 'degraded' : 'ok', note ? scrub(String(note)) : undefined);
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
     } catch (e) {
       let unknown = isUnknownOutcome(e) || e instanceof HookUnknownError;
@@ -228,19 +244,29 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           // сверка не удалась: остаётся «неизвестно»
         }
       }
+      if (isHealth(s)) writeHealth(db, s.stack, e instanceof HookError ? 'fail' : 'unknown', scrub(msg(e)));
       status = unknown ? 'unknown' : 'failed';
       let text = msg(e);
       if (!unknown && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
         const back = await rollback(s.stack);
         if (back) text += ` ${back}`;
       }
+      failedId = s.id;
       error = scrub(`${s.id}: ${text}`);
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'error', message: text });
       break;
     }
   }
 
+  // процедура оборвалась до health: проверка не выполнена, это «неизвестно», а не «ок»
+  const reached = new Set(plan.steps.slice(0, plan.steps.findIndex((s) => s.id === failedId) + 1).map((s) => s.id));
+  for (const s of plan.steps) if (failedId && isHealth(s) && !reached.has(s.id)) writeHealth(db, s.stack, 'unknown', 'процедура прервалась до проверки');
   if (status === 'succeeded') {
+    // роли нет в топологии: запись о проверке не нужна
+    const names = orbitStackNames(d.topology, null, registry);
+    for (const r of db.prepare('SELECT stack FROM health_state').all() as { stack: string }[]) {
+      if (!names.includes(r.stack)) db.prepare('DELETE FROM health_state WHERE stack = ?').run(r.stack);
+    }
     // прежде всего фиксируем применённое состояние: оно нужно следующему плану
     const before = d.applied ? JSON.stringify(d.applied, null, 2) : '';
     const after = JSON.stringify(d.topology, null, 2);
