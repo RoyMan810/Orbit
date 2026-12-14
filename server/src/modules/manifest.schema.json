@@ -1,0 +1,143 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Манифест модуля Orbit (module.yaml), ТЗ 7, ADR 0003",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "version", "roles"],
+  "definitions": {
+    "relPath": { "type": "string", "minLength": 1, "description": "Относительный путь внутри каталога модуля" },
+    "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+    "proto": { "enum": ["tcp", "udp"] },
+    "capability": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$", "description": "Имя возможности, например remnawave.api" },
+    "expose": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["port", "kind"],
+      "properties": {
+        "port": { "$ref": "#/definitions/port" },
+        "kind": { "enum": ["http", "webhook", "ws"], "description": "Тип публикуемого порта; по нему ingress строит конфигурацию прокси" },
+        "domain_key": { "type": "string", "minLength": 1, "description": "Ключ домена в topology.domains" }
+      }
+    },
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "description": { "type": "string", "description": "Описание роли для интерфейса" },
+        "stack": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["run_directory", "project_name", "files"],
+          "description": "Стек Komodo в режиме «файлы на сервере» (ADR 0003)",
+          "properties": {
+            "run_directory": { "type": "string", "pattern": "^/", "description": "Абсолютный каталог на сервере, как в официальной инструкции" },
+            "project_name": { "type": "string", "minLength": 1, "description": "Имя проекта compose" },
+            "files": {
+              "type": "array",
+              "minItems": 1,
+              "description": "Файлы стека. Compose-файл: с флагом compose: true или, если флага нет ни у кого, первый",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["template", "path"],
+                "properties": {
+                  "template": { "$ref": "#/definitions/relPath", "description": "Шаблон: путь внутри каталога модуля" },
+                  "path": { "type": "string", "minLength": 1, "description": "Путь файла относительно run_directory" },
+                  "compose": { "type": "boolean" }
+                }
+              }
+            },
+            "secrets": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+              "description": "Имена секретов, которые роль использует как [[ИМЯ]]"
+            }
+          }
+        },
+        "expose": {
+          "oneOf": [
+            { "$ref": "#/definitions/expose" },
+            { "type": "array", "items": { "$ref": "#/definitions/expose" } }
+          ],
+          "description": "Публикуемые порты роли (один объект или массив)"
+        },
+        "ports": {
+          "type": "array",
+          "description": "Порты, которые роль занимает на хосте сама (правило R5)",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["port", "proto"],
+            "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" } }
+          }
+        },
+        "optional": { "type": "boolean", "description": "Необязательная роль (ТЗ 7)" },
+        "network_mode": { "type": "string", "description": "Например host" }
+      }
+    }
+  },
+  "properties": {
+    "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Идентификатор модуля, kebab-case; совпадает с именем каталога" },
+    "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$", "description": "semver" },
+    "roles": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
+      "additionalProperties": { "$ref": "#/definitions/role" },
+      "description": "Роли модуля: имя роли глобально уникально (R1)"
+    },
+    "requires": {
+      "type": "array",
+      "description": "Нужные возможности",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability"],
+        "properties": { "capability": { "$ref": "#/definitions/capability" }, "min": { "type": ["string", "number"], "description": "Минимальная версия" } }
+      }
+    },
+    "provides": {
+      "type": "array",
+      "description": "Предоставляемые возможности, тот же вид, что в requires",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["capability"],
+        "properties": { "capability": { "$ref": "#/definitions/capability" } }
+      }
+    },
+    "config_schema": { "$ref": "#/definitions/relPath", "description": "JSON Schema параметров; из неё строятся формы" },
+    "firewall": {
+      "type": "array",
+      "description": "Порты помимо ingress",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["port", "proto"],
+        "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "type": "string" } }
+      }
+    },
+    "backup": { "type": "object", "description": "Что бэкапить (форма уточняется в задаче о бэкапах)" },
+    "checks": { "$ref": "#/definitions/relPath", "description": "Файл проверок Gatus (только endpoints)" },
+    "detect": { "type": "object", "description": "Признаки для принятия существующей установки" },
+    "hooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Исполняемые файлы модуля с JSON на входе и выходе",
+      "properties": {
+        "install": { "$ref": "#/definitions/relPath" },
+        "wire": { "$ref": "#/definitions/relPath" },
+        "health": { "$ref": "#/definitions/relPath" },
+        "discover": { "$ref": "#/definitions/relPath" },
+        "adopt": { "$ref": "#/definitions/relPath" },
+        "upgrade_pre": { "$ref": "#/definitions/relPath" },
+        "upgrade_post": { "$ref": "#/definitions/relPath" },
+        "remove": { "$ref": "#/definitions/relPath" },
+        "options": { "$ref": "#/definitions/relPath", "description": "CR-18: только читает, возвращает допустимые значения полей config_schema" }
+      }
+    },
+    "images": { "$ref": "#/definitions/relPath", "description": "Файл образов, закреплённых по digest" },
+    "compatibility": { "$ref": "#/definitions/relPath", "description": "Проверенные версии зависимостей" }
+  }
+}
