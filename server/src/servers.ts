@@ -24,7 +24,9 @@ export function mapState(state: string | undefined): 'online' | 'offline' | 'dis
 export function buildSetupCommand(p: { version: string; coreAddress: string; name: string; privateKey: string }): string {
   const raw = `https://raw.githubusercontent.com/moghtech/komodo/v${p.version}`;
   // путь config/periphery.config.toml и флаги setup-periphery.py проверены 13.12.2026 (docs/m1/stand-results.md)
+  // Docker по официальной инструкции Remnawave (get.docker.com), если его ещё нет (CR-20): стеки модулей без него не запустятся
   return (
+    `{ command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh; } && ` +
     `curl -fsSL ${raw}/scripts/setup-periphery.py | python3 - --version v${p.version}` +
     ` --config-url ${raw}/config/periphery.config.toml --core-address ${p.coreAddress}` +
     ` --connect-as ${p.name} --onboarding-key ${p.privateKey} && systemctl enable periphery`
