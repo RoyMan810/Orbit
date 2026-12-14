@@ -282,6 +282,28 @@ export class KomodoClient {
     return u;
   }
 
+  // Права через группу (стенд M2, docs/m2/stand-results.md): имена группы и пользователя принимаются вместо id.
+  listUserGroups() {
+    return this.call<{ _id: { $oid: string }; name: string; users?: string[] }[]>('read', 'ListUserGroups');
+  }
+
+  createUserGroup(name: string) {
+    return this.call('write', 'CreateUserGroup', { name });
+  }
+
+  addUserToUserGroup(p: { user_group: string; user: string }) {
+    return this.call('write', 'AddUserToUserGroup', p);
+  }
+
+  /** Права группы на все ресурсы типа, в том числе будущие. */
+  updatePermissionOnResourceType(p: { group: string; resource_type: 'Server' | 'Stack'; level: 'Read'; specific: string[] }) {
+    return this.call('write', 'UpdatePermissionOnResourceType', {
+      user_target: { type: 'UserGroup', id: p.group },
+      resource_type: p.resource_type,
+      permission: { level: p.level, specific: p.specific },
+    });
+  }
+
   // Запросы мастера (T6), проверены на стенде в T8 (docs/m1/stand-results.md).
   listUsers() {
     return this.call<KomodoUser[]>('read', 'ListUsers');

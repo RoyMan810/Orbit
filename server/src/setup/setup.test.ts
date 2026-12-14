@@ -31,6 +31,10 @@ beforeEach(async () => {
   writeFileSync(join(dir, 'bootstrap-admin'), 'boot-pass\n');
   client = {
     listUsers: vi.fn().mockResolvedValue([user('orbit-bootstrap')]),
+    listUserGroups: vi.fn().mockResolvedValue([]),
+    createUserGroup: vi.fn().mockResolvedValue({}),
+    addUserToUserGroup: vi.fn().mockResolvedValue({}),
+    updatePermissionOnResourceType: vi.fn().mockResolvedValue({}),
     createServiceUser: vi.fn().mockResolvedValue(user('orbit-service')),
     createApiKeyForServiceUser: vi.fn().mockResolvedValue({ key: 'K-key', secret: 'S-secret' }),
     createVariable: vi.fn().mockResolvedValue({}),
@@ -277,6 +281,41 @@ describe('шаг 2: сбои и повторы', () => {
     expect(client.createApiKeyForServiceUser.mock.calls[0][0].name).toMatch(/^orbit-[0-9a-f]{8}$/);
     expect(JSON.parse(readFileSync(join(dir, 'komodo-service.json'), 'utf8'))).toEqual({ key: 'K-key', secret: 'S-secret' });
     expect(existsSync(join(dir, 'komodo-service.json.tmp'))).toBe(false);
+  });
+});
+
+describe('права служебного пользователя (ТЗ 17)', () => {
+  const finish = async () => {
+    await start();
+    await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    return post('/api/setup/admin/totp', { code: '123456' });
+  };
+
+  it('группа orbit-service: создана, пользователь добавлен, права на тип Server (Read+Terminal) и Stack (Read)', async () => {
+    expect((await finish()).statusCode).toBe(200);
+    expect(client.createUserGroup).toHaveBeenCalledWith('orbit-service');
+    expect(client.addUserToUserGroup).toHaveBeenCalledWith({ user_group: 'orbit-service', user: 'orbit-service' });
+    expect(client.updatePermissionOnResourceType.mock.calls.map((c) => c[0])).toEqual([
+      { group: 'orbit-service', resource_type: 'Server', level: 'Read', specific: ['Terminal'] },
+      { group: 'orbit-service', resource_type: 'Stack', level: 'Read', specific: [] },
+    ]);
+  });
+
+  it('повтор: группа уже есть и пользователь в ней — не создаётся и не добавляется, права выдаются снова', async () => {
+    client.listUserGroups.mockResolvedValue([{ _id: { $oid: 'g1' }, name: 'orbit-service', users: ['id-orbit-service'] }]);
+    client.listUsers.mockResolvedValue([user('orbit-bootstrap'), user('orbit-service')]);
+    expect((await finish()).statusCode).toBe(200);
+    expect(client.createUserGroup).not.toHaveBeenCalled();
+    expect(client.addUserToUserGroup).not.toHaveBeenCalled();
+    expect(client.updatePermissionOnResourceType).toHaveBeenCalledTimes(2);
+  });
+
+  it('отказ Komodo при выдаче прав: 502 с названием шага, ключ не выпускается', async () => {
+    client.updatePermissionOnResourceType.mockRejectedValueOnce(new KomodoError('/write', 500, 'no'));
+    const r = await finish();
+    expect(r.statusCode).toBe(502);
+    expect(r.body).toContain('права служебного пользователя');
+    expect(client.createApiKeyForServiceUser).not.toHaveBeenCalled();
   });
 });
 
