@@ -4,7 +4,8 @@ ok=1
 [ "$P" = '22' ] || { echo "sshd слушает $P, ожидался 22"; ok=0; }
 ufw status | grep -q '^Status: active' || { echo "ufw не активен"; ok=0; }
 ADDED=$(ufw show added)
-printf '%s\n' "$ADDED" | grep -qxF 'ufw allow from 192.168.56.1 to any port 22 proto tcp comment '\''orbit:ssh'\''' || { echo "нет правила: "'ufw allow from 192.168.56.1 to any port 22 proto tcp comment '\''orbit:ssh'\'''; ok=0; }
+printf '%s\n' "$ADDED" | grep -qxF "ufw allow from "'192.168.56.1'" to any port 22 proto tcp comment 'orbit:ssh'" || { echo "нет правила SSH от "'192.168.56.1'; ok=0; }
+printf '%s\n' "$ADDED" | grep -qxF "ufw allow from "'fd17::1'" to any port 22 proto tcp comment 'orbit:ssh'" || { echo "нет правила SSH от "'fd17::1'; ok=0; }
 if [ $ok = 1 ]; then
   systemctl disable --now orbit-ufw-rollback.timer
   rm -f /etc/systemd/system/orbit-ufw-rollback.timer /etc/systemd/system/orbit-ufw-rollback.service

@@ -8,7 +8,7 @@
 | --- | --- |
 | `templates/read.sh` | Чтение состояния, только чтение. Секции `### orbit:<имя>`, в конце `### orbit:end`. Без ufw секции `status` и `added` пусты, `ufw-version` равна `none` |
 | `templates/apply.sh.hbs` | Применение. Контекст: `{rollback_seconds, install, add: [{port: number \| [a,b], proto, from: string \| null, comment}], remove_raw: string[]}` |
-| `templates/confirm.sh.hbs` | Подтверждение связи (CR-26). Контекст: `{ssh_port, ssh_lines}`, `ssh_lines` ядро строит той же формой, что `add` |
+| `templates/confirm.sh.hbs` | Подтверждение связи (CR-26). Контекст: `{ssh_port, ssh_from: string[]}`, ожидаемые строки `ufw show added` шаблон собирает сам |
 | `templates/check.sh.hbs` | Проверка портов снаружи с хоста мониторинга. Контекст: `{targets: [{address, port, proto}]}` |
 | `hooks/discover.ts` | Разбор вывода `read.sh` (`input.observed`) в `FirewallState`. Нет `observed` или нет `### orbit:end`: `status: fail` |
 

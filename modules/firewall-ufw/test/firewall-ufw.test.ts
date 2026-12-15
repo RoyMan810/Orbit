@@ -95,7 +95,7 @@ describe('шаблоны', () => {
     expectGolden(join(modDir, 'test/golden'), {
       'apply.sh': render('apply.sh.hbs', applyCtx),
       'apply-plain.sh': render('apply.sh.hbs', { rollback_seconds: 60, install: false, add: [], remove_raw: [] }),
-      'confirm.sh': render('confirm.sh.hbs', { ssh_port: 22, ssh_lines: ["ufw allow from 192.168.56.1 to any port 22 proto tcp comment 'orbit:ssh'"] }),
+      'confirm.sh': render('confirm.sh.hbs', { ssh_port: 22, ssh_from: ['192.168.56.1', 'fd17::1'] }),
       'check.sh': render('check.sh.hbs', { targets: [{ address: '192.168.56.12', port: 22, proto: 'tcp' }, { address: 'fd17::2', port: 443, proto: 'tcp' }, { address: '192.168.56.12', port: 1234, proto: 'udp' }] }),
     });
   });
