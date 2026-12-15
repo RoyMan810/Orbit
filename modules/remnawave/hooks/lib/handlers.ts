@@ -340,6 +340,8 @@ export const firewall: Handler = async (input, deps) => {
   const profile = node.configProfile?.activeConfigProfileUuid;
   const active = new Set((node.configProfile?.activeInbounds ?? []).map((i) => (typeof i === 'string' ? i : i.uuid)));
   const inbounds = (await c.inboundsRaw(token)).filter((i) => i.profileUuid === profile && (!active.size || active.has(i.uuid)));
+  // без inbound правил нет: ok с пустым списком закрыл бы порты клиентов
+  if (!profile || inbounds.length === 0) return fail(`у ноды ${name} в панели не найдены активные inbound: правила не построены, чтобы не закрыть порты клиентов`);
   const rules: NonNullable<HookOutput['firewall']>['rules'] = [];
   const drift: string[] = [];
   for (const i of inbounds) {
