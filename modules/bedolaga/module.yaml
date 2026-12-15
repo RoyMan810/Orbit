@@ -1,0 +1,49 @@
+# Модуль bedolaga: бот Telegram Bedolaga (с PostgreSQL и Redis) и веб-кабинет. Отклонения и хуки: README.md
+id: bedolaga
+version: 1.0.0
+config_schema: config_schema.json
+images: images.lock
+compatibility: compat.yaml
+roles:
+  bot:
+    description: Бот Bedolaga, PostgreSQL и Redis одним стеком по docker-compose.local.yml; веб-сервер бота только на 127.0.0.1
+    restart_dangerous: true
+    expose: {port: {config_key: web_api_port, default: 8080}, kind: webhook, domain_key: bot}
+    provides:
+      - {capability: bedolaga.bot}
+    requires:
+      # токен панели выдаёт хук grant модуля remnawave (CR-22); права из docs/m3/research-bedolaga.md, «Права токена панели для бота»
+      - capability: remnawave.api
+        secret: REMNAWAVE_API_KEY
+        scopes: [users:*, internal-squads:*, external-squads:*, nodes:*, hwid-user-devices:*, subscription-page-configs:*, hosts:read, subscriptions:read, system:read, bandwidth-stats:read, connections:read, config-profiles:read, subscription-request-history:read]
+    stack:
+      run_directory: /opt/bedolaga
+      project_name: bedolaga
+      # BOT_TOKEN вводит администратор в форме модуля (writeOnly); остальные выдаёт install (REMNAWAVE_API_KEY выдаёт grant)
+      secrets: [BOT_TOKEN, REMNAWAVE_API_KEY, POSTGRES_PASSWORD, WEB_API_DEFAULT_TOKEN, CABINET_JWT_SECRET, WEBHOOK_SECRET_TOKEN]
+      env_template: templates/bot.env.hbs
+      # Каталоги бота (uid 1000, B3) и сторож PostgreSQL из образа бота того же digest (файл под Commons Clause, в репозиторий не копируется, B2)
+      pre_deploy: >-
+        umask 022 && mkdir -p logs data/backups data/referral_qr uploads docker/postgres &&
+        chown -R 1000:1000 logs data uploads &&
+        docker run --rm --entrypoint cat ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.3.0@sha256:5b2eeee7ec2e742dbd1b20d66e5a6fb2ee76b3bb6b45d2d2def9644c340b9b7d /app/docker/postgres/pg-upgrade-guard.sh > docker/postgres/pg-upgrade-guard.sh
+      files:
+        - {template: templates/bot.compose.yaml.hbs, path: docker-compose.yml, compose: true}
+  cabinet:
+    description: Веб-кабинет Bedolaga (готовый образ, nginx внутри); /api/ на своём домене ingress направляет в бот
+    expose:
+      port: {config_key: cabinet_port, default: 3020}
+      kind: http
+      domain_key: cabinet
+      routes:
+        - {path: /api/, role: bot, strip_prefix: true}
+    requires:
+      - {capability: bedolaga.bot}
+    stack:
+      run_directory: /opt/bedolaga/cabinet
+      project_name: bedolaga-cabinet
+      files:
+        - {template: templates/cabinet.compose.yaml.hbs, path: docker-compose.yml, compose: true}
+hooks:
+  install: hooks/install.ts
+  health: hooks/health.ts

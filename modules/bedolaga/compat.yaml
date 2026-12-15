@@ -1,0 +1,5 @@
+# Пары версий вручную из заметок релизов (машиночитаемой таблицы у проекта нет, docs/m3/research-bedolaga.md, раздел 1):
+# кабинет 1.83.0 «Requires Bot v5.3.0+», бот 5.x требует Remnawave 3.0.0+ (docs Bedolaga). С панелью 3.4.x проверено на стенде M3.
+remnawave_min: 3.0.0
+verified:
+  - {bot: 5.3.0, cabinet: 1.83.0, remnawave_min: 3.0.0, stand: M3}

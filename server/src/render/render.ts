@@ -54,6 +54,7 @@ const hbs = Handlebars.create();
 // base64 для многострочных значений в pre_deploy: команда сворачивается в одну строку
 hbs.registerHelper('b64', (v: unknown) => Buffer.from(String(v), 'utf8').toString('base64'));
 hbs.registerHelper('sh', (v: unknown) => `'${String(v).replaceAll("'", `'\\''`)}'`);
+hbs.registerHelper('eq', (a: unknown, b: unknown) => a === b);
 
 /** null: у роли нет стека (встроенные роли и роли без stack). */
 export function renderRole(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string): RenderedStack | null {
