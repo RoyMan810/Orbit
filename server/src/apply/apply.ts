@@ -1,4 +1,5 @@
 // Применение плана (ТЗ 5): шаги по порядку, процедура журнала, ход выполнения в события.
+import { request } from 'node:https';
 import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
@@ -29,6 +30,25 @@ export interface ApplyDeps {
   emit: (e: ApplyEvent) => void;
   hookOptions?: RunOptions;
   poll?: { intervalMs?: number; timeoutMs?: number };
+  /** Проверка сайта после смены ingress; подменяется в тестах. */
+  probeSite?: (address: string, domain: string) => Promise<boolean>;
+}
+
+/**
+ * Сайт отвечает: любой HTTP-ответ по TLS с SNI домена (сертификат не проверяется, как curl -k).
+ * Проверяет процесс Orbit, а не терминал Komodo: periphery по официальному compose в мостовой сети,
+ * 127.0.0.1:443 хоста из неё недоступен (стенд M3).
+ */
+export function probeSite(address: string, domain: string, timeoutMs = 10_000): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = request({ host: address, port: 443, path: '/', servername: domain, headers: { host: domain }, rejectUnauthorized: false, timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(true);
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(false));
+    req.end();
+  });
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -133,22 +153,20 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     restored.add(stack);
   };
 
-  /** После деплоя нового ingress: каждый домен сайтов сервера отвечает на 127.0.0.1:443 (любой код кроме 000); иначе откат на прежний ingress. */
+  /** После деплоя нового ingress: каждый домен сайтов сервера отвечает по HTTPS (контроллер: 127.0.0.1, Orbit в сети хоста; иначе адрес сервера); иначе откат. */
   const verifySwitch = async (s: Step, rollbackOnFail = true): Promise<void> => {
     const domains = buildContext(d.topology, registry, s.server, 'ingress').ingress?.sites.map((x) => x.domain) ?? [];
-    const probe = (dom: string) =>
-      `curl -sk -o /dev/null -m 10 -w '%{http_code}' --resolve ${q(`${dom}:443:127.0.0.1`)} ${q(`https://${dom}/`)}; echo`;
+    const server = d.topology.servers.find((x) => x.id === s.server);
+    const address = server?.roles.includes('controller') ? '127.0.0.1' : server?.address;
+    const probe = d.probeSite ?? probeSite;
     let silent: string[] = domains;
-    for (let i = 0; i < CHECK_ATTEMPTS && silent.length; i++) {
+    for (let i = 0; address && i < CHECK_ATTEMPTS && silent.length; i++) {
       if (i) await new Promise((r) => setTimeout(r, d.poll?.intervalMs ?? 3000));
       const next: string[] = [];
-      for (const dom of silent) {
-        const r = await client.executeTerminal(s.server, probe(dom));
-        if (r.exitCode === null) throw new Error(`Проверка сайта ${dom} после смены ingress: код выхода не получен`); // исход неизвестен
-        if (r.lines.map((l) => l.trim()).filter(Boolean).at(-1) === '000' || r.exitCode !== 0) next.push(dom);
-      }
+      for (const dom of silent) if (!(await probe(address, dom))) next.push(dom);
       silent = next;
     }
+    if (silent.length && !address) silent = [`адрес сервера ${s.server} не задан, проверить сайты нельзя`];
     if (!silent.length) return;
     // повтор после прерванной смены: прежней конфигурации уже нет, откатывать некуда
     if (!rollbackOnFail) throw new PlanError(`Сайты не отвечают после смены ingress (${silent.join(', ')}); прежней конфигурации нет, проверьте новый ingress на сервере и повторите применение`);
