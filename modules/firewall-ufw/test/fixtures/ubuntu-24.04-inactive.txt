@@ -1,0 +1,24 @@
+### orbit:os
+ubuntu 24.04
+### orbit:ufw-version
+ufw 0.36.2
+### orbit:ufw-conf
+ENABLED=no
+IPV6=yes
+### orbit:status
+Status: inactive
+### orbit:added
+Added user rules (see 'ufw status' for running firewall):
+(None)
+### orbit:sshd-port
+22
+### orbit:rollback-timer
+NextElapseUSecMonotonic=infinity
+ActiveState=inactive
+### orbit:docker-backend
+{"Driver":"iptables","Info":[["EnableUserlandProxy","true"],["UserlandProxyPath","/usr/bin/docker-proxy"]]}
+### orbit:ip-forward
+1
+### orbit:docker-published
+/remnanode|host|{}
+### orbit:end

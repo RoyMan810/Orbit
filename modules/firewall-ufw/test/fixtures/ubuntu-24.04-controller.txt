@@ -1,0 +1,31 @@
+### orbit:os
+ubuntu 24.04
+### orbit:ufw-version
+ufw 0.36.2
+### orbit:ufw-conf
+ENABLED=no
+IPV6=yes
+### orbit:status
+Status: inactive
+### orbit:added
+Added user rules (see 'ufw status' for running firewall):
+(None)
+### orbit:sshd-port
+22
+### orbit:rollback-timer
+NextElapseUSecMonotonic=infinity
+ActiveState=active
+### orbit:docker-backend
+{"Driver":"iptables","Info":[["EnableUserlandProxy","true"],["UserlandProxyPath","/usr/bin/docker-proxy"]]}
+### orbit:ip-forward
+1
+### orbit:docker-published
+/infallible_einstein|host|{}
+/orbit-orbit-1|host|{}
+/orbit-caddy|host|{}
+/orbit-gatus-1|orbit_default|{"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"8081"}]}
+/komodo-periphery-1|komodo_default|{"8120/tcp":null}
+/komodo-core-1|komodo_default|{"9120/tcp":[{"HostIp":"127.0.0.1","HostPort":"9120"}]}
+/komodo-ferretdb-1|komodo_default|{"27017/tcp":null,"27018/tcp":null,"8088/tcp":null}
+/komodo-postgres-1|komodo_default|{"5432/tcp":null}
+### orbit:end

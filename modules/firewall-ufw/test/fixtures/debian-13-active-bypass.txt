@@ -1,0 +1,33 @@
+### orbit:os
+debian 13
+### orbit:ufw-version
+ufw 0.36.2
+### orbit:ufw-conf
+ENABLED=yes
+IPV6=yes
+### orbit:status
+Status: active
+Logging: on (low)
+Default: deny (incoming), allow (outgoing), deny (routed)
+New profiles: skip
+
+To                         Action      From
+--                         ------      ----
+22/tcp                     ALLOW IN    192.168.56.1               # orbit:ssh
+
+### orbit:added
+Added user rules (see 'ufw status' for running firewall):
+ufw allow from 192.168.56.1 to any port 22 proto tcp comment 'orbit:ssh'
+### orbit:sshd-port
+22
+### orbit:rollback-timer
+NextElapseUSecMonotonic=infinity
+ActiveState=inactive
+### orbit:docker-backend
+{"Driver":"iptables","Info":[["EnableUserlandProxy","true"],["UserlandProxyPath","/usr/bin/docker-proxy"]]}
+### orbit:ip-forward
+1
+### orbit:docker-published
+/g-local|bridge|{"80/tcp":[{"HostIp":"127.0.0.1","HostPort":"8083"}]}
+/g-pub|bridge|{"80/tcp":[{"HostIp":"0.0.0.0","HostPort":"8082"},{"HostIp":"::","HostPort":"8082"}]}
+### orbit:end
