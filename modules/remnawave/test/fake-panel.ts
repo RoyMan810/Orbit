@@ -19,6 +19,8 @@ export function fakePanel(opts: { base?: string } = {}) {
     users: [] as Record<string, unknown>[],
     profiles: [{ uuid: '11111111-1111-4111-8111-111111111111', name: 'main-profile' }],
     squads: [] as { uuid: string; name: string }[],
+    /** Inbound профиля; по умолчанию один с секретом в rawInbound. */
+    inbounds: undefined as Record<string, unknown>[] | undefined,
     connectNodes: true,
     /** Первый запрос с такими method и path оборвётся после применения (исход неизвестен). */
     dropAfterWrite: undefined as string | undefined,
@@ -76,7 +78,7 @@ export function fakePanel(opts: { base?: string } = {}) {
       return needScope('config-profiles:read') ?? json(200, { total: 1, configProfiles: state.profiles.map((p) => ({ ...p, config: { privateKey: 'SECRET-REALITY-KEY' } })) });
     }
     if (method === 'GET' && path === '/api/config-profiles/inbounds') {
-      return needScope('config-profiles:read') ?? json(200, { total: 1, inbounds: [{ uuid: 'in-1', profileUuid: state.profiles[0].uuid, rawInbound: { privateKey: 'SECRET-REALITY-KEY' } }] });
+      return needScope('config-profiles:read') ?? json(200, { total: 1, inbounds: state.inbounds ?? [{ uuid: 'in-1', profileUuid: state.profiles[0].uuid, rawInbound: { privateKey: 'SECRET-REALITY-KEY' } }] });
     }
     if (method === 'GET' && path === '/api/nodes') return needScope('nodes:read') ?? json(200, state.nodes);
     if (method === 'POST' && path === '/api/nodes') {

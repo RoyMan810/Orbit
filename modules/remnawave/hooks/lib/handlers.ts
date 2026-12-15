@@ -1,6 +1,7 @@
 // Обработчики хуков модуля remnawave. Хук один на все роли, роль берётся из входа.
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import type { Handler, HookInput, HookOutput } from './io.ts';
+import { inboundRules } from './firewall.ts';
 import { fetchSubscription, PanelClient, PanelError, type Deps } from './panel.ts';
 
 const READY_MS = 45_000; // хук живёт не дольше hooks_timeout_s манифеста (300 с)
@@ -316,4 +317,39 @@ export const options: Handler = async (input, deps) => {
   }
   const profiles = await c.listProfiles(token);
   return ok(undefined, { options: { config_profile: profiles.map((p) => ({ const: p.uuid, title: p.name })) } });
+};
+
+// ---- firewall
+
+/** ТЗ 11, 8.5: порты inbound ноды из панели (только чтение) и bridge-порты входящих каскадов. Пароль и ключи в вывод не идут. */
+export const firewall: Handler = async (input, deps) => {
+  if (input.role !== 'node') return ok(undefined, { firewall: { rules: [] } });
+  const ctx = need(input);
+  const c = clientOf(input, deps);
+  try {
+    await c.resolve();
+  } catch (e) {
+    return fail((e as Error).message);
+  }
+  const token = input.secrets.API_TOKEN;
+  if (!token) return fail('Токен Orbit для панели не выпущен');
+  const name = String(ctx.role_config.name || input.server);
+  const node = findNode(await c.listNodes(token), name, ctx.server.address);
+  if (!node) return fail(`Нода "${name}" не найдена в панели`);
+
+  const profile = node.configProfile?.activeConfigProfileUuid;
+  const active = new Set((node.configProfile?.activeInbounds ?? []).map((i) => (typeof i === 'string' ? i : i.uuid)));
+  const inbounds = (await c.inboundsRaw(token)).filter((i) => i.profileUuid === profile && (!active.size || active.has(i.uuid)));
+  const rules: NonNullable<HookOutput['firewall']>['rules'] = [];
+  const drift: string[] = [];
+  for (const i of inbounds) {
+    const r = inboundRules(i);
+    rules.push(...r.rules);
+    drift.push(...r.drift);
+  }
+  // каскад: сервер-источник подключается к bridge-порту этого сервера
+  for (const l of ctx.links) {
+    if (l.kind === 'cascade' && l.to === input.server) rules.push({ port: l.bridge_port, proto: l.outbound === 'hysteria2' ? 'udp' : 'tcp', from: `server:${l.from}` });
+  }
+  return ok(undefined, { firewall: { rules, ...(drift.length ? { drift } : {}) } });
 };
