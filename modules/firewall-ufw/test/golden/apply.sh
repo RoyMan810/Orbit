@@ -1,6 +1,8 @@
 # Применение правил UFW (ADR 0005): копия состояния, юниты отката, правила, включение. Сначала add, потом remove.
 set -eu
 command -v ufw >/dev/null || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ufw; }
+# идёт окно отката прошлого неподтверждённого применения: копию (точку возврата) не затираем
+[ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" = infinity ] || { echo "идёт окно отката прошлого применения: подтвердите или дождитесь отката"; exit 3; }
 B=/var/lib/orbit/ufw-backup
 rm -rf $B; mkdir -p $B
 cp -a /etc/ufw/*.rules /etc/ufw/ufw.conf $B/
@@ -44,15 +46,7 @@ ufw default allow outgoing
 ufw allow from '192.168.56.1' to any port 22 proto tcp comment 'orbit:ssh'
 ufw allow 443/tcp comment 'orbit:ingress'
 ufw allow from 'fd17::1' to any port 2000:3000 proto udp comment 'orbit:range'
-# raw из `ufw show added`: другие метасимволы shell недопустимы
-while IFS= read -r r; do
-  [ -n "$r" ] || continue
-  case $r in "ufw "*) ;; *) echo "не правило ufw: $r"; exit 4;; esac
-  case $r in *[\;\&\|\`\$\<\>\(\)\\]*) echo "недопустимые символы: $r"; exit 4;; esac
-  eval "ufw --force delete ${r#ufw }"
-done <<'ORBIT_REMOVE_EOF'
-ufw allow 8099/tcp
-ufw allow from 10.10.0.0/24 to any port 9100 proto tcp comment 'node-exporter'
-ORBIT_REMOVE_EOF
+ufw 'delete' 'allow' '8099/tcp' 
+ufw 'delete' 'allow' 'from' '10.10.0.0/24' 'to' 'any' 'port' '9100' 'proto' 'tcp' 'comment' 'node-exporter' 
 ufw --force enable
 ufw status verbose

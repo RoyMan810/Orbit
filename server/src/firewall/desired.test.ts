@@ -3,7 +3,7 @@ import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import type { ObservedRule } from '../hooks/runner.ts';
 import type { FirewallDecl } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
-import { desiredRules, diffRules, type RuleLine } from './desired.ts';
+import { canonAddr, desiredRules, diffRules, type RuleLine } from './desired.ts';
 
 /** Реестр фикстур с правилами файрвола у ролей. */
 function registryWith(fw: Record<string, FirewallDecl[]>) {
@@ -101,7 +101,7 @@ describe('desiredRules', () => {
 });
 
 describe('diffRules', () => {
-  const obs = (port: number, from: string | null, comment: string | null, proto: ObservedRule['proto'] = 'tcp'): ObservedRule => ({ port, proto, from, comment, v6: false, raw: `r${port}${from}${comment}` });
+  const obs = (port: number, from: string | null, comment: string | null, proto: ObservedRule['proto'] = 'tcp'): ObservedRule => ({ port, proto, from, comment, v6: false, raw: `r${port}${from}${comment}`, delete_argv: null });
   const want = [line(22, '1.1.1.1', 'ssh'), line(80, null, 'x.y')];
   it('совпадение даёт пустой результат', () => {
     expect(diffRules(want, [obs(22, '1.1.1.1', 'orbit:ssh'), obs(80, null, 'orbit:x.y')])).toEqual({ add: [], remove: [] });
@@ -110,10 +110,36 @@ describe('diffRules', () => {
     const stale = obs(8080, null, 'orbit:x.y');
     expect(diffRules(want, [obs(22, '1.1.1.1', 'orbit:ssh'), stale, obs(25, null, null), obs(26, null, 'manual')])).toEqual({ add: [want[1]], remove: [stale] });
   });
-  it('смена метки и источника: пересоздание; proto any не равен tcp', () => {
-    const d = diffRules(want, [obs(22, '1.1.1.1', 'orbit:other'), obs(80, null, 'orbit:x.y', 'any')]);
+  it('смена метки: только add (ufw перепишет метку), remove пуст', () => {
+    expect(diffRules(want, [obs(22, '1.1.1.1', 'orbit:other'), obs(80, null, 'orbit:x.y')])).toEqual({ add: [want[0]], remove: [] });
+  });
+  it('смена источника: пересоздание; proto any не равен tcp', () => {
+    const d = diffRules(want, [obs(22, '1.1.1.2', 'orbit:ssh'), obs(80, null, 'orbit:x.y', 'any')]);
     expect(d.add).toEqual(want);
     expect(d.remove).toHaveLength(2);
     expect(diffRules([line(22, '2001:db8::1', 'ssh')], [obs(22, '1.1.1.1', 'orbit:ssh')]).add).toHaveLength(1);
+  });
+});
+
+describe('canonAddr', () => {
+  it('канон ufw', () => {
+    expect(canonAddr('192.168.56.1/32')).toBe('192.168.56.1');
+    expect(canonAddr('10.10.0.5/24')).toBe('10.10.0.0/24');
+    expect(canonAddr('10.1.2.3')).toBe('10.1.2.3');
+    expect(canonAddr('FD17:625C:F037:0002:0000:0000:0000:0001')).toBe('fd17:625c:f037:2::1');
+    expect(canonAddr('2001:db8::1/128')).toBe('2001:db8::1');
+    expect(canonAddr('2001:DB8::5/32')).toBe('2001:db8::/32');
+    expect(canonAddr('::1')).toBe('::1');
+    expect(canonAddr('host.example')).toBeNull();
+    expect(canonAddr('10.0.0.1/33')).toBeNull();
+  });
+  it('имя хоста сервера не попадает в правила, сервер без адреса даёт warning', () => {
+    const t = manage(t2(), 'node1');
+    t.servers[0].address = 'ctl.example.com';
+    t.servers[1].address = undefined;
+    const reg = registryWith({ 'test-node': [{ port: 9100, proto: 'tcp', from: 'managed' }] });
+    const r = desiredRules(t, reg).node1;
+    expect(r.rules.filter((x) => x.port === 9100).map((x) => x.from)).toEqual(['203.0.113.22']);
+    expect(r.warnings).toEqual(['адрес сервера ctl не IP, правило 9100/tcp для него не создано', 'у сервера main нет адреса: он выпал из источников правила 9100/tcp, его агент может потерять доступ']);
   });
 });

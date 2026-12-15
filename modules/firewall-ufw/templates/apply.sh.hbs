@@ -3,6 +3,8 @@ set -eu
 {{#if install}}
 command -v ufw >/dev/null || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y ufw; }
 {{/if}}
+# идёт окно отката прошлого неподтверждённого применения: копию (точку возврата) не затираем
+[ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" = infinity ] || { echo "идёт окно отката прошлого применения: подтвердите или дождитесь отката"; exit 3; }
 B=/var/lib/orbit/ufw-backup
 rm -rf $B; mkdir -p $B
 cp -a /etc/ufw/*.rules /etc/ufw/ufw.conf $B/
@@ -46,18 +48,8 @@ ufw default allow outgoing
 {{#each add}}
 ufw allow {{#if from}}from {{sh from}} to any port {{#if port.length}}{{#each port}}{{#if @first}}{{this}}{{else}}:{{this}}{{/if}}{{/each}}{{else}}{{port}}{{/if}} proto {{proto}}{{else}}{{#if port.length}}{{#each port}}{{#if @first}}{{this}}{{else}}:{{this}}{{/if}}{{/each}}{{else}}{{port}}{{/if}}/{{proto}}{{/if}} comment {{sh comment}}
 {{/each}}
-{{#if remove_raw.length}}
-# raw из `ufw show added`: другие метасимволы shell недопустимы
-while IFS= read -r r; do
-  [ -n "$r" ] || continue
-  case $r in "ufw "*) ;; *) echo "не правило ufw: $r"; exit 4;; esac
-  case $r in *[\;\&\|\`\$\<\>\(\)\\]*) echo "недопустимые символы: $r"; exit 4;; esac
-  eval "ufw --force delete ${r#ufw }"
-done <<'ORBIT_REMOVE_EOF'
-{{#each remove_raw}}
-{{this}}
+{{#each remove}}
+ufw {{#each this}}{{sh this}} {{/each}}
 {{/each}}
-ORBIT_REMOVE_EOF
-{{/if}}
 ufw --force enable
 ufw status verbose

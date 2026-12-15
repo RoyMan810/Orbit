@@ -462,11 +462,28 @@ describe('firewall', () => {
       { ...link, id: 'b', from: 'edge2', outbound: 'hysteria2', bridge_port: 8445 },
       { ...link, id: 'c', from: 'main', to: 'other', outbound: 'vless', bridge_port: 8446 },
     ];
-    const r = await rulesOf([], t);
+    const r = await rulesOf([{ protocol: 'vless', port: 10000, listen: '127.0.0.1' }], t);
     expect(r.firewall!.rules).toEqual([
       { port: 8444, proto: 'tcp', from: 'server:edge1' },
       { port: 8445, proto: 'udp', from: 'server:edge2' },
     ]);
+  });
+  it('нет inbound или профиля у ноды: fail без секретов, не ok с пустым списком', async () => {
+    const none = await withInbounds([]);
+    const r1 = fw(await run(firewall, none.panel, none.i));
+    expect(r1).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдены активные inbound') });
+    const { panel, i } = await withInbounds([{ protocol: 'vless', port: 443 }]);
+    (panel.state.nodes[0] as { configProfile?: unknown }).configProfile = undefined;
+    const out = await run(firewall, panel, i);
+    expect(fw(out)).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдены активные inbound') });
+    expect(out.out).not.toContain('TOP-SECRET-KEY');
+  });
+  it('ответ панели не JSON: сообщение без фрагмента тела', async () => {
+    const { panel, i } = await withInbounds([{ protocol: 'vless', port: 443 }]);
+    const deps = { ...panel.deps, fetch: (async (u: string, init?: RequestInit) => (String(u).endsWith('/api/nodes') ? new Response('{"k":TOP-SECRET-BODY', { status: 200 }) : panel.deps.fetch(u, init))) as typeof fetch };
+    const out = await execute(firewall, i, deps);
+    expect(fw(out).status).toBe('fail');
+    expect(out.out).not.toContain('TOP-SECRET-BODY');
   });
   it('нода не найдена в панели -> fail с причиной; роль не node -> пусто без обращения к панели', async () => {
     const { panel, secrets } = await wired();

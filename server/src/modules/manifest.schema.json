@@ -4,6 +4,8 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "version", "roles"],
+  "if": { "properties": { "roles": { "maxProperties": 0 } } },
+  "then": { "required": ["provides"], "properties": { "provides": { "minItems": 1 } } },
   "definitions": {
     "relPath": { "type": "string", "minLength": 1, "description": "Относительный путь внутри каталога модуля" },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },

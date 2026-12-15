@@ -218,7 +218,9 @@ describe('loadModules: firewall (CR-25)', () => {
   it('модуль без ролей допустим, поле firewall модуля отвергается', () => {
     const ok = fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\nprovides:\n  - {capability: firewall.ufw}\n' } });
     expect(loadModules(ok).get('ufw')?.roles).toEqual({});
-    const bad = fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\nfirewall: []\n' } });
+    expect(errorsOf(fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\n' } })).length).toBeGreaterThan(0);
+    expect(errorsOf(fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\nprovides: []\n' } })).length).toBeGreaterThan(0);
+    const bad = fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\nprovides:\n  - {capability: firewall.ufw}\nfirewall: []\n' } });
     expect(errorsOf(bad)[0]).toContain('лишнее поле "firewall"');
   });
 });

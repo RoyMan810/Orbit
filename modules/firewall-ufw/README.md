@@ -7,13 +7,14 @@
 | Файл | Назначение |
 | --- | --- |
 | `templates/read.sh` | Чтение состояния, только чтение. Секции `### orbit:<имя>`, в конце `### orbit:end`. Без ufw секции `status` и `added` пусты, `ufw-version` равна `none` |
-| `templates/apply.sh.hbs` | Применение. Контекст: `{rollback_seconds, install, add: [{port: number \| [a,b], proto, from: string \| null, comment}], remove_raw: string[]}` |
+| `templates/apply.sh.hbs` | Применение. Контекст: `{rollback_seconds, install, add: [{port: number \| [a,b], proto, from: string \| null, comment}], remove: string[][]}` |
 | `templates/confirm.sh.hbs` | Подтверждение связи (CR-26). Контекст: `{ssh_port, ssh_from: string[]}`, ожидаемые строки `ufw show added` шаблон собирает сам |
 | `templates/check.sh.hbs` | Проверка портов снаружи с хоста мониторинга. Контекст: `{targets: [{address, port, proto}]}` |
 | `hooks/discover.ts` | Разбор вывода `read.sh` (`input.observed`) в `FirewallState`. Нет `observed` или нет `### orbit:end`: `status: fail` |
 
 ## Порядок применения
 
+0. Если таймер отката ещё взведён (идёт окно прошлого неподтверждённого применения), выход с кодом 3 до копии: точку возврата не затираем.
 1. `install`: `apt-get install ufw`, если команды нет.
 2. Копия `/etc/ufw/*.rules`, `ufw.conf`, `/etc/default/ufw` в `/var/lib/orbit/ufw-backup/`.
 3. Запись `/usr/local/sbin/orbit-ufw-rollback` и юнитов `orbit-ufw-rollback.service` и `.timer`, `daemon-reload`, `enable`, `restart`.
@@ -22,10 +23,14 @@
 
 Откат: возвращает файлы из копии, включает UFW заново, если в копии `ENABLED=yes` (иначе выключает), затем `systemctl disable --now` своего таймера, удаляет юниты. Таймер `OnActiveSec`, `AccuracySec=1s`, `RemainAfterElapse=false`, `OnBootSec` не используется (срабатывает сразу при большом аптайме). Стенд U2: `enable --now` не перевзводит таймер, который уже «active» в памяти, поэтому `restart`. Подтверждение (`confirm.sh`) при успехе снимает таймер и юниты, при неудаче печатает причины и выходит с кодом 3: таймер остаётся и откатит.
 
+## Свои и чужие правила
+
+Правило с комментарием `orbit:` считается своим, даже если его добавили руками (ADR 0005): ядро может изменить или удалить его по плану. Ключ сравнения: порт, протокол, источник, метка в ключ не входит. Повторный `ufw allow` с тем же ключом и другой меткой переписывает метку (стенд, ufw 0.36.2), поэтому смена метки это только `add`. Адреса источников ядро приводит к канону ufw (без `/32` и `/128`, биты хоста CIDR обнулены, IPv6 сжат), иначе `show added` не совпал бы с желаемым. Правила без метки `orbit:` не трогаются, кроме отмеченных в `delete_foreign`.
+
 ## Требования к ядру
 
 - Значения в `add` ядро проверяет само: адреса IP/CIDR, порты числами, `comment` по `orbit:[a-z0-9.:-]+`. Шаблон дополнительно берёт `from` и `comment` в `{{sh}}` (кавычки не выходят из слова, тест `comment с кавычкой`).
-- `remove_raw`: строки из `ufw show added` как есть. Шаблон вызывает `eval "ufw --force delete <остаток>"`, поэтому отвергает (код 4) строки не с `ufw ` и с метасимволами shell `; & | ` $ < > ( ) \`. Строка должна быть однострочной.
+- `remove`: список токенов команд удаления (`string[][]`), без префикса `ufw` (`["delete","allow","from","10.0.0.1","to","any","port","22","proto","tcp","comment","orbit:ssh"]`; значение comment без кавычек). Берёт ядро из `ObservedRule.delete_argv` (разбор `hooks/lib/parse.ts`; неразобранная форма даёт `null`, такое правило удалить нельзя). Шаблон пишет `ufw <токены>` (токены уже начинаются с `delete`), каждый токен через `{{sh}}`, без `eval`.
 - Форма добавления совпадает с `show added` (проверена на стенде U1): с источником `ufw allow from <from> to any port <port> proto <proto> comment '<comment>'`, без источника `ufw allow <port>/<proto> comment '<comment>'`. Диапазон портов пишется `a:b`.
 - Контроллер: periphery в контейнере не видит ufw и systemd хоста. Ядро оборачивает все скрипты в `docker run --rm -i --privileged --pid=host --net=host --entrypoint nsenter <образ periphery> -t 1 -m -u -n -i -- sh -c "base64 -d | bash"`, скрипт идёт в stdin в base64 (стенд U4). Это вынужденное отклонение от ТЗ (доступ periphery к сокету Docker и так равен root на хосте).
 

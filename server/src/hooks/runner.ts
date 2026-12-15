@@ -10,7 +10,7 @@ export interface HookFirewallRule {
   proto: 'tcp' | 'udp';
   from: FirewallFrom;
 }
-/** Правило из `ufw show added`: raw это строка как есть (нужна для удаления чужих правил). */
+/** Правило из `ufw show added`: raw это строка как есть (для показа). */
 export interface ObservedRule {
   port: PortOrRange;
   proto: 'tcp' | 'udp' | 'any';
@@ -18,8 +18,8 @@ export interface ObservedRule {
   comment: string | null;
   v6: boolean | null;
   raw: string;
-  /** Токены команды удаления без `ufw`; null: форма не разобрана, автоматически не удалять. */
-  delete_argv?: string[] | null;
+  /** Токены `ufw delete …` без префикса `ufw` (значение comment без кавычек); null: форма не разобрана, удалить нельзя. */
+  delete_argv: string[] | null;
 }
 /** Состояние файрвола сервера, которое хук discover поставщика firewall разбирает из вывода скрипта чтения. */
 export interface FirewallState {
@@ -43,9 +43,9 @@ export interface HookInput {
   context: RenderContext | null;
   /** Только объявленные ролью в stack.secrets: ИМЯ -> значение. */
   secrets: Record<string, string>;
-  /** Только хук grant (CR-22): возможность, права и потребитель. */
   /** Только хук discover поставщика firewall: сырой вывод скрипта чтения состояния. */
   observed?: string;
+  /** Только хук grant (CR-22): возможность, права и потребитель. */
   grant?: { capability: string; scopes: string[]; consumer: { module: string; role: string; server: string } };
 }
 
@@ -159,7 +159,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         if (fw !== undefined && (!fw || !Array.isArray(fw.rules) || !fw.rules.every(validFwRule) || (fw.drift !== undefined && !(Array.isArray(fw.drift) && fw.drift.every((d) => typeof d === 'string'))))) {
           return reject(new HookError(`${label}: поле firewall неверной формы`));
         }
-        if (parsed.firewall_state !== undefined && !(parsed.firewall_state && typeof parsed.firewall_state === 'object' && Array.isArray(parsed.firewall_state.rules))) {
+        if (parsed.firewall_state !== undefined && !(parsed.firewall_state && typeof parsed.firewall_state === 'object' && Array.isArray(parsed.firewall_state.rules) && parsed.firewall_state.rules.every((r) => r && (r.delete_argv === null || (Array.isArray(r.delete_argv) && r.delete_argv.every((x) => typeof x === 'string')))))) {
           return reject(new HookError(`${label}: поле firewall_state неверной формы`));
         }
         // выданные хуком секреты не должны попасть в message (и далее в журнал и SSE)

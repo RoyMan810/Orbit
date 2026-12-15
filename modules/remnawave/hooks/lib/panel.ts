@@ -141,7 +141,13 @@ export class PanelClient {
     }
     const text = await res.text();
     if (!text) return undefined as T;
-    const json = JSON.parse(text) as { response?: T };
+    let json: { response?: T };
+    try {
+      json = JSON.parse(text) as { response?: T };
+    } catch {
+      // текст ошибки JSON.parse цитирует тело ответа, а оно может содержать секреты
+      throw new PanelUnreachable(`Remnawave ${method} ${path}: ответ не JSON`);
+    }
     return (json.response ?? json) as T;
   }
 

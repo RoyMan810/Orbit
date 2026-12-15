@@ -27,17 +27,13 @@ function registry() {
   cpSync(resolve(root, 'server/test/fixtures/hooks'), join(tmp, 'hooks'), { recursive: true });
   cpSync(resolve(root, 'modules/firewall-ufw'), join(tmp, 'mods/firewall-ufw'), { recursive: true });
   writeFileSync(join(tmp, 'package.json'), '{"type":"module"}'); // хуки .ts как ESM, как в корне репозитория
-  // TODO: убрать заглушку после слияния исправлений волны 1 (apply.sh.hbs принимает remove: string[][]); сейчас в шаблоне ещё remove_raw
-  writeFileSync(join(tmp, 'mods/firewall-ufw/templates/apply.sh.hbs'), 'orbit-ufw-rollback.timer default deny\n{{#each remove}}{{#each this}}{{sh this}} {{/each}}\n{{/each}}');
   return { dir: join(tmp, 'mods'), registry: loadModules(join(tmp, 'mods')) };
 }
 
 const ssh: RuleLine = { port: 22, proto: 'tcp', from: '198.51.100.7', tag: 'ssh' };
-// delete_argv появится в разборе после исправлений волны 1: здесь выводится из raw
-const argvOf = (raw: string) => ['delete', ...raw.slice(4).replaceAll("'", '').split(' ')];
 const state = (over: Partial<FirewallState> = {}): FirewallState => {
   const s = { ...parseObserved(fixture('debian-13-mixed-rules')), ...over };
-  return { ...s, rules: s.rules.map((r) => ({ delete_argv: argvOf(r.raw), ...r })) };
+  return s;
 };
 const info = (over: Partial<FirewallInfo> = {}): FirewallInfo => ({ state: state(), error: null, desired: [ssh], warnings: [], drift: [], skip: null, ...over });
 const topo = (manage = true, extra: Record<string, unknown> = {}): Topology => {

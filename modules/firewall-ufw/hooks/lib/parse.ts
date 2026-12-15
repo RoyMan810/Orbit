@@ -28,29 +28,31 @@ const portOf = (a: string, b?: string): number | [number, number] => (b ? [Numbe
 
 /** Строка `ufw <действие> ...` из `ufw show added`. Неизвестная форма: port 0, proto any (ядро сочтёт правило чужим), raw сохранён. */
 export function parseRule(raw: string): ObservedRule {
-  const unknown: ObservedRule = { port: 0, proto: 'any', from: null, comment: null, v6: null, raw };
+  const unknown: ObservedRule = { port: 0, proto: 'any', from: null, comment: null, v6: null, raw, delete_argv: null };
   const head = /^ufw (allow|deny|limit|reject) (.*)$/.exec(raw);
   if (!head) return unknown;
   const cm = / comment '([^']*)'$/.exec(head[2]);
   const spec = cm ? head[2].slice(0, cm.index) : head[2];
   // не allow: правило чужое, метку не принимаем
   const comment = head[1] === 'allow' ? (cm?.[1] ?? null) : null;
+  const argv = (spec: string) => ['delete', head[1], ...spec.split(' '), ...(cm ? ['comment', cm[1]] : [])];
   let m = FROM_FORM.exec(spec);
-  if (m) return { port: portOf(m[2], m[3]), proto: (m[4] as 'tcp' | 'udp' | undefined) ?? 'any', from: m[1], comment, v6: m[1].includes(':'), raw };
+  if (m) return { port: portOf(m[2], m[3]), proto: (m[4] as 'tcp' | 'udp' | undefined) ?? 'any', from: m[1], comment, v6: m[1].includes(':'), raw, delete_argv: argv(spec) };
   m = SHORT_FORM.exec(spec);
-  if (m) return { port: portOf(m[1], m[2]), proto: (m[3] as 'tcp' | 'udp' | undefined) ?? 'any', from: null, comment, v6: null, raw };
+  if (m) return { port: portOf(m[1], m[2]), proto: (m[3] as 'tcp' | 'udp' | undefined) ?? 'any', from: null, comment, v6: null, raw, delete_argv: argv(spec) };
   return unknown;
 }
 
 const kv = (lines: string[] = []) => Object.fromEntries(lines.flatMap((l) => { const m = /^(\w+)=(.*)$/.exec(l.trim()); return m ? [[m[1], m[2]]] : []; }));
 
 function parseDocker(s: Record<string, string[]>): FirewallState['docker'] {
-  let backend: string | null;
+  // публикации разбираются независимо от бэкенда: `docker info` мог отдать null или ошибку, а контейнеры при этом есть
+  let backend: string | null = null;
+  let backendOk = true;
   try {
-    const j = JSON.parse((s['docker-backend'] ?? []).join('\n')) as { Driver?: string };
-    backend = j.Driver ?? null;
+    backend = (JSON.parse((s['docker-backend'] ?? []).join('\n')) as { Driver?: string } | null)?.Driver ?? null;
   } catch {
-    return null; // docker не установлен или не отвечает
+    backendOk = false;
   }
   const fwd = (s['ip-forward'] ?? []).join('').trim();
   const published: NonNullable<FirewallState['docker']>['published'] = [];
@@ -69,6 +71,7 @@ function parseDocker(s: Record<string, string[]>): FirewallState['docker'] {
       for (const b of binds ?? []) if (['', '0.0.0.0', '::'].includes(b.HostIp)) published.push({ container: name.replace(/^\//, ''), port: Number(b.HostPort), proto, host_ip: b.HostIp });
     }
   }
+  if (!backendOk && published.length === 0) return null; // docker не установлен или не отвечает
   return { backend, ip_forward: fwd === '' ? null : fwd === '1', published };
 }
 
