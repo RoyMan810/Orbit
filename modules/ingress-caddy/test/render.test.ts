@@ -151,9 +151,11 @@ describe('ingress-caddy: свой сертификат из формы', () => {
     expect(renderRole(t1(), registry, 'main', 'ingress')!.pre_deploy).toBe('true');
   });
   it('схема: custom_certs только при custom', () => {
-    const c = { 'a.example.com': { fullchain: chain } };
+    const c = { 'a.example.com': { fullchain: chain, key: '-----BEGIN PRIVATE KEY-----' } };
     expect(registry.validateConfig('ingress-caddy', { cert_mode: 'custom', custom_certs: c })).toEqual([]);
     expect(registry.validateConfig('ingress-caddy', { cert_mode: 'acme', custom_certs: c }).length).toBeGreaterThan(0);
+    expect(registry.validateConfig('ingress-caddy', { cert_mode: 'custom', custom_certs: { 'a.example.com': { fullchain: chain } } }).map((e) => e.keyword)).toContain('required');
+    expect(registry.validateConfig('ingress-caddy', { cert_mode: 'custom', custom_certs: { 'A.example.com': c['a.example.com'] } }).length).toBeGreaterThan(0);
     expect(registry.validateConfig('ingress-caddy', { cert_mode: 'custom', custom_certs: { '../x': { fullchain: chain } } }).length).toBeGreaterThan(0);
   });
 });

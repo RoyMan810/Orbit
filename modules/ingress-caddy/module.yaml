@@ -28,7 +28,9 @@ roles:
       # Файлы кладутся в общий с ingress-nginx каталог /opt/orbit/ingress/certs/<домен>/ (там же сертификаты установщика). Домены без ключа не трогаются.
       admin_secrets: true
       pre_deploy: >-
-        {{#each module.config.custom_certs}}{{#if (lookup this 'key')}}(umask 077 && mkdir -p /opt/orbit/ingress/certs/{{sh @key}} &&
-        printf %s {{sh (b64 fullchain)}} | base64 -d > /opt/orbit/ingress/certs/{{sh @key}}/fullchain.pem &&
-        printf %s {{lookup (lookup ../admin_secrets.custom_certs @key) 'key'}} | base64 -d > /opt/orbit/ingress/certs/{{sh @key}}/privkey.pem) &&
+        {{#each module.config.custom_certs}}{{#if (lookup this 'key')}}(umask 077 && mkdir -p /opt/orbit/ingress/certs/{{sh @key}} && cd /opt/orbit/ingress/certs/{{sh @key}} &&
+        { printf %s {{sh (b64 fullchain)}} | base64 -d > .fullchain.pem.new &&
+        printf %s {{lookup (lookup ../admin_secrets.custom_certs @key) 'key'}} | base64 -d > .privkey.pem.new &&
+        mv .fullchain.pem.new fullchain.pem && mv .privkey.pem.new privkey.pem; } ||
+        { rm -f .fullchain.pem.new .privkey.pem.new; exit 1; }) &&
         {{/if}}{{/each}}true
