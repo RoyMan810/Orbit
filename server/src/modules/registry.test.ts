@@ -187,4 +187,10 @@ describe('loadModules: проверки взаимосвязи полей', () =
     const dir = fixture({ foo: { 'module.yaml': base().replace('      files:', '      secrets: [TOKEN]\n      files:'), 't.hbs': '' } });
     expect(errorsOf(dir).join('\n')).toContain('нет хука install или wire');
   });
+  it('requires[].secret снимает проверку только со своего секрета', () => {
+    const yaml = base().replace('      files:', '      secrets: [TOKEN, OTHER]\n      files:').replace('roles:', 'requires:\n  - {capability: x.api, secret: TOKEN, scopes: [a]}\nroles:');
+    const msg = errorsOf(fixture({ foo: { 'module.yaml': yaml, 't.hbs': '' } })).join('\n');
+    expect(msg).toContain('"OTHER"');
+    expect(msg).not.toContain('"TOKEN"');
+  });
 });
