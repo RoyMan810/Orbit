@@ -99,4 +99,10 @@ describe('health: ожидание готовности', () => {
     expect((await health(input('health', 'bot', 'bot1', t2()), deps)).status).toBe('ok');
     expect(calls).toHaveLength(3);
   });
+
+  it('постоянный 404: без ожидания, сразу fail', async () => {
+    const { deps, calls } = fakeDeps({ '/health': { status: 404 } });
+    expect((await health(input('health', 'bot', 'bot1', t2()), deps)).status).toBe('fail');
+    expect(calls).toHaveLength(1);
+  });
 });

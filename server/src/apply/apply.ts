@@ -39,9 +39,9 @@ export interface ApplyDeps {
  * Проверяет процесс Orbit, а не терминал Komodo: periphery по официальному compose в мостовой сети,
  * 127.0.0.1:443 хоста из неё недоступен (стенд M3).
  */
-export function probeSite(address: string, domain: string, timeoutMs = 10_000): Promise<boolean> {
+export function probeSite(address: string, domain: string, timeoutMs = 10_000, port = 443): Promise<boolean> {
   return new Promise((resolve) => {
-    const req = request({ host: address, port: 443, path: '/', servername: domain, headers: { host: domain }, rejectUnauthorized: false, timeout: timeoutMs }, (res) => {
+    const req = request({ host: address, port, path: '/', servername: domain, headers: { host: domain }, rejectUnauthorized: false, timeout: timeoutMs }, (res) => {
       res.resume();
       resolve(true);
     });
@@ -158,8 +158,11 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
    * и команда на другой сервер в это время падает «Server is unreachable» (стенд M3, K12). Ждём все серверы топологии
    * в состоянии Ok два опроса подряд; не дождались: сбой смены, обычный откат.
    */
+  /** Серверы, чьи агенты были в сети перед сменой ingress контроллера: ждём только их (выключенная нода смену не откатывает). */
+  let agentsBefore = new Set<string>();
   const waitAgents = async (): Promise<void> => {
-    const want = new Set(d.topology.servers.map((x) => x.id));
+    const want = agentsBefore;
+    if (!want.size) return;
     let down: string[] = [...want];
     for (let i = 0, okInRow = 0; i < CHECK_ATTEMPTS && okInRow < 2; i++) {
       await new Promise((r) => setTimeout(r, d.poll?.intervalMs ?? 3000));
@@ -216,12 +219,18 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         await wait(await client.writeStackFileContents({ stack: s.stack, file_path: data.path as string, contents: data.contents as string }));
         written.push(writtenOf(s));
         return;
-      case 'ingress.switch':
+      case 'ingress.switch': {
+        // проверить сайты после смены можно только по адресу сервера: без него отказ до остановки старого ingress
+        const srv = d.topology.servers.find((x) => x.id === s.server);
+        const onController = !!srv?.roles.includes('controller');
+        if (!onController && !srv?.address) throw new PlanError(`У сервера ${s.server} не задан адрес: после смены ingress сайты не проверить. Укажите адрес сервера в Топологии`);
+        if (onController) agentsBefore = new Set((await client.listServers()).filter((x) => x.info?.state === 'Ok').map((x) => x.name));
         // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
         switched.set(s.stack, (await client.getStack(s.stack)).config);
         await wait(await client.destroyStack(s.stack));
         await client.updateStack(s.stack, data.config as never);
         return;
+      }
       case 'stack.deploy':
         await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
         if (switched.has(s.stack)) {

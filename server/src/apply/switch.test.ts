@@ -72,17 +72,36 @@ describe('смена типа ingress', () => {
 
   it('контроллер: после смены ждём переподключения агентов Komodo (K12)', async () => {
     const { k, run } = await setup();
-    const states = ['NotOk', 'Ok', 'Ok'];
+    // до смены Ok, затем обрыв и переподключение
+    const states = ['Ok', 'NotOk', 'Ok', 'Ok'];
     k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: states.shift() ?? 'Ok' } }]);
     expect(await run()).toBe('succeeded');
-    expect(k.api.listServers).toHaveBeenCalledTimes(3);
+    expect(k.api.listServers).toHaveBeenCalledTimes(4);
+  });
+
+  it('контроллер: сервер, который был не в сети до смены, не ждём', async () => {
+    const { k, run } = await setup();
+    k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: 'NotOk' } }]);
+    expect(await run()).toBe('succeeded');
   });
 
   it('контроллер: агенты не вернулись, смена откатывается', async () => {
     const { k, run, oldConfig } = await setup();
-    k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: 'NotOk' } }]);
+    let first = true;
+    k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: first ? ((first = false), 'Ok') : 'NotOk' } }]);
     expect(await run()).toBe('failed');
     expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
+  });
+
+  it('сервер без адреса и не контроллер: отказ до остановки старого ingress', async () => {
+    const { k, plan } = await setup();
+    const p = await plan();
+    const draft = topo('test2');
+    draft.servers[0] = { ...draft.servers[0], address: undefined, roles: ['ingress'] };
+    const db = openDb(':memory:');
+    const status = await runApply({ db, client: k.api as never, registry: fixtureRegistry(), topology: draft, applied: topo('test'), plan: p, replan: plan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 } });
+    expect(status).toBe('failed');
+    expect(k.calls.filter((c) => c.startsWith('destroyStack:'))).toEqual([]);
   });
 
   it('сбой посреди отката: unknown', async () => {
@@ -169,6 +188,6 @@ describe('смена ingress: определённый сбой после switc
 
 describe('probeSite', () => {
   it('нет соединения: сайт не отвечает', async () => {
-    expect(await probeSite('127.0.0.1', 'example.com', 2000)).toBe(false);
+    expect(await probeSite('127.0.0.1', 'example.com', 2000, 1)).toBe(false);
   });
 });
