@@ -1,0 +1,42 @@
+# Модуль firewall-ufw
+
+Поставщик возможности `firewall.ufw` (ADR 0005). Модуль не выполняет команд сам: ядро (`server/src/firewall/`) рендерит шаблоны, запускает их на сервере через терминал Komodo от root и передаёт вывод чтения хуку `discover`. Ролей у модуля нет.
+
+## Состав
+
+| Файл | Назначение |
+| --- | --- |
+| `templates/read.sh` | Чтение состояния, только чтение. Секции `### orbit:<имя>`, в конце `### orbit:end`. Без ufw секции `status` и `added` пусты, `ufw-version` равна `none` |
+| `templates/apply.sh.hbs` | Применение. Контекст: `{rollback_seconds, install, add: [{port: number \| [a,b], proto, from: string \| null, comment}], remove_raw: string[]}` |
+| `templates/confirm.sh.hbs` | Подтверждение связи (CR-26). Контекст: `{ssh_port, ssh_lines}`, `ssh_lines` ядро строит той же формой, что `add` |
+| `templates/check.sh.hbs` | Проверка портов снаружи с хоста мониторинга. Контекст: `{targets: [{address, port, proto}]}` |
+| `hooks/discover.ts` | Разбор вывода `read.sh` (`input.observed`) в `FirewallState`. Нет `observed` или нет `### orbit:end`: `status: fail` |
+
+## Порядок применения
+
+1. `install`: `apt-get install ufw`, если команды нет.
+2. Копия `/etc/ufw/*.rules`, `ufw.conf`, `/etc/default/ufw` в `/var/lib/orbit/ufw-backup/`.
+3. Запись `/usr/local/sbin/orbit-ufw-rollback` и юнитов `orbit-ufw-rollback.service` и `.timer`, `daemon-reload`, `enable`, `restart`.
+4. Проверка `NextElapseUSecMonotonic` ≠ `infinity`: иначе выход с кодом 3 до любых изменений правил.
+5. `default deny incoming`, `default allow outgoing`, затем `add`, затем `remove` (SSH не теряется при смене порта или адреса), `ufw --force enable`, вывод `ufw status verbose`.
+
+Откат: возвращает файлы из копии, включает UFW заново, если в копии `ENABLED=yes` (иначе выключает), затем `systemctl disable --now` своего таймера, удаляет юниты. Таймер `OnActiveSec`, `AccuracySec=1s`, `RemainAfterElapse=false`, `OnBootSec` не используется (срабатывает сразу при большом аптайме). Стенд U2: `enable --now` не перевзводит таймер, который уже «active» в памяти, поэтому `restart`. Подтверждение (`confirm.sh`) при успехе снимает таймер и юниты, при неудаче печатает причины и выходит с кодом 3: таймер остаётся и откатит.
+
+## Требования к ядру
+
+- Значения в `add` ядро проверяет само: адреса IP/CIDR, порты числами, `comment` по `orbit:[a-z0-9.:-]+`. Шаблон дополнительно берёт `from` и `comment` в `{{sh}}` (кавычки не выходят из слова, тест `comment с кавычкой`).
+- `remove_raw`: строки из `ufw show added` как есть. Шаблон вызывает `eval "ufw --force delete <остаток>"`, поэтому отвергает (код 4) строки не с `ufw ` и с метасимволами shell `; & | ` $ < > ( ) \`. Строка должна быть однострочной.
+- Форма добавления совпадает с `show added` (проверена на стенде U1): с источником `ufw allow from <from> to any port <port> proto <proto> comment '<comment>'`, без источника `ufw allow <port>/<proto> comment '<comment>'`. Диапазон портов пишется `a:b`.
+- Контроллер: periphery в контейнере не видит ufw и systemd хоста. Ядро оборачивает все скрипты в `docker run --rm -i --privileged --pid=host --net=host --entrypoint nsenter <образ periphery> -t 1 -m -u -n -i -- sh -c "base64 -d | bash"`, скрипт идёт в stdin в base64 (стенд U4). Это вынужденное отклонение от ТЗ (доступ periphery к сокету Docker и так равен root на хосте).
+
+## Формат вывода check.sh
+
+Одна строка на цель: `<адрес> <порт> <proto> <результат>`. Для tcp проверка `timeout 3 bash -c '</dev/tcp/<адрес>/<порт>'` (IPv6-адрес как есть, стенд U5): код 0 `open`; 124 `closed` (DROP); код 1 и `Connection refused` в stderr `filtered-pass` (файрвол пропустил, никто не слушает); иначе `unknown`. UDP всегда `unknown`.
+
+## Не проверено на стенде
+
+- Диапазоны портов (`a:b`, в UFW требуют proto): формы `show added` и удаления.
+- Чистый Debian 13 без ufw (установка `apt-get install ufw`): на стенде ufw уже стоит.
+- Ubuntu 26.04 (нет VM).
+- Правила `deny`, `limit`, `reject` и формы `show added` вне перечисленных разбираются как «неизвестная форма» (`port: 0`, `proto: any`, `raw` сохранён), ядро считает их чужими.
+- Capability названа `firewall.ufw` (схема реестра требует точку), в постановке было `firewall`.

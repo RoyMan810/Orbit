@@ -1,0 +1,44 @@
+# Применение правил UFW (ADR 0005): копия состояния, юниты отката, правила, включение. Сначала add, потом remove.
+set -eu
+B=/var/lib/orbit/ufw-backup
+rm -rf $B; mkdir -p $B
+cp -a /etc/ufw/*.rules /etc/ufw/ufw.conf $B/
+cp -a /etc/default/ufw $B/default-ufw
+cat > /usr/local/sbin/orbit-ufw-rollback <<'ORBIT_ROLLBACK_EOF'
+#!/bin/sh
+# Orbit: возврат UFW к копии /var/lib/orbit/ufw-backup, затем удаление своих юнитов
+B=/var/lib/orbit/ufw-backup
+cp -a $B/*.rules $B/ufw.conf /etc/ufw/
+cp -a $B/default-ufw /etc/default/ufw
+if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw --force disable; ufw --force enable; else ufw --force disable; fi
+systemctl disable --now orbit-ufw-rollback.timer
+rm -f /etc/systemd/system/orbit-ufw-rollback.timer /etc/systemd/system/orbit-ufw-rollback.service
+systemctl daemon-reload
+ORBIT_ROLLBACK_EOF
+chmod 755 /usr/local/sbin/orbit-ufw-rollback
+cat > /etc/systemd/system/orbit-ufw-rollback.service <<'ORBIT_UNIT_EOF'
+[Unit]
+Description=Orbit: UFW rollback
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orbit-ufw-rollback
+ORBIT_UNIT_EOF
+cat > /etc/systemd/system/orbit-ufw-rollback.timer <<'ORBIT_UNIT_EOF'
+[Unit]
+Description=Orbit: UFW rollback timer
+[Timer]
+OnActiveSec=60
+AccuracySec=1s
+RemainAfterElapse=false
+[Install]
+WantedBy=timers.target
+ORBIT_UNIT_EOF
+systemctl daemon-reload
+systemctl enable orbit-ufw-rollback.timer
+# restart, не enable --now: уже сработавший или активный в памяти таймер enable не перевзводит (стенд U2)
+systemctl restart orbit-ufw-rollback.timer
+[ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" != infinity ] || { echo "таймер отката не взведён, правила не тронуты"; exit 3; }
+ufw default deny incoming
+ufw default allow outgoing
+ufw --force enable
+ufw status verbose

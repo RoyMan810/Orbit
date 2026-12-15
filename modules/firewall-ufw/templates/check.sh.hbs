@@ -1,0 +1,18 @@
+# Проверка портов снаружи с хоста мониторинга; вывод: `<адрес> <порт> <proto> <результат>`
+chk() {
+  err=$(timeout 3 bash -c "</dev/tcp/$1/$2" 2>&1 >/dev/null); rc=$?
+  case $rc in
+    0) r=open ;;
+    124) r=closed ;;
+    1) case $err in *"Connection refused"*) r=filtered-pass ;; *) r=unknown ;; esac ;;
+    *) r=unknown ;;
+  esac
+  echo "$1 $2 tcp $r"
+}
+{{#each targets}}
+{{#if (eq proto 'tcp')}}
+chk {{sh address}} {{port}}
+{{else}}
+echo {{sh address}} {{port}} {{proto}} unknown
+{{/if}}
+{{/each}}
