@@ -39,7 +39,7 @@ export function controllerTopology(o: ControllerOptions): Topology {
 /** Параметры из окружения Orbit (задаёт установщик) и актуальные адреса администратора; null: ingress установщиком не ставился. */
 export function controllerOptions(config: Config, adminAllow: string[]): ControllerOptions | null {
   if (!config.controller || !config.orbitDomain) return null;
-  return { ...config.controller, orbitDomain: config.orbitDomain, komodoDomain: new URL(config.komodoUrl).hostname, adminAllow };
+  return { ...config.controller, orbitDomain: config.orbitDomain, komodoDomain: new URL(config.komodoPublicUrl).hostname, adminAllow };
 }
 
 /** Черновик контроллера, если Orbit ещё ничего не применял и черновика нет; true, если создан. */

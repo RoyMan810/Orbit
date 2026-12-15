@@ -160,6 +160,14 @@ export class PanelClient {
   async createToken(jwt: string, p: { name: string; scopes: string[]; expiresInDays: number }): Promise<string> {
     return (await this.call<{ token: string }>('POST', '/api/tokens', { jwt }, p)).token;
   }
+  /** Токены панели (стенд M3, R2: `response.tokens[]` с uuid и name); только JWT администратора. */
+  async listTokens(jwt: string): Promise<{ uuid: string; name: string }[]> {
+    return (await this.call<{ tokens: { uuid: string; name: string }[] }>('GET', '/api/tokens', { jwt })).tokens;
+  }
+  /** R5: 204 без тела; токен после удаления не работает. */
+  async deleteToken(jwt: string, uuid: string): Promise<void> {
+    await this.call<void>('DELETE', `/api/tokens/${encodeURIComponent(uuid)}`, { jwt });
+  }
   /** true: токен принят; false: 401/403 (отозван, истёк, мало прав). Проверка по /api/system/metadata (нужен system:read, С-П3-10). */
   async tokenValid(token: string): Promise<boolean> {
     try {

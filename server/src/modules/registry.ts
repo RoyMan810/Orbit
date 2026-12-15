@@ -179,7 +179,13 @@ export function loadModules(dir: string): ModuleRegistry {
       const files = role.stack?.files ?? [];
       files.forEach((f, i) => checkFile(`roles.${rn}.stack.files[${i}].template`, f.template));
       if (files.some((f) => f.on_change === 'reload') && !role.stack?.reload) err(`roles.${rn}.stack`, 'есть файл с on_change: reload, но нет stack.reload');
-      if ((role.stack?.secrets?.length ?? 0) > 0 && !m.hooks?.install && !m.hooks?.wire && ![...(role.requires ?? []), ...(m.requires ?? [])].some((r) => r.secret)) err(`roles.${rn}.stack.secrets`, 'секреты роли некому выдать: у модуля нет хука install или wire (и нет requires[].secret)');
+      // requires[].secret снимает проверку только со своего секрета
+      const granted = new Set([...(role.requires ?? []), ...(m.requires ?? [])].flatMap((r) => (r.secret ? [r.secret] : [])));
+      if (!m.hooks?.install && !m.hooks?.wire) {
+        for (const s of role.stack?.secrets ?? []) {
+          if (!granted.has(s)) err(`roles.${rn}.stack.secrets`, `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);
+        }
+      }
       if (files.filter((f) => f.compose).length > 1) err(`roles.${rn}.stack.files`, 'compose: true указан у нескольких файлов, нужен не более чем один');
       const paths = new Set<string>();
       for (const f of files) {

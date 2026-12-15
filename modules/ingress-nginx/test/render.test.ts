@@ -267,6 +267,12 @@ describe('ingress-nginx: свой сертификат из формы', () => {
     const st = stack();
     expectGolden(join(modDir, 'test/golden/custom-certs'), { pre_deploy: st.pre_deploy + '\n', 'certs.sh': st.files.find((f) => f.path === 'certs.sh')!.contents });
   });
+  it('pre_deploy пишет пару во временные файлы и переименовывает после обоих декодирований', () => {
+    const cmd = stack().pre_deploy;
+    expect(cmd.indexOf('.privkey.pem.new &&')).toBeGreaterThan(cmd.indexOf('> .fullchain.pem.new'));
+    expect(cmd.indexOf('mv .fullchain.pem.new fullchain.pem')).toBeGreaterThan(cmd.indexOf('> .privkey.pem.new'));
+    expect(cmd).toContain('rm -f .fullchain.pem.new .privkey.pem.new');
+  });
   it('ключ только ссылкой [[VARIABLE]]; домен без маркера не перезаписывается; prepare остаётся последним', () => {
     const cmd = stack().pre_deploy;
     expect(cmd).toContain('[[INGRESS_NGINX_CUSTOM_CERTS_A_EXAMPLE_COM_KEY]]');
@@ -306,8 +312,12 @@ describe('ingress-nginx: свой сертификат из формы', () => {
     check(next(topo(chain, 2), topo(chain, 1)));
   });
   it('схема: custom_certs только при custom, домен-ключ без путей, PEM по pattern', () => {
-    const c = { 'a.example.com': { fullchain: chain } };
+    const c = { 'a.example.com': { fullchain: chain, key: '-----BEGIN PRIVATE KEY-----' } };
     expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: c })).toEqual([]);
+    // домен без ключа (ни значения, ни маркера) не пропускается молча
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: { 'a.example.com': { fullchain: chain } } }).map((e) => e.keyword)).toContain('required');
+    // имена доменов только в нижнем регистре: иначе A.example.com и a.example.com дали бы одну Variable
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: { 'A.example.com': c['a.example.com'] } }).length).toBeGreaterThan(0);
     expect(registry.validateConfig('ingress-nginx', { cert_mode: 'acme_http01', custom_certs: c }).length).toBeGreaterThan(0);
     expect(registry.validateConfig('ingress-nginx', { custom_certs: c }).length).toBeGreaterThan(0);
     expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: { '../x': { fullchain: chain } } }).length).toBeGreaterThan(0);

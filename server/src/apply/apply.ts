@@ -111,9 +111,23 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   let softFail = false;
   // смена ingress: прежняя конфигурация стека из GetStack до DestroyStack (для отката)
   const switched = new Map<string, object>();
+  // стеки, для которых прежний ingress уже возвращён
+  const restored = new Set<string>();
+
+  /** Откат смены ingress: destroy нового, прежняя конфигурация, deploy прежнего. Сбой посреди отката: обычный Error = unknown. */
+  const restoreIngress = async (stack: string, reason: string): Promise<void> => {
+    try {
+      await client.waitUpdate(await client.destroyStack(stack), d.poll);
+      await client.updateStack(stack, switched.get(stack) as never);
+      await client.waitUpdate(await client.deployStack(stack), d.poll);
+    } catch (e) {
+      throw new Error(`${reason}, откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
+    }
+    restored.add(stack);
+  };
 
   /** После деплоя нового ingress: каждый домен сайтов сервера отвечает на 127.0.0.1:443 (любой код кроме 000); иначе откат на прежний ingress. */
-  const verifySwitch = async (s: Step): Promise<void> => {
+  const verifySwitch = async (s: Step, rollbackOnFail = true): Promise<void> => {
     const domains = buildContext(d.topology, registry, s.server, 'ingress').ingress?.sites.map((x) => x.domain) ?? [];
     const probe = (dom: string) =>
       `curl -sk -o /dev/null -m 10 -w '%{http_code}' --resolve ${q(`${dom}:443:127.0.0.1`)} ${q(`https://${dom}/`)}; echo`;
@@ -129,14 +143,9 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       silent = next;
     }
     if (!silent.length) return;
-    try {
-      await client.waitUpdate(await client.destroyStack(s.stack), d.poll);
-      await client.updateStack(s.stack, switched.get(s.stack) as never);
-      await client.waitUpdate(await client.deployStack(s.stack), d.poll);
-    } catch (e) {
-      // сбой посреди отката: состояние сервера неизвестно, обычный Error = unknown
-      throw new Error(`Сайты не отвечают после смены ingress (${silent.join(', ')}), откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
-    }
+    // повтор после прерванной смены: прежней конфигурации уже нет, откатывать некуда
+    if (!rollbackOnFail) throw new PlanError(`Сайты не отвечают после смены ingress (${silent.join(', ')}); прежней конфигурации нет, проверьте новый ingress на сервере и повторите применение`);
+    await restoreIngress(s.stack, `Сайты не отвечают после смены ingress (${silent.join(', ')})`);
     throw new PlanError(`Сайты не отвечают после смены ingress (${silent.join(', ')}); прежний ingress возвращён`);
   };
 
@@ -171,6 +180,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       case 'stack.deploy':
         await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
         if (switched.has(s.stack)) await verifySwitch(s);
+        else if (data.verify) await verifySwitch(s, false);
         return;
       case 'reload': {
         const r = await client.executeTerminal(s.server, reloadCommand(data as never));
@@ -283,7 +293,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       let unknown = isUnknownOutcome(e) || e instanceof HookUnknownError;
       if (e instanceof HookError || e instanceof PlanError) unknown = false;
       // сверка: запрос мог примениться, хотя ответа нет; если шага в свежем плане уже нет, он выполнен
-      if (unknown && RECONCILABLE.has(s.kind)) {
+      if (unknown && (RECONCILABLE.has(s.kind) || (s.kind === 'hook' && s.data?.hook === 'grant'))) {
         try {
           const fresh = await d.replan();
           if (!fresh.steps.some((x) => x.id === s.id)) {
@@ -301,7 +311,17 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       const soft = Boolean(s.data?.retry) && !unknown;
       if (!soft) status = unknown ? 'unknown' : 'failed';
       let text = msg(e);
-      if (!unknown && !switched.has(s.stack) && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
+      // смена ingress: старый уже уничтожен, при определённом сбое записи файлов или deploy нового возвращаем прежний
+      if (!unknown && switched.has(s.stack) && !restored.has(s.stack) && (s.kind === 'file.write' || s.kind === 'stack.deploy')) {
+        try {
+          await restoreIngress(s.stack, text);
+          text += ' Прежний ingress возвращён.';
+        } catch (re) {
+          status = 'unknown';
+          text = msg(re);
+        }
+      }
+      if (!unknown && !switched.has(s.stack) && !s.data?.verify && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
         const back = await rollback(s.stack);
         if (back) text += ` ${back}`;
       }

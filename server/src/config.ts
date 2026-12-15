@@ -7,9 +7,9 @@ export interface Config {
   consoleDir: string;
   /** Каталог модулей (modules/<id>/module.yaml). */
   modulesDir: string;
-  /** https://KOMODO_HOST */
+  /** Адрес Komodo для Orbit: https://KOMODO_HOST или http:// только на loopback (контроллер ходит в Komodo мимо ingress). */
   komodoUrl: string;
-  /** Адрес Komodo для агентов (https://<домен Komodo>); по умолчанию равен komodoUrl. */
+  /** Адрес Komodo для агентов и UI (https://<домен Komodo>); по умолчанию равен komodoUrl, при loopback komodoUrl обязателен. */
   komodoPublicUrl: string;
   /** Каталог секретов установщика (wizard-code, bootstrap-admin, komodo-service.json). */
   secretsDir: string;
@@ -31,8 +31,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   const host = env.ORBIT_LISTEN_HOST || '127.0.0.1';
   const komodoUrl = (env.KOMODO_URL ?? '').replace(/\/+$/, '');
-  if (!komodoUrl.startsWith('https://')) throw new Error('KOMODO_URL: обязателен, только https://KOMODO_HOST');
-  const komodoPublicUrl = (env.KOMODO_PUBLIC_URL ?? '').replace(/\/+$/, '') || komodoUrl;
+  const loopbackHttp = /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost)(:\d+)?$/i.test(komodoUrl);
+  if (!komodoUrl.startsWith('https://') && !loopbackHttp) {
+    throw new Error('KOMODO_URL: обязателен, https://KOMODO_HOST (http:// только для 127.0.0.1, [::1], localhost)');
+  }
+  const publicRaw = (env.KOMODO_PUBLIC_URL ?? '').replace(/\/+$/, '');
+  if (loopbackHttp && !publicRaw) throw new Error('KOMODO_PUBLIC_URL: обязателен, если KOMODO_URL указывает на loopback (агентам нельзя отдавать loopback-адрес)');
+  const komodoPublicUrl = publicRaw || komodoUrl;
   if (!komodoPublicUrl.startsWith('https://')) throw new Error('KOMODO_PUBLIC_URL: только https://');
   const orbitDomain = (env.ORBIT_DOMAIN ?? '').trim();
   if (!orbitDomain && env.NODE_ENV === 'production') throw new Error('ORBIT_DOMAIN: обязателен в production');

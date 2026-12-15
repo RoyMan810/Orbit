@@ -17,11 +17,11 @@
     "custom_certs": {
       "type": "object",
       "default": {},
-      "propertyNames": { "pattern": "^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$" },
+      "propertyNames": { "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" },
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["fullchain"],
+        "required": ["fullchain", "key"],
         "properties": {
           "fullchain": { "type": "string", "pattern": "-----BEGIN", "title": "Цепочка сертификатов (PEM)", "description": "Сертификат домена и промежуточные в формате PEM", "ui:widget": "textarea" },
           "key": { "type": "string", "writeOnly": true, "contentEncoding": "base64", "title": "Закрытый ключ (PEM)", "description": "Не отображается после сохранения; пусто: ключ не менять", "pattern": "-----BEGIN", "ui:widget": "textarea" }

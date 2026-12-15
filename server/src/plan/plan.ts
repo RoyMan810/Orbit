@@ -149,7 +149,8 @@ function configDiff(want: StackConfig, have: Partial<StackConfig>): string[] {
   return (Object.keys(w) as (keyof typeof w)[]).filter((k) => JSON.stringify(w[k]) !== JSON.stringify(h[k]));
 }
 
-function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>): Step[] {
+/** `afterSwitch`: прерванная смена ingress, конфигурация стека уже новая; нужен принудительный DeployStack и проверка сайтов без отката. */
+function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>, afterSwitch = false): Step[] {
   const { registry, komodo } = input;
   const manifest = registry.get(st.module)!;
   const role = roleOf(st, registry);
@@ -184,11 +185,14 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
     const variable = variableName(st.module, n.secret);
     if (komodo.variables.includes(variable) || scheduled.has(variable)) continue;
     const prov = capabilityProvider(all, registry, n.capability, st.server);
-    if (!prov?.moduleId || !registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
+    if (!prov?.moduleId) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но возможность "${n.capability}" никто не предоставляет`);
+    if (!registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
     scheduled.add(variable);
+    // Variable одна на модуль: scopes объединяются по всем размещённым ролям модуля с тем же секретом
+    const scopes = [...new Set(all.filter((p) => p.moduleId === st.module).flatMap((p) => grantNeeds(registry, st.module, p.role).filter((x) => x.secret === n.secret && x.capability === n.capability).flatMap((x) => x.scopes)))].sort();
     steps.push(
       mk('hook', `grant:${n.secret}`, `Хук grant (${prov.moduleId}): выдать секрет ${n.secret} роли ${st.role} на сервере ${st.server} (Variable ${variable})`, {
-        data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability: n.capability, scopes: n.scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable },
+        data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability: n.capability, scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable },
       }),
     );
   }
@@ -206,6 +210,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   const restartSvc = new Set<string>();
   let needReload = false;
   let changed = false;
+  if (afterSwitch) force = changed = true;
 
   if (!exists) {
     steps.push(mk('stack.create', '', `Создать стек ${st.name} на сервере ${st.server} (${st.run_directory})`, { data: { config: want } }));
@@ -288,7 +293,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
       mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: (restarts.length > 0 || adopting) && !!role.restart_dangerous,
-        data: { force },
+        data: { force, ...(afterSwitch ? { verify: true } : {}) },
       }),
     );
   }
@@ -362,7 +367,9 @@ export function buildPlan(input: PlanInput): Plan {
       const cfg = desiredConfig(st, roleOf(st, registry).stack!);
       // смена типа ingress: каталог и проект у модулей разные, стек Komodo один; если конфигурация уже новая, переключение выполнено
       if (st.role === 'ingress') {
-        if (!configDiff(cfg, have.config).some((f) => f === 'run_directory' || f === 'project_name')) return stackSteps(st, input, scheduled);
+        // applied обновляется только после успеха процедуры, поэтому «старый ingress в applied + новая конфигурация в Komodo» значит прерванную смену:
+        // признака «деплоился ли новый проект» в клиенте Komodo нет (deployed_project_name не читается, TODO: проверить на стенде), деплой форсируем всегда
+        if (!configDiff(cfg, have.config).some((f) => f === 'run_directory' || f === 'project_name')) return stackSteps(st, input, scheduled, true);
         const ingressOf = (t: Topology | null) => t?.servers.find((x) => x.id === st.server)?.ingress ?? old.module;
         // после переключения стек в Komodo уже с новой конфигурацией, но без файлов и деплоя: дальше обычные шаги
         const next = { ...have, config: cfg, info: { remote_contents: [], deployed_contents: null }, running: false };

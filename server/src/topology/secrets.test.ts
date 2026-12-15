@@ -71,3 +71,18 @@ describe('проверка топологии с секретами', () => {
   });
   it('isMarker не принимает строку', () => expect(isMarker('x')).toBe(false));
 });
+
+describe('коллизия имён Variable между модулями', () => {
+  it('test/secret_bot_token и test-secret/bot_token дают одну Variable: ошибка с путями полей', () => {
+    const field = (name: string) => ({ type: 'object', properties: { [name]: { type: 'string', writeOnly: true } } });
+    const schemas: Record<string, object> = { test: field('secret_bot_token'), 'test-secret': field('bot_token') };
+    const stub = { configSchema: (id: string) => schemas[id] } as never;
+    const t = singleServer();
+    t.modules = { test: { config: { secret_bot_token: 'a' } }, 'test-secret': { config: { bot_token: 'b' } } };
+    const { errors } = collectSecretWrites(t, null, stub);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('TEST_SECRET_BOT_TOKEN');
+    expect(errors[0]).toContain('modules.test.config.secret_bot_token');
+    expect(errors[0]).toContain('modules.test-secret.config.bot_token');
+  });
+});

@@ -90,14 +90,22 @@ export function placedRoles(t: Topology, registry: ModuleRegistry): PlacedRole[]
 
 /** CR-22: требования роли с `secret` (роли и модуля): значение секрета потребителя выдаёт хук grant поставщика. */
 export function grantNeeds(registry: ModuleRegistry, moduleId: string, role: RoleSpec): { capability: string; secret: string; scopes: string[] }[] {
-  return [...(role.requires ?? []), ...(registry.get(moduleId)?.requires ?? [])].flatMap((r) => (r.secret ? [{ capability: r.capability, secret: r.secret, scopes: r.scopes ?? [] }] : []));
+  const out: { capability: string; secret: string; scopes: string[] }[] = [];
+  for (const r of [...(role.requires ?? []), ...(registry.get(moduleId)?.requires ?? [])]) {
+    if (!r.secret) continue;
+    // один grant на (возможность, секрет): scopes всех требований объединяются, отсортированно и без повторов
+    const have = out.find((o) => o.capability === r.capability && o.secret === r.secret);
+    if (have) have.scopes = [...new Set([...have.scopes, ...(r.scopes ?? [])])].sort();
+    else out.push({ capability: r.capability, secret: r.secret, scopes: [...new Set(r.scopes ?? [])].sort() });
+  }
+  return out;
 }
 
-/** Поставщик возможности: размещённая роль с expose, которая её provides; локальная (на сервере потребителя) выигрывает, как в endpoints. */
+/** Поставщик возможности: размещённая роль, которая её provides (expose не нужен: R6 считает поставщиком любую такую роль); локальная (на сервере потребителя) выигрывает, как в endpoints. */
 export function capabilityProvider(placed: PlacedRole[], registry: ModuleRegistry, capability: string, serverId: string): PlacedRole | undefined {
   const ordered = [...placed.filter((p) => p.server.id === serverId), ...placed.filter((p) => p.server.id !== serverId)];
   return ordered.find(
-    (p) => p.moduleId && p.name !== INGRESS_ROLE && asList(p.role.expose).length > 0 && [...(p.role.provides ?? []), ...(registry.get(p.moduleId)?.provides ?? [])].some((c) => c.capability === capability),
+    (p) => p.moduleId && p.name !== INGRESS_ROLE && [...(p.role.provides ?? []), ...(registry.get(p.moduleId)?.provides ?? [])].some((c) => c.capability === capability),
   );
 }
 

@@ -82,17 +82,18 @@ export function collectSecretWrites(topology: Topology, prev: Topology | null, r
   const merged = structuredClone(topology);
   const writes: SecretWrite[] = [];
   const errors: string[] = [];
+  // разные ключи (a-b.c и a.b-c, регистр) и разные модули (test/secret_bot_token и test-secret/bot_token) могут дать одно имя Variable
+  const byName = new Map<string, string>();
   for (const [id, m] of Object.entries(merged?.modules ?? {})) {
     const schema = registry.configSchema(id);
     if (!schema || !isObj(m?.config)) continue;
     const fields = secretFields(schema, m.config);
-    // разные ключи словаря могут дать одно имя Variable (a-b.c и a.b-c): секреты затёрли бы друг друга
-    const byName = new Map<string, string>();
     for (const f of fields) {
-      const n = secretName(f.path);
+      const n = variableName(id, secretName(f.path));
+      const here = `modules.${id}.config.${f.path.join('.')}`;
       const other = byName.get(n);
-      if (other) errors.push(`Поля ${other} и ${f.path.join('.')} модуля ${id} дают одно имя секрета ${n}; переименуйте ключ.`);
-      else byName.set(n, f.path.join('.'));
+      if (other) errors.push(`Поля ${other} и ${here} дают одно имя секрета ${n} (секреты затёрли бы друг друга); переименуйте ключ или модуль.`);
+      else byName.set(n, here);
     }
     for (const f of fields) {
       const old = getAt((prev?.modules[id]?.config ?? {}) as Record<string, unknown>, f.path);
