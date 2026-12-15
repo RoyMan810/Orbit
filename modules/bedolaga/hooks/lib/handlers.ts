@@ -4,6 +4,9 @@ import type { Handler, HookInput, HookOutput } from './io.ts';
 
 const FRESH_ERROR_S = 900; // ошибка доставки webhook моложе 15 минут считается свежей
 const TIMEOUT_MS = 10_000;
+// После deploy бот ещё поднимает веб-API (стенд M3, T2: 502 около 20 с); ~90 с, в пределах hooks_timeout_s манифеста
+const READY_ATTEMPTS = 30;
+const READY_INTERVAL_MS = 3000;
 
 type Ctx = NonNullable<HookInput['context']> & { module: { config: Record<string, unknown> } };
 const ok = (message: string, extra: Partial<HookOutput> = {}): HookOutput => ({ status: 'ok', message, ...extra });
@@ -60,7 +63,11 @@ export const health: Handler = async (input, deps) => {
   const path = isBot ? '/health' : '/';
   // loopback сервера роли, иначе публичный домен (на /health бота ключ не нужен, B6)
   const url = loopbackOk(ctx) ? `http://127.0.0.1:${port}${path}` : `https://${domain}${path}`;
-  const code = await status(deps, url);
+  let code = await status(deps, url);
+  for (let i = 1; i < READY_ATTEMPTS && code !== 200; i++) {
+    await deps.sleep(READY_INTERVAL_MS);
+    code = await status(deps, url);
+  }
   if (code instanceof Error) return fail(`${url}: ${code.message}`);
   if (code !== 200) return fail(`${url}: HTTP ${code}`);
   if (isBot && cfg.run_mode === 'webhook') {

@@ -90,3 +90,13 @@ describe('health', () => {
     });
   });
 });
+
+describe('health: ожидание готовности', () => {
+  it('бот ещё стартует (502), затем 200: ok после повторов', async () => {
+    let n = 0;
+    const { deps, calls } = fakeDeps({});
+    deps.fetch = (async (url: string) => { calls.push(String(url)); return { status: ++n < 3 ? 502 : 200 } as Response; }) as unknown as typeof fetch;
+    expect((await health(input('health', 'bot', 'bot1', t2()), deps)).status).toBe('ok');
+    expect(calls).toHaveLength(3);
+  });
+});

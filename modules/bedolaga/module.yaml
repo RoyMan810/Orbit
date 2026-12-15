@@ -46,6 +46,8 @@ roles:
       project_name: bedolaga-cabinet
       files:
         - {template: templates/cabinet.compose.yaml.hbs, path: docker-compose.yml, compose: true}
+# health ждёт готовности веб-API бота до ~90 с
+hooks_timeout_s: 180
 hooks:
   install: hooks/install.ts
   health: hooks/health.ts
