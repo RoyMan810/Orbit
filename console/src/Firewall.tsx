@@ -8,6 +8,8 @@ import { text } from './text.ts';
 const t = text.firewall;
 const red = { color: '#b00020' } as const;
 const warn = { color: '#8a6d00' } as const;
+/** boolean | null словами: null это «неизвестно», не «нет». */
+const yn = (v: boolean | null) => (v === null ? t.unknown : v ? t.yes : t.no);
 
 function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit: (n: Topology) => void; issues: import('./lib.ts').Issue[] }) {
   const o = s.observed;
@@ -26,7 +28,7 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
         <p>
           {!o.installed ? t.notInstalled : o.enabled ? t.enabled : t.disabled}
           {o.defaults && <>; {t.defaults}: {o.defaults.incoming}/{o.defaults.outgoing}/{o.defaults.routed}</>}
-          {o.ipv6 !== null && <>; {t.ipv6}: {String(o.ipv6)}</>}
+          {o.ipv6 !== null && <>; {t.ipv6}: {yn(o.ipv6)}</>}
           {o.rollback_armed && <strong style={red}> {t.rollbackArmed}</strong>}
         </p>
       )}
@@ -37,7 +39,7 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
           <h4>{t.desired}</h4>
           <table><tbody>
             {s.desired.map((r, n) => (
-              <tr key={n}><td>{fmtPort(r.port)}/{r.proto}</td><td>{fmtFrom(r.from, t.all)}</td><td>{r.tag}</td><td>{isPlannedAdd(s.diff, r) ? t.willAdd : t.present}</td></tr>
+              <tr key={n}><td>{fmtPort(r.port)}/{r.proto}</td><td>{fmtFrom(r.from, t.all)}</td><td>{r.tag}</td><td>{!s.diff ? t.unknown : isPlannedAdd(s.diff, r) ? t.willAdd : t.present}</td></tr>
             ))}
           </tbody></table>
           {s.diff && s.diff.remove.length > 0 && (
@@ -64,7 +66,7 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
       {o?.docker && (
         <>
           <h4>{t.docker}</h4>
-          <p>{t.backend}: {o.docker.backend ?? '—'}; ip_forward: {String(o.docker.ip_forward)}</p>
+          <p>{t.backend}: {o.docker.backend ?? '—'}; ip_forward: {yn(o.docker.ip_forward)}</p>
           {o.docker.backend === 'nftables' && o.docker.ip_forward === false && <p style={red}>{t.noForward}</p>}
           <ul style={warn}>{o.docker.published.map((p, n) => <li key={n}>{t.published(p.port, p.proto, p.container, p.host_ip)}</li>)}</ul>
         </>
@@ -72,7 +74,7 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
 
       {s.check && (
         <>
-          <h4>{t.check} ({s.check.at}{s.check.from_server && `, ${s.check.from_server}`})</h4>
+          <h4>{t.check} ({t.checkedAt} {s.check.at}{s.check.from_server && `, ${s.check.from_server}`})</h4>
           {s.check.status === 'not-checked' && <p>{t.notChecked}: {s.check.reason}</p>}
           {s.check.status === 'done' && (
             <table>
