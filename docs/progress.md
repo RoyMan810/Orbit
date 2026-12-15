@@ -8,7 +8,9 @@
 
 Состояние 15.12.2026: код M3 готов, все волны слиты в `feat/m3` (470 тестов), ревью волн 1–3 и повторные ревью без блокирующих. Этап 0 на стенде пройден (docs/m3/stand-results.md: K1–K9, R1–R5, B1–B7, C1–C10), снимок `pre-M3` на всех VM. Решение заказчика 15.12.2026: порт бота в форме, по умолчанию 8080, конфликт с Orbit на контроллере ловит R5. Найдено ревью и исправлено: на контроллере Orbit ходит в Komodo по loopback (`KOMODO_URL=http://127.0.0.1:9120`, агентам `KOMODO_PUBLIC_URL`), иначе смена ingress на контроллере отрезала бы Orbit от Komodo.
 
-A3 и A4 пройдены 15.12.2026 на nginx и на Caddy, с Subscription Page и без, всё из Console кроме записанных отступлений (docs/m3/stand-results.md, разделы A3 и A4). На приёмке найдено и исправлено: K10, K11 (проверка сайтов после смены ingress из процесса Orbit), K12 (после смены ingress контроллера ждём переподключения агентов Komodo), B8 (health бота ждёт готовности веб-API), профиль ноды обязателен и проверяется в Топологии, форма не показывает несохранённый вариант oneOf, повтор wire после его сбоя, кнопки форм; 478 тестов. Пакет исправлений приёмки на ревью. Агенты Komodo через Caddy контроллера перезагрузку переживают. Дальше: VPS (webhook бота, боевой ACME Caddy и ожидание выпуска при смене на Caddy), затем PR feat/m3 → main.
+A3 и A4 пройдены 15.12.2026 на nginx и на Caddy, с Subscription Page и без, всё из Console кроме записанных отступлений (docs/m3/stand-results.md, разделы A3 и A4). На приёмке найдено и исправлено: K10, K11 (проверка сайтов после смены ingress из процесса Orbit), K12 (после смены ingress контроллера ждём переподключения агентов Komodo), B8 (health бота ждёт готовности веб-API), профиль ноды обязателен и проверяется в Топологии, форма не показывает несохранённый вариант oneOf, повтор wire после его сбоя, кнопки форм; 478 тестов. Исправления приёмки прошли ревью и повторное ревью (5621420, e8e6fbb), 482 теста. Агенты Komodo через Caddy контроллера перезагрузку переживают. На VPS 15.12.2026 проверены webhook бота через ingress (nginx и Caddy) и боевой ACME Caddy при смене ingress (docs/m3/stand-results.md, раздел VPS). Дальше: PR feat/m3 → main.
+
+Решение заказчика 15.12.2026: профиль ноды обязателен, поэтому при первом развёртывании сначала применяется панель, потом ноды (профили берутся из панели).
 
 Решения заказчика по стенду: снимок `pre-M3` на всех VM; A3 на orbit-main (lab-base, установщик M3, nginx, затем смена на Caddy); A4 на orbit-ctl (контроллер) + main + node1 + node2 с lab-base; бот из `.env` (M0), на стенде polling, webhook и боевой ACME Caddy на VPS; образ Orbit собирается на VM стенда.
 
@@ -32,7 +34,7 @@ A3 и A4 пройдены 15.12.2026 на nginx и на Caddy, с Subscription P
 
 ## Ждёт заказчика
 
-- Проверка на VPS (webhook бота и боевой ACME Caddy): подтверждение переустановки Orbit на VPS (там Orbit M2).
+- Ревью и слияние PR feat/m3 → main. Переход к M4 только после подтверждения.
 - Временный VPS жив примерно до 14.01.2027 (нужен для webhook бота и ACME Caddy); после M3 удалить или сменить пароль root.
 
 ## Открытые вопросы и отложенное
@@ -48,18 +50,17 @@ A3 и A4 пройдены 15.12.2026 на nginx и на Caddy, с Subscription P
 - Пустой адрес сервера с ролью node проверка топологии не ловит: ошибка видна только на шаге wire. **Решение заказчика (14.12.2026): проверка адреса сервера до применения входит в M3** (поле манифеста «роли нужен адрес сервера», проверка ядром в validate).
 - Нет `/favicon.ico` (404 в консоли браузера), косметика.
 - DNS-01: режим убран из схемы ingress-nginx до реализации.
-- Ядро знает имя модуля `ingress-nginx` и `certs.sh` в планировщике (лучше поле манифеста).
 - Notifier и токен бота из секрета Komodo: M5. Публикация образа Orbit в реестр: M8 (сейчас `--orbit-image-file`, образ собирается на VPS).
 - Komodo 2.4.0 не проверялся, установщик закрепляет 2.3.4.
-- Не проверено в M0 (ТЗ 21.1): webhook бота (M3), П8 (M6), UFW и DOCKER-USER (M4), ресурсы контроллера под нагрузкой.
+- Не проверено в M0 (ТЗ 21.1): П8 (M6), UFW и DOCKER-USER (M4), ресурсы контроллера под нагрузкой.
 
 ## Стенд сейчас
 
 - Снимки `pre-M2` и `pre-M3` на всех 6 VM; `a3-nginx` на orbit-main (T1 до отката, A3 на nginx); `a4-nginx` на orbit-ctl, orbit-main, orbit-node1, orbit-node2 (T2 на nginx).
-- T2 на Caddy (образ `orbit:m3-782c16a`): orbit-ctl контроллер (учётка: scratchpad сессии `ctl-admin.json`), orbit-main панель, Subscription Page, бот и кабинет Bedolaga (polling), orbit-node1 и orbit-node2 ноды; в панели хосты node1, node2 и сквад `orbit-monitor`. На VM записи `/etc/hosts` и лабораторный УЦ в системном хранилище. Brave и скрипты Node на машине разработчика разрешают orbit и komodo в 192.168.56.10 сами (`--host-resolver-rules`, preload `t2dns.cjs`); hosts Windows по-прежнему ведёт `*.m2.lab.internal` на .11.
+- T2 на Caddy (образ `orbit:m3-782c16a`; без исправлений 5621420 и e8e6fbb): orbit-ctl контроллер (учётка: scratchpad сессии `ctl-admin.json`), orbit-main панель, Subscription Page, бот и кабинет Bedolaga (polling), orbit-node1 и orbit-node2 ноды; в панели хосты node1, node2 и сквад `orbit-monitor`. На VM записи `/etc/hosts` и лабораторный УЦ в системном хранилище. Brave и скрипты Node на машине разработчика разрешают orbit и komodo в 192.168.56.10 сами (`--host-resolver-rules`, preload `t2dns.cjs`); hosts Windows по-прежнему ведёт `*.m2.lab.internal` на .11.
 - Образ Orbit собирается на orbit-node2 (`/tmp/osrc`). mon, deb не трогались.
 - Лабораторный УЦ добавлен в доверенные корневые пользователя Windows (отпечаток FC9ACCF3009FE656B5327AA0B40F65FCFEB508E8); после M3 удалить: `certutil -user -delstore Root FC9ACCF3009FE656B5327AA0B40F65FCFEB508E8`.
-- Временный VPS заказчика (тестовые домены): Orbit M2 с боевым сертификатом Let's Encrypt, вход по SSH-ключу `orbit_lab_ed25519`. После M2 удалить или сменить пароль root (был в переписке).
+- Временный VPS заказчика (домены *.kotost.fun): Orbit M3 (образ `orbit:m3-e8e6fbb`), T1 на Caddy с боевым ACME, бот Bedolaga в режиме webhook остановлен (`docker stop remnawave_bot`), Subscription Page убрана. Учётка: scratchpad сессии `vps3-admin.json`. Вход по SSH-ключу `orbit_lab_ed25519`.
 - Учётки стенда (вне репозитория): scratchpad сессии `main-admin.json`, `vps-admin.json`; M1: `C:\Users\Roman\orbit-lab-ca\admin.json`.
 
 ## Итог M1 (13.12.2026)
