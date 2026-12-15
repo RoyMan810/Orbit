@@ -35,7 +35,7 @@ describe('discover', () => {
   it('debian-13-mixed-rules: правила, v6, comment, proto any', () => {
     const s = parseObserved(fx('debian-13-mixed-rules'));
     expect(s).toMatchObject({ enabled: true, defaults: { incoming: 'deny', outgoing: 'allow', routed: 'deny' }, ipv6: true });
-    const r = s.rules.map((x) => ({ ...x, raw: undefined }));
+    const r = s.rules.map((x) => ({ ...x, raw: undefined, delete_argv: undefined }));
     expect(r).toEqual([
       { port: 22, proto: 'tcp', from: '192.168.56.1', comment: 'orbit:ssh', v6: false, raw: undefined },
       { port: 2222, proto: 'tcp', from: '192.168.56.11', comment: 'orbit:remnawave.node', v6: false, raw: undefined },
@@ -62,6 +62,18 @@ describe('discover', () => {
     expect(parseRule("ufw deny 22/tcp comment 'orbit:ssh'")).toMatchObject({ port: 22, comment: null });
     expect(parseRule('ufw allow in on eth0 to any app Foo')).toMatchObject({ port: 0, proto: 'any', from: null, comment: null });
   });
+  it('delete_argv: токены без кавычек, неразобранная форма null', () => {
+    expect(parseRule("ufw allow from 10.0.0.1 to any port 22 proto tcp comment 'orbit:ssh'").delete_argv).toEqual(['delete', 'allow', 'from', '10.0.0.1', 'to', 'any', 'port', '22', 'proto', 'tcp', 'comment', 'orbit:ssh']);
+    expect(parseRule('ufw allow 8099/tcp').delete_argv).toEqual(['delete', 'allow', '8099/tcp']);
+    expect(parseRule('ufw allow in on eth0 to any app Foo').delete_argv).toBeNull();
+  });
+  it('docker без FirewallBackend: backend null, публикации разобраны', () => {
+    const t = fx('debian-13-mixed-rules').replace(/(### orbit:docker-backend\r?\n)[^\n]*/, '$1null');
+    expect(t).not.toBe(fx('debian-13-mixed-rules'));
+    const d = parseObserved(t).docker;
+    expect(d?.backend).toBeNull();
+    expect(d?.published.map((p) => p.port)).toEqual([8082, 8082]);
+  });
   it('нет observed или нет orbit:end: fail', () => {
     expect(discover({} as HookInput).status).toBe('fail');
     expect(discover({ observed: fx('debian-13-mixed-rules').replace('### orbit:end', '') } as HookInput)).toMatchObject({ status: 'fail', message: expect.stringContaining('orbit:end') });
@@ -87,14 +99,14 @@ const applyCtx = {
     { port: 443, proto: 'tcp', from: null, comment: 'orbit:ingress' },
     { port: [2000, 3000], proto: 'udp', from: 'fd17::1', comment: 'orbit:range' },
   ],
-  remove_raw: ["ufw allow 8099/tcp", "ufw allow from 10.10.0.0/24 to any port 9100 proto tcp comment 'node-exporter'"],
+  remove: [['delete', 'allow', '8099/tcp'], ['delete', 'allow', 'from', '10.10.0.0/24', 'to', 'any', 'port', '9100', 'proto', 'tcp', 'comment', 'node-exporter']],
 };
 
 describe('шаблоны', () => {
   it('golden', () => {
     expectGolden(join(modDir, 'test/golden'), {
       'apply.sh': render('apply.sh.hbs', applyCtx),
-      'apply-plain.sh': render('apply.sh.hbs', { rollback_seconds: 60, install: false, add: [], remove_raw: [] }),
+      'apply-plain.sh': render('apply.sh.hbs', { rollback_seconds: 60, install: false, add: [], remove: [] }),
       'confirm.sh': render('confirm.sh.hbs', { ssh_port: 22, ssh_lines: ["ufw allow from 192.168.56.1 to any port 22 proto tcp comment 'orbit:ssh'"] }),
       'check.sh': render('check.sh.hbs', { targets: [{ address: '192.168.56.12', port: 22, proto: 'tcp' }, { address: 'fd17::2', port: 443, proto: 'tcp' }, { address: '192.168.56.12', port: 1234, proto: 'udp' }] }),
     });
@@ -102,5 +114,11 @@ describe('шаблоны', () => {
   it('comment с кавычкой не выходит из кавычек shell', () => {
     const out = render('apply.sh.hbs', { ...applyCtx, add: [{ port: 22, proto: 'tcp', from: null, comment: "x'; reboot; '" }] });
     expect(out).toContain(`comment 'x'\\''; reboot; '\\'''`);
+  });
+  it('токены remove не выходят из кавычек shell', () => {
+    const evil = "x'; reboot; $(id) `id`\nreboot";
+    const out = render('apply.sh.hbs', { ...applyCtx, remove: [['delete', 'allow', 'comment', evil]] });
+    expect(out).toContain(`ufw 'delete' 'allow' 'comment' 'x'\\''; reboot; $(id) \`id\`\nreboot' `);
+    expect(out).not.toContain('eval');
   });
 });

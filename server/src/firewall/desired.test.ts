@@ -101,7 +101,7 @@ describe('desiredRules', () => {
 });
 
 describe('diffRules', () => {
-  const obs = (port: number, from: string | null, comment: string | null, proto: ObservedRule['proto'] = 'tcp'): ObservedRule => ({ port, proto, from, comment, v6: false, raw: `r${port}${from}${comment}` });
+  const obs = (port: number, from: string | null, comment: string | null, proto: ObservedRule['proto'] = 'tcp'): ObservedRule => ({ port, proto, from, comment, v6: false, raw: `r${port}${from}${comment}`, delete_argv: null });
   const want = [line(22, '1.1.1.1', 'ssh'), line(80, null, 'x.y')];
   it('совпадение даёт пустой результат', () => {
     expect(diffRules(want, [obs(22, '1.1.1.1', 'orbit:ssh'), obs(80, null, 'orbit:x.y')])).toEqual({ add: [], remove: [] });

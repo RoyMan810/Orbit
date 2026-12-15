@@ -291,7 +291,7 @@ describe('validateTopology: управление файрволом (CR-25)', ()
   };
   it('без manage: delete_foreign даёт предупреждение', () => {
     const t = managed();
-    t.firewall.per_server = { ru1: { delete_foreign: ['allow 25'] } };
+    t.firewall.per_server = { ru1: { delete_foreign: ['ufw allow 25'] } };
     expect(check(t)).toMatchObject([{ rule: 'R6', severity: 'warning', path: 'firewall.per_server.ru1.delete_foreign' }]);
   });
   it('нет источников SSH', () => {

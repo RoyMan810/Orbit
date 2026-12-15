@@ -1,6 +1,6 @@
 # Проверка портов снаружи с хоста мониторинга; вывод: `<адрес> <порт> <proto> <результат>`
 chk() {
-  err=$(timeout 3 bash -c "</dev/tcp/$1/$2" 2>&1 >/dev/null); rc=$?
+  err=$(timeout 3 bash -c '</dev/tcp/$0/$1' "$1" "$2" 2>&1 >/dev/null); rc=$?
   case $rc in
     0) r=open ;;
     124) r=closed ;;
