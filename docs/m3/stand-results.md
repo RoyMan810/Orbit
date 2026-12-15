@@ -53,7 +53,7 @@
 | C1 | `admin unix//run/caddy/admin.sock` (каталог `./run` смонтирован в `/run/caddy`) | Работает: «admin endpoint started address=unix//run/caddy/admin.sock», порт 2019 не слушается. `caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile --address unix//run/caddy/admin.sock` → код 0 |
 | C2 | `servers { protocols h1 h2 }` | Слушаются только 80/tcp и 443/tcp (UDP 443 нет) |
 | C3 | Неизвестный SNI и запрос без SNI при своём сертификате | Рукопожатие отклонено: `tlsv1 alert internal error` (alert 80), сертификат не отдаётся. Аналог `ssl_reject_handshake` |
-| C4 | `auto_https disable_redirects` + `http:// { abort }` | Запрос на 80 закрыт без ответа (curl код 52, пустой ответ). Выпуск ACME HTTP-01 при этом не проверен (нет публичного адреса, проверка на VPS) |
+| C4 | `auto_https disable_redirects` + `http:// { abort }` | Запрос на 80 закрыт без ответа (curl код 52, пустой ответ). Выпуску ACME это не мешает: проверено на VPS (раздел VPS) |
 | C5 | Заголовки к upstream | Caddy сам ставит `X-Forwarded-For` (поддельный клиентский заменяется настоящим адресом), `X-Forwarded-Proto: https`, Host без изменений; `X-Real-IP` и `X-Forwarded-Port` через `header_up X-Real-IP {remote_host}`, `header_up X-Forwarded-Port 443` |
 | C6 | `handle_path /api/* { reverse_proxy ... }` | Префикс срезается: `/api/cabinet/x?q=1` → `/cabinet/x?q=1` |
 | C7 | Ограничение по адресам: `@denied not remote_ip <allow> 127.0.0.1 ::1` + `respond @denied 403` в `handle`, перед ним `handle /ws/periphery*` | С хоста (не в allow) `/` → 403, `/ws/periphery` → 200 |
@@ -121,4 +121,4 @@ orbit-main откатан на `lab-base`. Установщик M3 запуще�
 | После смены | Сертификаты от Caddy (свежая дата выпуска), webhook работает (тот же `getWebhookInfo`, 401 на неверный секрет), кабинет и `/api/` 200. Порт 80 на имя сайта обрывает соединение (`abort` из шаблона, ACME HTTP-01 Caddy обслуживает сам) |
 | Возврат стенда | Бот на VPS остановлен, при остановке Bedolaga сам снял webhook (`deleteWebhook`: «already deleted»). Бот стенда запущен, «Aiogram polling запущен», конфликтов 409 нет |
 
-Не проверено: доставка настоящего сообщения пользователя в бот через webhook (нужно написать боту из Telegram); `getWebhookInfo` без ошибок и 401 на чужой секрет косвенно подтверждают путь.
+Заказчик 15.12.2026 подтвердил: тестовое сообщение от бота приходит. Входящая доставка сообщения пользователя через webhook отдельно не проверялась; `getWebhookInfo` без ошибок и 401 на чужой секрет подтверждают путь косвенно.
