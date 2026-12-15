@@ -6,7 +6,9 @@
 
 Ветка `feat/m3` от main после PR #8 (M2 слит 14.12.2026). Решения: docs/adr/0004-m3-bedolaga-caddy-multiserver.md. Исследования: docs/m3/research-bedolaga.md, docs/m3/research-caddy.md. План (одобрен 14.12.2026): этап 0 на стенде (Komodo: смена секрета и файлы с `[[VAR]]`; токен панели для бота; Bedolaga и кабинет с минимальным `.env`; Caddy в host-сети), затем волны задач: 1) T1 адрес сервера (`requires_address`), T2 `expose.routes`, T3 секреты `writeOnly`; 2) T4 хук grant, T5 смена ingress и поле перезагрузки по расписанию, T6 свой сертификат из интерфейса; 3) T7 ingress-caddy, T8 bedolaga. Затем A3 и A4 на обоих ingress.
 
-Состояние 14.12.2026: T1 и T2 в работе. Ждут заказчика: CR-22…CR-24, подтверждение этапа 0 (снимок `pre-M3`), жив ли VPS.
+Состояние 15.12.2026: код M3 готов, все волны слиты в `feat/m3` (470 тестов), ревью волн 1–3 и повторные ревью без блокирующих. Этап 0 на стенде пройден (docs/m3/stand-results.md: K1–K9, R1–R5, B1–B7, C1–C10), снимок `pre-M3` на всех VM. Решение заказчика 15.12.2026: порт бота в форме, по умолчанию 8080, конфликт с Orbit на контроллере ловит R5. Найдено ревью и исправлено: на контроллере Orbit ходит в Komodo по loopback (`KOMODO_URL=http://127.0.0.1:9120`, агентам `KOMODO_PUBLIC_URL`), иначе смена ingress на контроллере отрезала бы Orbit от Komodo.
+
+Дальше: приёмка A3 на orbit-main (откат на `lab-base` после подтверждения заказчика, сборка образа на VM, установщик M3), затем A4 на orbit-ctl + main + node1 + node2, затем VPS (webhook бота, боевой ACME Caddy). Проверить на стенде: вход Orbit в Komodo по loopback (с TOTP), смена ingress и откат, DestroyStack непроизведённого проекта, `grace_period` и `stream_close_delay` у агентов Komodo через Caddy, `handle_path` рядом с `handle`, ожидание ACME при смене на Caddy (до ~2 мин).
 
 Решения заказчика по стенду: снимок `pre-M3` на всех VM; A3 на orbit-main (lab-base, установщик M3, nginx, затем смена на Caddy); A4 на orbit-ctl (контроллер) + main + node1 + node2 с lab-base; бот из `.env` (M0), на стенде polling, webhook и боевой ACME Caddy на VPS; образ Orbit собирается на VM стенда.
 
@@ -30,7 +32,7 @@
 
 ## Ждёт заказчика
 
-- Пока ничего: CR-22…CR-24 согласованы и внесены (ТЗ 1.5), этап 0 разрешён.
+- Подтверждение отката orbit-main на `lab-base` для приёмки A3.
 - Временный VPS жив примерно до 14.01.2027 (нужен для webhook бота и ACME Caddy); после M3 удалить или сменить пароль root.
 
 ## Открытые вопросы и отложенное
