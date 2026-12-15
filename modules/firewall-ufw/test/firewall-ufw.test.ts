@@ -1,0 +1,106 @@
+import { readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import Handlebars from 'handlebars';
+import { describe, expect, it } from 'vitest';
+import { loadModules } from '../../../server/src/modules/registry.ts';
+import { expectGolden } from '../../../server/test/golden.ts';
+import { discover } from '../hooks/discover.ts';
+import { parseObserved, parseRule } from '../hooks/lib/parse.ts';
+import type { HookInput } from '../../../server/src/hooks/runner.ts';
+
+const modDir = resolve(import.meta.dirname, '..');
+const fx = (n: string) => readFileSync(join(modDir, 'test/fixtures', `${n}.txt`), 'utf8');
+
+describe('module.yaml', () => {
+  it('реестр принимает модуль', () => {
+    const root = mkdtempSync(join(tmpdir(), 'orbit-fw-'));
+    cpSync(modDir, join(root, 'firewall-ufw'), { recursive: true });
+    expect(loadModules(root).get('firewall-ufw')?.provides).toEqual([{ capability: 'firewall.ufw' }]);
+  });
+});
+
+describe('discover', () => {
+  it('ubuntu-24.04-inactive', () => {
+    const s = parseObserved(fx('ubuntu-24.04-inactive'));
+    expect(s).toMatchObject({ installed: true, enabled: false, ipv6: true, defaults: null, sshd_port: 22, rollback_armed: false, rules: [] });
+    expect(s.docker).toMatchObject({ backend: 'iptables', ip_forward: true });
+  });
+  it('ubuntu-24.04-controller: host-сеть и null не публикации, 127.0.0.1 тоже', () => {
+    const s = parseObserved(fx('ubuntu-24.04-controller'));
+    expect(s.enabled).toBe(false);
+    expect(s.docker?.published).toEqual([]);
+  });
+  it('debian-13-mixed-rules: правила, v6, comment, proto any', () => {
+    const s = parseObserved(fx('debian-13-mixed-rules'));
+    expect(s).toMatchObject({ enabled: true, defaults: { incoming: 'deny', outgoing: 'allow', routed: 'deny' }, ipv6: true });
+    const r = s.rules.map((x) => ({ ...x, raw: undefined }));
+    expect(r).toEqual([
+      { port: 22, proto: 'tcp', from: '192.168.56.1', comment: 'orbit:ssh', v6: false, raw: undefined },
+      { port: 2222, proto: 'tcp', from: '192.168.56.11', comment: 'orbit:remnawave.node', v6: false, raw: undefined },
+      { port: 1234, proto: 'udp', from: null, comment: 'orbit:remnawave.node:2', v6: null, raw: undefined },
+      { port: 8099, proto: 'tcp', from: null, comment: null, v6: null, raw: undefined },
+      { port: 9100, proto: 'tcp', from: '10.10.0.0/24', comment: 'node-exporter', v6: false, raw: undefined },
+      { port: 22, proto: 'tcp', from: 'fd17:625c:f037:2::1', comment: 'orbit:ssh', v6: true, raw: undefined },
+    ]);
+    expect(s.rules[2].raw).toBe("ufw allow 1234/udp comment 'orbit:remnawave.node:2'");
+    expect(s.docker?.published).toEqual([
+      { container: 'g-pub', port: 8082, proto: 'tcp', host_ip: '0.0.0.0' },
+      { container: 'g-pub', port: 8082, proto: 'tcp', host_ip: '::' },
+    ]);
+  });
+  it('debian-13-active-bypass', () => {
+    const s = parseObserved(fx('debian-13-active-bypass'));
+    expect(s.enabled).toBe(true);
+    expect(s.docker?.published.map((p) => p.port)).toContain(8082);
+  });
+  it('формы правил', () => {
+    expect(parseRule('ufw allow 8099')).toMatchObject({ port: 8099, proto: 'any', from: null });
+    expect(parseRule("ufw allow from 1.2.3.4 to any port 2000:3000 proto udp comment 'orbit:x'")).toMatchObject({ port: [2000, 3000], proto: 'udp', from: '1.2.3.4', comment: 'orbit:x' });
+    expect(parseRule('ufw allow from 1.2.3.4 to any port 53')).toMatchObject({ port: 53, proto: 'any' });
+    expect(parseRule("ufw deny 22/tcp comment 'orbit:ssh'")).toMatchObject({ port: 22, comment: null });
+    expect(parseRule('ufw allow in on eth0 to any app Foo')).toMatchObject({ port: 0, proto: 'any', from: null, comment: null });
+  });
+  it('нет observed или нет orbit:end: fail', () => {
+    expect(discover({} as HookInput).status).toBe('fail');
+    expect(discover({ observed: fx('debian-13-mixed-rules').replace('### orbit:end', '') } as HookInput)).toMatchObject({ status: 'fail', message: expect.stringContaining('orbit:end') });
+    expect(discover({ observed: fx('ubuntu-24.04-inactive') } as HookInput)).toMatchObject({ status: 'ok', firewall_state: { installed: true } });
+  });
+  it('без ufw', () => {
+    const s = parseObserved('### orbit:ufw-version\nnone\n### orbit:status\n### orbit:added\n### orbit:end\n');
+    expect(s).toMatchObject({ installed: false, enabled: false, rules: [], docker: null });
+  });
+});
+
+// те же хелперы, что в server/src/render/render.ts
+const hbs = Handlebars.create();
+hbs.registerHelper('sh', (v: unknown) => `'${String(v).replaceAll("'", `'\\''`)}'`);
+hbs.registerHelper('eq', (a: unknown, b: unknown) => a === b);
+const render = (name: string, ctx: unknown) => hbs.compile(readFileSync(join(modDir, 'templates', name), 'utf8'), { strict: true, noEscape: true })(ctx);
+
+const applyCtx = {
+  rollback_seconds: 120,
+  install: true,
+  add: [
+    { port: 22, proto: 'tcp', from: '192.168.56.1', comment: 'orbit:ssh' },
+    { port: 443, proto: 'tcp', from: null, comment: 'orbit:ingress' },
+    { port: [2000, 3000], proto: 'udp', from: 'fd17::1', comment: 'orbit:range' },
+  ],
+  remove_raw: ["ufw allow 8099/tcp", "ufw allow from 10.10.0.0/24 to any port 9100 proto tcp comment 'node-exporter'"],
+};
+
+describe('шаблоны', () => {
+  it('golden', () => {
+    expectGolden(join(modDir, 'test/golden'), {
+      'apply.sh': render('apply.sh.hbs', applyCtx),
+      'apply-plain.sh': render('apply.sh.hbs', { rollback_seconds: 60, install: false, add: [], remove_raw: [] }),
+      'confirm.sh': render('confirm.sh.hbs', { ssh_port: 22, ssh_lines: ["ufw allow from 192.168.56.1 to any port 22 proto tcp comment 'orbit:ssh'"] }),
+      'check.sh': render('check.sh.hbs', { targets: [{ address: '192.168.56.12', port: 22, proto: 'tcp' }, { address: 'fd17::2', port: 443, proto: 'tcp' }, { address: '192.168.56.12', port: 1234, proto: 'udp' }] }),
+    });
+  });
+  it('comment с кавычкой не выходит из кавычек shell', () => {
+    const out = render('apply.sh.hbs', { ...applyCtx, add: [{ port: 22, proto: 'tcp', from: null, comment: "x'; reboot; '" }] });
+    expect(out).toContain(`comment 'x'\\''; reboot; '\\'''`);
+  });
+});
