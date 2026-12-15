@@ -113,11 +113,17 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const switched = new Map<string, object>();
   // стеки, для которых прежний ingress уже возвращён
   const restored = new Set<string>();
+  // стеки, у которых новый ingress уже деплоился (до этого DestroyStack нового проекта может не пройти: compose-файла ещё нет)
+  const deployedNew = new Set<string>();
 
   /** Откат смены ingress: destroy нового, прежняя конфигурация, deploy прежнего. Сбой посреди отката: обычный Error = unknown. */
   const restoreIngress = async (stack: string, reason: string): Promise<void> => {
     try {
-      await client.waitUpdate(await client.destroyStack(stack), d.poll);
+      try {
+        await client.waitUpdate(await client.destroyStack(stack), d.poll);
+      } catch (e) {
+        if (deployedNew.has(stack)) throw e;
+      }
       await client.updateStack(stack, switched.get(stack) as never);
       await client.waitUpdate(await client.deployStack(stack), d.poll);
     } catch (e) {
@@ -179,7 +185,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         return;
       case 'stack.deploy':
         await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
-        if (switched.has(s.stack)) await verifySwitch(s);
+        if (switched.has(s.stack)) {
+          deployedNew.add(s.stack);
+          await verifySwitch(s);
+        }
         else if (data.verify) await verifySwitch(s, false);
         return;
       case 'reload': {
@@ -312,7 +321,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       if (!soft) status = unknown ? 'unknown' : 'failed';
       let text = msg(e);
       // смена ingress: старый уже уничтожен, при определённом сбое записи файлов или deploy нового возвращаем прежний
-      if (!unknown && switched.has(s.stack) && !restored.has(s.stack) && (s.kind === 'file.write' || s.kind === 'stack.deploy')) {
+      if (!unknown && switched.has(s.stack) && !restored.has(s.stack) && (s.kind === 'ingress.switch' || s.kind === 'file.write' || s.kind === 'stack.deploy')) {
         try {
           await restoreIngress(s.stack, text);
           text += ' Прежний ingress возвращён.';

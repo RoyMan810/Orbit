@@ -292,7 +292,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     steps.push(
       mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
-        dangerous: (restarts.length > 0 || adopting) && !!role.restart_dangerous,
+        dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
         data: { force, ...(afterSwitch ? { verify: true } : {}) },
       }),
     );

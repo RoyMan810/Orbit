@@ -153,7 +153,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
   app.get('/api/setup/state', async () => ({
     steps: { addresses: getSetting(db, 'setup.step1') === '1', admin: getSetting(db, 'setup.step2') === '1', telegram: getSetting(db, 'setup.step3') === '1' },
     orbitDomain: config.orbitDomain,
-    komodoHost: new URL(url).host,
+    komodoHost: new URL(config.komodoPublicUrl).host,
     adminAllow: allowList(),
     adminUsername: getSetting(db, 'setup.admin_username') ?? getSetting(db, 'setup.admin_username_pending'),
     telegram: { chat_id: getSetting(db, 'telegram.chat_id'), topic_id: getSetting(db, 'telegram.topic_id') },

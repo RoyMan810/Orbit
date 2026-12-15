@@ -99,6 +99,24 @@ describe('смена ingress: определённый сбой после switc
     expect(lifecycle(k).slice(-3)).toEqual(['destroyStack:main-ingress', 'updateStack:main-ingress', 'deployStack:main-ingress']);
   });
 
+  it('сбой UpdateStack новой конфигурации после DestroyStack: откат на прежний ingress, итог failed', async () => {
+    const { k, run, oldConfig } = await setup();
+    k.api.updateStack.mockRejectedValueOnce(new KomodoError('/write', 400, 'нельзя'));
+    expect(await run()).toBe('failed');
+    expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory, project_name: oldConfig.project_name });
+    expect(lifecycle(k).at(-1)).toBe('deployStack:main-ingress');
+  });
+
+  it('новый проект не деплоился: сбой его DestroyStack при откате не мешает вернуть прежний', async () => {
+    const { k, run, oldConfig } = await setup();
+    k.api.writeStackFileContents.mockRejectedValueOnce(new KomodoError('/write', 400, 'нельзя'));
+    const destroy = k.api.destroyStack.getMockImplementation()!;
+    k.api.destroyStack.mockImplementationOnce(destroy).mockRejectedValueOnce(new KomodoError('/execute', 500, 'нет compose-файла'));
+    expect(await run()).toBe('failed');
+    expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
+    expect(lifecycle(k).at(-1)).toBe('deployStack:main-ingress');
+  });
+
   it('сбой file.write и сбой посреди отката: unknown', async () => {
     const { k, run } = await setup();
     k.api.writeStackFileContents.mockRejectedValueOnce(new KomodoError('/write', 400, 'нельзя'));
@@ -115,6 +133,7 @@ describe('смена ingress: определённый сбой после switc
     expect(steps.map((s) => s.kind)).toContain('file.write');
     expect(steps.at(-1)!.kind).toBe('stack.deploy');
     expect(steps.at(-1)!.data).toMatchObject({ force: true, verify: true });
+    expect(steps.at(-1)!.dangerous).toBe(true);
     k.calls.length = 0;
     expect(await run()).toBe('succeeded');
     expect(lifecycle(k)).toEqual(['deployStack:main-ingress']);
