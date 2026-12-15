@@ -8,6 +8,7 @@ const TIMEOUT_MS = 10_000;
 type Ctx = NonNullable<HookInput['context']> & { module: { config: Record<string, unknown> } };
 const ok = (message: string, extra: Partial<HookOutput> = {}): HookOutput => ({ status: 'ok', message, ...extra });
 const fail = (message: string): HookOutput => ({ status: 'fail', message });
+const degraded = (message: string): HookOutput => ({ status: 'degraded', message });
 
 /** Хуки исполняются на контроллере: loopback годится, только если сервер роли и есть контроллер. */
 const loopbackOk = (ctx: Ctx): boolean => !!ctx.placed_roles.controller?.includes(ctx.server.id);
@@ -45,7 +46,7 @@ async function webhookCheck(input: HookInput, ctx: Ctx, deps: Parameters<Handler
   const want = `https://${ctx.domains.bot}/webhook`;
   if (info.result.url !== want) return fail(`Webhook в Telegram: "${info.result.url || 'не задан'}", ожидается "${want}"`);
   const age = info.result.last_error_date ? deps.now().getTime() / 1000 - info.result.last_error_date : Infinity;
-  if (age < FRESH_ERROR_S) return fail(`Telegram не смог доставить обновление: ${info.result.last_error_message ?? 'причина не указана'}`);
+  if (age < FRESH_ERROR_S) return degraded(`Telegram недавно не смог доставить обновление (доставка могла восстановиться): ${info.result.last_error_message ?? 'причина не указана'}`);
   return null;
 }
 

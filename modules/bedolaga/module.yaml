@@ -22,11 +22,13 @@ roles:
       # BOT_TOKEN вводит администратор в форме модуля (writeOnly); остальные выдаёт install (REMNAWAVE_API_KEY выдаёт grant)
       secrets: [BOT_TOKEN, REMNAWAVE_API_KEY, POSTGRES_PASSWORD, WEB_API_DEFAULT_TOKEN, CABINET_JWT_SECRET, WEBHOOK_SECRET_TOKEN]
       env_template: templates/bot.env.hbs
-      # Каталоги бота (uid 1000, B3) и сторож PostgreSQL из образа бота того же digest (файл под Commons Clause, в репозиторий не копируется, B2)
+      # Каталоги бота (uid 1000, B3) и сторож PostgreSQL из образа бота того же digest (файл под Commons Clause, в репозиторий не копируется, B2);
+      # пишется во временный файл и переименовывается: сбой docker run не оставляет действующему postgres пустой скрипт
       pre_deploy: >-
         umask 022 && mkdir -p logs data/backups data/referral_qr uploads docker/postgres &&
         chown -R 1000:1000 logs data uploads &&
-        docker run --rm --entrypoint cat ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.3.0@sha256:5b2eeee7ec2e742dbd1b20d66e5a6fb2ee76b3bb6b45d2d2def9644c340b9b7d /app/docker/postgres/pg-upgrade-guard.sh > docker/postgres/pg-upgrade-guard.sh
+        docker run --rm --entrypoint cat ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.3.0@sha256:5b2eeee7ec2e742dbd1b20d66e5a6fb2ee76b3bb6b45d2d2def9644c340b9b7d /app/docker/postgres/pg-upgrade-guard.sh > docker/postgres/.pg-upgrade-guard.sh.new &&
+        mv docker/postgres/.pg-upgrade-guard.sh.new docker/postgres/pg-upgrade-guard.sh
       files:
         - {template: templates/bot.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   cabinet:

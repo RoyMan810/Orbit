@@ -74,9 +74,9 @@ describe('health', () => {
       expect((await health(inp(), f.deps)).status).toBe('ok');
       expect(f.calls).toContain(`https://api.telegram.org/bot${TOKEN}/getWebhookInfo`);
     });
-    it('старая ошибка доставки не мешает, свежая → fail', async () => {
+    it('старая ошибка доставки не мешает, свежая → degraded', async () => {
       expect((await health(inp(), wh({ url: 'https://bot.example.com/webhook', last_error_date: nowS - 86_400 }).deps)).status).toBe('ok');
-      expect(await health(inp(), wh({ url: 'https://bot.example.com/webhook', last_error_date: nowS - 60, last_error_message: 'Wrong response' }).deps)).toMatchObject({ status: 'fail', message: expect.stringContaining('Wrong response') });
+      expect(await health(inp(), wh({ url: 'https://bot.example.com/webhook', last_error_date: nowS - 60, last_error_message: 'Wrong response' }).deps)).toMatchObject({ status: 'degraded', message: expect.stringContaining('Wrong response') });
     });
     it('чужой или пустой url → fail; токен в сообщения не попадает', async () => {
       const r = await health(inp(), wh({ url: '' }).deps);

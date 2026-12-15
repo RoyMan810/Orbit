@@ -38,7 +38,8 @@ const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
-const CHECK_ATTEMPTS = 5;
+// до ~2 мин при интервале 3 с: ACME Caddy выпускает сертификат после старта, до выпуска рукопожатие не проходит
+const CHECK_ATTEMPTS = 40;
 
 export function reloadCommand(d: { run_directory: string; project_name: string; service?: string; command?: string; host_command?: string }): string {
   // host_command: скрипт стека на хосте (строка из манифеста), контейнер не нужен

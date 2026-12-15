@@ -87,7 +87,7 @@ describe('bedolaga: требования ТЗ и официальной доку
     const pd = renderTopology(t1(), registry).servers.main.stacks.find((s) => s.name === 'main-bot')!.pre_deploy;
     expect(pd).toContain('chown -R 1000:1000 logs data uploads');
     expect(pd).toContain('docker run --rm --entrypoint cat ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.3.0@sha256:');
-    expect(pd).toContain('/app/docker/postgres/pg-upgrade-guard.sh > docker/postgres/pg-upgrade-guard.sh');
+    expect(pd).toContain('/app/docker/postgres/pg-upgrade-guard.sh > docker/postgres/.pg-upgrade-guard.sh.new && mv docker/postgres/.pg-upgrade-guard.sh.new docker/postgres/pg-upgrade-guard.sh');
   });
 
   it('ingress: у сайта кабинета маршрут /api/ в бот со срезанием префикса (порт бота из формы)', () => {
