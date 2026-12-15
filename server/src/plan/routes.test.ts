@@ -184,6 +184,18 @@ describe('CR-18: значения проверяются снова перед �
     await setDraft(withRegion('eu'));
     expect((await applyNow(true)).status).toBe('succeeded');
   });
+
+  it('прошлое применение оборвалось на wire (стек уже развёрнут): план повторяет wire, затем health', async () => {
+    await setDraft(withRegion('eu'));
+    expect((await applyNow(true)).status).toBe('succeeded');
+    const stack = db.prepare("SELECT stack FROM health_state WHERE stack LIKE '%dummy-web'").get() as { stack: string };
+    db.prepare("UPDATE health_state SET status = 'unknown', message = 'проверка не завершена' WHERE stack = ?").run(stack.stack);
+    const plan = await getPlan();
+    expect(plan.steps.map((x) => x.id)).toEqual([`${stack.stack}:hook:wire`, `${stack.stack}:hook:health`]);
+    expect(plan.steps[0].summary).toContain('Повторить хук wire');
+    expect((await applyNow()).status).toBe('succeeded');
+    expect((await getPlan()).steps).toEqual([]);
+  });
 });
 
 describe('защита применения', () => {

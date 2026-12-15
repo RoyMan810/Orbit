@@ -312,6 +312,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   } else {
     // роль не менялась, но прошлая проверка не ok (или оборвалась): повторяем, пока не станет ok
     const last = input.health?.[st.name];
+    // прошлое применение могло оборваться на wire (стек уже развёрнут): хуки идемпотентны, повторяем и его
+    if (manifest.hooks?.wire && last && last.status !== 'ok') steps.push(hook('wire', `Повторить хук wire роли ${st.role} на сервере ${st.server}: прошлый результат ${last.status}`, { retry: true }));
     if (manifest.hooks?.health && last && last.status !== 'ok') {
       steps.push(hook('health', `Повторить проверку роли ${st.role} на сервере ${st.server}: прошлый результат ${last.status}${last.message ? ` (${last.message})` : ''}`, { retry: true }));
     }

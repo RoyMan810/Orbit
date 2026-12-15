@@ -26,5 +26,6 @@ provides:
 config_schema: config_schema.json
 hooks:
   install: hooks/install.ts
+  wire: hooks/wire.ts
   health: hooks/health.ts
   options: hooks/options.ts
