@@ -40,3 +40,5 @@ roles:
         { rm -f .fullchain.pem.new .privkey.pem.new; exit 1; }) &&
         {{/if}}{{/each}}sh ./certs.sh prepare
       post_deploy: sh ./certs.sh issue
+hooks:
+  firewall: hooks/firewall.ts
