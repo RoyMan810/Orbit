@@ -16,6 +16,13 @@
 | U8 | Docker | `docker info --format '{{json .FirewallBackend}}'` → `{"Driver":"iptables",…}` на Ubuntu 24.04 и Debian 13 (Docker 29 по умолчанию iptables). `net.ipv4.ip_forward=1`. В Docker 29 нет `NetworkSettings.IPAddress`; публикации читать из `NetworkSettings.Ports`: `null` означает объявленный, но не опубликованный порт, `HostIp` `0.0.0.0` или `::` означает все адреса, у host-сети `{}` |
 | R1 | Inbound панели (main, БД панели, поля как в API) | Профиль стенда: inbound Shadowsocks на 1234, `type=shadowsocks`, `network` пусто, `rawInbound.settings.network = "tcp,udp"`, Xray слушает 1234 по TCP и UDP. Протокол правила берётся из `rawInbound` (docs/m4/research-xray-inbounds.md), а не из `type`. Привязка к ноде: `config_profile_inbounds_to_nodes`. Адреса нод в панели 192.168.56.21 и .22, порт 2222 |
 
+## Дополнительно по ревью волны 1 (15.12.2026, node2, UFW выключен)
+
+| № | Проверка | Итог |
+| --- | --- | --- |
+| U9 | Смена метки и удаление несуществующего | `ufw allow 1234/tcp comment 'orbit:b.y'` при существующем `… 'orbit:a.x'`: «Rules updated», в `show added` одно правило с новой меткой. `ufw delete … comment 'orbit:a.x'` после этого: «Could not delete non-existent rule», **код 0**. Поэтому diff сравнивает правила без метки: смена метки — только `allow` |
+| U10 | Нормализация адресов | `192.168.56.1/32` → `192.168.56.1`; `10.10.0.5/24` → `10.10.0.0/24` («WARN: Rule changed after normalization»); `FD17:625C:F037:0002:0000:0000:0000:0001` → `fd17:625c:f037:2::1`. `show added` печатает нормализованную форму, ядро приводит желаемые адреса к ней |
+
 ## Выводы для кода
 
 - Взвод отката: файлы юнитов → `daemon-reload` → `enable` → `restart`; проверка `NextElapseUSecMonotonic` ≠ `infinity`, иначе применение не начинается.
