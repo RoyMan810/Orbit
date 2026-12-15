@@ -1,4 +1,5 @@
 // Желаемые правила файрвола и различия с наблюдаемыми (CR-25). Чистые функции: UFW и сеть здесь не нужны.
+import { isIP } from 'node:net';
 import type { FirewallFrom, HookFirewallRule, ObservedRule, PortOrRange } from '../hooks/runner.ts';
 import { resolvePort, type ModuleRegistry } from '../modules/registry.ts';
 import { placedRoles } from '../render/context.ts';
@@ -20,6 +21,36 @@ export interface ServerRules {
   warnings: string[];
 }
 
+/** Канон адреса как его печатает ufw: без /32 и /128, биты хоста CIDR обнулены, IPv6 сжат в нижнем регистре. null: не IP. */
+export function canonAddr(a: string): string | null {
+  const [ip, len, extra] = a.split('/');
+  const v = isIP(ip);
+  if (v === 0 || extra !== undefined || (len !== undefined && !/^\d{1,3}$/.test(len))) return null;
+  const total = v === 4 ? 32 : 128;
+  const bits = len === undefined ? total : Number(len);
+  if (bits > total) return null;
+  let n: bigint;
+  if (v === 4) n = ip.split('.').reduce((acc, o) => (acc << 8n) | BigInt(o), 0n);
+  else {
+    // раскрыть «::» в восемь групп; встроенный IPv4 в хвосте не поддержан (shortcut: форма ufw для него не проверена)
+    const [h, t] = ip.split('::');
+    const head = h ? h.split(':') : [];
+    const tail = t ? t.split(':') : [];
+    const groups = t === undefined ? head : [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail];
+    if (groups.length !== 8 || groups.some((g) => g.includes('.'))) return null;
+    n = groups.reduce((acc, g) => (acc << 16n) | BigInt(`0x${g}`), 0n);
+  }
+  n &= ((1n << BigInt(total)) - 1n) ^ ((1n << BigInt(total - bits)) - 1n);
+  let text: string;
+  if (v === 4) text = [24n, 16n, 8n, 0n].map((sh) => (n >> sh) & 255n).join('.');
+  else {
+    const g = Array.from({ length: 8 }, (_, i) => ((n >> BigInt((7 - i) * 16)) & 0xffffn).toString(16)).join(':');
+    // URL сжимает IPv6 по RFC 5952, как ufw
+    text = new URL(`http://[${g}]`).hostname.slice(1, -1);
+  }
+  return bits === total ? text : `${text}/${bits}`;
+}
+
 const portText = (p: PortOrRange) => (typeof p === 'number' ? String(p) : `${p[0]}:${p[1]}`);
 const ruleKey = (r: { port: PortOrRange; proto: string; from: string | null }) => `${portText(r.port)}/${r.proto}/${r.from ?? 'any'}`;
 
@@ -38,22 +69,31 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
         rules.push(r);
       }
     };
-    /** Адреса других серверов (без пустых) по условию. */
-    const addrsOf = (pick: (x: Topology['servers'][number]) => boolean) => t.servers.filter((x) => x.id !== s.id && pick(x)).flatMap((x) => (x.address ? [x.address] : []));
+    /** Адреса других серверов по условию в каноне ufw; не-IP и серверы без адреса дают warnings. */
+    const addrsOf = (pick: (x: Topology['servers'][number]) => boolean, what: string, warnNoAddr: boolean) =>
+      t.servers.filter((x) => x.id !== s.id && pick(x)).flatMap((x) => {
+        if (!x.address) {
+          if (warnNoAddr) warnings.push(`у сервера ${x.id} нет адреса: он выпал из источников правила ${what}, его агент может потерять доступ`);
+          return [];
+        }
+        const c = canonAddr(x.address);
+        if (!c) warnings.push(`адрес сервера ${x.id} не IP, правило ${what} для него не создано`);
+        return c ? [c] : [];
+      });
     const expand = (from: FirewallFrom, what: string): (string | null)[] => {
       if (from === 'any') return [null];
       const [res, label] =
-        from === 'admin' ? [t.firewall.admin_allow_from, 'admin']
-        : from === 'managed' ? [addrsOf(() => true), 'managed']
-        : from.startsWith('role:') ? [addrsOf((x) => x.roles.includes(from.slice(5))), `серверов с ролью ${from.slice(5)}`]
-        : [addrsOf((x) => x.id === from.slice(7)), `сервера "${from.slice(7)}"`];
+        from === 'admin' ? [t.firewall.admin_allow_from.map((a) => canonAddr(a) ?? a), 'admin']
+        : from === 'managed' ? [addrsOf(() => true, what, true), 'managed']
+        : from.startsWith('role:') ? [addrsOf((x) => x.roles.includes(from.slice(5)), what, true), `серверов с ролью ${from.slice(5)}`]
+        : [addrsOf((x) => x.id === from.slice(7), what, false), `сервера "${from.slice(7)}"`];
       if (res.length === 0) warnings.push(`нет адресов источника (${label}) для правила ${what}`);
       return res;
     };
 
     const sshSrc = sshSources(t, s.id);
     if (sshSrc.length === 0) warnings.push('не заданы источники SSH');
-    for (const from of sshSrc) push({ port: sshPort(t, s.id), proto: 'tcp', from, tag: 'ssh' });
+    for (const from of sshSrc) push({ port: sshPort(t, s.id), proto: 'tcp', from: canonAddr(from) ?? from, tag: 'ssh' });
 
     for (const p of placed.filter((x) => x.server.id === s.id)) {
       const tag = `${p.moduleId ?? 'core'}.${p.name}`;
@@ -71,12 +111,10 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
   return out;
 }
 
-/** Различия: add = желаемые, которых нет; remove = наблюдаемые с меткой orbit:, которых нет в желаемом. Чужие правила (без метки) не трогаются. */
+/** Различия: add = желаемые, которых нет; remove = наблюдаемые orbit:-правила, чей ключ (порт, proto, источник) не желаем. Метка не в ключе: ufw при add с тем же ключом сам перепишет её. Чужие правила не трогаются. */
 export function diffRules(desired: RuleLine[], observed: ObservedRule[]): { add: RuleLine[]; remove: ObservedRule[] } {
-  const tagOf = (o: ObservedRule) => o.comment!.slice(ORBIT_PREFIX.length);
-  const key = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${ruleKey(r)}/${tag}`;
   const mine = observed.filter((o) => o.comment?.startsWith(ORBIT_PREFIX));
-  const have = new Set(mine.map((o) => key(o, tagOf(o))));
-  const want = new Set(desired.map((d) => key(d, d.tag)));
-  return { add: desired.filter((d) => !have.has(key(d, d.tag))), remove: mine.filter((o) => !want.has(key(o, tagOf(o)))) };
+  const have = new Map(mine.map((o) => [ruleKey(o), o.comment!.slice(ORBIT_PREFIX.length)]));
+  const want = new Set(desired.map(ruleKey));
+  return { add: desired.filter((d) => have.get(ruleKey(d)) !== d.tag), remove: mine.filter((o) => !want.has(ruleKey(o))) };
 }
