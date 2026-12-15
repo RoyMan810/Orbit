@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { loadModules, ModuleLoadError } from './registry.ts';
+import { exposePort, loadModules, ModuleLoadError } from './registry.ts';
 
 const realDir = resolve(import.meta.dirname, '../../test/fixtures/modules');
 
@@ -186,5 +186,15 @@ describe('loadModules: проверки взаимосвязи полей', () =
   it('секрет роли без хука install и wire', () => {
     const dir = fixture({ foo: { 'module.yaml': base().replace('      files:', '      secrets: [TOKEN]\n      files:'), 't.hbs': '' } });
     expect(errorsOf(dir).join('\n')).toContain('нет хука install или wire');
+  });
+});
+
+describe('exposePort', () => {
+  const e = { port: { config_key: 'p', default: 8080 }, kind: 'http' } as const;
+  it('число как есть; параметр: роль, затем модуль, затем default', () => {
+    expect(exposePort({ port: 3000, kind: 'http' })).toBe(3000);
+    expect(exposePort(e)).toBe(8080);
+    expect(exposePort(e, undefined, { p: 9000 })).toBe(9000);
+    expect(exposePort(e, { p: 9100 }, { p: 9000 })).toBe(9100);
   });
 });

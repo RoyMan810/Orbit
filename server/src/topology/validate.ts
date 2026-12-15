@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { createAjv } from '../ajv.ts';
-import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
 import { capabilityProvider, grantNeeds, placedRoles } from '../render/context.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
 import { configForCheck } from './secrets.ts';
@@ -196,7 +196,14 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
           take(`${num}/${port.proto}`, p.name, port.config_key, p.moduleId, !!roleProps && port.config_key in roleProps);
         } else take(`${port.port}/${port.proto}`, p.name);
       }
-      for (const e of asList<ExposeSpec>(p.role.expose)) take(`${e.port}/tcp`, p.name);
+      for (const e of asList<ExposeSpec>(p.role.expose)) {
+        const num = exposePort(e, s.role_config?.[p.name], p.moduleId ? t.modules[p.moduleId]?.config : undefined);
+        if (typeof e.port === 'number') take(`${num}/tcp`, p.name);
+        else {
+          const roleProps = p.moduleId ? (registry.roleConfigSchema(p.moduleId, p.name)?.properties as Record<string, unknown> | undefined) : undefined;
+          take(`${num}/tcp`, p.name, e.port.config_key, p.moduleId ?? undefined, !!roleProps && e.port.config_key in roleProps);
+        }
+      }
     }
     // bridge_port каскада занимает порт на сервере to (vless: tcp, hysteria2: udp)
     for (const l of t.links) if (l.to === s.id) take(`${l.bridge_port}/${l.outbound === 'vless' ? 'tcp' : 'udp'}`, `каскад ${l.id}`);
