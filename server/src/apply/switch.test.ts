@@ -70,6 +70,21 @@ describe('смена типа ingress', () => {
     ]);
   });
 
+  it('контроллер: после смены ждём переподключения агентов Komodo (K12)', async () => {
+    const { k, run } = await setup();
+    const states = ['NotOk', 'Ok', 'Ok'];
+    k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: states.shift() ?? 'Ok' } }]);
+    expect(await run()).toBe('succeeded');
+    expect(k.api.listServers).toHaveBeenCalledTimes(3);
+  });
+
+  it('контроллер: агенты не вернулись, смена откатывается', async () => {
+    const { k, run, oldConfig } = await setup();
+    k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: 'NotOk' } }]);
+    expect(await run()).toBe('failed');
+    expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
+  });
+
   it('сбой посреди отката: unknown', async () => {
     const { k, probe, run } = await setup();
     probe.mockResolvedValue(false);

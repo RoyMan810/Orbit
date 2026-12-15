@@ -64,6 +64,7 @@ export function fakeKomodo() {
     }),
     createVariable: rec('createVariable', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
     updateVariableValue: rec('updateVariableValue', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
+    listServers: rec<[], { id: string; name: string; info: { state?: string } }[]>('listServers', () => []),
     executeTerminal: rec<[server?: string, command?: string], { lines: string[]; exitCode: number | null }>('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
   };
   return { api, stacks, variables, calls };

@@ -347,5 +347,5 @@ export type StackApi = Pick<
   KomodoClient,
   | 'listStacks' | 'getStack' | 'createStack' | 'updateStack' | 'deleteStack' | 'writeStackFileContents'
   | 'deployStack' | 'deployStackIfChanged' | 'destroyStack' | 'waitUpdate'
-  | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'executeTerminal'
+  | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'executeTerminal' | 'listServers'
 >;

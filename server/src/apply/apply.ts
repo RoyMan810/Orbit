@@ -153,6 +153,23 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     restored.add(stack);
   };
 
+  /**
+   * Агенты Komodo держат соединение с ядром через ingress контроллера: после его смены они переподключаются,
+   * и команда на другой сервер в это время падает «Server is unreachable» (стенд M3, K12). Ждём все серверы топологии
+   * в состоянии Ok два опроса подряд; не дождались: сбой смены, обычный откат.
+   */
+  const waitAgents = async (): Promise<void> => {
+    const want = new Set(d.topology.servers.map((x) => x.id));
+    let down: string[] = [...want];
+    for (let i = 0, okInRow = 0; i < CHECK_ATTEMPTS && okInRow < 2; i++) {
+      await new Promise((r) => setTimeout(r, d.poll?.intervalMs ?? 3000));
+      down = (await client.listServers()).filter((x) => want.has(x.name) && x.info?.state !== 'Ok').map((x) => x.name);
+      okInRow = down.length ? 0 : okInRow + 1;
+      if (okInRow === 2) return;
+    }
+    throw new PlanError(`После смены ingress контроллера агенты Komodo не переподключились: ${down.join(', ') || 'состояние не подтверждено'}`);
+  };
+
   /** После деплоя нового ingress: каждый домен сайтов сервера отвечает по HTTPS (контроллер: 127.0.0.1, Orbit в сети хоста; иначе адрес сервера); иначе откат. */
   const verifySwitch = async (s: Step, rollbackOnFail = true): Promise<void> => {
     const domains = buildContext(d.topology, registry, s.server, 'ingress').ingress?.sites.map((x) => x.domain) ?? [];
@@ -167,7 +184,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       silent = next;
     }
     if (silent.length && !address) silent = [`адрес сервера ${s.server} не задан, проверить сайты нельзя`];
-    if (!silent.length) return;
+    if (!silent.length) {
+      if (server?.roles.includes('controller')) await waitAgents();
+      return;
+    }
     // повтор после прерванной смены: прежней конфигурации уже нет, откатывать некуда
     if (!rollbackOnFail) throw new PlanError(`Сайты не отвечают после смены ingress (${silent.join(', ')}); прежней конфигурации нет, проверьте новый ingress на сервере и повторите применение`);
     await restoreIngress(s.stack, `Сайты не отвечают после смены ingress (${silent.join(', ')})`);
