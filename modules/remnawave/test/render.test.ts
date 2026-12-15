@@ -104,6 +104,14 @@ describe('remnawave: требования ТЗ и официальной док�
     expect(issues[0]).toMatchObject({ rule: 'R5' });
   });
 
+  it('нода без профиля: ошибка схемы в Топологии ещё до применения (параметров роли нет совсем или профиль пуст)', () => {
+    for (const rc of [undefined, { node: { node_port: 2222 } }]) {
+      const t = t2();
+      t.servers[1].role_config = rc;
+      expect(validateTopology(t, registry)).toMatchObject([{ rule: 'schema', path: 'servers[1].role_config.node' }]);
+    }
+  });
+
   it('trust_proxy: перевод строки и пробелы отклоняются (инъекция переменных в .env), обычные значения принимаются', () => {
     const bad = (v: string) => registry.validateRoleConfig('remnawave', 'subscription-page', { trust_proxy: v });
     expect(bad('1\nAPP_SECRET=x')).not.toEqual([]);

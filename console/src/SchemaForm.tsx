@@ -54,6 +54,7 @@ export function SchemaForm(props: { schema: Record<string, unknown>; module: str
         liveValidate
         showErrorList={false}
         templates={buttons}
+        experimental_defaultFormStateBehavior={{ constAsDefaults: 'skipOneOf' }}
       />
     </div>
   );

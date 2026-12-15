@@ -138,19 +138,21 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
 
     // параметры экземпляров ролей: роль должна стоять на этом сервере, значения проверяются по схеме роли
-    for (const [rn, cfg] of Object.entries(s.role_config ?? {})) {
-      const path = `servers[${si}].role_config.${rn}`;
-      const p = bySi[si].find((x) => x.name === rn);
-      if (!p) {
-        add('R1', path, `Параметры роли "${rn}" заданы, но этой роли нет на сервере "${s.id}".`, 'Добавьте роль на сервер или удалите её параметры.');
-        continue;
-      }
+    const cfgs = s.role_config ?? {};
+    for (const rn of Object.keys(cfgs)) {
+      if (!bySi[si].some((x) => x.name === rn)) add('R1', `servers[${si}].role_config.${rn}`, `Параметры роли "${rn}" заданы, но этой роли нет на сервере "${s.id}".`, 'Добавьте роль на сервер или удалите её параметры.');
+    }
+    // каждая роль со схемой, даже без заданных параметров: обязательные поля ловятся здесь, а не хуком при применении
+    for (const p of bySi[si]) {
       if (!p.moduleId) continue;
+      const rn = p.name;
+      const path = `servers[${si}].role_config.${rn}`;
+      const cfg = cfgs[rn];
       if (!registry.roleConfigSchema(p.moduleId, rn)) {
-        if (Object.keys(cfg).length) add('schema', path, `У роли "${rn}" нет параметров, а они заданы.`, 'Удалите параметры роли.');
+        if (cfg && Object.keys(cfg).length) add('schema', path, `У роли "${rn}" нет параметров, а они заданы.`, 'Удалите параметры роли.');
         continue;
       }
-      for (const e of registry.validateRoleConfig(p.moduleId, rn, cfg)) {
+      for (const e of registry.validateRoleConfig(p.moduleId, rn, structuredClone(cfg ?? {}))) {
         const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
         const where = fmtPath(e);
         add('schema', `${path}${where ? '.' + where : ''}`, `Неверный параметр роли "${rn}" на сервере "${s.id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах роли.');
