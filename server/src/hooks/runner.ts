@@ -18,6 +18,8 @@ export interface ObservedRule {
   comment: string | null;
   v6: boolean | null;
   raw: string;
+  /** Токены команды удаления без `ufw`; null: форма не разобрана, автоматически не удалять. */
+  delete_argv?: string[] | null;
 }
 /** Состояние файрвола сервера, которое хук discover поставщика firewall разбирает из вывода скрипта чтения. */
 export interface FirewallState {

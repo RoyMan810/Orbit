@@ -2,6 +2,9 @@
 import { request } from 'node:https';
 import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
+import { applyFirewall, type FirewallApplyDeps } from '../firewall/apply.ts';
+import { runCheck } from '../firewall/check.ts';
+import { collectFirewall } from '../firewall/observe.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
@@ -32,6 +35,8 @@ export interface ApplyDeps {
   poll?: { intervalMs?: number; timeoutMs?: number };
   /** Проверка сайта после смены ingress; подменяется в тестах. */
   probeSite?: (address: string, domain: string) => Promise<boolean>;
+  /** Ожидание подтверждения связи после применения UFW; подменяется в тестах. */
+  firewallConfirm?: FirewallApplyDeps['confirm'];
 }
 
 /**
@@ -258,6 +263,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         if (r.exitCode !== 0) throw new PlanError(`Перезагрузка ${String(data.service ?? 'скрипт')} не удалась (код ${r.exitCode}): ${r.lines.slice(-3).join(' ')}`);
         return;
       }
+      case 'firewall.apply':
+        await applyFirewall({ client, registry, topology: d.topology, confirm: d.firewallConfirm, note: (message) => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message }) }, s);
+        // проверка снаружи исход шага не меняет
+        try {
+          await runCheck({ db, client, registry, topology: d.topology }, await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions }, [s.server]));
+        } catch {
+          // результат прошлой проверки остаётся, экран покажет его время
+        }
+        return;
       case 'stack.remove':
         await wait(await client.destroyStack(s.stack));
         await client.deleteStack(s.stack);

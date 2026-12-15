@@ -9,6 +9,7 @@ import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index
 import { loadModules } from './modules/registry.ts';
 import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
+import { registerFirewall } from './firewall/routes.ts';
 import { startIngressReload } from './scheduler/ingress-reload.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
@@ -44,6 +45,7 @@ export async function buildApp(
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient);
+  registerFirewall(app, db, registry, makeClient);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.
