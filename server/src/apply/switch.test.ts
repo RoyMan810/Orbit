@@ -174,6 +174,17 @@ describe('смена ingress: определённый сбой после switc
     expect(probe).toHaveBeenCalledTimes(2);
   });
 
+  it('повтор после прерванного switch на контроллере: агенты не вернулись, итог failed, отката нет', async () => {
+    const { k, run } = await setup();
+    k.api.writeStackFileContents.mockRejectedValueOnce(new Error('обрыв'));
+    expect(await run()).toBe('unknown');
+    k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: 'NotOk' } }]);
+    k.calls.length = 0;
+    expect(await run()).toBe('failed');
+    expect(lifecycle(k)).toEqual(['deployStack:main-ingress']);
+    expect(k.stacks.get('main-ingress')!.config.run_directory).toBe('/opt/ingress-test2');
+  });
+
   it('повтор после прерванного switch: сайты не отвечают, итог failed, отката нет', async () => {
     const { k, probe, run } = await setup();
     k.api.writeStackFileContents.mockRejectedValueOnce(new Error('обрыв'));

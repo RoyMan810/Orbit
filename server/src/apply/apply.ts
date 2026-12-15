@@ -224,7 +224,16 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         const srv = d.topology.servers.find((x) => x.id === s.server);
         const onController = !!srv?.roles.includes('controller');
         if (!onController && !srv?.address) throw new PlanError(`У сервера ${s.server} не задан адрес: после смены ingress сайты не проверить. Укажите адрес сервера в Топологии`);
-        if (onController) agentsBefore = new Set((await client.listServers()).filter((x) => x.info?.state === 'Ok').map((x) => x.name));
+        if (onController) {
+          const inTopology = new Set(d.topology.servers.map((x) => x.id));
+          let list: Awaited<ReturnType<StackApi['listServers']>>;
+          try {
+            list = await client.listServers();
+          } catch (e) {
+            throw new PlanError(`Не удалось получить состояние серверов перед сменой ingress контроллера (ничего не изменено): ${msg(e)}`);
+          }
+          agentsBefore = new Set(list.filter((x) => x.info?.state === 'Ok' && inTopology.has(x.name)).map((x) => x.name));
+        }
         // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
         switched.set(s.stack, (await client.getStack(s.stack)).config);
         await wait(await client.destroyStack(s.stack));
@@ -237,7 +246,11 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           deployedNew.add(s.stack);
           await verifySwitch(s);
         }
-        else if (data.verify) await verifySwitch(s, false);
+        else if (data.verify) {
+          // повтор прерванной смены: старый ingress снесён, агенты переподключаются; ждём все серверы топологии, без отката
+          agentsBefore = new Set(d.topology.servers.map((x) => x.id));
+          await verifySwitch(s, false);
+        }
         return;
       case 'reload': {
         const r = await client.executeTerminal(s.server, reloadCommand(data as never));
