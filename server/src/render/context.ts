@@ -1,4 +1,4 @@
-import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
 import { adminSecretRefs } from '../topology/secrets.ts';
 import type { Topology, TopologyServer } from '../topology/types.ts';
@@ -122,8 +122,9 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
   // R2: тот же сервер → loopback (R3: службы слушают 127.0.0.1), другой сервер → публичный домен ingress.
   // shortcut: внутреннее имя в общей docker-сети `orbit` по R2 заменено на 127.0.0.1; менять, когда модулю
   // понадобится обращение контейнер→контейнер (loopback хоста из контейнера недоступен).
+  const portOf = (p: PlacedRole, e: ExposeSpec) => exposePort(e, p.server.role_config?.[p.name], p.moduleId ? topology.modules[p.moduleId]?.config : undefined);
   const addressOf = (p: PlacedRole, e: ExposeSpec): string | undefined => {
-    if (p.server.id === serverId) return `http://127.0.0.1:${e.port}`;
+    if (p.server.id === serverId) return `http://127.0.0.1:${portOf(p, e)}`;
     const domain = e.domain_key ? topology.domains[e.domain_key] : undefined;
     return domain ? `https://${domain}` : undefined;
   };
@@ -167,11 +168,12 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
         // ТЗ 17: интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
         const allow = p.moduleId === null ? topology.firewall.admin_allow_from : null;
         const routes = (e.routes ?? []).flatMap((r) => {
-          const port = asList(registry.get(p.moduleId!)?.roles[r.role]?.expose)[0]?.port;
+          const te = asList(registry.get(p.moduleId!)?.roles[r.role]?.expose)[0];
+          const port = te && exposePort(te, p.server.role_config?.[r.role], topology.modules[p.moduleId!]?.config);
           return port === undefined ? [] : [{ path: r.path, upstream: `http://127.0.0.1:${port}`, strip_prefix: r.strip_prefix ?? false }];
         });
         routes.sort((a, b) => b.path.length - a.path.length);
-        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${e.port}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null, routes });
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null, routes });
       }
     }
     sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));

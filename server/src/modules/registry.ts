@@ -15,12 +15,21 @@ export interface StackFile {
   on_change?: 'redeploy' | 'restart' | 'reload';
   services?: string[];
 }
+/** Порт expose: число или параметр (role_config роли на сервере, затем modules.<id>.config, иначе default). */
+export type ExposePort = number | { config_key: string; default: number };
 export interface ExposeSpec {
-  port: number;
+  port: ExposePort;
   kind: 'http' | 'webhook' | 'ws';
   domain_key?: string;
   /** Маршруты по путям на домене роли; role: другая роль того же модуля с expose. */
   routes?: { path: string; role: string; strip_prefix?: boolean }[];
+}
+/** Фактический порт expose по параметрам роли и модуля (те же правила, что у ports[] с config_key). */
+export function exposePort(e: ExposeSpec, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
+  if (typeof e.port === 'number') return e.port;
+  const own = roleConfig?.[e.port.config_key];
+  const v = typeof own === 'number' ? own : moduleConfig?.[e.port.config_key];
+  return typeof v === 'number' ? v : e.port.default;
 }
 export interface PortSpec {
   port: number;

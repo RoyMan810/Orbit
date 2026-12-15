@@ -1,0 +1,8 @@
+# Образ кабинета вместо build из docker-compose.yml репозитория (собранный образ того же релиза); порт хоста только на 127.0.0.1 (R3).
+services:
+  cabinet-frontend:
+    image: ghcr.io/bedolaga-dev/bedolaga-cabinet:1.83.0@sha256:63b4cf143008242858d9419712bf3fe172f0b3607b0d8fbc7a27e26d71428a77
+    container_name: cabinet_frontend
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:3020:80'
