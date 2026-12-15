@@ -36,6 +36,11 @@ const reachableAddress = (a: string): boolean => {
   return !/^\[(::1?|::ffff:(7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0))\]$/.test(new URL(`http://[${a}]`).hostname);
 };
 
+/** Источники SSH сервера: per_server.ssh.allow_from, затем firewall.ssh.allow_from, затем admin_allow_from. */
+export const sshSources = (t: Topology, id: string): string[] => t.firewall.per_server?.[id]?.ssh?.allow_from ?? t.firewall.ssh?.allow_from ?? t.firewall.admin_allow_from;
+/** Порт SSH сервера: per_server, затем общий, иначе 22. */
+export const sshPort = (t: Topology, id: string): number => t.firewall.per_server?.[id]?.ssh?.port ?? t.firewall.ssh?.port ?? 22;
+
 const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
 
 function schemaIssues(t: unknown): Issue[] {
@@ -265,6 +270,38 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   for (const id of Object.keys(t.firewall.per_server ?? {})) {
     if (!seenIds.has(id)) add('R6', `firewall.per_server.${id}`, `Правила файрвола заданы для несуществующего сервера "${id}".`, 'Выберите сервер из списка серверов топологии или удалите запись.');
   }
+
+  // CR-25: сервер под управлением UFW
+  t.servers.forEach((s) => {
+    const fw = t.firewall.per_server?.[s.id];
+    const path = `firewall.per_server.${s.id}`;
+    if (!fw?.manage) {
+      if (fw?.delete_foreign?.length) issues.push({ rule: 'R6', severity: 'warning', path: `${path}.delete_foreign`, message: `Для сервера "${s.id}" заданы чужие правила на удаление, но Orbit не управляет его файрволом.`, hint: 'Включите управление файрволом сервера или очистите список.' });
+      return;
+    }
+    if (sshSources(t, s.id).length === 0) {
+      add('R6', `${path}.ssh.allow_from`, `Для сервера "${s.id}" не заданы адреса, с которых разрешён SSH: после включения файрвола доступ по SSH пропадёт.`, 'Укажите адреса администратора (firewall.admin_allow_from) или адреса SSH сервера.');
+    }
+    // правилам этого сервера нужны адреса других серверов (role:, managed, server:) как IP
+    const placedHere = placed.filter((p) => p.server === s.id);
+    const froms = placedHere.flatMap((p) => (p.role.firewall ?? []).map((f) => f.from));
+    const refs = new Set<string>();
+    for (const f of froms) {
+      if (f === 'managed') t.servers.forEach((o) => o.id !== s.id && refs.add(o.id));
+      else if (f.startsWith('role:')) t.servers.forEach((o) => o.id !== s.id && o.roles.includes(f.slice(5)) && refs.add(o.id));
+      else if (f.startsWith('server:')) {
+        const id = f.slice(7);
+        if (!seenIds.has(id)) add('R6', `${path}`, `Правило файрвола ссылается на несуществующий сервер "${id}".`, 'Выберите сервер из списка серверов топологии.');
+        else if (id !== s.id) refs.add(id);
+      }
+    }
+    for (const id of refs) {
+      const o = t.servers.find((x) => x.id === id)!;
+      if (!o.address || isIP(o.address) === 0) {
+        add('R6', `servers[${t.servers.indexOf(o)}].address`, `Для правил файрвола сервера "${s.id}" нужен IP-адрес сервера "${id}", а там ${o.address ? `"${o.address}" (имя хоста)` : 'адрес не указан'}.`, 'Укажите IPv4 или IPv6 адрес сервера.');
+      }
+    }
+  });
 
   const linkIds = new Set<string>();
   t.links.forEach((l, li) => {
