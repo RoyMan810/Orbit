@@ -14,7 +14,7 @@ roles:
     stack:
       run_directory: /opt/remnawave
       project_name: remnawave
-      # TELEGRAM_BOT_TOKEN необязателен: install создаёт Variable пустой, значение вносит администратор (используется при panel_notifications)
+      # TELEGRAM_BOT_TOKEN вносит администратор в форме модуля (поле telegram_bot_token, writeOnly); нужен при panel_notifications, install его не выдаёт
       secrets: [APP_SECRET, METRICS_PASS, WEBHOOK_SECRET_HEADER, POSTGRES_PASSWORD, TELEGRAM_BOT_TOKEN]
       # пароль администратора и токен Orbit нужны только хукам, в .env панели их нет
       hook_secrets: [ADMIN_PASSWORD, API_TOKEN]
@@ -24,6 +24,8 @@ roles:
   node:
     description: Нода remnawave/node в host-сети; порт управления и профиль задаются для каждого сервера отдельно
     network_mode: host
+    # Панель подключается к ноде по адресу сервера, без него нода не зарегистрируется (хук wire)
+    requires_address: true
     config_schema: node.config_schema.json
     ports:
       - {config_key: node_port, default: 2222, proto: tcp}
@@ -58,6 +60,7 @@ hooks_timeout_s: 300
 hooks:
   install: hooks/install.ts
   wire: hooks/wire.ts
+  grant: hooks/grant.ts
   health: hooks/health.ts
   remove: hooks/remove.ts
   options: hooks/options.ts

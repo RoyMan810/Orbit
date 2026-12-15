@@ -24,6 +24,20 @@ describe('ссылки на секреты', () => {
   });
 });
 
+describe('ingress.sites[].routes', () => {
+  it('upstream роли-цели, strip_prefix, длинные пути раньше; без routes пустой массив', () => {
+    const t = singleServer();
+    t.servers[0].roles.push('test-cabinet', 'test-cabinet-api');
+    t.domains.cabinet = 'cabinet.example.com';
+    const sites = buildContext(t, registry, 'main', 'ingress').ingress!.sites;
+    expect(sites.find((s) => s.role === 'test-cabinet')!.routes).toEqual([
+      { path: '/api/v2/', upstream: 'http://127.0.0.1:3021', strip_prefix: false },
+      { path: '/api/', upstream: 'http://127.0.0.1:3021', strip_prefix: true },
+    ]);
+    expect(sites.find((s) => s.role === 'test-panel')!.routes).toEqual([]);
+  });
+});
+
 describe('golden', () => {
   for (const [name, make] of Object.entries(topologyFixtures)) {
     it(`фикстура ${name}: валидна и совпадает с эталонами`, () => {

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { loadModules, ModuleLoadError } from './registry.ts';
+import { exposePort, loadModules, ModuleLoadError } from './registry.ts';
 
 const realDir = resolve(import.meta.dirname, '../../test/fixtures/modules');
 
@@ -47,6 +47,29 @@ describe('loadModules', () => {
   it('порт без номера и config_key отклоняется', () => {
     const y = base().replace('    stack:', '    ports:\n      - {proto: tcp}\n    stack:');
     expect(errorsOf(fixture({ foo: { 'module.yaml': y, 't.hbs': '' } })).length).toBeGreaterThan(0);
+  });
+
+  it('routes: неизвестная роль и роль без expose', () => {
+    const y = (extra: string) => base('').replace('    stack:', `    expose: {port: 3000, kind: http, routes: [{path: /api/, role: ${extra}}]}\n    stack:`);
+    expect(errorsOf(fixture({ foo: { 'module.yaml': y('ghost'), 't.hbs': '' } }))).toEqual(['modules/foo/module.yaml: roles.bar.expose[0].routes: роль "ghost" не объявлена в модуле "foo"']);
+    expect(() => loadModules(fixture({ foo: { 'module.yaml': y('bar'), 't.hbs': '' } }))).not.toThrow();
+  });
+
+  it('routes: ws, повтор и недопустимые пути', () => {
+    const y = (kind: string, paths: string[]) => base('').replace('    stack:', `    expose: {port: 3000, kind: ${kind}, routes: [${paths.map((p) => `{path: "${p}", role: bar}`).join(', ')}]}\n    stack:`);
+    const errs = (kind: string, paths: string[]) => errorsOf(fixture({ foo: { 'module.yaml': y(kind, paths), 't.hbs': '' } }));
+    expect(errs('ws', ['/api/'])).toEqual(['modules/foo/module.yaml: roles.bar.expose[0].routes: маршруты допустимы только у expose вида http и webhook']);
+    expect(errs('http', ['/api/', '/api/'])).toEqual(['modules/foo/module.yaml: roles.bar.expose[0].routes: путь "/api/" повторяется']);
+    for (const p of ['/', '/a;b/', '/a{b}/', '/a"b/', '/a$b/', '/a b/', '/api', '/../', '/a/./', '/a/../b/']) expect(errs('http', [p]).length, p).toBeGreaterThan(0);
+    expect(() => loadModules(fixture({ foo: { 'module.yaml': y('webhook', ['/api/v1.0/', '/a_b-c~/'.replace('_', '')]), 't.hbs': '' } }))).not.toThrow();
+  });
+
+  it('writeOnly: в схеме роли и не строкового типа в схеме модуля', () => {
+    const roleY = base('').replace('    stack:', '    config_schema: r.json\n    stack:');
+    const wo = (type: string) => JSON.stringify({ type: 'object', properties: { k: { type, writeOnly: true } } });
+    expect(errorsOf(fixture({ foo: { 'module.yaml': roleY, 't.hbs': '', 'r.json': wo('string') } }))).toEqual(['modules/foo/module.yaml: roles.bar.config_schema: writeOnly поддерживается только в config_schema модуля, не роли']);
+    expect(errorsOf(fixture({ foo: { 'module.yaml': base('config_schema: s.json\n'), 't.hbs': '', 's.json': wo('integer') } }))).toEqual(['modules/foo/module.yaml: config_schema: writeOnly-поле k должно иметь type: string']);
+    expect(() => loadModules(fixture({ foo: { 'module.yaml': base('config_schema: s.json\n'), 't.hbs': '', 's.json': wo('string') } }))).not.toThrow();
   });
 
   it('id не совпадает с каталогом', () => {
@@ -163,5 +186,21 @@ describe('loadModules: проверки взаимосвязи полей', () =
   it('секрет роли без хука install и wire', () => {
     const dir = fixture({ foo: { 'module.yaml': base().replace('      files:', '      secrets: [TOKEN]\n      files:'), 't.hbs': '' } });
     expect(errorsOf(dir).join('\n')).toContain('нет хука install или wire');
+  });
+  it('requires[].secret снимает проверку только со своего секрета', () => {
+    const yaml = base().replace('      files:', '      secrets: [TOKEN, OTHER]\n      files:').replace('roles:', 'requires:\n  - {capability: x.api, secret: TOKEN, scopes: [a]}\nroles:');
+    const msg = errorsOf(fixture({ foo: { 'module.yaml': yaml, 't.hbs': '' } })).join('\n');
+    expect(msg).toContain('"OTHER"');
+    expect(msg).not.toContain('"TOKEN"');
+  });
+});
+
+describe('exposePort', () => {
+  const e = { port: { config_key: 'p', default: 8080 }, kind: 'http' } as const;
+  it('число как есть; параметр: роль, затем модуль, затем default', () => {
+    expect(exposePort({ port: 3000, kind: 'http' })).toBe(3000);
+    expect(exposePort(e)).toBe(8080);
+    expect(exposePort(e, undefined, { p: 9000 })).toBe(9000);
+    expect(exposePort(e, { p: 9100 }, { p: 9000 })).toBe(9100);
   });
 });

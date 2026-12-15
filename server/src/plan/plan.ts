@@ -4,11 +4,13 @@ import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type RenderedStack } from '../render/render.ts';
+import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove';
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -147,7 +149,8 @@ function configDiff(want: StackConfig, have: Partial<StackConfig>): string[] {
   return (Object.keys(w) as (keyof typeof w)[]).filter((k) => JSON.stringify(w[k]) !== JSON.stringify(h[k]));
 }
 
-function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>): Step[] {
+/** `afterSwitch`: прерванная смена ingress, конфигурация стека уже новая; нужен принудительный DeployStack и проверка сайтов без отката. */
+function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>, afterSwitch = false): Step[] {
   const { registry, komodo } = input;
   const manifest = registry.get(st.module)!;
   const role = roleOf(st, registry);
@@ -170,7 +173,29 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
 
   const steps: Step[] = [];
   // Variable общая на модуль: её создаёт первая по порядку роль, объявившая секрет
-  const missing = spec.secrets?.filter((s, i) => !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
+  // Секреты writeOnly вносит администратор в форме модуля: Variable создана при сохранении, install и variable.create не нужны
+  // CR-22: секреты потребителя возможности выдаёт хук grant поставщика: тоже без install и variable.create
+  const adminSecrets = adminSecretNames(input.topology, st.module, registry);
+  const needs = grantNeeds(registry, st.module, role);
+  const granted = new Set(needs.map((n) => n.secret));
+  const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !granted.has(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
+  // grant: Variable потребителя ещё нет; поставщик раньше по orderStacks, его wire уже в плане выше
+  const all = placedRoles(input.topology, registry);
+  for (const n of needs) {
+    const variable = variableName(st.module, n.secret);
+    if (komodo.variables.includes(variable) || scheduled.has(variable)) continue;
+    const prov = capabilityProvider(all, registry, n.capability, st.server);
+    if (!prov?.moduleId) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но возможность "${n.capability}" никто не предоставляет`);
+    if (!registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
+    scheduled.add(variable);
+    // Variable одна на модуль: scopes объединяются по всем размещённым ролям модуля с тем же секретом
+    const scopes = [...new Set(all.filter((p) => p.moduleId === st.module).flatMap((p) => grantNeeds(registry, st.module, p.role).filter((x) => x.secret === n.secret && x.capability === n.capability).flatMap((x) => x.scopes)))].sort();
+    steps.push(
+      mk('hook', `grant:${n.secret}`, `Хук grant (${prov.moduleId}): выдать секрет ${n.secret} роли ${st.role} на сервере ${st.server} (Variable ${variable})`, {
+        data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability: n.capability, scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable },
+      }),
+    );
+  }
   if (manifest.hooks?.install && (missing.length || !exists)) {
     steps.push(hook('install', `Хук install роли ${st.role}: подготовка${missing.length ? ' и выдача секретов' : ''}`, { secrets: spec.secrets ?? [] }));
   }
@@ -185,6 +210,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   const restartSvc = new Set<string>();
   let needReload = false;
   let changed = false;
+  if (afterSwitch) force = changed = true;
 
   if (!exists) {
     steps.push(mk('stack.create', '', `Создать стек ${st.name} на сервере ${st.server} (${st.run_directory})`, { data: { config: want } }));
@@ -201,8 +227,26 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
         }),
       );
       changed = true;
-      if (fields.some((f) => f !== 'config_files')) force = restartAll = true;
+      if (fields.some((f) => f !== 'config_files' && f !== 'pre_deploy')) force = restartAll = true;
+      // pre_deploy не меняет compose и .env: контейнер не пересоздаётся (K6), нужен деплой для запуска команды и reload
+      if (fields.includes('pre_deploy')) {
+        force = true;
+        if (spec.reload) needReload = true;
+      }
     }
+  }
+
+  // K1: DeployStackIfChanged не видит смену значения секретной Variable; сменился rev маркера = принудительный перезапуск
+  const wasRevs = markerRevs(input.applied, registry);
+  const nowRevs = markerRevs(input.topology, registry);
+  // модуль ещё ни разу не применён успешно: это первый деплой, а не смена секрета
+  const rotated = input.applied?.modules?.[st.module] ? (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
+  if (exists && rotated.length) force = restartAll = changed = true;
+  // секреты формы в pre_deploy (stack.admin_secrets): команда перезапишет файлы, контейнер не пересоздаётся (K6): деплой и reload
+  const rotatedForm = spec.admin_secrets ? [...adminSecrets].filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
+  if (exists && rotatedForm.length) {
+    force = changed = true;
+    if (spec.reload) needReload = true;
   }
 
   const remote = have?.info?.remote_contents ?? [];
@@ -228,7 +272,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   // TODO(не проверено на стенде): deployed_contents у не деплоенного стека (ожидается null)
   const deployed = have?.info?.deployed_contents;
   if (exists && deployed !== undefined && !restartAll && !restartSvc.size && !force) {
-    // deployed null и проект уже запущен (принятая установка, например nginx контроллера): файлы совпадают, деплой не нужен
+    // deployed null и проект уже запущен (принятая установка, например ingress контроллера): файлы совпадают, деплой не нужен
     const stale = deployed === null ? !have.running : st.files.some((f) => {
       const file = spec.files.find((x) => x.path === f.path)!;
       if (f.path !== st.compose_path && file.on_change === 'reload') return false;
@@ -247,10 +291,10 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
     const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
     const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем nginx (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
-        dangerous: (restarts.length > 0 || adopting) && !!role.restart_dangerous,
-        data: { force },
+        dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
+        data: { force, ...(afterSwitch ? { verify: true } : {}) },
       }),
     );
   }
@@ -268,6 +312,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>)
   } else {
     // роль не менялась, но прошлая проверка не ok (или оборвалась): повторяем, пока не станет ok
     const last = input.health?.[st.name];
+    // прошлое применение могло оборваться на wire (стек уже развёрнут): хуки идемпотентны, повторяем и его
+    if (manifest.hooks?.wire && last && last.status !== 'ok') steps.push(hook('wire', `Повторить хук wire роли ${st.role} на сервере ${st.server}: прошлый результат ${last.status}`, { retry: true }));
     if (manifest.hooks?.health && last && last.status !== 'ok') {
       steps.push(hook('health', `Повторить проверку роли ${st.role} на сервере ${st.server}: прошлый результат ${last.status}${last.message ? ` (${last.message})` : ''}`, { retry: true }));
     }
@@ -312,14 +358,38 @@ export function buildPlan(input: PlanInput): Plan {
   const appliedStacks = applied ? stacksOf(applied, registry) : [];
   const scheduled = new Set<string>();
   const steps: Step[] = [];
-  // шаги ingress сервера идут перед первым хуком wire/health любой роли этого сервера: домен попадает в nginx до проверки
-  // (upstream по IP, nginx терпит недоступный); остальной порядок шагов не меняется
+  // шаги ingress сервера идут перед первым хуком wire/health любой роли этого сервера: домен попадает в ingress до проверки
+  // (upstream по IP, ingress терпит недоступный); остальной порядок шагов не меняется
   const isLate = (x: Step) => x.kind === 'hook' && (x.data?.hook === 'wire' || x.data?.hook === 'health');
   const done = new Set<string>();
   const stepsOf = (st: RenderedStack): Step[] => {
     // I3: имя стека не зависит от модуля; при смене модуля старый стек удаляется, новый создаётся (оба опасны)
     const old = appliedStacks.find((a) => a.name === st.name && a.module !== st.module);
     if (old && komodo.stacks[st.name]) {
+      const have = komodo.stacks[st.name];
+      const cfg = desiredConfig(st, roleOf(st, registry).stack!);
+      // смена типа ingress: каталог и проект у модулей разные, стек Komodo один; если конфигурация уже новая, переключение выполнено
+      if (st.role === 'ingress') {
+        // applied обновляется только после успеха процедуры, поэтому «старый ingress в applied + новая конфигурация в Komodo» значит прерванную смену:
+        // признака «деплоился ли новый проект» в клиенте Komodo нет (deployed_project_name не читается, TODO: проверить на стенде), деплой форсируем всегда
+        if (!configDiff(cfg, have.config).some((f) => f === 'run_directory' || f === 'project_name')) return stackSteps(st, input, scheduled, true);
+        const ingressOf = (t: Topology | null) => t?.servers.find((x) => x.id === st.server)?.ingress ?? old.module;
+        // после переключения стек в Komodo уже с новой конфигурацией, но без файлов и деплоя: дальше обычные шаги
+        const next = { ...have, config: cfg, info: { remote_contents: [], deployed_contents: null }, running: false };
+        const sw: Step = {
+          id: `${st.name}:ingress.switch`,
+          server: st.server,
+          stack: st.name,
+          kind: 'ingress.switch',
+          summary: `Сменить ingress на сервере ${st.server}: ${ingressOf(applied)} → ${ingressOf(topology)}; сайты сервера будут недоступны на время переключения`,
+          restarts: [st.name],
+          dangerous: true,
+          data: { config: cfg },
+        };
+        const rest = stackSteps(st, { ...input, komodo: { ...komodo, stacks: { ...komodo.stacks, [st.name]: next } } }, scheduled);
+        // новый проект ещё не деплоился: DeployStackIfChanged не гарантирует запуск, нужен DeployStack
+        return [sw, ...rest.map((x) => (x.kind === 'stack.deploy' ? { ...x, data: { force: true } } : x))];
+      }
       const rest = Object.fromEntries(Object.entries(komodo.stacks).filter(([n]) => n !== st.name));
       const created = stackSteps(st, { ...input, komodo: { ...komodo, stacks: rest } }, scheduled);
       return [...removeSteps(old, registry), ...created.map((x) => (x.kind === 'stack.create' ? { ...x, dangerous: true } : x))];
@@ -355,12 +425,15 @@ export function buildPlan(input: PlanInput): Plan {
   // I8: стеки, созданные частичным применением, но не попавшие в applied; роли о них ядро не знает, хука remove нет
   const known = new Set([...wanted, ...appliedStacks.map((s) => s.name)]);
   // сервер Orbit по имени стека `<сервер>-<роль>`: id сервера из топологии или применённой топологии (длинные id первыми)
+  // сервер уже убран из топологии и не попал в applied: отрезаем известную роль, а не показываем id Komodo
+  const roleNames = registry.list().flatMap((m) => Object.keys(m.roles)).sort((x, y) => y.length - x.length);
+  const serverFromName = (n: string) => roleNames.filter((r) => n.endsWith(`-${r}`) && n.length > r.length + 1).map((r) => n.slice(0, -r.length - 1))[0];
   const serverIds = [...new Set([...topology.servers, ...(applied?.servers ?? [])].map((s) => s.id))].sort((x, y) => y.length - x.length);
   for (const name of input.orbitStacks ?? []) {
     if (known.has(name) || !komodo.stacks[name]) continue;
     steps.push({
       id: `${name}:stack.remove`,
-      server: serverIds.find((id) => name.startsWith(`${id}-`)) ?? String(komodo.stacks[name].config.server_id ?? ''),
+      server: serverIds.find((id) => name.startsWith(`${id}-`)) ?? serverFromName(name) ?? String(komodo.stacks[name].config.server_id ?? ''),
       stack: name,
       kind: 'stack.remove',
       summary: `Удалить стек ${name}: создан Orbit при неполном применении, в топологии его нет`,

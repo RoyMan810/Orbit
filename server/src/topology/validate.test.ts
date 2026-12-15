@@ -20,6 +20,45 @@ function twoServers(): Topology {
   };
 }
 
+describe('validateTopology: адрес сервера (requires_address)', () => {
+  const withAddr = (address?: string, roles = ['dummy-addr']) => {
+    const t = singleServer();
+    t.servers.push({ id: 'n1', ...(address === undefined ? {} : { address }), roles });
+    t.modules['test-dummy'] = {};
+    return t;
+  };
+  const addrIssues = (t: Topology) => check(t).filter((i) => i.path === 'servers[1].address');
+  it('пустой адрес', () => expect(addrIssues(withAddr())).toMatchObject([{ rule: 'R1', severity: 'error', message: expect.stringContaining('"dummy-addr" модуля test-dummy требует адрес сервера "n1"') }]));
+  it('пустая строка', () => expect(addrIssues(withAddr(''))).toHaveLength(1));
+  it.each(['1.2.3', 'foo bar'])('некорректный "%s"', (a) => expect(addrIssues(withAddr(a))).toHaveLength(1));
+  it.each(['203.0.113.5', '2001:db8::1', 'node1.example.com', '127.example.com', '::ffff:203.0.113.5'])('корректный "%s"', (a) => expect(check(withAddr(a))).toEqual([]));
+  it.each(['localhost', '127.0.0.1', '127.1.2.3', '::1', '0.0.0.0', '::', 'fe80::1%eth0', '::ffff:127.0.0.1', '0:0:0:0:0:0:0:1'])('недостижимый "%s"', (a) => expect(addrIssues(withAddr(a))).toHaveLength(1));
+  it('роль без флага с пустым адресом проходит', () => expect(check(withAddr(undefined, ['dummy-agent']))).toEqual([]));
+});
+
+describe('validateTopology: expose.routes', () => {
+  const withCabinet = (api: string) => {
+    const t = singleServer();
+    t.servers = [
+      { id: 'main', address: '203.0.113.11', roles: ['controller', 'ingress', 'test-cabinet'], ingress: 'test' },
+      { id: 'other', address: '203.0.113.12', roles: [api] },
+    ];
+    t.modules = { 'test-cabinet': {} };
+    t.domains.cabinet = 'cabinet.example.com';
+    return t;
+  };
+  it('R4: роль-цель маршрута на другом сервере', () => {
+    const issues = check(withCabinet('test-cabinet-api'));
+    expect(issues[0]).toMatchObject({ rule: 'R4', path: 'servers[0].roles', severity: 'error', hint: 'Разместите роль test-cabinet-api на том же сервере.' });
+  });
+  it('на том же сервере без замечаний', () => {
+    const t = withCabinet('test-node');
+    t.servers[0].roles.push('test-cabinet-api');
+    t.modules['test-node'] = {};
+    expect(check(t)).toEqual([]);
+  });
+});
+
 describe('validateTopology: допустимые топологии', () => {
   it('T1: всё на одном сервере', () => expect(check(singleServer())).toEqual([]));
   it('T2: контроллер отдельно, main с panel+sub+ingress, две ноды', () => expect(check(twoServers())).toEqual([]));
@@ -150,14 +189,13 @@ describe('validateTopology: недоверенные строки (схема)',
     t.firewall.ssh = { allow_from: ['any'] };
     expect(check(t)).toHaveLength(1);
   });
-  it('address, expected_exit_ip, local_dir, id', () => {
+  it('expected_exit_ip, local_dir, id', () => {
     const t = twoServers();
-    t.servers[0].address = 'host.example.com';
     t.links[0].expected_exit_ip = '1.2.3.4; x';
     t.links[0].id = 'Bad Id';
     t.servers[1].id = '-x';
     t.backups = { local_dir: '/var/../etc' };
-    expect(msgs(t).sort()).toEqual(['schema backups.local_dir', 'schema links[0].expected_exit_ip', 'schema links[0].id', 'schema servers[0].address', 'schema servers[1].id']);
+    expect(msgs(t).sort()).toEqual(['schema backups.local_dir', 'schema links[0].expected_exit_ip', 'schema links[0].id', 'schema servers[1].id']);
     t.backups = { local_dir: '/var/backups/orbit' };
     expect(check(t).some((i) => i.path === 'backups.local_dir')).toBe(false);
   });

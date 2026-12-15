@@ -17,11 +17,15 @@ roles:
     network_mode: host
     ports:
       - {port: 7000, proto: tcp}
+  dummy-addr:
+    description: Тестовая роль, которой нужен адрес сервера
+    requires_address: true
 requires: []
 provides:
   - {capability: dummy.api}
 config_schema: config_schema.json
 hooks:
   install: hooks/install.ts
+  wire: hooks/wire.ts
   health: hooks/health.ts
   options: hooks/options.ts

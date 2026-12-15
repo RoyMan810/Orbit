@@ -184,6 +184,18 @@ describe('CR-18: значения проверяются снова перед �
     await setDraft(withRegion('eu'));
     expect((await applyNow(true)).status).toBe('succeeded');
   });
+
+  it('прошлое применение оборвалось на wire (стек уже развёрнут): план повторяет wire, затем health', async () => {
+    await setDraft(withRegion('eu'));
+    expect((await applyNow(true)).status).toBe('succeeded');
+    const stack = db.prepare("SELECT stack FROM health_state WHERE stack LIKE '%dummy-web'").get() as { stack: string };
+    db.prepare("UPDATE health_state SET status = 'unknown', message = 'проверка не завершена' WHERE stack = ?").run(stack.stack);
+    const plan = await getPlan();
+    expect(plan.steps.map((x) => x.id)).toEqual([`${stack.stack}:hook:wire`, `${stack.stack}:hook:health`]);
+    expect(plan.steps[0].summary).toContain('Повторить хук wire');
+    expect((await applyNow()).status).toBe('succeeded');
+    expect((await getPlan()).steps).toEqual([]);
+  });
 });
 
 describe('защита применения', () => {
@@ -320,17 +332,15 @@ describe('ревью пакета B', () => {
     expect(ids).toContain('main-test-panel:stack.deploy');
   });
 
-  it('I3: смена модуля ingress: remove старого и create нового, оба опасные', async () => {
+  it('I3: смена модуля ingress: один опасный ingress.switch вместо remove и create (T5)', async () => {
     await setDraft(singleServer());
     await applyNow();
     const t = singleServer();
     t.servers[0].ingress = 'test2';
     await setDraft(t);
     const steps = (await getPlan()).steps.filter((s) => s.stack === 'main-ingress');
-    expect(steps.map((s) => s.id)).toEqual(expect.arrayContaining(['main-ingress:stack.remove', 'main-ingress:stack.create']));
-    expect(steps.find((s) => s.kind === 'stack.remove')!.dangerous).toBe(true);
-    expect(steps.find((s) => s.kind === 'stack.create')!.dangerous).toBe(true);
-    expect(steps.some((s) => s.kind === 'stack.update')).toBe(false);
+    expect(steps[0]).toMatchObject({ id: 'main-ingress:ingress.switch', dangerous: true });
+    expect(steps.some((s) => ['stack.remove', 'stack.create', 'stack.update'].includes(s.kind))).toBe(false);
   });
 
   it('I5: общий секрет двух ролей: одна Variable, значение от первой роли', async () => {

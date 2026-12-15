@@ -29,3 +29,65 @@ describe('порядок ingress и хуков', () => {
     for (const i of late) expect(i).toBeGreaterThan(ingressLast);
   });
 });
+
+describe('стек частичного применения', () => {
+  it('сервер, уже убранный из топологии, показан по имени стека, а не id Komodo', () => {
+    const registry = fixtureRegistry();
+    const stack = { config: { server_id: 'k123' } } as never;
+    const p = buildPlan({ topology: singleServer(), applied: null, registry, orbitStacks: ['gone-ingress'], komodo: { stacks: { 'gone-ingress': stack }, variables: [] } });
+    expect(p.steps.find((s) => s.id === 'gone-ingress:stack.remove')!.server).toBe('gone');
+  });
+});
+
+describe('секреты от администратора (writeOnly)', () => {
+  const topo = (rev: number | null) => {
+    const t = singleServer();
+    t.servers[0].roles.push('test-secret');
+    t.modules['test-secret'] = { config: { certs: { 'panel.example.com': { key: { $secret: 'set', rev: 1 } } }, ...(rev === null ? {} : { bot_token: { $secret: 'set', rev } }) } };
+    return t;
+  };
+  const make = (draft: ReturnType<typeof topo>, applied: ReturnType<typeof topo> | null, exists = true) => {
+    const registry = fixtureRegistry();
+    const first = buildPlan({ topology: draft, applied: null, registry, komodo: { stacks: {}, variables: [] } });
+    // стек уже развёрнут: берём его желаемую конфигурацию и файлы из шагов первого плана
+    const create = first.steps.find((s) => s.id === 'main-test-secret:stack.create')!;
+    const file = first.steps.find((s) => s.id === 'main-test-secret:file.write:docker-compose.yml')!;
+    const stack = {
+      config: create.data!.config as never,
+      info: { remote_contents: [{ path: 'docker-compose.yml', contents: file.data!.contents as string }], deployed_contents: [{ path: 'docker-compose.yml', contents: file.data!.contents as string }] },
+      running: true,
+    };
+    const variables = ['TEST_SECRET_BOT_TOKEN', 'TEST_SECRET_API_KEY', 'TEST_SECRET_CERTS_PANEL_EXAMPLE_COM_KEY'];
+    return buildPlan({ topology: draft, applied, registry, komodo: { stacks: exists ? { 'main-test-secret': stack } : {}, variables } });
+  };
+  const deploy = (p: ReturnType<typeof make>) => p.steps.find((s) => s.id === 'main-test-secret:stack.deploy');
+
+  it('смена rev даёт принудительный деплой с пометкой «перезапуск», опасный для restart_dangerous', () => {
+    const d = deploy(make(topo(2), topo(1)))!;
+    expect(d.summary).toContain('перезапуск: сменился секрет BOT_TOKEN');
+    expect(d.dangerous).toBe(true);
+    expect(d.restarts).toEqual(['main-test-secret']);
+    expect(d.data).toEqual({ force: true });
+  });
+  it('модуль ещё не применён успешно (стек остался от прерванного применения): не «смена секрета»', () => {
+    const d = deploy(make(topo(2), null));
+    expect(d?.summary ?? '').not.toContain('сменился секрет');
+  });
+  it('rev не менялся: деплоя нет', () => {
+    expect(deploy(make(topo(1), topo(1)))).toBeUndefined();
+  });
+  it('секрет задан впервые на живом стеке: перезапуск', () => {
+    expect(deploy(make(topo(3), topo(null)))).toBeDefined();
+  });
+  it('variable.create и install не планируются для writeOnly, для обычного секрета планируются', () => {
+    const p = make(topo(1), null, false);
+    const ids = p.steps.map((s) => s.id);
+    expect(ids).not.toContain('main-test-secret:variable.create:TEST_SECRET_BOT_TOKEN');
+    const registry = fixtureRegistry();
+    const noVars = buildPlan({ topology: topo(1), applied: null, registry, komodo: { stacks: {}, variables: [] } });
+    const created = noVars.steps.filter((s) => s.kind === 'variable.create').map((s) => s.data!.name);
+    expect(created).toContain('TEST_SECRET_API_KEY');
+    expect(created).not.toContain('TEST_SECRET_BOT_TOKEN');
+    expect(created).not.toContain('TEST_SECRET_CERTS_PANEL_EXAMPLE_COM_KEY');
+  });
+});

@@ -14,6 +14,7 @@ export function fakePanel(opts: { base?: string } = {}) {
   const state = {
     admins: [] as { username: string; password: string }[],
     tokens: new Map<string, string[]>(), // токен -> scopes
+    tokenInfo: new Map<string, { uuid: string; name: string }>(), // токен -> uuid и имя
     nodes: [] as Record<string, unknown>[],
     users: [] as Record<string, unknown>[],
     profiles: [{ uuid: '11111111-1111-4111-8111-111111111111', name: 'main-profile' }],
@@ -54,7 +55,20 @@ export function fakePanel(opts: { base?: string } = {}) {
       if (!b.name || b.name.length > 30 || !b.scopes || !b.expiresInDays) return json(400);
       const token = `api-${++n}`;
       state.tokens.set(token, b.scopes);
-      return json(201, { token });
+      state.tokenInfo.set(token, { uuid: `tok-${n}`, name: b.name });
+      return json(201, { token, uuid: `tok-${n}`, name: b.name });
+    }
+    if (method === 'GET' && path === '/api/tokens') {
+      if (!isJwt || h['x-remnawave-client-type'] !== 'browser') return json(403);
+      return json(200, { tokens: [...state.tokenInfo.values()] });
+    }
+    if (method === 'DELETE' && path.startsWith('/api/tokens/')) {
+      if (!isJwt || h['x-remnawave-client-type'] !== 'browser') return json(403);
+      const found = [...state.tokenInfo].find(([, v]) => v.uuid === path.slice('/api/tokens/'.length));
+      if (!found) return json(404);
+      state.tokens.delete(found[0]);
+      state.tokenInfo.delete(found[0]);
+      return json(204);
     }
     if (method === 'GET' && path === '/api/system/metadata') return needScope('system:read') ?? json(200, { version: '3.4.11' });
     if (method === 'GET' && path === '/api/keygen') return needScope('keygen:read') ?? json(200, { secretKey: `key-${++n}`, pubKey: 'pub' });

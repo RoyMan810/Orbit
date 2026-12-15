@@ -1,5 +1,6 @@
-import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
+import { adminSecretRefs } from '../topology/secrets.ts';
 import type { Topology, TopologyServer } from '../topology/types.ts';
 
 const INGRESS_ROLE = 'ingress';
@@ -25,6 +26,8 @@ export interface IngressSite {
   allow: string[] | null;
   /** Сайт контроллера (ТЗ 17): шаблон обязан закрыть его `deny all` даже при пустом allow. */
   restricted: boolean;
+  /** Маршруты по путям из expose.routes (длинные пути раньше); пусто, если их нет. */
+  routes: { path: string; upstream: string; strip_prefix: boolean }[];
 }
 
 /** Всё, что видит шаблон роли. Логику топологии считает ядро, шаблон только подставляет и перебирает. */
@@ -44,6 +47,8 @@ export interface RenderContext {
   domains: Record<string, string>;
   /** Имя секрета → `[[<ИМЯ Variable>]]`; значение подставит Komodo. */
   secrets: Record<string, string>;
+  /** Только при stack.admin_secrets: `[[VARIABLE]]` заданных writeOnly-полей формы модуля в форме его config (для pre_deploy), иначе {}. */
+  admin_secrets: Record<string, unknown>;
   endpoints: Endpoints;
   /** Только у роли ingress: сайты всех ролей этого сервера. */
   ingress?: { type: string; sites: IngressSite[] };
@@ -83,6 +88,27 @@ export function placedRoles(t: Topology, registry: ModuleRegistry): PlacedRole[]
   return out;
 }
 
+/** CR-22: требования роли с `secret` (роли и модуля): значение секрета потребителя выдаёт хук grant поставщика. */
+export function grantNeeds(registry: ModuleRegistry, moduleId: string, role: RoleSpec): { capability: string; secret: string; scopes: string[] }[] {
+  const out: { capability: string; secret: string; scopes: string[] }[] = [];
+  for (const r of [...(role.requires ?? []), ...(registry.get(moduleId)?.requires ?? [])]) {
+    if (!r.secret) continue;
+    // один grant на (возможность, секрет): scopes всех требований объединяются, отсортированно и без повторов
+    const have = out.find((o) => o.capability === r.capability && o.secret === r.secret);
+    if (have) have.scopes = [...new Set([...have.scopes, ...(r.scopes ?? [])])].sort();
+    else out.push({ capability: r.capability, secret: r.secret, scopes: [...new Set(r.scopes ?? [])].sort() });
+  }
+  return out;
+}
+
+/** Поставщик возможности: размещённая роль, которая её provides (expose не нужен: R6 считает поставщиком любую такую роль); локальная (на сервере потребителя) выигрывает, как в endpoints. */
+export function capabilityProvider(placed: PlacedRole[], registry: ModuleRegistry, capability: string, serverId: string): PlacedRole | undefined {
+  const ordered = [...placed.filter((p) => p.server.id === serverId), ...placed.filter((p) => p.server.id !== serverId)];
+  return ordered.find(
+    (p) => p.moduleId && p.name !== INGRESS_ROLE && [...(p.role.provides ?? []), ...(registry.get(p.moduleId)?.provides ?? [])].some((c) => c.capability === capability),
+  );
+}
+
 export function buildContext(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string): RenderContext {
   const server = topology.servers.find((s) => s.id === serverId);
   if (!server) throw new Error(`Сервер "${serverId}" не найден в топологии`);
@@ -96,8 +122,9 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
   // R2: тот же сервер → loopback (R3: службы слушают 127.0.0.1), другой сервер → публичный домен ingress.
   // shortcut: внутреннее имя в общей docker-сети `orbit` по R2 заменено на 127.0.0.1; менять, когда модулю
   // понадобится обращение контейнер→контейнер (loopback хоста из контейнера недоступен).
+  const portOf = (p: PlacedRole, e: ExposeSpec) => exposePort(e, p.server.role_config?.[p.name], p.moduleId ? topology.modules[p.moduleId]?.config : undefined);
   const addressOf = (p: PlacedRole, e: ExposeSpec): string | undefined => {
-    if (p.server.id === serverId) return `http://127.0.0.1:${e.port}`;
+    if (p.server.id === serverId) return `http://127.0.0.1:${portOf(p, e)}`;
     const domain = e.domain_key ? topology.domains[e.domain_key] : undefined;
     return domain ? `https://${domain}` : undefined;
   };
@@ -127,6 +154,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
     local_roles: Object.fromEntries(Object.entries(placedRoleNames).map(([n, ids]) => [n, ids.includes(serverId)])),
     domains: topology.domains,
     secrets,
+    admin_secrets: me.role.stack?.admin_secrets ? adminSecretRefs(topology, manifest.id, registry) : {},
     endpoints,
     admin_allow_from: topology.firewall.admin_allow_from,
   };
@@ -139,7 +167,13 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
         if (!e.domain_key || !domain) continue;
         // ТЗ 17: интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
         const allow = p.moduleId === null ? topology.firewall.admin_allow_from : null;
-        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${e.port}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null });
+        const routes = (e.routes ?? []).flatMap((r) => {
+          const te = asList(registry.get(p.moduleId!)?.roles[r.role]?.expose)[0];
+          const port = te && exposePort(te, p.server.role_config?.[r.role], topology.modules[p.moduleId!]?.config);
+          return port === undefined ? [] : [{ path: r.path, upstream: `http://127.0.0.1:${port}`, strip_prefix: r.strip_prefix ?? false }];
+        });
+        routes.sort((a, b) => b.path.length - a.path.length);
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null, routes });
       }
     }
     sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));

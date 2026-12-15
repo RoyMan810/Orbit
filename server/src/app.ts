@@ -42,7 +42,7 @@ export async function buildApp(
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
   registerServers(app, config, db, makeClient, auth);
-  registerTopology(app, config, db, registry);
+  registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient);
 
   await app.register(fastifyStatic, { root: config.consoleDir });

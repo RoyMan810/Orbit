@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "if": { "properties": { "cert_mode": { "const": "custom" } }, "required": ["cert_mode"] },
+  "else": { "properties": { "custom_certs": { "maxProperties": 0 } } },
+  "properties": {
+    "cert_mode": {
+      "enum": ["acme", "custom"],
+      "default": "acme",
+      "description": "Способ получения сертификата: встроенный ACME Caddy (HTTP-01 и TLS-ALPN-01) или свой сертификат. DNS-01 не поддерживается (нужна сборка Caddy с плагином)"
+    },
+    "acme_email": { "type": "string", "pattern": "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$", "description": "Адрес для учётной записи ACME (Let's Encrypt); при acme рекомендуется. Узкий формат: значение попадает в Caddyfile" },
+    "acme_ca": { "enum": ["letsencrypt", "letsencrypt_test"], "default": "letsencrypt", "description": "Сервер ACME: боевой Let's Encrypt или staging (letsencrypt_test, для проверки на VPS; сертификаты staging не доверенные)" },
+    "custom_certs": {
+      "type": "object",
+      "default": {},
+      "propertyNames": { "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fullchain", "key"],
+        "properties": {
+          "fullchain": { "type": "string", "pattern": "-----BEGIN", "title": "Цепочка сертификатов (PEM)", "description": "Сертификат домена и промежуточные в формате PEM", "ui:widget": "textarea" },
+          "key": { "type": "string", "writeOnly": true, "contentEncoding": "base64", "title": "Закрытый ключ (PEM)", "description": "Не отображается после сохранения; пусто: ключ не менять", "pattern": "-----BEGIN", "ui:widget": "textarea" }
+        }
+      },
+      "description": "Свой сертификат на домен (только при cert_mode=custom): домен → цепочка и ключ. Ключ уходит в секретную Variable, файлы кладёт Orbit в /opt/orbit/ingress/certs/<домен>/"
+    }
+  }
+}

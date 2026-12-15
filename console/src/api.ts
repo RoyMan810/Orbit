@@ -19,6 +19,9 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
   return data as T;
 }
 
+/** Сохраняет черновик; возвращает то, что хранит сервер (секреты как маркеры): им заменяют состояние Console. */
+export const saveDraft = (t: Topology) => api<{ topology: Topology; issues: Issue[] }>('/api/draft', 'PUT', t);
+
 /** Черновик топологии, список модулей и проверка/сохранение; общий для экранов Топология и Модули. */
 export function useDraft() {
   const [topology, setTopology] = useState<Topology | null>(null);
@@ -57,16 +60,25 @@ export function useDraft() {
   /** true, если сохранено; при 422 ошибки остаются на экране. */
   const save = useCallback(async (t: Topology, savedMsg: string, rejected: string): Promise<boolean> => {
     try {
-      const d = await api<{ issues: Issue[] }>('/api/draft', 'PUT', t);
+      const d = await saveDraft(t);
+      // открытый текст секрета не должен остаться в состоянии и уйти при следующем сохранении
+      setTopology(d.topology);
       setIssues(d.issues);
       setStatus(savedMsg);
-      setSaved(JSON.stringify(t));
+      setSaved(JSON.stringify(d.topology));
       return true;
     } catch (e) {
       if (e instanceof ApiError && e.status === 422) {
         setIssues(e.body.issues as Issue[]);
         setStatus(rejected);
-      } else setError((e as Error).message);
+      } else {
+        // частичный сбой секретов (502): черновик сохранён, состояние берём с сервера, иначе открытый текст останется
+        if (e instanceof ApiError && e.body.topology) {
+          setTopology(e.body.topology as Topology);
+          setSaved(JSON.stringify(e.body.topology));
+        }
+        setError((e as Error).message);
+      }
       return false;
     }
   }, []);

@@ -26,9 +26,11 @@ export class KomodoError extends Error {
   }
 }
 
-/** ТЗ 17: Komodo только по HTTPS (иначе ключи и пароль уйдут открытым текстом). */
+/** ТЗ 17: Komodo только по HTTPS (иначе ключи и пароль уйдут открытым текстом); http допустим только на loopback (контроллер, мимо ingress). */
 export function assertHttps(baseUrl: string): void {
-  if (new URL(baseUrl).protocol !== 'https:') throw new Error('Komodo: baseUrl должен быть https');
+  const u = new URL(baseUrl);
+  if (u.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname)) return;
+  if (u.protocol !== 'https:') throw new Error('Komodo: baseUrl должен быть https');
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -98,10 +100,15 @@ export interface KomodoUpdate {
 
 /** Update завершился с success:false: отказ определённый, не «исход неизвестен». */
 export class UpdateFailedError extends Error {
+  /** K10: Core не дождался ответа Periphery («Timed out waiting for message»), а операция на сервере продолжается: исход неизвестен. */
+  readonly timedOut: boolean;
   constructor(update: KomodoUpdate) {
     const last = update.logs?.at(-1);
-    super(`Komodo: операция не удалась${last ? `: ${last.stage ?? ''} ${(last.stderr || last.stdout || '').trim()}`.trimEnd() : ''}`);
+    // Komodo размечает журнал HTML (span со стилями): в текст ошибки Orbit идёт только текст
+    const text = (last?.stderr || last?.stdout || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+    super(`Komodo: операция не удалась${last ? `: ${last.stage ?? ''} ${text}`.trimEnd() : ''}`);
     this.name = 'UpdateFailedError';
+    this.timedOut = /Timed out waiting for message/i.test(text);
   }
 }
 
@@ -136,7 +143,7 @@ export interface KomodoStack {
 /** Исход неизвестен: сетевой сбой, таймаут или 502/503/504 от nginx на write-запрос (Komodo сам отвечает 500). */
 export function isUnknownOutcome(e: unknown): boolean {
   if (e instanceof KomodoError) return [502, 503, 504].includes(e.status);
-  return !(e instanceof UpdateFailedError);
+  return !(e instanceof UpdateFailedError) || e.timedOut;
 }
 
 export class KomodoClient {
@@ -340,5 +347,5 @@ export type StackApi = Pick<
   KomodoClient,
   | 'listStacks' | 'getStack' | 'createStack' | 'updateStack' | 'deleteStack' | 'writeStackFileContents'
   | 'deployStack' | 'deployStackIfChanged' | 'destroyStack' | 'waitUpdate'
-  | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'executeTerminal'
+  | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'executeTerminal' | 'listServers'
 >;

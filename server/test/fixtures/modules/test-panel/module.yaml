@@ -16,3 +16,4 @@ provides:
 hooks:
   install: hooks/install.ts
   health: hooks/health.ts
+  grant: hooks/grant.ts

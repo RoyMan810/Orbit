@@ -1,6 +1,9 @@
+import { isIP } from 'node:net';
 import { createAjv } from '../ajv.ts';
-import type { ExposeSpec, ModuleRegistry, RoleSpec } from '../modules/registry.ts';
+import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
+import { capabilityProvider, grantNeeds, placedRoles } from '../render/context.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
+import { configForCheck } from './secrets.ts';
 import schema from './topology.schema.json' with { type: 'json' };
 import type { Issue, IssueRule, Topology } from './types.ts';
 
@@ -18,6 +21,20 @@ interface Placed {
   /** Модуль-владелец; у встроенных ролей ядра его нет. */
   moduleId?: string;
 }
+
+/** IPv4, IPv6 или имя хоста (метки a-z0-9 и дефис через точку, до 253 знаков; последняя метка не только из цифр, иначе это кривой IPv4). */
+const validAddress = (a: string) =>
+  isIP(a) !== 0 || (a.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(a) && !/(^|\.)\d+$/.test(a));
+
+/** Адрес для requires_address: не loopback, не unspecified, без зоны IPv6 (такой адрес с других хостов недостижим). */
+const reachableAddress = (a: string): boolean => {
+  if (a.includes('%')) return false;
+  const v = isIP(a);
+  if (v === 0) return !/^localhost\.?$/i.test(a);
+  if (v === 4) return !/^(127\.|0\.0\.0\.0$)/.test(a);
+  // URL нормализует IPv6, в том числе IPv4-mapped: ::ffff:127.0.0.1 → [::ffff:7f00:1]
+  return !/^\[(::1?|::ffff:(7f[0-9a-f]{2}:[0-9a-f]{1,4}|0:0))\]$/.test(new URL(`http://[${a}]`).hostname);
+};
 
 const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
 
@@ -59,7 +76,19 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       add('R1', `modules.${id}`, `Модуль "${id}" не найден среди установленных.`, 'Уберите модуль или выберите из списка модулей.');
       continue;
     }
-    for (const e of registry.validateConfig(id, m.config ?? {})) {
+    const schema = registry.configSchema(id);
+    const sec = schema ? configForCheck(schema, m.config ?? {}) : null;
+    const errors = registry.validateConfig(id, sec?.plain ?? m.config ?? {});
+    // writeOnly: маркер = значение задано; required по такому полю проверяем сами, `if` (if/then) из-за него пропускаем
+    const secretErrors = errors.map((e) => sec?.required(e as never));
+    for (const r of secretErrors) {
+      if (r && !r.set) {
+        const label = typeof r.field.schema.title === 'string' ? r.field.schema.title : r.field.path.join('.');
+        add('schema', `modules.${id}.config.${r.field.path.join('.')}`, `Задайте «${label}» в форме модуля ${id}.`, 'Введите значение в поле формы модуля: оно сохраняется как секрет и больше не показывается.');
+      }
+    }
+    for (const [i, e] of errors.entries()) {
+      if (secretErrors[i] || (e.keyword === 'if' && secretErrors.some(Boolean))) continue;
       const where = fmtPath(e);
       const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
       add('schema', `modules.${id}.config${where ? '.' + where : ''}`, `Неверный параметр модуля "${id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах модуля.');
@@ -98,20 +127,32 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       bySi[si].push(p);
     });
 
+    // адрес: нужен ролям с requires_address, любой заданный адрес должен быть корректным
+    const needAddr = bySi[si].filter((p) => p.role.requires_address);
+    const addr = s.address ?? '';
+    const unreachable = !!addr && needAddr.length > 0 && validAddress(addr) && !reachableAddress(addr);
+    if (addr ? !validAddress(addr) || unreachable : needAddr.length) {
+      const bad = addr ? `${needAddr.length ? ', но' : ''} "${addr}" ${unreachable ? 'это localhost, loopback, неопределённый адрес или IPv6 с зоной: с других серверов он недостижим' : 'не IPv4, IPv6 и не имя хоста'}` : ', но он не указан';
+      const msg = needAddr.length ? `${needAddr.map((p) => `Роль "${p.name}" модуля ${p.moduleId}`).join(', ')} требует адрес сервера "${s.id}"${bad}.` : `Адрес сервера "${s.id}":${bad}.`;
+      add('R1', `servers[${si}].address`, msg, 'Укажите публичный IPv4, IPv6 или имя хоста сервера, например 203.0.113.5 или node1.example.com.');
+    }
+
     // параметры экземпляров ролей: роль должна стоять на этом сервере, значения проверяются по схеме роли
-    for (const [rn, cfg] of Object.entries(s.role_config ?? {})) {
-      const path = `servers[${si}].role_config.${rn}`;
-      const p = bySi[si].find((x) => x.name === rn);
-      if (!p) {
-        add('R1', path, `Параметры роли "${rn}" заданы, но этой роли нет на сервере "${s.id}".`, 'Добавьте роль на сервер или удалите её параметры.');
-        continue;
-      }
+    const cfgs = s.role_config ?? {};
+    for (const rn of Object.keys(cfgs)) {
+      if (!bySi[si].some((x) => x.name === rn)) add('R1', `servers[${si}].role_config.${rn}`, `Параметры роли "${rn}" заданы, но этой роли нет на сервере "${s.id}".`, 'Добавьте роль на сервер или удалите её параметры.');
+    }
+    // каждая роль со схемой, даже без заданных параметров: обязательные поля ловятся здесь, а не хуком при применении
+    for (const p of bySi[si]) {
       if (!p.moduleId) continue;
+      const rn = p.name;
+      const path = `servers[${si}].role_config.${rn}`;
+      const cfg = cfgs[rn];
       if (!registry.roleConfigSchema(p.moduleId, rn)) {
-        if (Object.keys(cfg).length) add('schema', path, `У роли "${rn}" нет параметров, а они заданы.`, 'Удалите параметры роли.');
+        if (cfg && Object.keys(cfg).length) add('schema', path, `У роли "${rn}" нет параметров, а они заданы.`, 'Удалите параметры роли.');
         continue;
       }
-      for (const e of registry.validateRoleConfig(p.moduleId, rn, cfg)) {
+      for (const e of registry.validateRoleConfig(p.moduleId, rn, structuredClone(cfg ?? {}))) {
         const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
         const where = fmtPath(e);
         add('schema', `${path}${where ? '.' + where : ''}`, `Неверный параметр роли "${rn}" на сервере "${s.id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах роли.');
@@ -134,6 +175,13 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       add('R4', `servers[${si}].ingress`, `Тип ingress "${s.ingress}" не поддерживается: нет модуля ingress-${s.ingress}.`, 'Выберите тип ingress из установленных модулей.');
     }
 
+    // expose.routes: роль-цель должна стоять на том же сервере (upstream только 127.0.0.1)
+    for (const p of exposing) {
+      for (const r of new Set(asList<ExposeSpec>(p.role.expose).flatMap((e) => (e.routes ?? []).map((x) => x.role)))) {
+        if (!s.roles.includes(r)) add('R4', `servers[${si}].roles`, `Роль "${p.name}" на сервере "${s.id}" направляет часть путей в роль "${r}", но её на этом сервере нет.`, `Разместите роль ${r} на том же сервере.`);
+      }
+    }
+
     // занятые порты: ключ port/proto -> роли
     const taken = new Map<string, { role: string; configKey?: string; moduleId?: string; roleLevel?: boolean }[]>();
     const take = (key: string, role: string, configKey?: string, moduleId?: string, roleLevel?: boolean) => {
@@ -150,7 +198,14 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
           take(`${num}/${port.proto}`, p.name, port.config_key, p.moduleId, !!roleProps && port.config_key in roleProps);
         } else take(`${port.port}/${port.proto}`, p.name);
       }
-      for (const e of asList<ExposeSpec>(p.role.expose)) take(`${e.port}/tcp`, p.name);
+      for (const e of asList<ExposeSpec>(p.role.expose)) {
+        const num = exposePort(e, s.role_config?.[p.name], p.moduleId ? t.modules[p.moduleId]?.config : undefined);
+        if (typeof e.port === 'number') take(`${num}/tcp`, p.name);
+        else {
+          const roleProps = p.moduleId ? (registry.roleConfigSchema(p.moduleId, p.name)?.properties as Record<string, unknown> | undefined) : undefined;
+          take(`${num}/tcp`, p.name, e.port.config_key, p.moduleId ?? undefined, !!roleProps && e.port.config_key in roleProps);
+        }
+      }
     }
     // bridge_port каскада занимает порт на сервере to (vless: tcp, hysteria2: udp)
     for (const l of t.links) if (l.to === s.id) take(`${l.bridge_port}/${l.outbound === 'vless' ? 'tcp' : 'udp'}`, `каскад ${l.id}`);
@@ -241,6 +296,20 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   for (const n of needs) {
     if (!provided.has(n.cap)) {
       add('R6', n.path, `Для ${n.who} нужна возможность "${n.cap}", но её никто не предоставляет.`, `Добавьте на один из серверов роль, которая даёт "${n.cap}" (например, роль панели), или уберите зависимую роль.`);
+    }
+  }
+
+  // CR-22: секрет потребителя выдаёт хук grant поставщика; без хука значение взять негде
+  const all = placedRoles(t, registry);
+  const grantSeen = new Set<string>();
+  for (const p of placed) {
+    if (!p.moduleId) continue;
+    for (const n of grantNeeds(registry, p.moduleId, p.role)) {
+      const prov = capabilityProvider(all, registry, n.capability, p.server);
+      const key = `${p.moduleId}/${n.secret}`;
+      if (!prov?.moduleId || registry.get(prov.moduleId)?.hooks?.grant || grantSeen.has(key)) continue;
+      grantSeen.add(key);
+      add('R6', `servers[${p.si}].roles[${p.ri}]`, `Роли "${p.name}" нужен секрет ${n.secret}, но модуль "${prov.moduleId}", предоставляющий "${n.capability}", не умеет его выдавать (нет хука grant).`, `Выберите поставщика с хуком grant или уберите зависимость роли "${p.name}" от "${n.capability}".`);
     }
   }
 

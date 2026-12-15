@@ -1,0 +1,7 @@
+# Образы Bedolaga, закреплённые по digest (стенд M3, docs/m3/stand-results.md B1; бот совпал с M0).
+# Шаблоны содержат те же строки образ:тег@digest; соответствие проверяет test/render.test.ts.
+images:
+  - {image: ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot, tag: v5.3.0, digest: "sha256:5b2eeee7ec2e742dbd1b20d66e5a6fb2ee76b3bb6b45d2d2def9644c340b9b7d", role: bot}
+  - {image: postgres, tag: 18-alpine, digest: "sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58", role: bot}
+  - {image: redis, tag: 7-alpine, digest: "sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe", role: bot}
+  - {image: ghcr.io/bedolaga-dev/bedolaga-cabinet, tag: 1.83.0, digest: "sha256:63b4cf143008242858d9419712bf3fe172f0b3607b0d8fbc7a27e26d71428a77", role: cabinet}

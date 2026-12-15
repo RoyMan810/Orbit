@@ -1,4 +1,5 @@
 // Применение плана (ТЗ 5): шаги по порядку, процедура журнала, ход выполнения в события.
+import { request } from 'node:https';
 import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
@@ -29,14 +30,36 @@ export interface ApplyDeps {
   emit: (e: ApplyEvent) => void;
   hookOptions?: RunOptions;
   poll?: { intervalMs?: number; timeoutMs?: number };
+  /** Проверка сайта после смены ingress; подменяется в тестах. */
+  probeSite?: (address: string, domain: string) => Promise<boolean>;
+}
+
+/**
+ * Сайт отвечает: любой HTTP-ответ по TLS с SNI домена (сертификат не проверяется, как curl -k).
+ * Проверяет процесс Orbit, а не терминал Komodo: periphery по официальному compose в мостовой сети,
+ * 127.0.0.1:443 хоста из неё недоступен (стенд M3).
+ */
+export function probeSite(address: string, domain: string, timeoutMs = 10_000, port = 443): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = request({ host: address, port, path: '/', servername: domain, headers: { host: domain }, rejectUnauthorized: false, timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(true);
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(false));
+    req.end();
+  });
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
-const RECONCILABLE = new Set(['stack.create', 'stack.update', 'stack.remove', 'file.write', 'variable.create']);
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create']);
 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+// до ~2 мин при интервале 3 с: ACME Caddy выпускает сертификат после старта, до выпуска рукопожатие не проходит
+const CHECK_ATTEMPTS = 40;
 
 export function reloadCommand(d: { run_directory: string; project_name: string; service?: string; command?: string; host_command?: string }): string {
   // host_command: скрипт стека на хосте (строка из манифеста), контейнер не нужен
@@ -86,8 +109,10 @@ function writeHealth(db: Db, stack: string, status: 'ok' | 'degraded' | 'fail' |
 const isHealth = (s: Step) => s.kind === 'hook' && s.data?.hook === 'health';
 
 /** Создаёт секретную Variable или обновляет значение, если она уже есть (повтор хука безопасен). */
-async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
-  const have = await client.getVariable(name).then(() => true, (e: unknown) => (e instanceof KomodoError ? false : Promise.reject(e)));
+export async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
+  // K8: отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет»
+  const missing = (e: unknown) => e instanceof KomodoError && e.body.includes('no variable found');
+  const have = await client.getVariable(name).then(() => true, (e: unknown) => (missing(e) ? false : Promise.reject(e)));
   if (have) await client.updateVariableValue({ name, value });
   else await client.createVariable({ name, value, is_secret: true });
 }
@@ -105,6 +130,72 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
   let error: string | undefined;
   let softFail = false;
+  // смена ingress: прежняя конфигурация стека из GetStack до DestroyStack (для отката)
+  const switched = new Map<string, object>();
+  // стеки, для которых прежний ingress уже возвращён
+  const restored = new Set<string>();
+  // стеки, у которых новый ingress уже деплоился (до этого DestroyStack нового проекта может не пройти: compose-файла ещё нет)
+  const deployedNew = new Set<string>();
+
+  /** Откат смены ingress: destroy нового, прежняя конфигурация, deploy прежнего. Сбой посреди отката: обычный Error = unknown. */
+  const restoreIngress = async (stack: string, reason: string): Promise<void> => {
+    try {
+      try {
+        await client.waitUpdate(await client.destroyStack(stack), d.poll);
+      } catch (e) {
+        if (deployedNew.has(stack)) throw e;
+      }
+      await client.updateStack(stack, switched.get(stack) as never);
+      await client.waitUpdate(await client.deployStack(stack), d.poll);
+    } catch (e) {
+      throw new Error(`${reason}, откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
+    }
+    restored.add(stack);
+  };
+
+  /**
+   * Агенты Komodo держат соединение с ядром через ingress контроллера: после его смены они переподключаются,
+   * и команда на другой сервер в это время падает «Server is unreachable» (стенд M3, K12). Ждём все серверы топологии
+   * в состоянии Ok два опроса подряд; не дождались: сбой смены, обычный откат.
+   */
+  /** Серверы, чьи агенты были в сети перед сменой ingress контроллера: ждём только их (выключенная нода смену не откатывает). */
+  let agentsBefore = new Set<string>();
+  const waitAgents = async (): Promise<void> => {
+    const want = agentsBefore;
+    if (!want.size) return;
+    let down: string[] = [...want];
+    for (let i = 0, okInRow = 0; i < CHECK_ATTEMPTS && okInRow < 2; i++) {
+      await new Promise((r) => setTimeout(r, d.poll?.intervalMs ?? 3000));
+      down = (await client.listServers()).filter((x) => want.has(x.name) && x.info?.state !== 'Ok').map((x) => x.name);
+      okInRow = down.length ? 0 : okInRow + 1;
+      if (okInRow === 2) return;
+    }
+    throw new PlanError(`После смены ingress контроллера агенты Komodo не переподключились: ${down.join(', ') || 'состояние не подтверждено'}`);
+  };
+
+  /** После деплоя нового ingress: каждый домен сайтов сервера отвечает по HTTPS (контроллер: 127.0.0.1, Orbit в сети хоста; иначе адрес сервера); иначе откат. */
+  const verifySwitch = async (s: Step, rollbackOnFail = true): Promise<void> => {
+    const domains = buildContext(d.topology, registry, s.server, 'ingress').ingress?.sites.map((x) => x.domain) ?? [];
+    const server = d.topology.servers.find((x) => x.id === s.server);
+    const address = server?.roles.includes('controller') ? '127.0.0.1' : server?.address;
+    const probe = d.probeSite ?? probeSite;
+    let silent: string[] = domains;
+    for (let i = 0; address && i < CHECK_ATTEMPTS && silent.length; i++) {
+      if (i) await new Promise((r) => setTimeout(r, d.poll?.intervalMs ?? 3000));
+      const next: string[] = [];
+      for (const dom of silent) if (!(await probe(address, dom))) next.push(dom);
+      silent = next;
+    }
+    if (silent.length && !address) silent = [`адрес сервера ${s.server} не задан, проверить сайты нельзя`];
+    if (!silent.length) {
+      if (server?.roles.includes('controller')) await waitAgents();
+      return;
+    }
+    // повтор после прерванной смены: прежней конфигурации уже нет, откатывать некуда
+    if (!rollbackOnFail) throw new PlanError(`Сайты не отвечают после смены ingress (${silent.join(', ')}); прежней конфигурации нет, проверьте новый ingress на сервере и повторите применение`);
+    await restoreIngress(s.stack, `Сайты не отвечают после смены ingress (${silent.join(', ')})`);
+    throw new PlanError(`Сайты не отвечают после смены ingress (${silent.join(', ')}); прежний ingress возвращён`);
+  };
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   const exec = async (s: Step): Promise<string | undefined> => {
@@ -128,8 +219,38 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         await wait(await client.writeStackFileContents({ stack: s.stack, file_path: data.path as string, contents: data.contents as string }));
         written.push(writtenOf(s));
         return;
+      case 'ingress.switch': {
+        // проверить сайты после смены можно только по адресу сервера: без него отказ до остановки старого ingress
+        const srv = d.topology.servers.find((x) => x.id === s.server);
+        const onController = !!srv?.roles.includes('controller');
+        if (!onController && !srv?.address) throw new PlanError(`У сервера ${s.server} не задан адрес: после смены ingress сайты не проверить. Укажите адрес сервера в Топологии`);
+        if (onController) {
+          const inTopology = new Set(d.topology.servers.map((x) => x.id));
+          let list: Awaited<ReturnType<StackApi['listServers']>>;
+          try {
+            list = await client.listServers();
+          } catch (e) {
+            throw new PlanError(`Не удалось получить состояние серверов перед сменой ingress контроллера (ничего не изменено): ${msg(e)}`);
+          }
+          agentsBefore = new Set(list.filter((x) => x.info?.state === 'Ok' && inTopology.has(x.name)).map((x) => x.name));
+        }
+        // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
+        switched.set(s.stack, (await client.getStack(s.stack)).config);
+        await wait(await client.destroyStack(s.stack));
+        await client.updateStack(s.stack, data.config as never);
+        return;
+      }
       case 'stack.deploy':
         await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
+        if (switched.has(s.stack)) {
+          deployedNew.add(s.stack);
+          await verifySwitch(s);
+        }
+        else if (data.verify) {
+          // повтор прерванной смены: старый ingress снесён, агенты переподключаются; ждём все серверы топологии, без отката
+          agentsBefore = new Set(d.topology.servers.map((x) => x.id));
+          await verifySwitch(s, false);
+        }
         return;
       case 'reload': {
         const r = await client.executeTerminal(s.server, reloadCommand(data as never));
@@ -147,6 +268,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         const file = join(registry.dirOf(moduleId), registry.get(moduleId)!.hooks![data.hook as HookName]!);
         // хук remove работает с ролью, которой уже нет в черновике: контекст из применённой топологии
         const topo = data.applied ? d.applied! : d.topology;
+        const server = (data.server as string | undefined) ?? s.server;
         const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role);
         Object.values(roleSecrets).forEach((v) => known.add(v));
         const out: HookOutput = await runHook(
@@ -155,14 +277,21 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             hook: data.hook as string,
             module: moduleId,
             role,
-            server: s.server,
-            context: buildContext(topo, registry, s.server, role),
+            server,
+            context: buildContext(topo, registry, server, role),
             secrets: roleSecrets,
+            // CR-22: хук grant работает на роли-поставщике, потребитель передаётся отдельно
+            ...(data.hook === 'grant' ? { grant: { capability: data.capability as string, scopes: data.scopes as string[], consumer: data.consumer as never } } : {}),
           },
           hookRunOptions(registry.get(moduleId)!, d.hookOptions),
         );
         Object.values(out.secrets ?? {}).forEach((v) => known.add(v));
+        if (out.secret) known.add(out.secret);
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
+        if (data.hook === 'grant') {
+          if (!out.secret) throw new HookError(`Хук grant (${moduleId}) не вернул secret`);
+          await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
+        }
         const stack = registry.get(moduleId)!.roles[role].stack;
         for (const [k, v] of Object.entries(out.secrets ?? {})) {
           if (stack?.secrets?.includes(k)) { if (!produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v); }
@@ -180,7 +309,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     if (s.kind === 'stack.remove') writeOrbitStacks(db, d.author, readOrbitStacks(db).filter((n) => n !== s.stack));
   };
 
-  /** I1: после отказа nginx -t (или deploy) возвращает файлы стека к содержимому из плана; новые файлы остаются. */
+  /** I1: после отказа проверки конфигурации (или deploy) возвращает файлы стека к содержимому из плана; новые файлы остаются. */
   const rollback = async (stack: string): Promise<string> => {
     const mine = written.filter((w) => w.stack === stack);
     const restored: string[] = [];
@@ -234,7 +363,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       let unknown = isUnknownOutcome(e) || e instanceof HookUnknownError;
       if (e instanceof HookError || e instanceof PlanError) unknown = false;
       // сверка: запрос мог примениться, хотя ответа нет; если шага в свежем плане уже нет, он выполнен
-      if (unknown && RECONCILABLE.has(s.kind)) {
+      if (unknown && (RECONCILABLE.has(s.kind) || (s.kind === 'hook' && s.data?.hook === 'grant'))) {
         try {
           const fresh = await d.replan();
           if (!fresh.steps.some((x) => x.id === s.id)) {
@@ -252,7 +381,17 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       const soft = Boolean(s.data?.retry) && !unknown;
       if (!soft) status = unknown ? 'unknown' : 'failed';
       let text = msg(e);
-      if (!unknown && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
+      // смена ingress: старый уже уничтожен, при определённом сбое записи файлов или deploy нового возвращаем прежний
+      if (!unknown && switched.has(s.stack) && !restored.has(s.stack) && (s.kind === 'ingress.switch' || s.kind === 'file.write' || s.kind === 'stack.deploy')) {
+        try {
+          await restoreIngress(s.stack, text);
+          text += ' Прежний ingress возвращён.';
+        } catch (re) {
+          status = 'unknown';
+          text = msg(re);
+        }
+      }
+      if (!unknown && !switched.has(s.stack) && !s.data?.verify && (s.kind === 'reload' || s.kind === 'stack.deploy' || s.kind === 'file.write')) {
         const back = await rollback(s.stack);
         if (back) text += ` ${back}`;
       }

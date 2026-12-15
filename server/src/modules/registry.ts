@@ -4,6 +4,7 @@ import type { ErrorObject, ValidateFunction } from 'ajv';
 import { parse } from 'yaml';
 import { createAjv } from '../ajv.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
+import { writeOnlyInSchema } from '../topology/secrets.ts';
 import schema from './manifest.schema.json' with { type: 'json' };
 
 export interface StackFile {
@@ -14,10 +15,21 @@ export interface StackFile {
   on_change?: 'redeploy' | 'restart' | 'reload';
   services?: string[];
 }
+/** Порт expose: число или параметр (role_config роли на сервере, затем modules.<id>.config, иначе default). */
+export type ExposePort = number | { config_key: string; default: number };
 export interface ExposeSpec {
-  port: number;
+  port: ExposePort;
   kind: 'http' | 'webhook' | 'ws';
   domain_key?: string;
+  /** Маршруты по путям на домене роли; role: другая роль того же модуля с expose. */
+  routes?: { path: string; role: string; strip_prefix?: boolean }[];
+}
+/** Фактический порт expose по параметрам роли и модуля (те же правила, что у ports[] с config_key). */
+export function exposePort(e: ExposeSpec, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
+  if (typeof e.port === 'number') return e.port;
+  const own = roleConfig?.[e.port.config_key];
+  const v = typeof own === 'number' ? own : moduleConfig?.[e.port.config_key];
+  return typeof v === 'number' ? v : e.port.default;
 }
 export interface PortSpec {
   port: number;
@@ -28,6 +40,10 @@ export type RolePortSpec = PortSpec | { config_key: string; default: number; pro
 export interface Requirement {
   capability: string;
   min?: string | number;
+  /** CR-22: имя секрета потребителя; значение выдаёт хук grant поставщика. */
+  secret?: string;
+  /** CR-22: права для хука grant (ядро их не толкует). */
+  scopes?: string[];
 }
 export interface Provision {
   capability: string;
@@ -45,6 +61,10 @@ export interface RoleSpec {
     env_template?: string;
     /** Перезагрузка без перезапуска контейнера: `docker compose exec <service> sh -c <command>` или `host_command` на хосте в run_directory. Строки только из манифеста. */
     reload?: { service: string; command: string; host_command?: never } | { host_command: string; service?: never; command?: never };
+    /** Секреты формы модуля (writeOnly) доступны в pre_deploy через контекст admin_secrets; смена даёт деплой без перезапуска. */
+    admin_secrets?: boolean;
+    /** Суточная команда планировщика на хосте в run_directory (например, перезагрузка после продления сертификата); строка только из манифеста. */
+    scheduled_reload?: { host_command: string };
     /** Шаблон Handlebars команды shell перед compose up (config.pre_deploy стека); рендерится ядром. */
     pre_deploy?: string;
     /** То же после compose up (config.post_deploy). */
@@ -61,8 +81,10 @@ export interface RoleSpec {
   network_mode?: string;
   /** Перезапуск роли требует отдельного подтверждения (например, панель). */
   restart_dangerous?: boolean;
+  /** Роли нужен адрес сервера: без корректного адреса топология невалидна (R1). По умолчанию false. */
+  requires_address?: boolean;
 }
-export type HookName = 'install' | 'wire' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
+export type HookName = 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
 export interface ModuleManifest {
   id: string;
   version: string;
@@ -166,13 +188,30 @@ export function loadModules(dir: string): ModuleRegistry {
       const files = role.stack?.files ?? [];
       files.forEach((f, i) => checkFile(`roles.${rn}.stack.files[${i}].template`, f.template));
       if (files.some((f) => f.on_change === 'reload') && !role.stack?.reload) err(`roles.${rn}.stack`, 'есть файл с on_change: reload, но нет stack.reload');
-      if ((role.stack?.secrets?.length ?? 0) > 0 && !m.hooks?.install && !m.hooks?.wire) err(`roles.${rn}.stack.secrets`, 'секреты роли некому выдать: у модуля нет хука install или wire');
+      // requires[].secret снимает проверку только со своего секрета
+      const granted = new Set([...(role.requires ?? []), ...(m.requires ?? [])].flatMap((r) => (r.secret ? [r.secret] : [])));
+      if (!m.hooks?.install && !m.hooks?.wire) {
+        for (const s of role.stack?.secrets ?? []) {
+          if (!granted.has(s)) err(`roles.${rn}.stack.secrets`, `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);
+        }
+      }
       if (files.filter((f) => f.compose).length > 1) err(`roles.${rn}.stack.files`, 'compose: true указан у нескольких файлов, нужен не более чем один');
       const paths = new Set<string>();
       for (const f of files) {
         if (paths.has(f.path)) err(`roles.${rn}.stack.files`, `путь "${f.path}" повторяется`);
         paths.add(f.path);
       }
+      [role.expose ?? []].flat().forEach((e, i) => {
+        if (e.kind === 'ws' && e.routes?.length) err(`roles.${rn}.expose[${i}].routes`, 'маршруты допустимы только у expose вида http и webhook');
+        const seen = new Set<string>();
+        for (const r of e.routes ?? []) {
+          if (seen.has(r.path)) err(`roles.${rn}.expose[${i}].routes`, `путь "${r.path}" повторяется`);
+          seen.add(r.path);
+          const target = m.roles[r.role];
+          if (!target) err(`roles.${rn}.expose[${i}].routes`, `роль "${r.role}" не объявлена в модуле "${m.id}"`);
+          else if ([target.expose ?? []].flat().length === 0) err(`roles.${rn}.expose[${i}].routes`, `у роли "${r.role}" нет expose: порт для маршрута "${r.path}" взять негде`);
+        }
+      });
       if (rn in BUILTIN_ROLES) {
         err(`roles.${rn}`, `имя роли занято ядром Orbit`);
         continue;
@@ -193,6 +232,7 @@ export function loadModules(dir: string): ModuleRegistry {
         if (abs) {
           try {
             const parsed = JSON.parse(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+            if (writeOnlyInSchema(parsed).length) err(`roles.${rn}.config_schema`, 'writeOnly поддерживается только в config_schema модуля, не роли');
             roleConfigs.set(`${m.id}/${rn}`, { schema: parsed, validate: ajv.compile(parsed) });
           } catch (e) {
             err(`roles.${rn}.config_schema`, `невалидная JSON Schema: ${(e as Error).message}`);
@@ -207,6 +247,7 @@ export function loadModules(dir: string): ModuleRegistry {
       if (abs) {
         try {
           const parsed = JSON.parse(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+          for (const f of writeOnlyInSchema(parsed)) if (f.schema.type !== 'string') err('config_schema', `writeOnly-поле ${f.path.join('.')} должно иметь type: string`);
           configs.set(m.id, { schema: parsed, validate: ajv.compile(parsed) });
         } catch (e) {
           err('config_schema', `невалидная JSON Schema: ${(e as Error).message}`);

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { loadModules } from '../../../server/src/modules/registry.ts';
+import { buildPlan } from '../../../server/src/plan/plan.ts';
 import { renderRole, renderTopology } from '../../../server/src/render/render.ts';
 import { expectGolden } from '../../../server/test/golden.ts';
 import { topologyFixtures } from '../../../server/test/topology-fixtures.ts';
@@ -13,7 +14,7 @@ const modDir = resolve(import.meta.dirname, '..');
 // реестр: настоящий ingress-nginx плюс модули-фикстуры (панель, подписка, нода)
 const root = mkdtempSync(join(tmpdir(), 'orbit-ingress-'));
 cpSync(modDir, join(root, 'ingress-nginx'), { recursive: true });
-for (const m of ['test-panel', 'test-sub', 'test-node']) cpSync(resolve(modDir, '../../server/test/fixtures/modules', m), join(root, m), { recursive: true });
+for (const m of ['test-panel', 'test-sub', 'test-node', 'test-cabinet']) cpSync(resolve(modDir, '../../server/test/fixtures/modules', m), join(root, m), { recursive: true });
 const registry = loadModules(root);
 
 function withNginx(t: Topology, config: Record<string, unknown> = { cert_mode: 'acme_http01', extra_config: {} }): Topology {
@@ -36,6 +37,22 @@ describe('ingress-nginx golden', () => {
       expectGolden(join(modDir, 'test/golden', name), files);
     });
   }
+});
+
+describe('ingress-nginx: маршруты по путям', () => {
+  const cabinet = () => {
+    const t = withNginx(topologyFixtures.t1());
+    t.servers[0].roles.push('test-cabinet', 'test-cabinet-api');
+    t.modules['test-cabinet'] = {};
+    t.domains.cabinet = 'cabinet.example.com';
+    return t;
+  };
+  it('golden: location по путям перед location /, со срезанием префикса и без', () => {
+    expectGolden(join(modDir, 'test/golden/routes'), { 'sites.conf': site(cabinet()) });
+  });
+  it('сайты без routes не получают лишних location', () => {
+    expect(site(withNginx(topologyFixtures.t1()))).not.toContain('location /api/');
+  });
 });
 
 describe('ingress-nginx', () => {
@@ -233,5 +250,77 @@ describe.skipIf(!hasSh)('certs.sh с поддельным docker', () => {
     rmSync(join(t.dir, 'certs/panel.example.com/.acme-server'));
     t.run('issue-missing');
     expect(t.calls().filter((c) => c.includes('--issue'))).toHaveLength(1);
+  });
+});
+
+describe('ingress-nginx: свой сертификат из формы', () => {
+  const chain = '-----BEGIN CERTIFICATE-----\nMIIBfake\n-----END CERTIFICATE-----\n';
+  const KEY = 'PRIVATE-KEY-PLAINTEXT';
+  const custom = () =>
+    withNginx(topologyFixtures.t1(), {
+      cert_mode: 'custom',
+      extra_config: {},
+      custom_certs: { 'a.example.com': { fullchain: chain, key: { $secret: 'set', rev: 1 } }, 'b.example.com': { fullchain: chain } },
+    });
+  const stack = () => renderRole(custom(), registry, 'main', 'ingress')!;
+  it('golden: pre_deploy и certs.sh', () => {
+    const st = stack();
+    expectGolden(join(modDir, 'test/golden/custom-certs'), { pre_deploy: st.pre_deploy + '\n', 'certs.sh': st.files.find((f) => f.path === 'certs.sh')!.contents });
+  });
+  it('pre_deploy пишет пару во временные файлы и переименовывает после обоих декодирований', () => {
+    const cmd = stack().pre_deploy;
+    expect(cmd.indexOf('.privkey.pem.new &&')).toBeGreaterThan(cmd.indexOf('> .fullchain.pem.new'));
+    expect(cmd.indexOf('mv .fullchain.pem.new fullchain.pem')).toBeGreaterThan(cmd.indexOf('> .privkey.pem.new'));
+    expect(cmd).toContain('rm -f .fullchain.pem.new .privkey.pem.new');
+  });
+  it('ключ только ссылкой [[VARIABLE]]; домен без маркера не перезаписывается; prepare остаётся последним', () => {
+    const cmd = stack().pre_deploy;
+    expect(cmd).toContain('[[INGRESS_NGINX_CUSTOM_CERTS_A_EXAMPLE_COM_KEY]]');
+    expect(cmd).not.toContain(KEY);
+    expect(cmd).not.toContain('b.example.com');
+    expect(cmd).toContain('umask 077');
+    expect(cmd.endsWith('&& sh ./certs.sh prepare')).toBe(true);
+    expect(cmd).toContain(Buffer.from(chain).toString('base64'));
+  });
+  it('без custom_certs pre_deploy прежний', () => {
+    expect(renderRole(withNginx(topologyFixtures.t1()), registry, 'main', 'ingress')!.pre_deploy).toBe('sh ./certs.sh prepare');
+  });
+  it('смена сертификата: деплой стека и reload без перезапуска ingress (K6)', () => {
+    const topo = (fullchain: string, rev: number) =>
+      withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: {}, custom_certs: { 'a.example.com': { fullchain, key: { $secret: 'set', rev } } } });
+    const first = buildPlan({ topology: topo(chain, 1), applied: null, registry, komodo: { stacks: {}, variables: [] } });
+    const compose = first.steps.find((x) => x.id === 'main-ingress:file.write:compose.yaml')!.data!.contents as string;
+    const files = renderRole(topo(chain, 1), registry, 'main', 'ingress')!.files;
+    const stack = {
+      config: first.steps.find((x) => x.id === 'main-ingress:stack.create')!.data!.config as never,
+      info: { remote_contents: files.map((f) => ({ path: f.path, contents: f.contents })), deployed_contents: [{ path: 'compose.yaml', contents: compose }] },
+      running: true,
+    };
+    const next = (t: Topology, applied: Topology | null) => buildPlan({ topology: t, applied, registry, komodo: { stacks: { 'main-ingress': stack }, variables: [] } }).steps.filter((x) => x.stack === 'main-ingress');
+    const check = (steps: ReturnType<typeof next>) => {
+      const d = steps.find((x) => x.kind === 'stack.deploy')!;
+      expect(d.restarts).toEqual([]);
+      expect(d.dangerous).toBe(false);
+      expect(d.data).toEqual({ force: true });
+      expect(steps.some((x) => x.kind === 'reload')).toBe(true);
+    };
+    expect(next(topo(chain, 1), topo(chain, 1)).filter((x) => x.kind !== 'hook')).toEqual([]);
+    const newChain = chain.replace('MIIBfake', 'MIIBnew');
+    const byChain = next(topo(newChain, 1), topo(chain, 1));
+    expect(byChain.some((x) => x.kind === 'stack.update')).toBe(true);
+    check(byChain);
+    check(next(topo(chain, 2), topo(chain, 1)));
+  });
+  it('схема: custom_certs только при custom, домен-ключ без путей, PEM по pattern', () => {
+    const c = { 'a.example.com': { fullchain: chain, key: '-----BEGIN PRIVATE KEY-----' } };
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: c })).toEqual([]);
+    // домен без ключа (ни значения, ни маркера) не пропускается молча
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: { 'a.example.com': { fullchain: chain } } }).map((e) => e.keyword)).toContain('required');
+    // имена доменов только в нижнем регистре: иначе A.example.com и a.example.com дали бы одну Variable
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: { 'A.example.com': c['a.example.com'] } }).length).toBeGreaterThan(0);
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'acme_http01', custom_certs: c }).length).toBeGreaterThan(0);
+    expect(registry.validateConfig('ingress-nginx', { custom_certs: c }).length).toBeGreaterThan(0);
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: { '../x': { fullchain: chain } } }).length).toBeGreaterThan(0);
+    expect(registry.validateConfig('ingress-nginx', { cert_mode: 'custom', custom_certs: { 'a.example.com': { fullchain: 'не PEM' } } }).length).toBeGreaterThan(0);
   });
 });

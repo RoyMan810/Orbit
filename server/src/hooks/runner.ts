@@ -11,12 +11,16 @@ export interface HookInput {
   context: RenderContext | null;
   /** Только объявленные ролью в stack.secrets: ИМЯ -> значение. */
   secrets: Record<string, string>;
+  /** Только хук grant (CR-22): возможность, права и потребитель. */
+  grant?: { capability: string; scopes: string[]; consumer: { module: string; role: string; server: string } };
 }
 
 export interface HookOutput {
   status: 'ok' | 'degraded' | 'fail';
   message?: string;
   secrets?: Record<string, string>;
+  /** Только хук grant: выданное значение секрета потребителя. */
+  secret?: string;
   options?: Record<string, unknown>;
 }
 
@@ -109,7 +113,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
           return reject(new HookError(`${label}: в выводе нет допустимого status`));
         }
         // выданные хуком секреты не должны попасть в message (и далее в журнал и SSE)
-        if (typeof parsed.message === 'string') parsed.message = mask(parsed.message, Object.values(parsed.secrets ?? {}));
+        if (typeof parsed.message === 'string') parsed.message = mask(parsed.message, [...Object.values(parsed.secrets ?? {}), ...(typeof parsed.secret === 'string' ? [parsed.secret] : [])]);
         resolve(parsed);
       }),
     );

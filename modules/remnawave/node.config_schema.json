@@ -2,6 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
+  "required": ["config_profile"],
   "properties": {
     "config_profile": {
       "type": "string",

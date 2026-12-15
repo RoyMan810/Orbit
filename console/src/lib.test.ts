@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyOptions, groupSteps, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
+import { applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -39,5 +39,35 @@ describe('setRole и groupSteps', () => {
   it('группирует шаги', () => {
     const g = groupSteps([{ server: 'a', stack: 's1' }, { server: 'b', stack: 's2' }, { server: 'a', stack: 's1' }]);
     expect(g.map((x) => [x.server, x.stacks[0].steps.length])).toEqual([['a', 2], ['b', 1]]);
+  });
+});
+
+describe('секреты writeOnly в форме', () => {
+  const m = { $secret: 'set', rev: 1 };
+  const schema = { type: 'object', properties: { token: { type: 'string', writeOnly: true }, name: { type: 'string' }, certs: { type: 'object', additionalProperties: { type: 'object', properties: { key: { type: 'string', writeOnly: true } } } } } };
+  it('hideMarkers убирает маркеры на любой глубине', () => {
+    expect(hideMarkers({ token: m, name: 'a', certs: { d: { key: m, chain: 'c' } } })).toEqual({ name: 'a', certs: { d: { chain: 'c' } } });
+  });
+  it('restoreMarkers возвращает маркер для пустого поля, новое значение побеждает', () => {
+    expect(restoreMarkers({ name: 'a' }, { token: m })).toEqual({ name: 'a', token: m });
+    expect(restoreMarkers({ token: '' }, { token: m })).toEqual({ token: m });
+    expect(restoreMarkers({ token: 'new' }, { token: m })).toEqual({ token: 'new' });
+    expect(restoreMarkers({ certs: { d: {} } }, { certs: { d: { key: m } } })).toEqual({ certs: { d: { key: m } } });
+  });
+  it('secretUiSchema: пароль и подсказка, словарь через additionalProperties', () => {
+    const ui = secretUiSchema(schema, { token: m }, { set: 'SET', hidden: 'HID' }) as Record<string, Record<string, unknown>>;
+    expect(ui.token).toEqual({ 'ui:widget': 'password', 'ui:help': 'SET' });
+    expect(ui.name).toBeUndefined();
+    expect(ui.certs.additionalProperties).toEqual({ key: { 'ui:widget': 'password', 'ui:help': 'HID' } });
+    expect((secretUiSchema(schema, {}, { set: 'SET', hidden: 'HID' }).token as Record<string, unknown>)['ui:help']).toBe('HID');
+  });
+  it('secretUiSchema: ui:widget схемы заменяет password и действует на обычное поле', () => {
+    const s = { type: 'object', properties: { pem: { type: 'string', writeOnly: true, 'ui:widget': 'textarea' }, chain: { type: 'string', 'ui:widget': 'textarea' } } };
+    expect(secretUiSchema(s, {}, { set: 'S', hidden: 'H' })).toEqual({ pem: { 'ui:widget': 'textarea', 'ui:help': 'H' }, chain: { 'ui:widget': 'textarea' } });
+  });
+  it('dropSecretErrors скрывает required и if по полю с маркером', () => {
+    const errs = [{ name: 'required', params: { missingProperty: 'token' } }, { name: 'if' }, { name: 'type' }];
+    expect(dropSecretErrors(errs, { token: m })).toEqual([{ name: 'type' }]);
+    expect(dropSecretErrors(errs, {})).toEqual(errs);
   });
 });

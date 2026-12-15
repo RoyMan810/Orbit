@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "notify": { "type": "boolean", "default": false },
+    "bot_token": { "type": "string", "title": "Токен бота", "writeOnly": true },
+    "certs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "chain": { "type": "string" },
+          "key": { "type": "string", "writeOnly": true, "contentEncoding": "base64" }
+        }
+      }
+    }
+  },
+  "if": { "properties": { "notify": { "const": true } }, "required": ["notify"] },
+  "then": { "required": ["bot_token"] }
+}
