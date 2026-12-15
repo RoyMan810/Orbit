@@ -21,6 +21,14 @@ describe('waitUpdate', () => {
     expect(e.message).toContain('port is already allocated');
     expect(isUnknownOutcome(e)).toBe(false);
   });
+  it('K10: Core не дождался Periphery: исход неизвестен, HTML журнала Komodo убран из текста', async () => {
+    const c = client();
+    const stderr = '<span style="color: red">ERROR</span>: Timed out waiting for message.\n\n<span>TRACE</span>:\n\t<span>1</span>: deadline has elapsed';
+    const e = await c.waitUpdate({ _id: { $oid: 'u' }, status: 'Complete', success: false, logs: [{ stage: 'Task Error', stderr }] }).catch((x) => x);
+    expect(e).toBeInstanceOf(UpdateFailedError);
+    expect(e.message).toBe('Komodo: операция не удалась: Task Error ERROR: Timed out waiting for message. TRACE: 1: deadline has elapsed');
+    expect(isUnknownOutcome(e)).toBe(true);
+  });
   it('таймаут: исход неизвестен', async () => {
     const c = client();
     vi.spyOn(c, 'getUpdate').mockResolvedValue({ _id: { $oid: 'u' }, status: 'InProgress' });

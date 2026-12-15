@@ -239,7 +239,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // K1: DeployStackIfChanged не видит смену значения секретной Variable; сменился rev маркера = принудительный перезапуск
   const wasRevs = markerRevs(input.applied, registry);
   const nowRevs = markerRevs(input.topology, registry);
-  const rotated = (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`));
+  // модуль ещё ни разу не применён успешно: это первый деплой, а не смена секрета
+  const rotated = input.applied?.modules?.[st.module] ? (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotated.length) force = restartAll = changed = true;
   // секреты формы в pre_deploy (stack.admin_secrets): команда перезапишет файлы, контейнер не пересоздаётся (K6): деплой и reload
   const rotatedForm = spec.admin_secrets ? [...adminSecrets].filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];

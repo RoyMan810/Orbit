@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Form from '@rjsf/core';
 import validator from '@rjsf/validator-ajv8';
-import type { RJSFSchema } from '@rjsf/utils';
+import type { IconButtonProps, RJSFSchema } from '@rjsf/utils';
 import { api } from './api.ts';
 import { applyOptions, dropSecretErrors, hideMarkers, restoreMarkers, secretUiSchema } from './lib.ts';
 import { text } from './text.ts';
@@ -10,6 +10,10 @@ import { text } from './text.ts';
  * Форма параметров по JSON Schema (RJSF). Перед показом запрашивает хук options (CR-18) и подставляет значения как enum/oneOf.
  * Ошибка хука показывается текстом, форма остаётся доступной.
  */
+// Кнопки темы core рисуют значки без текста (шрифта значков в Console нет), поэтому кнопка пустая: подписываем словами
+const textButton = (label: string) => (p: IconButtonProps) => <button type="button" id={p.id} className={p.className} onClick={p.onClick} disabled={p.disabled} title={p.title}>{label}</button>;
+const buttons = { ButtonTemplates: { AddButton: textButton('Добавить'), RemoveButton: textButton('Убрать'), MoveUpButton: textButton('Выше'), MoveDownButton: textButton('Ниже'), CopyButton: textButton('Копировать') } };
+
 export function SchemaForm(props: { schema: Record<string, unknown>; module: string; role?: string; server?: string; value: Record<string, unknown> | undefined; onChange: (v: Record<string, unknown>) => void }) {
   const { schema, module, role = '', server = '' } = props;
   const [options, setOptions] = useState<Record<string, unknown>>({});
@@ -49,6 +53,7 @@ export function SchemaForm(props: { schema: Record<string, unknown>; module: str
         uiSchema={uiSchema}
         liveValidate
         showErrorList={false}
+        templates={buttons}
       />
     </div>
   );

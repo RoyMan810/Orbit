@@ -69,6 +69,10 @@ describe('секреты от администратора (writeOnly)', () => {
     expect(d.restarts).toEqual(['main-test-secret']);
     expect(d.data).toEqual({ force: true });
   });
+  it('модуль ещё не применён успешно (стек остался от прерванного применения): не «смена секрета»', () => {
+    const d = deploy(make(topo(2), null));
+    expect(d?.summary ?? '').not.toContain('сменился секрет');
+  });
   it('rev не менялся: деплоя нет', () => {
     expect(deploy(make(topo(1), topo(1)))).toBeUndefined();
   });

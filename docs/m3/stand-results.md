@@ -17,6 +17,7 @@
 | K7 | Файлы, записанные `WriteStackFileContents` и `.env` | Права 600, владелец root. Содержимое файла видно в логах Update (`File contents to write`): секреты так писать нельзя |
 | K8 | `GetVariable` несуществующей Variable | **500** `{"error":"no variable found with given name: <ИМЯ>"}`: тот же статус, что у недействительного JWT; «нет Variable» различается только по тексту ошибки |
 | K9 | `UpdateStack` с полным `GetStack().config` (42 поля, стек t3-bot) | 200, конфигурация принята: откат ingress.switch может отдавать сохранённый config целиком |
+| K10 | Первый `DeployStack` бота Bedolaga (compose up ждёт healthy PostgreSQL и Redis) на orbit-main, 15.12.2026 | Update `success:false`, этап «Task Error»: «Timed out waiting for message … deadline has elapsed» (текст с HTML-разметкой), websocket Periphery переподключается; compose up на сервере при этом продолжается и завершается (следующий DeployStack: контейнеры уже Running, 5,6 с). Orbit считает такой ответ исходом «неизвестно» и сверяет повтором |
 
 Следствия для задач: T3 (смена секрета → принудительный деплой ролей, которые его используют, в плане), T6 (ключ своего сертификата: Variable в base64 и `pre_deploy`, затем перезагрузка ingress без перезапуска контейнера).
 
