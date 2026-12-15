@@ -34,6 +34,14 @@ export interface SshFirewall {
   allow_from?: string[];
 }
 
+export interface ServerFirewall {
+  ssh?: SshFirewall;
+  /** Orbit управляет UFW этого сервера (CR-25); по умолчанию нет. */
+  manage?: boolean;
+  /** Строки raw чужих правил (без метки orbit:), которые администратор разрешил удалить. */
+  delete_foreign?: string[];
+}
+
 export interface Topology {
   version: 1;
   servers: TopologyServer[];
@@ -43,7 +51,7 @@ export interface Topology {
   firewall: {
     ssh?: SshFirewall;
     admin_allow_from: string[];
-    per_server?: Record<string, { ssh?: SshFirewall }>;
+    per_server?: Record<string, ServerFirewall>;
   };
   backups?: {
     schedule?: string;
