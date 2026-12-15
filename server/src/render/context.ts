@@ -1,7 +1,7 @@
 import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
 import { adminSecretRefs } from '../topology/secrets.ts';
-import type { Topology, TopologyServer } from '../topology/types.ts';
+import type { Topology, TopologyLink, TopologyServer } from '../topology/types.ts';
 
 const INGRESS_ROLE = 'ingress';
 /** Идентификатор «модуля» для встроенных ролей ядра (в ingress.sites). */
@@ -53,6 +53,8 @@ export interface RenderContext {
   /** Только у роли ingress: сайты всех ролей этого сервера. */
   ingress?: { type: string; sites: IngressSite[] };
   admin_allow_from: string[];
+  /** Связи топологии как есть (хук firewall читает каскады, ТЗ 8.5). */
+  links: TopologyLink[];
 }
 
 export interface PlacedRole {
@@ -157,6 +159,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
     admin_secrets: me.role.stack?.admin_secrets ? adminSecretRefs(topology, manifest.id, registry) : {},
     endpoints,
     admin_allow_from: topology.firewall.admin_allow_from,
+    links: topology.links,
   };
 
   if (roleName === INGRESS_ROLE) {
