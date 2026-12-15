@@ -5,6 +5,7 @@ import { Servers } from './Servers.tsx';
 import { Topology } from './Topology.tsx';
 import { Modules } from './Modules.tsx';
 import { Plan } from './Plan.tsx';
+import { Firewall } from './Firewall.tsx';
 import { text } from './text.ts';
 import { Setup } from './Setup.tsx';
 import { Login } from './Login.tsx';
@@ -29,7 +30,7 @@ function App() {
       <header>
         <h1>Orbit</h1>
         <nav>
-          {([['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
+          {([['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/firewall', text.nav.firewall], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
             <Link key={href} href={href} style={{ marginRight: 12, fontWeight: path === href ? 'bold' : 'normal' }}>{label}</Link>
           ))}
         </nav>
@@ -39,6 +40,7 @@ function App() {
         {path === '/servers' && <Servers />}
         {path === '/topology' && <Topology />}
         {path === '/modules' && <Modules />}
+        {path === '/firewall' && <Firewall />}
         {path === '/plan' && <Plan />}</main>
     </>
   );

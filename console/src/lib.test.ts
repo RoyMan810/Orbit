@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
+import { checkVerdict, fmtPort, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -69,5 +69,28 @@ describe('секреты writeOnly в форме', () => {
     const errs = [{ name: 'required', params: { missingProperty: 'token' } }, { name: 'if' }, { name: 'type' }];
     expect(dropSecretErrors(errs, { token: m })).toEqual([{ name: 'type' }]);
     expect(dropSecretErrors(errs, {})).toEqual(errs);
+  });
+});
+
+describe('firewall helpers', () => {
+  const c = (expect: 'open' | 'closed', result: 'open' | 'closed' | 'filtered-pass' | 'unknown') => checkVerdict({ address: 'a', port: 22, proto: 'tcp', expect, result });
+  it('сравнение ожидания с итогом', () => {
+    expect(c('closed', 'closed')).toBe('ok');
+    expect(c('closed', 'open')).toBe('mismatch');
+    expect(c('closed', 'filtered-pass')).toBe('mismatch');
+    expect(c('open', 'closed')).toBe('mismatch');
+    expect(c('open', 'filtered-pass')).toBe('ok');
+    expect(c('closed', 'unknown')).toBe('unknown');
+  });
+  it('порты и отметки', () => {
+    expect(fmtPort([100, 200])).toBe('100:200');
+    expect(fmtPort(22)).toBe('22');
+    expect(toggleForeign(['a'], 'b', true)).toEqual(['a', 'b']);
+    expect(toggleForeign(['a', 'b'], 'a', false)).toEqual(['b']);
+  });
+  it('setFwPerServer не теряет соседей', () => {
+    const t = { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [], per_server: { x: { manage: true } } } } as Topology;
+    const n = setFwPerServer(t, 'x', { delete_foreign: ['r'] });
+    expect(n.firewall.per_server).toEqual({ x: { manage: true, delete_foreign: ['r'] } });
   });
 });
