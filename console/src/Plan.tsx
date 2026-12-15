@@ -5,7 +5,7 @@ import { groupSteps, parseDiff, type Issue } from './lib.ts';
 import { text } from './text.ts';
 
 interface Step { id: string; server: string; stack: string; kind: string; summary: string; diff?: string; restarts: string[]; dangerous: boolean }
-interface PlanData { steps: Step[]; hash: string }
+interface PlanData { steps: Step[]; hash: string; warnings?: string[] }
 type Ev = { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string } | { type: 'done'; status: 'succeeded' | 'failed' | 'unknown'; error?: string };
 
 const lineStyle = { add: { background: '#e6ffec', color: '#116329' }, del: { background: '#ffebe9', color: '#82071e' }, hunk: { color: '#0550ae' }, meta: { fontWeight: 'bold' }, ctx: {} } as const;
@@ -109,6 +109,7 @@ export function Plan() {
       {error && <p role="alert">{error}</p>}
       {issues.length > 0 && <IssueList issues={issues} />}
       {notice && <p role="status">{notice}</p>}
+      {plan?.warnings && plan.warnings.length > 0 && <ul role="status">{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
       {plan && (plan.steps.length === 0 ? <p>{text.plan.empty}</p> : groupSteps(plan.steps).map((srv) => (
         <section key={srv.server}>
           <h3>{srv.server}</h3>

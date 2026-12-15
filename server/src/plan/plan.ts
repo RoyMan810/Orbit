@@ -8,9 +8,11 @@ import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../re
 import { renderTopology, type RenderedStack } from '../render/render.ts';
 import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
+import { firewallStep } from '../firewall/step.ts';
+import type { FirewallInfo } from '../firewall/observe.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply';
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -31,6 +33,8 @@ export interface Step {
 export interface Plan {
   steps: Step[];
   hash: string;
+  /** Замечания к плану (например, пропущенный шаг файрвола); в хеш не входят. */
+  warnings?: string[];
 }
 
 /** Фактическое состояние Komodo для плана: стеки Orbit (по имени) и имена Variables. */
@@ -49,6 +53,8 @@ export interface PlanInput {
   orbitStacks?: string[];
   /** Последний результат хука health по имени стека; не ok = в плане повторная проверка. */
   health?: Record<string, { status: string; message?: string | null }>;
+  /** Файрвол серверов с manage (собирается до buildPlan: чтение серверов и хуки асинхронны). */
+  firewall?: Record<string, FirewallInfo>;
 }
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
@@ -441,5 +447,14 @@ export function buildPlan(input: PlanInput): Plan {
       dangerous: true,
     });
   }
-  return { steps, hash: createHash('sha256').update(canonical(steps)).digest('hex') };
+  // шаг файрвола сервера перед его первым wire/health (правила ролей к тому времени уже стоят), иначе в конец
+  const warnings: string[] = [];
+  for (const [server, info] of Object.entries(input.firewall ?? {})) {
+    const r = firewallStep(topology, server, info);
+    warnings.push(...r.warnings);
+    if (!r.step) continue;
+    const at = steps.findIndex((x) => x.server === server && isLate(x));
+    steps.splice(at < 0 ? steps.length : at, 0, r.step);
+  }
+  return { steps, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(steps)).digest('hex') };
 }

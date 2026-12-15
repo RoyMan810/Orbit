@@ -10,6 +10,7 @@ import { RenderError } from '../render/render.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { join } from 'node:path';
+import { collectFirewall } from '../firewall/observe.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
 
 interface Run {
@@ -44,7 +45,8 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     try {
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
-        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+        const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook });
+        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
       return { fail: undefined, topology, applied, client, plan, current: await plan() };
     } catch (e) {

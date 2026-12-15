@@ -1,11 +1,11 @@
 # Подтверждение связи (CR-26): агент отвечает, значит SSH-правила и порт верны; успех снимает откат
-P=$(sshd -T | awk '/^port /{print $2; exit}')
+P=$(sshd -T | awk '/^port /{print $2}')
 ok=1
-[ "$P" = {{sh ssh_port}} ] || { echo "sshd слушает $P, ожидался {{ssh_port}}"; ok=0; }
+printf '%s\n' "$P" | grep -qx {{sh ssh_port}} || { echo "sshd слушает: $P; ожидался {{ssh_port}}"; ok=0; }
 ufw status | grep -q '^Status: active' || { echo "ufw не активен"; ok=0; }
 ADDED=$(ufw show added)
-{{#each ssh_lines}}
-printf '%s\n' "$ADDED" | grep -qxF {{sh this}} || { echo "нет правила: "{{sh this}}; ok=0; }
+{{#each ssh_from}}
+printf '%s\n' "$ADDED" | grep -qxF "ufw allow from "{{sh this}}" to any port {{@root.ssh_port}} proto tcp comment 'orbit:ssh'" || { echo "нет правила SSH от "{{sh this}}; ok=0; }
 {{/each}}
 if [ $ok = 1 ]; then
   systemctl disable --now orbit-ufw-rollback.timer
