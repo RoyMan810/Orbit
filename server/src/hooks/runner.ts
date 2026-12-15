@@ -2,6 +2,36 @@
 import { spawn } from 'node:child_process';
 import type { RenderContext } from '../render/context.ts';
 
+/** Источник правила файрвола (CR-25): any, admin, managed (все серверы), role:<роль>, server:<id>. */
+export type FirewallFrom = 'any' | 'admin' | 'managed' | `role:${string}` | `server:${string}`;
+export type PortOrRange = number | [number, number];
+export interface HookFirewallRule {
+  port: PortOrRange;
+  proto: 'tcp' | 'udp';
+  from: FirewallFrom;
+}
+/** Правило из `ufw show added`: raw это строка как есть (нужна для удаления чужих правил). */
+export interface ObservedRule {
+  port: PortOrRange;
+  proto: 'tcp' | 'udp' | 'any';
+  from: string | null;
+  comment: string | null;
+  v6: boolean | null;
+  raw: string;
+}
+/** Состояние файрвола сервера, которое хук discover поставщика firewall разбирает из вывода скрипта чтения. */
+export interface FirewallState {
+  installed: boolean;
+  enabled: boolean;
+  ipv6: boolean | null;
+  defaults: { incoming: string; outgoing: string; routed: string } | null;
+  sshd_port: number | null;
+  rollback_armed: boolean;
+  /** Правила из `ufw show added` в порядке вывода. */
+  rules: ObservedRule[];
+  docker: { backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[] } | null;
+}
+
 export interface HookInput {
   hook: string;
   module: string;
@@ -12,6 +42,8 @@ export interface HookInput {
   /** Только объявленные ролью в stack.secrets: ИМЯ -> значение. */
   secrets: Record<string, string>;
   /** Только хук grant (CR-22): возможность, права и потребитель. */
+  /** Только хук discover поставщика firewall: сырой вывод скрипта чтения состояния. */
+  observed?: string;
   grant?: { capability: string; scopes: string[]; consumer: { module: string; role: string; server: string } };
 }
 
@@ -22,6 +54,10 @@ export interface HookOutput {
   /** Только хук grant: выданное значение секрета потребителя. */
   secret?: string;
   options?: Record<string, unknown>;
+  /** Только хук firewall роли: правила, которые нельзя описать статически; drift: замечания о расхождениях. */
+  firewall?: { rules: HookFirewallRule[]; drift?: string[] };
+  /** Только хук discover поставщика firewall. */
+  firewall_state?: FirewallState;
 }
 
 /** Хук отказал определённо (ненулевой код, не JSON, status fail, вывод больше лимита); таймаут и код 10 сюда не относятся: исход известен, это ошибка. */
@@ -44,6 +80,11 @@ export interface RunOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
 }
+
+const validPort = (p: unknown) => Number.isInteger(p) && (p as number) >= 1 && (p as number) <= 65535;
+const validFwRule = (r: HookFirewallRule): boolean =>
+  !!r && (validPort(r.port) || (Array.isArray(r.port) && r.port.length === 2 && validPort(r.port[0]) && validPort(r.port[1]) && r.port[0] <= r.port[1])) &&
+  (r.proto === 'tcp' || r.proto === 'udp') && typeof r.from === 'string' && /^(any|admin|managed|role:.+|server:.+)$/.test(r.from);
 
 const STATUSES = ['ok', 'degraded', 'fail'];
 
@@ -111,6 +152,13 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         }
         if (!parsed || typeof parsed !== 'object' || !STATUSES.includes(parsed.status)) {
           return reject(new HookError(`${label}: в выводе нет допустимого status`));
+        }
+        const fw = parsed.firewall;
+        if (fw !== undefined && (!fw || !Array.isArray(fw.rules) || !fw.rules.every(validFwRule) || (fw.drift !== undefined && !(Array.isArray(fw.drift) && fw.drift.every((d) => typeof d === 'string'))))) {
+          return reject(new HookError(`${label}: поле firewall неверной формы`));
+        }
+        if (parsed.firewall_state !== undefined && !(parsed.firewall_state && typeof parsed.firewall_state === 'object' && Array.isArray(parsed.firewall_state.rules))) {
+          return reject(new HookError(`${label}: поле firewall_state неверной формы`));
         }
         // выданные хуком секреты не должны попасть в message (и далее в журнал и SSE)
         if (typeof parsed.message === 'string') parsed.message = mask(parsed.message, [...Object.values(parsed.secrets ?? {}), ...(typeof parsed.secret === 'string' ? [parsed.secret] : [])]);
