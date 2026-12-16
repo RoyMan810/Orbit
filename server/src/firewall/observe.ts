@@ -8,7 +8,7 @@ import { PlanError } from '../plan/plan.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
 import { desiredRules, type RuleLine } from './desired.ts';
-import { firewallProvider, providerScript, runScript } from './host.ts';
+import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
 
 export interface FirewallDeps {
   client: Pick<StackApi, 'executeTerminal' | 'getVariable'>;
@@ -35,7 +35,7 @@ export async function observe(d: FirewallDeps, server: string): Promise<{ state:
   const mod = firewallProvider(d.registry);
   if (!mod?.hooks?.discover) return { state: null, error: 'нет модуля-поставщика файрвола с хуком discover' };
   try {
-    const r = await runScript(d.client, d.topology, server, providerScript(d.registry, mod, 'read.sh'));
+    const r = await runScript(d.client, d.topology, server, providerScript(d.registry, mod, 'read.sh'), TERMINAL.read);
     if (r.exitCode !== 0) return { state: null, error: `чтение состояния не удалось (код ${r.exitCode ?? 'не получен'}): ${r.lines.slice(-3).join(' ')}` };
     const out = await runHook(
       join(d.registry.dirOf(mod.id), mod.hooks.discover),
