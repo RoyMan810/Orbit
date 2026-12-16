@@ -1,5 +1,5 @@
 {{!-- Проверки панели: HTTPS домена панели и срок сертификата (Gatus: [CERTIFICATE_EXPIRATION] в запасе больше 7 суток). --}}
-{{!-- TODO(не проверено на стенде): код ответа корня панели через nginx, взят допуск < 500 --}}
+{{!-- Стенд M5: корень панели через ingress проходит [STATUS] < 500 (точный код не нужен, 5xx значит отказ панели или upstream). --}}
 - id: https.{{server.id}}.panel
   object: service:{{server.id}}:remnawave.panel
   depends: [server:{{server.id}}]
