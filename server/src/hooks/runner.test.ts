@@ -35,6 +35,10 @@ describe('runHook', () => {
   it('таймаут: исход неизвестен', async () => {
     await expect(runHook(hook('hang.ts'), input, { timeoutMs: 300 })).rejects.toBeInstanceOf(HookUnknownError);
   });
+  it('поле checks: верная форма проходит, неверный id сигнала отклоняется', async () => {
+    expect((await runHook(hook('checks-ok.ts'), input)).checks?.signals).toHaveLength(1);
+    await expect(runHook(hook('checks-bad.ts'), input)).rejects.toThrow('checks неверной формы');
+  });
   it('поле firewall: верная форма проходит, неверная правило отклоняется', async () => {
     expect((await runHook(hook('firewall-ok.ts'), input)).firewall?.rules).toHaveLength(2);
     await expect(runHook(hook('firewall-bad.ts'), input)).rejects.toThrow('firewall неверной формы');

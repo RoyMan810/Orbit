@@ -6,7 +6,7 @@ import { KomodoError } from '../komodo/client.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting } from '../setup/index.ts';
 import { controllerOptions, ensureControllerDraft } from './controller.ts';
-import { emptyTopology, type Topology } from './types.ts';
+import { emptyTopology, parseStoredTopology, type Topology } from './types.ts';
 import { saveVariable } from '../apply/apply.ts';
 import { collectSecretWrites, sealSecrets, type SecretWrite } from './secrets.ts';
 import { validateTopology } from './validate.ts';
@@ -23,7 +23,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
     // ТЗ 4.1: ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
     ensureControllerDraft(db, controllerOptions(config, adminAllow()));
     const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(DRAFT_ID) as { body: string } | undefined;
-    const topology = row ? (JSON.parse(row.body) as Topology) : emptyTopology(adminAllow());
+    const topology = row ? parseStoredTopology(row.body) : emptyTopology(adminAllow());
     return { topology, issues: validateTopology(topology, registry) };
   });
 
@@ -32,7 +32,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
   app.put('/api/draft', async (request, reply) => {
     const prevRow = db.prepare('SELECT body FROM drafts WHERE id = ?').get(DRAFT_ID) as { body: string } | undefined;
     // writeOnly-поля модулей: значения не попадают в БД, уходят в секретные Variables Komodo (ADR 0004)
-    const prev = prevRow ? (JSON.parse(prevRow.body) as Topology) : null;
+    const prev = prevRow ? parseStoredTopology(prevRow.body) : null;
     const { merged, writes, errors } = collectSecretWrites(request.body as Topology, prev, registry);
     if (errors.length) return reply.code(400).send({ error: 'secret_invalid', message: errors.join(' ') });
     const issues = validateTopology(merged, registry);

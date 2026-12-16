@@ -27,6 +27,8 @@ export interface TopologyLink {
   bridge_port: number;
   expected_exit_ip: string;
   thresholds?: { failure?: number; success?: number };
+  /** Служебный пользователь панели, под которым проверяется каскад (C3). */
+  service_user?: string;
 }
 
 export interface SshFirewall {
@@ -59,7 +61,7 @@ export interface Topology {
     local_dir?: string;
     telegram?: boolean;
   };
-  maintenance?: { update_window_minutes?: number; windows?: unknown[] };
+  maintenance?: { update_window_minutes?: number };
   monitoring?: { points?: string[]; interval_seconds?: number; thresholds?: { failure?: number; success?: number } };
   notifications?: {
     telegram?: { chat_id?: number | string | null; topic_id?: number | null };
@@ -68,7 +70,7 @@ export interface Topology {
   };
 }
 
-export type IssueRule = 'schema' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7';
+export type IssueRule = 'schema' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7' | 'R8';
 
 export interface Issue {
   rule: IssueRule;
@@ -78,6 +80,13 @@ export interface Issue {
   path: string;
   message: string;
   hint: string;
+}
+
+/** Разбор сохранённой топологии: убирает устаревшее maintenance.windows (окна теперь в таблице maintenance_windows), иначе схема отвергла бы старый черновик. */
+export function parseStoredTopology(body: string): Topology {
+  const t = JSON.parse(body) as Topology;
+  if (t.maintenance) delete (t.maintenance as { windows?: unknown }).windows;
+  return t;
 }
 
 export function emptyTopology(adminAllowFrom: string[] = []): Topology {

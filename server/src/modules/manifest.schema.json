@@ -30,6 +30,7 @@
         },
         "kind": { "enum": ["http", "webhook", "ws"], "description": "Тип публикуемого порта; по нему ingress строит конфигурацию прокси" },
         "domain_key": { "type": "string", "minLength": 1, "description": "Ключ домена в topology.domains" },
+        "open_paths": { "type": "array", "items": { "type": "string", "pattern": "^/[A-Za-z0-9._~/-]*/$" }, "description": "Пути без allow/deny; остаток пути в журнале доступа маскируется" },
         "routes": {
           "type": "array",
           "description": "Маршруты по путям на домене этой роли: путь → другая роль того же модуля (например, /api/ → бот)",
@@ -90,8 +91,8 @@
     },
     "firewallFrom": {
       "type": "string",
-      "pattern": "^(any|admin|managed|role:[a-z][a-z0-9]*(-[a-z0-9]+)*|server:[a-z0-9][a-z0-9-]{0,62})$",
-      "description": "Источник: any, admin, managed (все серверы топологии), role:<роль>, server:<id>"
+      "pattern": "^(any|admin|managed|link-exit|role:[a-z][a-z0-9]*(-[a-z0-9]+)*|server:[a-z0-9][a-z0-9-]{0,62})$",
+      "description": "Источник: any, admin, managed (все серверы топологии), link-exit (серверы, стоящие to связи), role:<роль>, server:<id>"
     },
     "firewallDecl": {
       "oneOf": [
@@ -198,6 +199,8 @@
         "network_mode": { "type": "string", "description": "Например host" },
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
         "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
+        "placement": { "enum": ["link-from"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; вручную не назначается" },
+        "checks": { "$ref": "#/definitions/relPath", "description": "Шаблон Handlebars проверок мониторинга роли" },
         "requires_address": { "type": "boolean", "description": "Роли нужен адрес сервера (IPv4, IPv6 или имя хоста); проверяется до применения (R1)" }
       },
       "if": { "type": "object", "properties": { "ports": {} }, "required": ["ports"] },
@@ -234,6 +237,7 @@
         "upgrade_pre": { "$ref": "#/definitions/relPath" },
         "upgrade_post": { "$ref": "#/definitions/relPath" },
         "remove": { "$ref": "#/definitions/relPath" },
+        "checks": { "$ref": "#/definitions/relPath", "description": "Только читает: цели пробы и сигналы проверок (выход: checks)" },
         "options": { "$ref": "#/definitions/relPath", "description": "CR-18: только читает, возвращает допустимые значения полей config_schema" }
       }
     },

@@ -1,7 +1,7 @@
 import { isIP } from 'node:net';
 import { createAjv } from '../ajv.ts';
 import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
-import { capabilityProvider, grantNeeds, placedRoles } from '../render/context.ts';
+import { autoRoles, capabilityProvider, effectiveRoles, grantNeeds, placedRoles } from '../render/context.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
 import { configForCheck } from './secrets.ts';
 import schema from './topology.schema.json' with { type: 'json' };
@@ -122,6 +122,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
         role = owner?.role;
         moduleId = owner?.module.id;
       }
+      if (role?.placement === 'link-from') return add('R1', path, `Роль "${name}" ставится ядром автоматически на серверы, стоящие входом связи (links[].from); вручную её назначить нельзя.`, 'Уберите роль с сервера: добавьте связь с этим сервером в поле from.');
       if (!role) return add('R1', path, `Роль "${name}" неизвестна: её не объявляет ни ядро, ни один модуль.`, 'Выберите роль из списка модулей.');
       // ingress включается полем сервера, остальные модули должны быть в modules
       if (moduleId && name !== INGRESS_ROLE && !Object.hasOwn(t.modules, moduleId)) {
@@ -131,6 +132,15 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       placed.push(p);
       bySi[si].push(p);
     });
+
+    // автоматические роли (link-from): ri за пределами s.roles
+    for (const name of autoRoles(t, registry, s.id)) {
+      const owner = registry.roleOwner(name);
+      if (!owner || seenRoles.has(name)) continue;
+      const p = { server: s.id, si, ri: s.roles.length, name, role: owner.role, moduleId: owner.module.id };
+      placed.push(p);
+      bySi[si].push(p);
+    }
 
     // адрес: нужен ролям с requires_address, любой заданный адрес должен быть корректным
     const needAddr = bySi[si].filter((p) => p.role.requires_address);
@@ -288,7 +298,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     const refs = new Set<string>();
     for (const f of froms) {
       if (f === 'managed') t.servers.forEach((o) => o.id !== s.id && refs.add(o.id));
-      else if (f.startsWith('role:')) t.servers.forEach((o) => o.id !== s.id && o.roles.includes(f.slice(5)) && refs.add(o.id));
+      else if (f.startsWith('role:')) t.servers.forEach((o) => o.id !== s.id && effectiveRoles(t, registry, o).includes(f.slice(5)) && refs.add(o.id));
+      else if (f === 'link-exit') t.servers.forEach((o) => o.id !== s.id && t.links.some((l) => l.to === o.id) && refs.add(o.id));
       else if (f.startsWith('server:')) {
         const id = f.slice(7);
         if (!seenIds.has(id)) add('R6', `${path}`, `Правило файрвола ссылается на несуществующий сервер "${id}".`, 'Выберите сервер из списка серверов топологии.');
@@ -349,6 +360,21 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       add('R6', `servers[${p.si}].roles[${p.ri}]`, `Роли "${p.name}" нужен секрет ${n.secret}, но модуль "${prov.moduleId}", предоставляющий "${n.capability}", не умеет его выдавать (нет хука grant).`, `Выберите поставщика с хуком grant или уберите зависимость роли "${p.name}" от "${n.capability}".`);
     }
   }
+
+  // ---- R8: точки наблюдения (ТЗ 6)
+  const points = t.monitoring?.points ?? [];
+  points.forEach((id, i) => {
+    const si = t.servers.findIndex((s) => s.id === id);
+    if (si < 0) add('R6', `monitoring.points[${i}]`, `Точка наблюдения "${id}" не найдена среди серверов.`, 'Выберите сервер из списка серверов топологии.');
+    else if (!bySi[si].some((p) => p.name === 'monitoring')) add('R6', `monitoring.points[${i}]`, `На сервере "${id}" нет роли monitoring, а он указан точкой наблюдения.`, 'Добавьте серверу роль monitoring или уберите его из точек.');
+  });
+  const warn = (path: string, message: string, hint: string) => issues.push({ rule: 'R8', severity: 'warning', path, message, hint });
+  if (points.length === 1) warn('monitoring.points', 'Точка наблюдения одна: если она недоступна, сбои не будут замечены.', 'Добавьте вторую точку на независимом сервере.');
+  points.forEach((id, i) => {
+    const si = t.servers.findIndex((s) => s.id === id);
+    const bad = si >= 0 && bySi[si].find((p) => p.name === 'panel' || p.name === 'node');
+    if (bad) warn(`monitoring.points[${i}]`, `Точка наблюдения "${id}" стоит на сервере с ролью ${bad.name}: сбой сервера отключит и наблюдение.`, 'Вынесите точку на отдельный сервер.');
+  });
 
   // ---- R7: каскады
   const incoming = new Set(t.links.map((l) => l.to));

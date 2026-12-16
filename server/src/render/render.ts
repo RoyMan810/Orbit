@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import Handlebars from 'handlebars';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
-import { buildContext, placedRoles, variableName } from './context.ts';
+import { buildContext, effectiveRoles, placedRoles, variableName } from './context.ts';
 
 export interface RenderedFile {
   path: string;
@@ -118,7 +118,7 @@ export function renderTopology(topology: Topology, registry: ModuleRegistry): De
   const servers: DesiredState['servers'] = {};
   for (const s of topology.servers) {
     const stacks: RenderedStack[] = [];
-    for (const r of s.roles) {
+    for (const r of effectiveRoles(topology, registry, s)) {
       const st = renderRole(topology, registry, s.id, r);
       if (st) stacks.push(st);
     }

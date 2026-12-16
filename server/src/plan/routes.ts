@@ -7,7 +7,7 @@ import { finishProcedure, startProcedure } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { RenderError } from '../render/render.ts';
-import { emptyTopology, type Topology } from '../topology/types.ts';
+import { emptyTopology, parseStoredTopology, type Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { join } from 'node:path';
 import { collectFirewall } from '../firewall/observe.ts';
@@ -32,7 +32,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
 
   const readTopology = (id: string): Topology | null => {
     const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string } | undefined;
-    return row ? (JSON.parse(row.body) as Topology) : null;
+    return row ? parseStoredTopology(row.body) : null;
   };
 
   /** Ошибка плана для ответа, либо план. */
