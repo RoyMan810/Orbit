@@ -40,3 +40,11 @@
 
 - **D1 (дефект с M2).** План не замечает изменения параметров роли, которые читает только хук (например, `config_profile` ноды): стек не меняется, и шаг wire не появляется. Смена профиля ноды в Console молча не применяется. Исправление: шаг wire и health при изменении `role_config` или параметров модуля относительно применённой топологии.
 - Core доверяет только своему системному хранилищу. Со своим сертификатом от частного УЦ alerter Komodo не доставит события. Нужно доверие к УЦ контроллера в Core (вынужденное отклонение compose Komodo, ADR 0006).
+
+## Подготовка к приёмке (16.12.2026)
+
+| Шаг | Итог |
+| --- | --- |
+| R4 | подтверждено: `GET /api/users?start=0&size=2` отдаёт `{response: {total, users: [...]}}` (хук options `service_user`). В `by-username` есть `userTraffic.usedTrafficBytes` (лимит трафика C3 проверяется) |
+| Образ | `orbit:m5-71f0e36` на ctl; копия `data/` до обновления в `/opt/orbit/orbit-data-pre-m5-202612161653`. Миграции 0005 и 0006 прошли при старте |
+| Миграция стенда | ingress ctl на Caddy (`orbit-caddy`). Старый контейнер `orbit-gatus-1` убран (`docker compose rm -sf gatus`, блок удалён из `/opt/orbit/orbit/compose.yaml`, копия `compose.yaml.pre-m5`). В Core добавлен `/etc/ssl/certs/ca-certificates.crt:ro` (ferretdb.compose.yaml, копия `.pre-m5`), Core пересоздан: лабораторный УЦ в bundle хоста есть, все 5 агентов `Ok`. Это шаги обновления стенда, не A18 (ADR 0006) |
