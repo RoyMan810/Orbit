@@ -21,7 +21,7 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
     <fieldset>
       <legend>{s.id}{s.address && ` (${s.address})`}</legend>
       <label><input type="checkbox" checked={manage} onChange={(e) => edit(setFwPerServer(top, s.id, { manage: e.target.checked }))} /> {t.manage}</label>
-      {manage && <p style={warn}>{t.manageWarn}</p>}
+      {manage && s.observed?.enabled !== true && <p style={warn}>{t.manageWarn}</p>}
       <FieldIssues issues={issues} path={base} deep />
       {s.observed_error && <p role="alert" style={red}>{t.readError}: {s.observed_error}</p>}
       {o && (
