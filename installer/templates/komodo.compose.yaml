@@ -54,8 +54,10 @@ services:
       - keys:/config/keys
       - ${COMPOSE_KOMODO_BACKUPS_PATH}:/backups
       # Orbit: Core проверяет сертификат приёмника Orbit по системному хранилищу своего контейнера (стенд M5, K1); корни хоста,
-      # в том числе частного УЦ контроллера, должны быть видны Core, иначе alerter не доставит события (ADR 0006)
-      - /etc/ssl/certs:/etc/ssl/certs:ro
+      # в том числе частного УЦ контроллера, должны быть видны Core, иначе alerter не доставит события (ADR 0006).
+      # Только bundle файлом: в Ubuntu .pem в /etc/ssl/certs это ссылки в /usr/share/ca-certificates, в контейнере они битые.
+      # На стенде K1 Core принял УЦ, добавленный в этот же файл; обновление bundle на хосте (замена файла) контейнер видит после пересоздания
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
   periphery:
     # Orbit: образ закреплён по digest

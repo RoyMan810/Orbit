@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { tmpdir } from 'node:os';
 import { createServer as createTcp } from 'node:net';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkC1, freePort, isPrivateIPv4, parseTargets, selectEntries, startProbe, xrayConfig, type Target } from '../probe/lib.ts';
+import { checkC1, freePort, isPrivateIPv4, normalizeIp, parseTargets, selectEntries, startProbe, xrayConfig, type Target } from '../probe/lib.ts';
 
 const fakeXray = join(resolve(import.meta.dirname), 'fixtures/fake-xray.mjs');
 const closers: (() => Promise<void>)[] = [];
@@ -51,13 +53,17 @@ describe('parseTargets', () => {
   });
   it('поля по режимам', () => {
     expect(parseTargets(JSON.stringify([point]), 'point')).toHaveLength(1);
-    expect(() => parseTargets(JSON.stringify([{ ...entry, bridge_port: 70000 }]), 'entry')).toThrow(/bridge_port/);
-    expect(() => parseTargets(JSON.stringify([{ ...point, subscription_url: '' }]), 'point')).toThrow(/subscription_url/);
-    expect(() => parseTargets(JSON.stringify([{ ...entry, link: 'A b' }]), 'entry')).toThrow(/link/);
+    expect(() => parseTargets(Buffer.from('{}').toString('base64'), 'entry')).toThrow(/массив/);
     expect(() => parseTargets('not json', 'entry')).toThrow(/PROBE_TARGETS/);
   });
-  it('ошибка не содержит значений полей', () => {
-    expect(() => parseTargets(JSON.stringify([{ ...point, protocol: 'SECRET-VALUE' }]), 'point')).toThrow(/^(?!.*SECRET-VALUE)/);
+  it('плохая запись пропускается по одной, остальные работают; сообщение без значений полей', () => {
+    const skipped: string[] = [];
+    const list = [{ ...entry, bridge_port: 70000 }, entry, { ...entry, link: 'A b' }, { ...entry, protocol: 'SECRET-VALUE', link: 'x' }, null];
+    expect(parseTargets(JSON.stringify(list), 'entry', (m) => skipped.push(m))).toEqual([entry]);
+    expect(skipped).toHaveLength(4);
+    expect(skipped[0]).toMatch(/\[0\].*bridge_port.*пропущена/);
+    expect(skipped.join()).not.toContain('SECRET-VALUE');
+    expect(parseTargets(JSON.stringify([{ ...point, subscription_url: '' }, point]), 'point')).toEqual([point]);
   });
 });
 
@@ -96,6 +102,10 @@ describe('конфигурация Xray из подписки', () => {
   });
 });
 
+describe('normalizeIp', () => {
+  it.each([['[2001:DB8:0:0:0:0:0:1]', '2001:db8::1'], ['2001:db8::0001', '2001:db8::1'], ['::ffff:203.0.113.5', '203.0.113.5'], [' 203.0.113.5\n', '203.0.113.5'], ['host.example.com', 'host.example.com']])('%s', (a, b) => expect(normalizeIp(a)).toBe(b));
+});
+
 describe('isPrivateIPv4', () => {
   it.each(['10.0.0.1', '192.168.56.10', '172.16.0.1', '172.31.255.1', '127.0.0.1', '100.64.0.1'])('частный %s', (a) => expect(isPrivateIPv4(a)).toBe(true));
   it.each(['203.0.113.5', '172.32.0.1', '8.8.8.8', 'example.com', '::1'])('не частный %s', (a) => expect(isPrivateIPv4(a)).toBe(false));
@@ -126,7 +136,7 @@ describe('сервис пробы', () => {
     process.env.FAKE_XRAY_TARGET_PORT = String(ipPort);
     const targets = [{ link: 'n1-n2', protocol: 'vless', entry_address: '127.0.0.1', subscription_url: `http://127.0.0.1:${subPort}/${SECRET}`, expected_exit_ip: expected }];
     const probe = await startProbe(
-      { PROBE_MODE: 'point', PROBE_TARGETS: Buffer.from(JSON.stringify(targets)).toString('base64'), PROBE_STATUS_PORT: String(await freePort()), PROBE_IP_PORT: String(ipPort), PROBE_IP_HOST: ipHost, PROBE_XRAY: fakeXray, PROBE_C2_TIMEOUT_MS: '700', PROBE_INTERVAL_S: '3600' },
+      { PROBE_MODE: 'point', PROBE_TARGETS: Buffer.from(JSON.stringify(targets)).toString('base64'), PROBE_STATUS_PORT: String(await freePort()), PROBE_IP_PORT: String(ipPort), PROBE_IP_HOST: ipHost, PROBE_XRAY: fakeXray, PROBE_C2_TIMEOUT_MS: '700', PROBE_KILL_GRACE_MS: '300', PROBE_INTERVAL_S: '3600' },
       (m) => logs.push(m),
     );
     closers.push(() => probe.close());
@@ -170,6 +180,16 @@ describe('сервис пробы', () => {
   it('Xray упал при старте: fail', async () => {
     process.env.FAKE_XRAY_MODE = 'exit';
     expect(c2(await base(goodSub)).message).toContain('Xray не запустился (код 3)');
+  });
+  it('Xray не реагирует на SIGTERM: после ожидания убивается SIGKILL, процесс не остаётся', async () => {
+    process.env.FAKE_XRAY_MODE = 'stubborn';
+    const pidfile = join(tmpdir(), `orbit-fake-xray-${process.pid}-${Date.now()}`);
+    process.env.FAKE_XRAY_PIDFILE = pidfile;
+    const p = await base(goodSub, '127.0.0.1', '10.20.30.40');
+    delete process.env.FAKE_XRAY_PIDFILE;
+    expect(c2(p).status).toBe('ok');
+    const pid = Number(readFileSync(pidfile, 'utf8'));
+    expect(() => process.kill(pid, 0)).toThrow();
   });
   it('узел-вход недоступен: skipped, а не fail', async () => {
     const p = await base(() => ({ status: 200, body: sub(vlessFlat('127.0.0.1', 1)) }));
