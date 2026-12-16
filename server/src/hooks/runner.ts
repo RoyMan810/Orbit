@@ -65,7 +65,6 @@ export interface HookOutput {
 }
 
 export interface HookChecks {
-  /** depends: объекты панели и стеков нод, от которых зависит связь; ядро дописывает их проверкам link:<id>. */
   probe_targets?: { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string; depends?: string[] }[];
   signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; message: string }[];
 }

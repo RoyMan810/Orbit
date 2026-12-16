@@ -96,6 +96,8 @@ export interface RoleSpec {
   restart_dangerous?: boolean;
   /** Роли нужен адрес сервера: без корректного адреса топология невалидна (R1). По умолчанию false. */
   requires_address?: boolean;
+  /** Роль требует на том же сервере другую роль (R1). */
+  requires_role?: string;
   /** Правила файрвола роли (CR-25); сервер с manage получает их автоматически. */
   firewall?: FirewallDecl[];
   /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается. */

@@ -142,6 +142,11 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       bySi[si].push(p);
     }
 
+    // requires_role: роль работает только рядом с другой ролью того же сервера
+    for (const p of bySi[si]) {
+      const need = p.role.requires_role;
+      if (need && !bySi[si].some((x) => x.name === need)) add('R1', `servers[${si}].roles`, `Роль "${p.name}" на сервере "${s.id}" требует роль "${need}" на том же сервере.`, `Добавьте серверу роль ${need} или уберите роль ${p.name}.`);
+    }
     // адрес: нужен ролям с requires_address, любой заданный адрес должен быть корректным
     const needAddr = bySi[si].filter((p) => p.role.requires_address);
     const addr = s.address ?? '';

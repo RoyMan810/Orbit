@@ -34,6 +34,7 @@ roles:
   monitoring-ui:
     description: "Публикует веб Gatus этого сервера через ingress (нужны роль monitoring, ingress и domains.monitoring); сайт открыт только администратору"
     optional: true
+    requires_role: monitoring
     expose: {port: {config_key: gatus_port, default: 8081}, kind: http, domain_key: monitoring, admin_only: true}
   cascade-probe:
     description: "Проба каскада на ноде-входе связи (C1); ставится ядром на серверы links[].from"

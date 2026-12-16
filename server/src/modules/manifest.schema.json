@@ -210,6 +210,7 @@
         "link_options": { "type": "boolean", "description": "Хук options этой роли отдаёт options.service_user (имена пользователей для links[].service_user, экран Каскады)" },
         "avoid_monitoring_point": { "type": "boolean", "description": "R8: сервер с этой ролью не стоит делать точкой наблюдения (предупреждение)" },
         "checks": { "$ref": "#/definitions/relPath", "description": "Шаблон Handlebars проверок мониторинга роли" },
+        "requires_role": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Роль, которая обязана стоять на том же сервере (R1)" },
         "requires_address": { "type": "boolean", "description": "Роли нужен адрес сервера (IPv4, IPv6 или имя хоста); проверяется до применения (R1)" }
       },
       "if": { "type": "object", "properties": { "ports": {} }, "required": ["ports"] },

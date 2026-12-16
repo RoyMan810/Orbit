@@ -57,6 +57,11 @@ describe('monitoring-gatus: топология', () => {
     delete t.domains.monitoring;
     expect(errors(t)).toEqual([]);
   });
+  it('monitoring-ui без monitoring на том же сервере: ошибка R1', () => {
+    const t = topo();
+    t.servers[0].roles = ['controller', 'ingress', 'monitoring-ui'];
+    expect(errors(t).filter((i) => i.rule === 'R1')).toMatchObject([{ path: 'servers[0].roles', message: expect.stringContaining('требует роль "monitoring"') }]);
+  });
   it('cascade-probe ставится ядром на ноду-вход связи, а не на выход и не на точку', () => {
     const state = renderTopology(topo(), registry);
     const roles = (id: string) => state.servers[id].stacks.map((s) => s.role);
@@ -185,9 +190,9 @@ describe('monitoring-gatus: файл checks', () => {
       expect(Object.keys(i).sort()).toEqual(['depends', 'endpoint', 'id', 'object', 'title']);
       expect(i.endpoint).not.toHaveProperty('alerts');
     }
-    expect(items[0].endpoint).toEqual({ url: 'http://127.0.0.1:8082/status', conditions: ['[STATUS] == 200', '[BODY].n1-n2.c2.status != fail'] });
+    expect(items[0].endpoint).toEqual({ url: 'http://127.0.0.1:8082/status', conditions: ['[STATUS] == 200', '[BODY].n1-n2.c2.status == any(ok, skipped)'] });
     expect(items[1].endpoint.url).toBe('http://203.0.113.21:8082/status');
-    expect(items[1].endpoint.conditions[1]).toBe('[BODY].n1-n2.c1.status != fail');
+    expect(items[1].endpoint.conditions[1]).toBe('[BODY].n1-n2.c1.status == any(ok, skipped)');
   });
   it('C2 не рендерится на точке без адреса: она всегда skipped и портит кворум', () => {
     const t = topo();

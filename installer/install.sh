@@ -322,6 +322,9 @@ log "Запуск Orbit"
 dc up -d orbit
 
 # ---------------------------------------------------------------- Gatus и проба каскада
+# Миграция с M1: Gatus жил в проекте orbit с файлом orbit/gatus/config.yaml
+rm -f "$ROOT/orbit/gatus/config.yaml"
+rmdir "$ROOT/orbit/gatus" 2>/dev/null || true
 # Gatus контроллера: экземпляр модуля monitoring-gatus в /opt/orbit/gatus (проект orbit-gatus), роль monitoring (CR-28 п. 8).
 # Файлы рендерит образ Orbit по шаблонам модуля; Orbit берёт стек под управление так же, как ingress. Метка .orbit-installed: после
 # успешной установки стек принадлежит Orbit, повторный запуск файлы не перерендеривает (иначе пропали бы файлы, которые пишет Orbit).

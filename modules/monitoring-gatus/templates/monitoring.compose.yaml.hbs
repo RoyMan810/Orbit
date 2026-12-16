@@ -15,8 +15,9 @@ services:
       # Orbit: каталог целиком, однофайловый bind-mount теряет обновления
       - ./config:/config:ro
       - gatus-data:/data
-      # Orbit: приёмник событий на домене Orbit с сертификатом частного УЦ; Gatus читает корни хоста (не insecure)
-      - /etc/ssl/certs:/etc/ssl/certs:ro
+      # Orbit: только bundle хоста файлом (в Ubuntu .pem в /etc/ssl/certs это ссылки в /usr/share/ca-certificates, в контейнере битые):
+      # приёмник Orbit со своим сертификатом частного УЦ. Go читает этот путь первым; не проверено на стенде
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
   probe:
     # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов пробы.
     # image + pull_policy: build: без них Komodo падает на compose pull (стенд M5, B2)
@@ -47,6 +48,7 @@ services:
       # Orbit: подписка по HTTPS; корни хоста (в том числе частного УЦ) читает Node
       - NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
     volumes:
-      - /etc/ssl/certs:/etc/ssl/certs:ro
+      # Orbit: только bundle хоста файлом (ссылки на .pem в контейнере битые)
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 volumes:
   gatus-data:

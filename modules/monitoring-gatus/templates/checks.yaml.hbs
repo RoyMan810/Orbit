@@ -12,7 +12,8 @@
     url: "http://127.0.0.1:{{../module.config.probe_port}}/status"
     conditions:
       - "[STATUS] == 200"
-      - "[BODY].{{id}}.c2.status != fail"
+      # позитивная форма: нет ключа связи в ответе даёт (INVALID), а не «ок» (исходники Gatus v5.38.0); skipped инцидента не открывает
+      - "[BODY].{{id}}.c2.status == any(ok, skipped)"
 {{/if}}
 {{#if (lookup ../server_addresses from)}}
 - id: cascade.{{id}}.c1
@@ -23,6 +24,6 @@
     url: "http://{{lookup ../server_addresses from}}:{{../module.config.probe_port}}/status"
     conditions:
       - "[STATUS] == 200"
-      - "[BODY].{{id}}.c1.status != fail"
+      - "[BODY].{{id}}.c1.status == any(ok, skipped)"
 {{/if}}
 {{/each}}

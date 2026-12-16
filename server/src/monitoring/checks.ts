@@ -65,8 +65,9 @@ export function renderChecks(
 ): { checks: CheckDef[]; errors: ChecksError[] } {
   const checks: CheckDef[] = [];
   const errors: ChecksError[] = [];
-  // id -> роль (`модуль.роль`): один id у той же роли на разных серверах допустим (проверка точек), у другой роли это ошибка
-  const seen = new Map<string, string>();
+  // id уникален в пределах сервера; одинаковый id на разных серверах допустим только для одной и той же роли (точки мониторинга)
+  const owner = new Map<string, { module: string; role: string }>();
+  const onServer = new Set<string>();
   for (const p of placedRoles(topology, registry)) {
     const moduleId = p.moduleId;
     if (!moduleId || !p.role.checks) continue;
@@ -91,11 +92,14 @@ export function renderChecks(
       const items = list as { id: string; object: string; depends?: string[]; title: string; endpoint: Record<string, unknown> }[];
       const local = new Set<string>();
       for (const it of items) {
-        if (local.has(it.id) || (seen.has(it.id) && seen.get(it.id) !== tag)) throw new Error(`id ${it.id} повторяется${seen.has(it.id) && seen.get(it.id) !== tag ? ` (занят проверкой роли ${seen.get(it.id)})` : ''}`);
+        const o = owner.get(it.id);
+        if (local.has(it.id) || onServer.has(`${p.server.id}|${it.id}`)) throw new Error(`id ${it.id} повторяется на сервере ${p.server.id}`);
+        if (o && (o.module !== moduleId || o.role !== p.name)) throw new Error(`id ${it.id} уже занят другой ролью (${o.module}/${o.role})`);
         local.add(it.id);
       }
       for (const it of items) {
-        seen.set(it.id, tag);
+        owner.set(it.id, { module: moduleId, role: p.name });
+        onServer.add(`${p.server.id}|${it.id}`);
         checks.push({ ...who, id: it.id, object: it.object, depends: it.depends ?? [], title: it.title, endpoint: it.endpoint });
       }
     } catch (e) {

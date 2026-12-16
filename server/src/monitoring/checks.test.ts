@@ -77,14 +77,29 @@ describe('renderChecks', () => {
     expect(r.errors[0]).toMatchObject({ module: 'tm', role: 'a' });
   });
 
-  it('один id у той же роли на разных серверах допустим, у другой роли ошибка', () => {
-    const { t, registry } = setup('- {id: same, object: "server:s1", title: t, endpoint: {url: u}}');
+  it('одинаковый id на разных серверах одной роли допустим, у другой роли нет', () => {
+    const { t, registry } = setup('- {id: same, object: "server:s1", title: t, endpoint: {url: u}}', '- {id: same, object: "server:s1", title: t, endpoint: {url: u}}');
     const r = renderChecks(t, registry);
+    // роль a на s1 и s2 (одна роль) прошла оба раза; роль c с тем же id отвергнута
+    expect(r.checks.filter((c) => c.role === 'a').map((c) => c.server)).toEqual(['s1', 's2']);
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toMatchObject({ role: 'c' });
+    expect(r.errors[0].message).toContain('повторяется на сервере s1');
+  });
+
+  it('две точки мониторинга (ctl и mon) на топологии стенда: id связи совпадают, ошибок нет', () => {
+    const root = mkdtempSync(join(tmpdir(), 'orbit-checks-'));
+    mkdirSync(join(root, 'pt'));
+    writeFileSync(join(root, 'pt/module.yaml'), 'id: pt\nversion: 0.1.0\nroles:\n  point:\n    checks: p.hbs\n');
+    writeFileSync(join(root, 'pt/p.hbs'), '{{#each links}}\n- {id: "cascade.{{id}}.c2", object: "link:{{id}}", title: C2, endpoint: {url: u}}\n{{/each}}');
+    const t: Topology = {
+      ...emptyTopology([]),
+      servers: ['ctl', 'main', 'node1', 'node2', 'mon'].map((id, i) => ({ id, address: `203.0.113.${i + 1}`, roles: id === 'ctl' || id === 'mon' ? ['point'] : [] })),
+      modules: { pt: { config: {} } },
+      links: [{ id: 'n1-n2', kind: 'cascade', from: 'node1', to: 'node2', outbound: 'vless', bridge_port: 10444, expected_exit_ip: '203.0.113.4' }],
+    };
+    const r = renderChecks(t, loadModules(root));
     expect(r.errors).toEqual([]);
-    expect(r.checks.map((c) => c.server)).toEqual(['s1', 's2']);
-    const other = setup('- {id: same, object: "server:s1", title: t, endpoint: {url: u}}', '- {id: same, object: "server:s1", title: t, endpoint: {url: u}}');
-    const e = renderChecks(other.t, other.registry).errors;
-    expect(e).toHaveLength(1);
-    expect(e[0].message).toContain('занят');
+    expect(r.checks.map((c) => `${c.server}:${c.id}`)).toEqual(['ctl:cascade.n1-n2.c2', 'mon:cascade.n1-n2.c2']);
   });
 });
