@@ -89,14 +89,15 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
         if (!c) warnings.push(`адрес выхода связи ${l.id} не IP, правило ${what} для него не создано`);
         return c ? [c] : [];
       }))];
-    const expand = (from: FirewallFrom, what: string): (string | null)[] => {
+    const expand = (from: FirewallFrom, what: string, skipNoAddr = false): (string | null)[] => {
       if (from === 'any') return [null];
       const [res, label] =
         from === 'admin' ? [t.firewall.admin_allow_from.map((a) => canonAddr(a) ?? a), 'admin']
         : from === 'managed' ? [addrsOf(() => true, what, true), 'managed']
-        : from.startsWith('role:') ? [addrsOf((x) => effectiveRoles(t, registry, x).includes(from.slice(5)), what, true), `серверов с ролью ${from.slice(5)}`]
+        : from.startsWith('role:') ? [addrsOf((x) => effectiveRoles(t, registry, x).includes(from.slice(5)), what, !skipNoAddr), `серверов с ролью ${from.slice(5)}`]
         : from === 'link-exit' ? [linkExits(what), 'выходов связей']
         : [addrsOf((x) => x.id === from.slice(7), what, false), `сервера "${from.slice(7)}"`];
+      if (res.length === 0 && skipNoAddr) return res; // ни у одной точки нет адреса: правила нет, без предупреждения
       if (res.length === 0) warnings.push(`нет адресов источника (${label}) для правила ${what}`);
       return res;
     };
@@ -107,13 +108,14 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
 
     for (const p of placed.filter((x) => x.server.id === s.id)) {
       const tag = `${p.moduleId ?? 'core'}.${p.name}`;
-      const decls: HookFirewallRule[] = (p.role.firewall ?? []).map((f) => ({
+      const decls: (HookFirewallRule & { skip?: boolean })[] = (p.role.firewall ?? []).map((f) => ({
+        skip: f.skip_without_address,
         port: resolvePort('port' in f ? f.port : f, s.role_config?.[p.name], p.moduleId ? t.modules[p.moduleId]?.config : undefined),
         proto: f.proto,
         from: f.from,
       }));
       for (const f of [...decls, ...(hookRules[s.id]?.[tag] ?? [])]) {
-        for (const from of expand(f.from, `${portText(f.port)}/${f.proto}`)) push({ port: f.port, proto: f.proto, from, tag });
+        for (const from of expand(f.from, `${portText(f.port)}/${f.proto}`, 'skip' in f && f.skip === true)) push({ port: f.port, proto: f.proto, from, tag });
       }
     }
     out[s.id] = { rules, warnings };

@@ -101,14 +101,14 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["port", "proto", "from"],
-          "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" } }
+          "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" }, "skip_without_address": { "type": "boolean", "description": "Для from: role:<роль>: серверы роли без адреса пропускаются без ошибки R6 (роль на них не рендерится без адреса)" } }
         },
         {
           "type": "object",
           "additionalProperties": false,
           "required": ["config_key", "default", "proto", "from"],
           "description": "Номер порта берётся из servers[].role_config.<роль>.<config_key>, затем из modules.<id>.config.<config_key>, иначе default",
-          "properties": { "config_key": { "type": "string", "minLength": 1 }, "default": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" } }
+          "properties": { "config_key": { "type": "string", "minLength": 1 }, "default": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" }, "skip_without_address": { "type": "boolean", "description": "Для from: role:<роль>: серверы роли без адреса пропускаются без ошибки R6 (роль на них не рендерится без адреса)" } }
         }
       ]
     },

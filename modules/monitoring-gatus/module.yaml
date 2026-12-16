@@ -50,7 +50,7 @@ roles:
       - {config_key: probe_port, default: 8082, proto: tcp}
     # Статус пробы читают только точки наблюдения
     firewall:
-      - {config_key: probe_port, default: 8082, proto: tcp, from: 'role:monitoring'}
+      - {config_key: probe_port, default: 8082, proto: tcp, from: 'role:monitoring', skip_without_address: true}
     requires_address: true
     stack:
       run_directory: /opt/orbit/probe

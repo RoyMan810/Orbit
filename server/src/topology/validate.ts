@@ -299,11 +299,11 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
     // правилам этого сервера нужны адреса других серверов (role:, managed, server:) как IP
     const placedHere = placed.filter((p) => p.server === s.id);
-    const froms = placedHere.flatMap((p) => (p.role.firewall ?? []).map((f) => f.from));
+    const froms = placedHere.flatMap((p) => (p.role.firewall ?? []).map((f) => ({ f: f.from, skip: f.skip_without_address === true })));
     const refs = new Set<string>();
-    for (const f of froms) {
+    for (const { f, skip } of froms) {
       if (f === 'managed') t.servers.forEach((o) => o.id !== s.id && refs.add(o.id));
-      else if (f.startsWith('role:')) t.servers.forEach((o) => o.id !== s.id && effectiveRoles(t, registry, o).includes(f.slice(5)) && refs.add(o.id));
+      else if (f.startsWith('role:')) t.servers.forEach((o) => o.id !== s.id && effectiveRoles(t, registry, o).includes(f.slice(5)) && !(skip && !o.address) && refs.add(o.id));
       else if (f === 'link-exit') t.servers.forEach((o) => o.id !== s.id && t.links.some((l) => l.to === o.id) && refs.add(o.id));
       else if (f.startsWith('server:')) {
         const id = f.slice(7);

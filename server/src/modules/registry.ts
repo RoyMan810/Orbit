@@ -41,7 +41,7 @@ export function resolvePort(port: ExposePort, roleConfig?: Record<string, unknow
   return typeof v === 'number' ? v : port.default;
 }
 /** Статическое правило файрвола роли (CR-25): порт, протокол и допустимые источники. */
-export type FirewallDecl = ({ port: number } | { config_key: string; default: number }) & { proto: 'tcp' | 'udp'; from: FirewallFrom };
+export type FirewallDecl = ({ port: number } | { config_key: string; default: number }) & { proto: 'tcp' | 'udp'; from: FirewallFrom; skip_without_address?: boolean };
 export interface PortSpec {
   port: number;
   proto: 'tcp' | 'udp';
