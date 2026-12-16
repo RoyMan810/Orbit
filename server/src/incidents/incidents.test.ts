@@ -305,6 +305,33 @@ describe('приёмники', () => {
   });
 });
 
+describe('окна обслуживания: объекты', () => {
+  it('объект должен существовать в применённой топологии, ошибки по-русски', async () => {
+    const a = Fastify({ logger: false });
+    registerIncidents(a, db, registry, () => new Date(T0));
+    await a.ready();
+    db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify({ servers: [{ id: 'main', roles: ['controller'] }, { id: 'node2', roles: ['node'] }], links: [], modules: { remnawave: {} } }));
+    const post = (scope: string[]) => a.inject({ method: 'POST', url: '/api/maintenance/windows', payload: { starts_at: new Date(T0).toISOString(), duration_minutes: 30, scope } });
+    const ok = await post(['server:node2', 'service:node2:remnawave.node']);
+    expect(ok.json()).toHaveProperty('id');
+    const bad = await post(['server:nope']);
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toMatchObject({ error: 'unknown_scope', message: expect.stringContaining('Неизвестный объект окна: server:nope') });
+    expect((await a.inject({ method: 'POST', url: '/api/maintenance/windows', payload: { starts_at: 'x', duration_minutes: 30 } })).json().message).toContain('Начало окна');
+  });
+
+  it('GET /api/incidents?state=open без limit отдаёт все открытые, старше последних закрытых', async () => {
+    const a = Fastify({ logger: false });
+    registerIncidents(a, db, registry, () => new Date(T0));
+    await a.ready();
+    const ins = db.prepare("INSERT INTO incidents (object, state, cause_check, title, started_at, opened_at) VALUES ('o', ?, 'c', 't', 'x', 'x')");
+    ins.run('open');
+    for (let i = 0; i < 60; i++) ins.run('closed');
+    expect((await a.inject({ url: '/api/incidents?state=open' })).json()).toHaveLength(1);
+    expect((await a.inject({ url: '/api/incidents?state=closed&limit=200' })).json()).toHaveLength(60);
+  });
+});
+
 describe('контекст из применённой топологии', () => {
   const applied = (t: unknown) => db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
   const topo = { servers: [{ id: 'main', roles: ['controller', 'monitoring'] }, { id: 'node2', roles: ['node'] }], links: [], modules: { remnawave: {} } };

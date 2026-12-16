@@ -1,5 +1,5 @@
 // Шаги плана мониторинга (ADR 0006): секреты приёмников и целей пробы, alerter Komodo; запись каталога checks после применения.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import type { StackApi } from '../komodo/client.ts';
 import { unifiedDiff } from '../plan/diff.ts';
@@ -58,6 +58,11 @@ export async function applyMonitoringSecrets(
 ): Promise<string[]> {
   const data = s.data as { hooks: { source: 'gatus' | 'komodo'; variable: string; create: boolean }[]; targets: string[] };
   const hidden: string[] = [];
+  // запись до смены Variables: прерывание до stack.deploy не должно потерять передеплой
+  const valuesSha = createHash('sha256').update(JSON.stringify(Object.entries(d.info.values).sort())).digest('hex');
+  for (const stack of d.info.redeploy) {
+    d.db.prepare('INSERT INTO pending_redeploy (stack, values_sha, created_at) VALUES (?, ?, ?) ON CONFLICT (stack) DO UPDATE SET values_sha = excluded.values_sha').run(stack, valuesSha, new Date().toISOString());
+  }
   for (const h of data.hooks) {
     let value: string;
     if (h.create) {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { numOrUndef, patchMonitoring, setDeadman } from './lib.ts';
+import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError } from './lib.ts';
 import { Link, navigate } from './nav.tsx';
 import { text } from './text.ts';
 
@@ -24,6 +24,8 @@ function Telegram() {
   useEffect(() => void load(), []);
 
   const save = async () => {
+    const bad = telegramFormError(token, chat.trim(), topic);
+    if (bad) return setMsg({ kind: 'err', text: bad });
     setBusy(true);
     setMsg(null);
     try {
@@ -31,7 +33,9 @@ function Telegram() {
       setMsg({ kind: 'ok', text: t.telegramOk });
     } catch (e) {
       const code = e instanceof ApiError ? e.body.error : undefined;
-      setMsg({ kind: typeof code === 'string' && SAVED_WITH_WARNING.includes(code) ? 'warn' : 'err', text: (e as Error).message });
+      // ошибка схемы Fastify приходит английским текстом: показываем свой
+      const schema = e instanceof ApiError && e.body.code === 'FST_ERR_VALIDATION';
+      setMsg({ kind: typeof code === 'string' && SAVED_WITH_WARNING.includes(code) ? 'warn' : 'err', text: schema ? t.telegramRejected : (e as Error).message });
     } finally {
       setToken(''); // открытый токен не остаётся в состоянии
       setBusy(false);
@@ -58,9 +62,12 @@ export function Settings() {
   if (d.error) return <p role="alert">{d.error}</p>;
   if (!top) return <p>{text.loading}</p>;
   const m = top.monitoring ?? {};
-  const chosen = m.points ?? [];
+  const own = m.points ?? [];
   // кандидаты: серверы с ролью monitoring плюс уже выбранные (чтобы любую точку можно было убрать)
-  const candidates = [...new Set([...top.servers.filter((s) => s.roles.includes('monitoring')).map((s) => s.id), ...chosen])];
+  const candidates = [...new Set([...top.servers.filter((s) => s.roles.includes('monitoring')).map((s) => s.id), ...own])];
+  // пустой список = все серверы с ролью monitoring: флажки показывают то, что сохранится
+  const chosen = effectivePoints(top, candidates);
+  const isDefault = own.length === 0;
   const edit = d.setTopology;
   const num = (v: string) => numOrUndef(v);
   return (
@@ -71,6 +78,7 @@ export function Settings() {
       <p>{t.monitoringHint}</p>
       <IssueList issues={d.issues} />
       <div>{t.points}: {candidates.length === 0 && <em>{t.pointsEmpty}</em>}
+        {isDefault && candidates.length > 0 && <p><em>{t.pointsDefault}</em></p>}
         {candidates.map((id) => (
           <label key={id} style={{ marginRight: 12 }}>
             <input type="checkbox" checked={chosen.includes(id)} onChange={(e) => edit(patchMonitoring(top, { points: e.target.checked ? [...chosen, id] : chosen.filter((x) => x !== id) }))} /> {id}

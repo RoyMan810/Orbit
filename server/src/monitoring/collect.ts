@@ -62,19 +62,22 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 interface ProbeTarget { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string; depends?: string[] }
 
-export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo | null> {
+export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo | null | undefined> {
   const { db, client, registry, topology: t } = d;
   const points = monitoringPoints(t, registry);
   const placed = placedRoles(t, registry);
   // роль monitoring без стека (фикстуры, модуль не подключён): мониторинга Orbit нет
   const roleOf = (server: string) => placed.find((p) => p.server.id === server && p.name === 'monitoring' && p.moduleId && p.role.stack);
-  if (!points.length || !points.every((p) => roleOf(p))) return null;
+  // точек нет: мониторинга в топологии нет (null, строки checks убираются); точки есть, но собрать нечем: undefined, checks не трогаются
+  if (!points.length) return null;
+  if (!points.every((p) => roleOf(p))) return undefined;
   const moduleId = roleOf(points[0])!.moduleId!;
   const mon = registry.get(moduleId)?.monitoring;
-  if (!mon?.hook_secret) return null; // манифест без поля monitoring: имён секретов нет
+  if (!mon?.hook_secret) return undefined; // манифест без поля monitoring: имён секретов нет
   // стеки, роли которых получают core-секрет `secret` модуля: им после смены значения нужен принудительный деплой (DeployStackIfChanged Variable не видит)
   const stacksOf = (secret: string) => placed.filter((p) => p.moduleId === moduleId && p.role.stack?.core_secrets?.includes(secret)).map((p) => `${p.server.id}-${p.name}`);
-  const redeploy = new Set<string>();
+  // ожидающие передеплой: шаг secrets уже записал Variables, а deploy не дошёл; иначе cur === next и стек навсегда остался бы со старыми значениями
+  const redeploy = new Set((db.prepare('SELECT stack FROM pending_redeploy').all() as { stack: string }[]).map((r) => r.stack));
   const warnings: string[] = [];
 
   // 1. правила хуков firewall: нужны шаблонам checks (firewall_ports)

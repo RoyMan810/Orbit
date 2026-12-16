@@ -46,7 +46,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     const applied = readTopology('applied');
     const client = makeClient(jwt);
     try {
-      let monitoring: MonitoringInfo | null = null;
+      let monitoring: MonitoringInfo | null | undefined = null;
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
         const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook });
@@ -54,7 +54,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, monitoring, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
       const current = await plan();
-      return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null };
+      return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
     } catch (e) {
       if (e instanceof RenderError || e instanceof PlanError) return { fail: { code: 422, body: { error: 'plan_failed', message: e.message } } };
       app.log.warn({ err: msg(e) }, 'построение плана не удалось');

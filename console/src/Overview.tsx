@@ -13,14 +13,14 @@ export function Overview() {
   const [r8, setR8] = useState<Issue[]>([]);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    api<Incident[]>('/api/incidents?state=open&limit=500').then((l) => setOpen(l.length), (e: Error) => setErr(e.message));
+    api<Incident[]>('/api/incidents?state=open').then((l) => setOpen(l.filter((i) => i.state === 'open').length), (e: Error) => setErr(e.message));
     api<{ issues: Issue[] }>('/api/draft').then((d) => setR8(r8Issues(d.issues)), (e: Error) => setErr(e.message));
   }, []);
   return (
     <>
       <h2>{text.nav.overview}</h2>
       {err && <p role="alert">{err}</p>}
-      <p>{open === null ? text.loading : t.openIncidents(open)} <Link href="/incidents">{t.toIncidents}</Link></p>
+      <p>{open === null ? (err ? '—' : text.loading) : t.openIncidents(open)} <Link href="/incidents">{t.toIncidents}</Link></p>
       <h3>{t.r8}</h3>
       {r8.length ? <ul>{r8.map((i, n) => <IssueItem key={n} i={i} />)}</ul> : <p>{t.noR8}</p>}
     </>

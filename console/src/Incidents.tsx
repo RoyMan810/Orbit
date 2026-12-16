@@ -17,6 +17,7 @@ function Table({ list, all }: { list: Incident[]; all: Incident[] }) {
     if (open === id) return setOpen(null);
     setOpen(id);
     setDetail(null);
+    setErr(null);
     api<Detail>(`/api/incidents/${id}`).then(setDetail, (e: Error) => setErr(e.message));
   };
   if (!list.length) return <p>{t.none}</p>;
@@ -105,11 +106,15 @@ function Windows() {
 }
 
 export function Incidents() {
-  const [list, setList] = useState<Incident[] | null>(null);
+  const [openList, setOpenList] = useState<Incident[] | null>(null);
+  const [closedList, setClosedList] = useState<Incident[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
-    api<Incident[]>('/api/incidents?limit=200').then(setList, (e: Error) => setErr(e.message));
+    // открытые (с поглощёнными) без ограничения, закрытые последние 200: старый открытый инцидент не вытесняется
+    api<Incident[]>('/api/incidents?state=open').then(setOpenList, (e: Error) => setErr(e.message));
+    api<Incident[]>('/api/incidents?state=closed&limit=200').then(setClosedList, (e: Error) => setErr(e.message));
   }, []);
+  const list = openList && closedList ? [...openList, ...closedList] : null;
   return (
     <>
       <h2>{text.nav.incidents}</h2>
@@ -118,9 +123,9 @@ export function Incidents() {
       {list && (
         <>
           <h3>{t.open}</h3>
-          <Table list={list.filter((i) => i.state !== 'closed')} all={list} />
+          <Table list={openList!} all={list} />
           <h3>{t.closed}</h3>
-          <Table list={list.filter((i) => i.state === 'closed')} all={list} />
+          <Table list={closedList!} all={list} />
         </>
       )}
       <Windows />
