@@ -286,6 +286,24 @@ describe('связка с планом и применением', () => {
     expect(p.steps[1].summary).toContain('сменились секреты мониторинга');
   });
 
+  it('прерывание между secrets и deploy: следующий план содержит deploy, после успеха план пуст', async () => {
+    const k = fakeKomodo();
+    const db = openDb(':memory:');
+    const reg = withHook();
+    const t = t3();
+    const first = await plan(k, db, t, null, reg);
+    await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: null, plan: first, replan: async () => first, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 }, monitoring: first.monitoring });
+    t.links[0].bridge_port = 10445;
+    const p = await plan(k, db, t, t, reg);
+    // применился только шаг secrets: Variables записаны, deploy не дошёл
+    const cut = { steps: [p.steps[0]], hash: '' };
+    await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: t, plan: cut, replan: async () => cut, author: 'a', procedure: 2, emit: () => {}, poll: { intervalMs: 1 }, monitoring: p.monitoring });
+    const next = await plan(k, db, t, t, reg);
+    expect(next.steps.filter((x) => x.kind === 'stack.deploy').map((x) => x.id).sort()).toEqual(['ctl-monitoring:stack.deploy', 'mon-monitoring:stack.deploy', 'node1-cascade-probe:stack.deploy']);
+    await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: t, plan: next, replan: async () => next, author: 'a', procedure: 3, emit: () => {}, poll: { intervalMs: 1 }, monitoring: next.monitoring });
+    expect((await plan(k, db, t, t, reg)).steps).toEqual([]);
+  });
+
   it('шаг секретов фоновых проверок: нет файлов — шаг есть, после записи план пуст; объявленные ключи и права', async () => {
     const k = fakeKomodo();
     const db = openDb(':memory:');
@@ -315,6 +333,17 @@ describe('связка с планом и применением', () => {
     db.prepare("INSERT INTO checks (id, source, object, title, updated_at) VALUES ('komodo.server.x', 'komodo', 'server:x', 't', 'x')").run();
     await runApply({ db, client: k.api as never, registry: withHook(), topology: t3(), applied: null, plan: { steps: [], hash: '' }, replan: async () => ({ steps: [], hash: '' }), author: 'a', procedure: 1, emit: () => {}, monitoring: null });
     expect((db.prepare('SELECT id FROM checks').all() as { id: string }[]).map((r) => r.id)).toEqual(['komodo.server.x']);
+  });
+
+  it('точки есть, но мониторинг не собран (monitoring = undefined): строки checks не трогаются', async () => {
+    const db = openDb(':memory:');
+    syncChecks(db, catalog().checks);
+    const k = fakeKomodo();
+    const noRole = loadModules(root); // без модуля: у точек нет роли со стеком
+    noRole.get('monitoring-gatus')!.roles.monitoring.stack = undefined as never;
+    expect(await collectMonitoring({ db, client: k.api as never, registry: noRole, topology: t3() })).toBeUndefined();
+    await runApply({ db, client: k.api as never, registry: withHook(), topology: t3(), applied: null, plan: { steps: [], hash: '' }, replan: async () => ({ steps: [], hash: '' }), author: 'a', procedure: 1, emit: () => {}, monitoring: undefined });
+    expect((db.prepare("SELECT count(*) AS n FROM checks WHERE source = 'gatus'").get() as { n: number }).n).toBe(2);
   });
 
   it('открытый инцидент откладывает порог: файл прежний, в плане предупреждение, строка checks прежняя', async () => {
