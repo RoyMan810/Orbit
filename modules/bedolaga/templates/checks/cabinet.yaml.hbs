@@ -5,7 +5,6 @@
   title: HTTPS кабинета {{domains.cabinet}}
   endpoint:
     url: "https://{{domains.cabinet}}/"
-    interval: 1m
     conditions:
       - "[STATUS] == 200"
       - "[CERTIFICATE_EXPIRATION] > 168h"

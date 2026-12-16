@@ -6,7 +6,6 @@
   title: HTTPS подписки {{domains.subscription}}
   endpoint:
     url: "https://{{domains.subscription}}/"
-    interval: 1m
     conditions:
       - "[STATUS] < 500"
       - "[CERTIFICATE_EXPIRATION] > 168h"

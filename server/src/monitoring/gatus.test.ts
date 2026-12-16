@@ -386,3 +386,26 @@ describe('секреты ролей для фоновых хуков', () => {
     expect(existsSync(join(dir, 'roles', 'mon.monitoring-gatus.monitoring.json'))).toBe(false);
   });
 });
+
+// Контракт модулей и ядра: шаблоны checks настоящих модулей проходят проверку каталога (на стенде M5 interval в шаблонах remnawave и bedolaga отклонялся планом)
+describe('checks настоящих модулей', () => {
+  it('топология стенда T3 со всеми модулями: каталог без ошибок', () => {
+    const real = loadModules(resolve(import.meta.dirname, '../../../modules'));
+    const t: Topology = {
+      ...t3(),
+      servers: [
+        { id: 'ctl', address: '203.0.113.10', roles: ['controller', 'ingress', 'monitoring'], ingress: 'ingress-caddy' },
+        { id: 'main', address: '203.0.113.11', roles: ['ingress', 'panel', 'bot', 'cabinet', 'subscription-page'], ingress: 'ingress-nginx' },
+        { id: 'node1', address: '203.0.113.21', roles: ['node'] },
+        { id: 'node2', address: '203.0.113.22', roles: ['node'] },
+        { id: 'mon', address: '203.0.113.40', roles: ['monitoring'] },
+      ],
+      modules: { 'monitoring-gatus': {}, remnawave: {}, bedolaga: { config: { run_mode: 'webhook' } }, 'ingress-nginx': {}, 'ingress-caddy': {} },
+      domains: { controller: 'orbit.example.com', komodo: 'komodo.example.com', panel: 'panel.example.com', subscription: 'sub.example.com', bot: 'bot.example.com', cabinet: 'cabinet.example.com' },
+    };
+    const r = renderChecks(t, real);
+    expect(r.errors).toEqual([]);
+    expect(r.checks.some((c) => c.module === 'remnawave') && r.checks.some((c) => c.module === 'bedolaga')).toBe(true);
+    expect(buildCatalog({ topology: t, registry: real, checks: r.checks }).errors).toEqual([]);
+  });
+});

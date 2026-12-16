@@ -7,7 +7,6 @@
   title: TCP {{port}} ноды {{../server.id}}
   endpoint:
     url: "tcp://{{../server.address}}:{{port}}"
-    interval: 1m
     conditions:
       - "[CONNECTED] == true"
 {{/if}}

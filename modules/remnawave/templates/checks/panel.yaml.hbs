@@ -6,7 +6,6 @@
   title: HTTPS панели {{domains.panel}}
   endpoint:
     url: "https://{{domains.panel}}/"
-    interval: 1m
     conditions:
       - "[STATUS] < 500"
       - "[CERTIFICATE_EXPIRATION] > 168h"
