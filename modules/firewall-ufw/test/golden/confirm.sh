@@ -1,4 +1,11 @@
 # Подтверждение связи (CR-26): агент отвечает, значит SSH-правила и порт верны; успех снимает откат
+ID='11111111-2222-3333-4444-555555555555'
+if [ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" = infinity ]; then
+  # таймера нет: либо уже подтверждено (потерян ответ), либо откат сработал
+  if [ "$(cat /var/lib/orbit/ufw-confirmed-id 2>/dev/null)" = "$ID" ]; then echo CONFIRMED; exit 0; fi
+  echo "откат уже сработал, новые правила не стоят"; exit 3
+fi
+[ "$(cat /var/lib/orbit/ufw-apply-id 2>/dev/null)" = "$ID" ] || { echo "таймер взведён другим применением, новые правила не подтверждены"; exit 3; }
 P=$(sshd -T | awk '/^port /{print $2}')
 ok=1
 printf '%s\n' "$P" | grep -qx '22' || { echo "sshd слушает: $P; ожидался 22"; ok=0; }
@@ -7,6 +14,7 @@ ADDED=$(ufw show added)
 printf '%s\n' "$ADDED" | grep -qxF "ufw allow from "'192.168.56.1'" to any port 22 proto tcp comment 'orbit:ssh'" || { echo "нет правила SSH от "'192.168.56.1'; ok=0; }
 printf '%s\n' "$ADDED" | grep -qxF "ufw allow from "'fd17::1'" to any port 22 proto tcp comment 'orbit:ssh'" || { echo "нет правила SSH от "'fd17::1'; ok=0; }
 if [ $ok = 1 ]; then
+  echo "$ID" > /var/lib/orbit/ufw-confirmed-id
   systemctl disable --now orbit-ufw-rollback.timer
   rm -f /etc/systemd/system/orbit-ufw-rollback.timer /etc/systemd/system/orbit-ufw-rollback.service
   systemctl daemon-reload

@@ -92,6 +92,7 @@ hbs.registerHelper('eq', (a: unknown, b: unknown) => a === b);
 const render = (name: string, ctx: unknown) => hbs.compile(readFileSync(join(modDir, 'templates', name), 'utf8'), { strict: true, noEscape: true })(ctx);
 
 const applyCtx = {
+  apply_id: '11111111-2222-3333-4444-555555555555',
   rollback_seconds: 120,
   install: true,
   add: [
@@ -106,8 +107,8 @@ describe('шаблоны', () => {
   it('golden', () => {
     expectGolden(join(modDir, 'test/golden'), {
       'apply.sh': render('apply.sh.hbs', applyCtx),
-      'apply-plain.sh': render('apply.sh.hbs', { rollback_seconds: 60, install: false, add: [], remove: [] }),
-      'confirm.sh': render('confirm.sh.hbs', { ssh_port: 22, ssh_from: ['192.168.56.1', 'fd17::1'] }),
+      'apply-plain.sh': render('apply.sh.hbs', { apply_id: '11111111-2222-3333-4444-555555555555', rollback_seconds: 60, install: false, add: [], remove: [] }),
+      'confirm.sh': render('confirm.sh.hbs', { apply_id: '11111111-2222-3333-4444-555555555555', ssh_port: 22, ssh_from: ['192.168.56.1', 'fd17::1'] }),
       'check.sh': render('check.sh.hbs', { targets: [{ address: '192.168.56.12', port: 22, proto: 'tcp' }, { address: 'fd17::2', port: 443, proto: 'tcp' }, { address: '192.168.56.12', port: 1234, proto: 'udp' }] }),
     });
   });
