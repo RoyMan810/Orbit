@@ -17,7 +17,7 @@ export function fakePanel(opts: { base?: string } = {}) {
     tokenInfo: new Map<string, { uuid: string; name: string }>(), // токен -> uuid и имя
     nodes: [] as Record<string, unknown>[],
     users: [] as Record<string, unknown>[],
-    profiles: [{ uuid: '11111111-1111-4111-8111-111111111111', name: 'main-profile' }],
+    profiles: [{ uuid: '11111111-1111-4111-8111-111111111111', name: 'main-profile' }] as { uuid: string; name: string; config?: unknown }[],
     squads: [] as { uuid: string; name: string }[],
     /** Inbound профиля; по умолчанию один с секретом в rawInbound. */
     inbounds: undefined as Record<string, unknown>[] | undefined,
@@ -32,7 +32,7 @@ export function fakePanel(opts: { base?: string } = {}) {
 
   const json = (status: number, response?: unknown) => new Response(response === undefined ? null : JSON.stringify({ response }), { status });
 
-  const handle = (method: string, path: string, h: Record<string, string>, body: unknown): Response => {
+  const handle = (method: string, path: string, h: Record<string, string>, body: unknown, search = ''): Response => {
     const bearer = h.authorization?.replace('Bearer ', '');
     const isJwt = !!bearer && bearer.startsWith('jwt-');
     const apiOk = !!bearer && state.tokens.has(bearer);
@@ -75,7 +75,7 @@ export function fakePanel(opts: { base?: string } = {}) {
     if (method === 'GET' && path === '/api/system/metadata') return needScope('system:read') ?? json(200, { version: '3.4.11' });
     if (method === 'GET' && path === '/api/keygen') return needScope('keygen:read') ?? json(200, { secretKey: `key-${++n}`, pubKey: 'pub' });
     if (method === 'GET' && path === '/api/config-profiles') {
-      return needScope('config-profiles:read') ?? json(200, { total: 1, configProfiles: state.profiles.map((p) => ({ ...p, config: { privateKey: 'SECRET-REALITY-KEY' } })) });
+      return needScope('config-profiles:read') ?? json(200, { total: 1, configProfiles: state.profiles.map((p) => ({ ...p, config: p.config ?? { privateKey: 'SECRET-REALITY-KEY' } })) });
     }
     if (method === 'GET' && path === '/api/config-profiles/inbounds') {
       return needScope('config-profiles:read') ?? json(200, { total: 1, inbounds: state.inbounds ?? [{ uuid: 'in-1', profileUuid: state.profiles[0].uuid, rawInbound: { privateKey: 'SECRET-REALITY-KEY' } }] });
@@ -102,6 +102,11 @@ export function fakePanel(opts: { base?: string } = {}) {
       if (i < 0) return json(404);
       state.nodes.splice(i, 1);
       return json(200, { isDeleted: true });
+    }
+    if (method === 'GET' && path === '/api/users') {
+      const q = new URLSearchParams(search);
+      const start = Number(q.get('start') ?? 0);
+      return json(200, { total: state.users.length, users: state.users.slice(start, start + Number(q.get('size') ?? 100)) });
     }
     if (method === 'GET' && path.startsWith('/api/users/by-username/')) {
       const u = state.users.find((x) => x.username === decodeURIComponent(path.slice('/api/users/by-username/'.length)));
@@ -132,7 +137,7 @@ export function fakePanel(opts: { base?: string } = {}) {
     if (state.down) throw new TypeError('fetch failed');
     // панель рвёт соединение без заголовков обратного прокси (ТЗ 8.2)
     if (!headers['x-forwarded-for'] || !headers['x-forwarded-proto']) throw new TypeError('fetch failed: socket hang up');
-    const res = handle(method, url.pathname, headers, body);
+    const res = handle(method, url.pathname, headers, body, url.search);
     if (state.dropAfterWrite === `${method} ${url.pathname}`) {
       state.dropAfterWrite = undefined;
       throw new TypeError('fetch failed: ECONNRESET');

@@ -11,7 +11,7 @@ const STARTING = [502, 503, 504];
 const ORBIT_TOKEN_SCOPES = ['nodes:*', 'keygen:read', 'config-profiles:read', 'users:*', 'subscriptions:read', 'system:read', 'internal-squads:read', 'hosts:read'];
 /** Минимум по стенду (С-П3-10); в документации scopes страницы не названы. */
 const SUB_TOKEN_SCOPES = ['subscriptions:read', 'subscription-page-configs:read', 'system:read'];
-const MONITOR_USER = 'monitor';
+export const MONITOR_USER = 'monitor';
 const MONITOR_SQUAD = 'orbit-monitor';
 const MONITOR_EXPIRE_AT = '2999-12-31T23:59:59.000Z';
 const CLIENT_UA = 'Xray-core/26.11.9';
@@ -20,7 +20,7 @@ type Ctx = NonNullable<HookInput['context']> & { role_config: Record<string, unk
 
 const ok = (message?: string, extra: Partial<HookOutput> = {}): HookOutput => ({ status: 'ok', ...(message ? { message } : {}), ...extra });
 const fail = (message: string): HookOutput => ({ status: 'fail', message });
-const need = (input: HookInput): Ctx => {
+export const need = (input: HookInput): Ctx => {
   if (!input.context) throw new Error('В контексте хука нет данных роли');
   return input.context as Ctx;
 };
@@ -36,7 +36,7 @@ export function panelUrls(ctx: HookInput['context']): string[] {
   const local = typeof own === 'string' && /^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(own);
   return [typeof own === 'string' && (!local || loopbackOk(ctx)) ? own : '', domain ? `https://${domain}` : ''].filter(Boolean);
 }
-const clientOf = (input: HookInput, deps: Deps) => new PanelClient(panelUrls(input.context), deps);
+export const clientOf = (input: HookInput, deps: Deps) => new PanelClient(panelUrls(input.context), deps);
 
 /** Пароль без символов, требующих экранирования; все классы символов гарантированы (политика панели не зафиксирована). */
 function genPassword(): string {
@@ -132,7 +132,7 @@ export const grant: Handler = async (input, deps) => {
 // ---- wire
 
 /** Нода панели по имени, затем по адресу. */
-const findNode = (nodes: Awaited<ReturnType<PanelClient['listNodes']>>, name: string, address: string | null) =>
+export const findNode = (nodes: Awaited<ReturnType<PanelClient['listNodes']>>, name: string, address: string | null) =>
   nodes.find((n) => n.name === name) ?? (address ? nodes.find((n) => n.address === address) : undefined);
 
 export const wire: Handler = async (input, deps) => {
@@ -316,7 +316,9 @@ export const options: Handler = async (input, deps) => {
     return { status: 'degraded', message: (e as Error).message, options: {} };
   }
   const profiles = await c.listProfiles(token);
-  return ok(undefined, { options: { config_profile: profiles.map((p) => ({ const: p.uuid, title: p.name })) } });
+  // service_user: поле связи links[].service_user (CR-28 п. 5), список имён отдаётся при запросе для роли panel
+  const service_user = input.role === 'panel' ? (await c.listUsernames(token)).map((u) => ({ const: u, title: u })) : undefined;
+  return ok(undefined, { options: { config_profile: profiles.map((p) => ({ const: p.uuid, title: p.name })), ...(service_user ? { service_user } : {}) } });
 };
 
 // ---- firewall

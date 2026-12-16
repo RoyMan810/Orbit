@@ -75,7 +75,19 @@
 | wire / subscription-page | пользователь `monitor` (`expireAt` 2999-12-31, `hwidDeviceLimit: 0`); если в панели есть сквад `orbit-monitor`, пользователь добавляется в него, иначе degraded с инструкцией |
 | health / subscription-page | `monitor` ACTIVE; подписка `/<префикс>/<shortUuid>/json` с User-Agent `Xray-core/26.11.9`: сначала `http://127.0.0.1:3010`, затем публичный адрес; 200 мало: нужен хотя бы один адрес не `0.0.0.0` (заглушка стенда). Не удалось получить: degraded |
 
+| checks / panel | CR-28 п. 5, 6; только чтение API панели, вызывается один раз на панель (другие роли: пустой результат). `probe_targets`: по связи подписка monitor `https://<домен подписки>/<префикс>/<shortUuid>/json`, адрес сервера `from`, `expected_exit_ip`. Сигналы: `panel.api`; `node.<сервер>` (подключена ли нода; отключена администратором: ok с пометкой); `c3.<связь>.monitor` и `c3.<связь>.service-user` (ACTIVE, срок `expireAt`, лимит трафика); `c3.<связь>.credentials` (vlessUuid служебного пользователя равен id в vless outbound профиля ноды-входа, плоская форма и `vnext`; для hysteria2 и без `service_user` не выдаётся). Панель недоступна или токен отклонён: один сигнал `panel.api` fail, целей пробы нет |
+| options / panel | дополнительно `service_user`: имена пользователей панели для поля `links[].service_user` |
+
 Не реализовано: `discover`, `adopt`, `upgrade_pre`, `upgrade_post` (M3 и позже).
+
+## Мониторинг
+
+Файлы `templates/checks/*.yaml.hbs` (поле `checks` роли) рендерит ядро в тех же данных, что и шаблоны стека, плюс `firewall_ports` (порты `from: any` из хука firewall и статических правил роли). Результат: YAML-список `{id, object, depends, title, endpoint}` без `alerts` (пороги добавляет ядро).
+
+- panel: HTTPS домена панели, `[STATUS] < 500` и `[CERTIFICATE_EXPIRATION] > 168h`; subscription-page: то же для домена подписки.
+- node: TCP на публичные tcp-порты inbound (UDP не проверяется).
+- Хук checks и сигналы: таблица хуков выше. Не проверено на стенде: `GET /api/users?start&size` и форма ответа (options), `userTraffic` в ответе by-username, код ответа корня панели и домена подписки через nginx, подписка без Subscription Page (цели пробы не строятся).
+- Ядру нужен адрес сервера `from` и выхода связи: он берётся из `context.server_addresses`.
 
 ## Вызовы API панели и что не проверено на стенде
 

@@ -9,6 +9,7 @@ roles:
     description: Бот Bedolaga, PostgreSQL и Redis одним стеком по docker-compose.local.yml; веб-сервер бота только на 127.0.0.1
     restart_dangerous: true
     expose: {port: {config_key: web_api_port, default: 8080}, kind: webhook, domain_key: bot}
+    checks: templates/checks/bot.yaml.hbs
     provides:
       - {capability: bedolaga.bot}
     requires:
@@ -33,6 +34,7 @@ roles:
         - {template: templates/bot.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   cabinet:
     description: Веб-кабинет Bedolaga (готовый образ, nginx внутри); /api/ на своём домене ingress направляет в бот
+    checks: templates/checks/cabinet.yaml.hbs
     expose:
       port: {config_key: cabinet_port, default: 3020}
       kind: http

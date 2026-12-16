@@ -61,6 +61,11 @@ export interface PanelUser {
   status?: string;
   shortUuid: string;
   subscriptionUrl?: string;
+  expireAt?: string | null;
+  trafficLimitBytes?: number | null;
+  /** Использованный трафик в 3.x лежит здесь; приходит ли userTraffic в ответе by-username, не подтверждено. */
+  userTraffic?: { usedTrafficBytes?: number | null } | null;
+  vlessUuid?: string;
 }
 
 type Auth = { token: string } | { jwt: string } | null;
@@ -192,6 +197,22 @@ export class PanelClient {
     // TODO(не проверено на стенде): форма ответа GET /api/config-profiles ({total, configProfiles}, по контракту 3.4.21)
     const r = await this.call<{ configProfiles: { uuid: string; name: string }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name }));
+  }
+  /** Профили вместе с config Xray (в нём закрытые ключи Reality): только для разбора outbounds хуком checks, наружу не отдавать. */
+  async profilesWithConfig(token: string): Promise<{ uuid: string; name: string; config: unknown }[]> {
+    const r = await this.call<{ configProfiles: { uuid: string; name: string; config: unknown }[] }>('GET', '/api/config-profiles', { token });
+    return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name, config: p.config }));
+  }
+  /** Имена всех пользователей панели (для options). TODO(не проверено на стенде): GET /api/users?start&size и форма ответа {users:[{username}], total}. */
+  async listUsernames(token: string): Promise<string[]> {
+    const out: string[] = [];
+    const size = 500;
+    for (let start = 0; start < 100_000; start += size) {
+      const r = await this.call<{ users: { username: string }[]; total?: number }>('GET', `/api/users?start=${start}&size=${size}`, { token });
+      out.push(...r.users.map((u) => u.username));
+      if (r.users.length < size || (r.total !== undefined && out.length >= r.total)) break;
+    }
+    return out;
   }
   /** uuid inbound профиля (ответ /api/config-profiles/inbounds, С-П3-4); rawInbound с секретами отбрасывается сразу. */
   async profileInbounds(token: string, profileUuid: string): Promise<string[]> {

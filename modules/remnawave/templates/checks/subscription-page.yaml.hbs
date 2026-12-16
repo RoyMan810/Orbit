@@ -1,0 +1,12 @@
+{{!-- Проверки Subscription Page: HTTPS домена подписки и срок сертификата. --}}
+{{!-- TODO(не проверено на стенде): корень домена подписки без shortUuid, взят допуск < 500 --}}
+- id: https.{{server.id}}.subscription
+  object: service:{{server.id}}:remnawave.subscription-page
+  depends: [server:{{server.id}}]
+  title: HTTPS подписки {{domains.subscription}}
+  endpoint:
+    url: "https://{{domains.subscription}}/"
+    interval: 1m
+    conditions:
+      - "[STATUS] < 500"
+      - "[CERTIFICATE_EXPIRATION] > 168h"

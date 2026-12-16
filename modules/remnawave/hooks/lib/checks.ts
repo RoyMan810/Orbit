@@ -1,0 +1,121 @@
+// Хук checks (ADR 0006, CR-28 п. 5, 6): только чтение API панели. Отдаёт цели пробы по связям и сигналы Orbit:
+// C3 (monitor и служебный пользователь каскада), сверка учётных данных с outbound ноды-входа, статус нод в панели.
+// Вызывается один раз на панель (роль panel); для прочих ролей возвращает пустой результат.
+import type { HookChecks, HookInput } from '../../../../server/src/hooks/runner.ts';
+import type { TopologyLink } from '../../../../server/src/topology/types.ts';
+import { clientOf, findNode, MONITOR_USER, need } from './handlers.ts';
+import type { Handler } from './io.ts';
+import { PanelError, type PanelClient, type PanelNode, type PanelUser } from './panel.ts';
+
+type Signal = NonNullable<HookChecks['signals']>[number];
+type Obj = Record<string, unknown>;
+const obj = (x: unknown): Obj => (x && typeof x === 'object' ? (x as Obj) : {});
+
+/** Идентификатор сигнала: только [a-z0-9.-]. */
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9.-]+/g, '-');
+
+/** C3: пользователь есть, ACTIVE, не истёк, лимит трафика не исчерпан. Возвращает причину отказа или null. */
+export function userProblem(u: PanelUser | null, name: string, now: Date): string | null {
+  if (!u) return `Пользователя ${name} нет в панели`;
+  if (u.status && u.status !== 'ACTIVE') return `Пользователь ${name} в статусе ${u.status}`;
+  if (u.expireAt && Date.parse(u.expireAt) <= now.getTime()) return `У пользователя ${name} истёк срок (${u.expireAt})`;
+  const used = u.userTraffic?.usedTrafficBytes;
+  if (u.trafficLimitBytes && typeof used === 'number' && used >= u.trafficLimitBytes) return `У пользователя ${name} исчерпан лимит трафика`;
+  return null;
+}
+
+/** Учётные данные outbound ноды-входа к выходу связи: плоская форма (settings.address/id) и vnext[0]. */
+export function findOutboundId(config: unknown, exit: { address: string | null; port: number }): { id: string | null; seen: string[] } {
+  const seen: string[] = [];
+  for (const o of Array.isArray(obj(config).outbounds) ? (obj(config).outbounds as unknown[]) : []) {
+    const ob = obj(o);
+    if (ob.protocol !== 'vless') continue;
+    const st = obj(ob.settings);
+    const vnext = obj(Array.isArray(st.vnext) ? st.vnext[0] : undefined);
+    const flat = typeof st.address === 'string';
+    const address = flat ? st.address : vnext.address;
+    const port = flat ? st.port : vnext.port;
+    seen.push(`${String(address)}:${String(port)}`);
+    if (port !== exit.port || (exit.address && address !== exit.address)) continue;
+    const id = flat ? st.id : obj(Array.isArray(vnext.users) ? vnext.users[0] : undefined).id;
+    return { id: typeof id === 'string' ? id.toLowerCase() : null, seen };
+  }
+  return { id: null, seen };
+}
+
+export const checks: Handler = async (input, deps) => {
+  if (input.role !== 'panel') return { status: 'ok', checks: { signals: [] } };
+  const panelObject = `service:${input.server}:remnawave.panel`;
+  const panelSignal = (ok: boolean, message: string): Signal => ({ id: 'panel.api', object: panelObject, depends: [`server:${input.server}`], title: 'API панели Remnawave', ok, message });
+  const token = input.secrets.API_TOKEN;
+  if (!token) return { status: 'ok', checks: { signals: [panelSignal(false, 'Токен Orbit для панели не выпущен')] } };
+  const c = clientOf(input, deps);
+  try {
+    await c.resolve();
+  } catch (e) {
+    return { status: 'ok', checks: { signals: [panelSignal(false, (e as Error).message)] } };
+  }
+  try {
+    return { status: 'ok', checks: await collect(input, c, token, deps.now(), panelSignal(true, 'Панель отвечает')) };
+  } catch (e) {
+    const denied = e instanceof PanelError && (e.status === 401 || e.status === 403);
+    return { status: 'ok', checks: { signals: [panelSignal(false, denied ? 'Токен Orbit отклонён панелью (отозван, истёк или мало прав)' : (e as Error).message)] } };
+  }
+};
+
+async function collect(input: HookInput, c: PanelClient, token: string, now: Date, panelOk: Signal): Promise<HookChecks> {
+  const ctx = need(input);
+  const links: TopologyLink[] = ctx.links;
+  const panelDep = [`service:${input.server}:remnawave.panel`];
+  const signals: Signal[] = [panelOk];
+  const probe_targets: NonNullable<HookChecks['probe_targets']> = [];
+
+  const nodes = await c.listNodes(token);
+  for (const sid of ctx.placed_roles.node ?? []) {
+    const n = findNode(nodes, sid, ctx.server_addresses[sid] ?? null);
+    const [ok, message] = !n ? [false, `Ноды сервера ${sid} нет в панели`]
+      : n.isDisabled ? [true, 'Нода отключена администратором в панели (не авария)']
+      : n.isConnected ? [true, 'Нода подключена к панели']
+      : [false, 'Нода не подключена к панели'];
+    signals.push({ id: `node.${slug(sid)}`, object: `service:${sid}:remnawave.node`, depends: [`server:${sid}`], title: `Нода ${sid} в панели`, ok, message });
+  }
+  if (!links.length) return { signals };
+
+  const monitor = await c.userByName(token, MONITOR_USER);
+  const profiles = links.some((l) => l.service_user && l.outbound === 'vless') ? await c.profilesWithConfig(token) : [];
+  // подписка monitor у Subscription Page; без её домена цели пробы не строятся (подписка панели без страницы: не проверено на стенде)
+  const prefix = String(ctx.module.config.subscription_prefix || '');
+  const subBase = ctx.domains.subscription ? `https://${ctx.domains.subscription}${prefix ? `/${prefix}` : ''}` : null;
+
+  for (const l of links) {
+    const object = `link:${l.id}`;
+    const sig = (id: string, title: string, problem: string | null, okMessage: string): Signal => ({ id, object, depends: panelDep, title, ok: !problem, message: problem ?? okMessage });
+    const mp = userProblem(monitor, MONITOR_USER, now);
+    signals.push(sig(`c3.${slug(l.id)}.monitor`, `C3 связь ${l.id}: пользователь ${MONITOR_USER}`, mp, `Пользователь ${MONITOR_USER} активен`));
+    const entry = ctx.server_addresses[l.from];
+    if (monitor && !mp && subBase && entry) {
+      probe_targets.push({ link: l.id, subscription_url: `${subBase}/${monitor.shortUuid}/json`, entry_address: entry, expected_exit_ip: l.expected_exit_ip });
+    }
+    if (!l.service_user) continue;
+
+    const user = await c.userByName(token, l.service_user);
+    const up = userProblem(user, l.service_user, now);
+    signals.push(sig(`c3.${slug(l.id)}.service-user`, `C3 связь ${l.id}: служебный пользователь ${l.service_user}`, up, `Служебный пользователь ${l.service_user} активен`));
+
+    // hysteria2: соответствия учётных данных нет, сверку не делаем
+    if (l.outbound !== 'vless' || !user) continue;
+    const entryNode = findNode(nodes, l.from, entry ?? null) as PanelNode | undefined;
+    const profileUuid = entryNode?.configProfile?.activeConfigProfileUuid;
+    const profile = profiles.find((p) => p.uuid === profileUuid);
+    let problem: string | null;
+    if (!entryNode || !profile) problem = `Не удалось найти профиль ноды-входа ${l.from} в панели: сверка учётных данных невозможна`;
+    else {
+      const found = findOutboundId(profile.config, { address: ctx.server_addresses[l.to] ?? null, port: l.bridge_port });
+      if (found.id === null) problem = `В профиле ноды-входа ${l.from} нет vless outbound к ${ctx.server_addresses[l.to] ?? l.to}:${l.bridge_port}${found.seen.length ? ` (есть: ${found.seen.join(', ')})` : ''}`;
+      else if (found.id !== (user.vlessUuid ?? '').toLowerCase()) problem = `Учётные данные outbound профиля ${profile.name} не совпадают с vlessUuid пользователя ${l.service_user}: пароль или пользователь выхода сменились, каскад не работает`;
+      else problem = null;
+    }
+    signals.push(sig(`c3.${slug(l.id)}.credentials`, `Связь ${l.id}: учётные данные outbound и пользователь ${l.service_user}`, problem, 'Учётные данные outbound совпадают с пользователем'));
+  }
+  return { probe_targets, signals };
+}
