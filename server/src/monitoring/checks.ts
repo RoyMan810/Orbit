@@ -67,13 +67,14 @@ export function renderChecks(
   const errors: ChecksError[] = [];
   const seen = new Map<string, string>();
   for (const p of placedRoles(topology, registry)) {
-    if (!p.moduleId || !p.role.checks) continue;
-    const who = { module: p.moduleId, role: p.name, server: p.server.id };
+    const moduleId = p.moduleId;
+    if (!moduleId || !p.role.checks) continue;
+    const who = { module: moduleId, role: p.name, server: p.server.id };
     const fail = (message: string) => errors.push({ ...who, message: `Проверки ${p.moduleId}/${p.name} на сервере ${p.server.id}: ${message}` });
     try {
       const tag = `${p.moduleId}.${p.name}`;
       const statics = (p.role.firewall ?? []).map((f): HookFirewallRule => ({
-        port: resolvePort('port' in f ? f.port : f, p.server.role_config?.[p.name], topology.modules[p.moduleId]?.config),
+        port: resolvePort('port' in f ? f.port : f, p.server.role_config?.[p.name], topology.modules[moduleId]?.config),
         proto: f.proto,
         from: f.from,
       }));
@@ -81,7 +82,7 @@ export function renderChecks(
         .filter((r): r is HookFirewallRule & { port: number } => r.from === 'any' && typeof r.port === 'number')
         .map((r) => ({ port: r.port, proto: r.proto }));
       const ctx: ChecksContext = { ...buildContext(topology, registry, p.server.id, p.name), firewall_ports };
-      const text = renderTemplate(join(registry.dirOf(p.moduleId), p.role.checks), ctx);
+      const text = renderTemplate(join(registry.dirOf(moduleId), p.role.checks), ctx);
       const list: unknown = parse(text) ?? [];
       if (!Array.isArray(list)) throw new Error('результат шаблона должен быть списком YAML (пустой: [])');
       const bad = list.map(shapeError).find((e) => e);
