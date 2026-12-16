@@ -14,7 +14,7 @@ Gatus (проверки и оповещения) и проба каскада. �
 
 ## Конфигурация Gatus
 
-`config/00-core.yaml` (шаблон модуля): sqlite в томе `/data`, `skip-invalid-config-update: true`, `web`, `alerting.custom` на приёмник `https://<domains.controller>/hooks/gatus/<сервер-точка>/${ORBIT_HOOK_GATUS}` (секрет подставляет Gatus из env, G1) и один endpoint `orbit-core/probe-local` без алертов (Gatus без единого endpoint не стартует; он же показывает, что проба точки жива). Тело алерта: только `[ALERT_TRIGGERED_OR_RESOLVED]`, `[ENDPOINT_GROUP]`, `[ENDPOINT_NAME]`, `[ALERT_DESCRIPTION]` (G2). Остальные файлы каталога `config/` пишет ядро (по файлу на модуль, только `endpoints`; невалидная конфигурация останавливает и проверки, и веб, G5).
+`config/00-core.yaml` (шаблон модуля): sqlite в томе `/data`, `skip-invalid-config-update: true`, `web`, `alerting.custom` на приёмник `https://<domains.controller>/hooks/gatus/<сервер-точка>/${ORBIT_HOOK_GATUS}` (секрет подставляет Gatus из env, G1) и один endpoint `orbit-core/probe-local` без алертов (Gatus без единого endpoint не стартует; он же показывает, что проба точки жива). Тело алерта: только `[ALERT_TRIGGERED_OR_RESOLVED]`, `[ENDPOINT_GROUP]`, `[ENDPOINT_NAME]`, `[ALERT_DESCRIPTION]` (G2). Остальные файлы каталога `config/` пишет ядро (`server/src/monitoring/gatus.ts`): по файлу `config/<модуль>.yaml` на каждый модуль с полем `checks` у роли (у модуля без проверок `endpoints: []`: удаление файла Gatus не замечает) и `config/outside.yaml` (проверка снаружи). Каждому endpoint ядро добавляет `name` (id проверки), `group` (id модуля), `interval` (`monitoring.interval_seconds`, по умолчанию 60s) и `alerts: [{type: custom, failure-threshold, success-threshold, send-on-resolved: true, description: <id>}]`; пороги из `monitoring.thresholds` (3/2), для проверок связи `links[].thresholds`. Файлы входят в стек точки как `config_files` (`requires: None`, перезапуск не нужен), поэтому план показывает их diff, а применение пишет их тем же `file.write`. Пока по проверке открыт инцидент, порог в файле остаётся прежним (смена порога при открытом алерте теряет RESOLVED), план предупреждает «порог отложен». Конфигурация проверяется до записи (разбор YAML, поля, уникальность ключей `<group>_<name>` с заменой `/ _ . , пробел # + &` на `-`), при ошибке план не строится. Невалидная конфигурация останавливает и проверки, и веб (G5).
 
 Каталог `config/` монтируется целиком (однофайловый bind-mount теряет обновления). При изменении `00-core.yaml` перезапускается только сервис `gatus` (`on_change: restart`).
 
@@ -27,6 +27,8 @@ Gatus (проверки и оповещения) и проба каскада. �
 | `MONITORING_GATUS_HOOK_GATUS` | monitoring | `ORBIT_HOOK_GATUS` | секрет приёмника `/hooks/gatus/<точка>/<секрет>` |
 | `MONITORING_GATUS_PROBE_TARGETS` | monitoring | `PROBE_TARGETS` | цели C2 (контракт ниже) |
 | `MONITORING_GATUS_PROBE_C1_TARGETS` | cascade-probe | `PROBE_TARGETS` | цели C1 |
+
+Значения пишет шаг плана `monitoring.secrets` (значений в плане нет): `HOOK_GATUS` генерируется (32 байта, base64url), если Variable нет; если она уже есть (её положил установщик контроллера), Orbit её **принимает, а не заменяет**: в `hook_secrets` пишется хеш, Gatus контроллера продолжает работать со своим значением. Цели пробы (`PROBE_TARGETS`, `PROBE_C1_TARGETS`: base64 от JSON) ядро собирает из топологии и хука `checks` панели; `subscription_url` лежит только в Variable (в плане шаг показывает «цели пробы изменены», без значений). Если панель не ответила, прежние цели сохраняются.
 
 Имя Variable задаёт ядро (`<МОДУЛЬ>_<ИМЯ>`), а не `ORBIT_*`: рендер пропускает `[[...]]` только на секреты своего стека. Компоновка с ТЗ ADR 0006 («`ORBIT_HOOK_GATUS`») сохранена на уровне env внутри контейнера.
 
@@ -74,7 +76,11 @@ Gatus (проверки и оповещения) и проба каскада. �
 
 Контекст шаблона: контекст рендера роли (`buildContext` для сервера-точки: `links`, `module.config`, ...) плюс **`server_addresses`**: `{<id сервера>: <адрес или null>}` для всех серверов топологии (в контексте рендера адресов других серверов нет; их добавляет ядро при сборке checks).
 
-Не сделано в шаблоне (TODO ядра): проверки «снаружи» (`[CONNECTED] == false` для портов, которые должны быть закрыты; ADR 0006 «Проверка снаружи») зависят от списка открытых портов серверов, который считают хуки firewall и ядро, а не контекст рендера. Их собирает ядро из итогового набора правил, endpoint вида `tcp://<адрес>:<порт>` с `client.timeout: 3s` и без алертов (G4).
+Проверки связей одинаковы для всех точек (каждая точка получает те же endpoints, сигнал у каждой свой), поэтому шаблон выдаёт их только на первой точке (`placed_roles.monitoring[0]`), на остальных `[]`: иначе id повторялись бы. Проверки «снаружи» шаблон не содержит: их собирает ядро (раздел ниже).
+
+## Проверка снаружи
+
+Для серверов с `manage` в UFW ядро добавляет в `config/outside.yaml` каждой точки endpoint `outside.<сервер>.<порт>-tcp`: `tcp://<адрес>:<порт>`, `client.timeout: 3s`, условие `[CONNECTED] == false`, без алертов. Список портов тот же, что у `check.sh` firewall-ufw (`expectations`: закрытые для точки TCP-порты, порт, открытый адресу точки, и свой сервер пропускаются). В таблицу `checks` они не попадают: инцидентов не открывают, результат читает экран Файрвол из `statuses`.
 
 ## Отклонения от официальных установок (ТЗ 5)
 
@@ -82,6 +88,7 @@ Gatus (проверки и оповещения) и проба каскада. �
 | --- | --- |
 | Образы Gatus, Node и Xray по digest | безопасность по умолчанию |
 | Gatus в host-сети, `web.address: 127.0.0.1` | R3; проверки идут с адреса сервера, запрос к собственному домену проходит allow-список |
+| Монтирование `/etc/ssl/certs` хоста (ro) в контейнер Gatus | Gatus обращается к приёмнику Orbit по HTTPS домена с сертификатом частного УЦ; `insecure` не используется. Не проверено на стенде |
 | Образ пробы собирается на сервере (`image` + `pull_policy: build` + `build`) | до публикации образов в реестре (M8); `image` + `build` без `pull_policy: build` падает на `compose pull` (B2) |
 | `build.context: ./probe` вместо `.` | в контекст не попадают `.env` и `config/`; на стенде проверен `.`, а `./probe` не проверялся |
 | Монтирование `/etc/ssl/certs` хоста (ro) в пробу точки и `NODE_EXTRA_CA_CERTS` | подписка по HTTPS с сертификатом частного УЦ; не проверено на стенде |

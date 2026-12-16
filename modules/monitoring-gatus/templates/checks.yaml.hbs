@@ -1,3 +1,5 @@
+{{!-- Проверки связей одинаковы для всех точек (каждая точка получает те же endpoints, сигнал у каждой свой): рендерит только первая точка, иначе id повторялись бы --}}
+{{#if (eq server.id (lookup placed_roles.monitoring 0))}}
 {{#unless links.length}}
 []
 {{/unless}}
@@ -23,3 +25,6 @@
       - "[BODY].{{id}}.c1.status != fail"
 {{/if}}
 {{/each}}
+{{else}}
+[]
+{{/if}}

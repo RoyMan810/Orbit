@@ -15,6 +15,8 @@ services:
       # Orbit: каталог целиком, однофайловый bind-mount теряет обновления
       - ./config:/config:ro
       - gatus-data:/data
+      # Orbit: приёмник событий на домене Orbit с сертификатом частного УЦ; Gatus читает корни хоста (не insecure)
+      - /etc/ssl/certs:/etc/ssl/certs:ro
   probe:
     # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов пробы.
     # image + pull_policy: build: без них Komodo падает на compose pull (стенд M5, B2)
