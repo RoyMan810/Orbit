@@ -13,9 +13,9 @@ const version = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() a
 describe('migrate', () => {
   it('применяет миграции на чистой БД и повторный запуск ничего не делает', () => {
     const db = openDb(':memory:');
-    expect(version(db)).toBe(7);
+    expect(version(db)).toBe(8);
     migrate(db);
-    expect(version(db)).toBe(7);
+    expect(version(db)).toBe(8);
     expect(listJournal(db)).toEqual({ revisions: [], procedures: [] });
   });
 
@@ -41,7 +41,7 @@ describe('migrate: база версии 6', () => {
     const has = (t: string) => db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(t);
     expect(has('point_status')).toBeUndefined();
     migrate(db);
-    expect(version(db)).toBe(7);
+    expect(version(db)).toBe(8);
     expect(has('point_status')).toBeTruthy();
     expect(has('firewall_apply')).toBeTruthy();
   });
@@ -50,7 +50,7 @@ describe('migrate: база версии 6', () => {
 describe('migrate: защита версий', () => {
   it('user_version новее миграций -> ошибка', () => {
     const db = new DatabaseSync(':memory:');
-    db.exec('PRAGMA user_version = 8');
+    db.exec('PRAGMA user_version = 9');
     expect(() => migrate(db)).toThrow(/новее/);
   });
   it('повтор и пропуск номеров -> ошибка', () => {
