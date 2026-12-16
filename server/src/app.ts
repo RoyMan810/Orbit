@@ -10,6 +10,7 @@ import { loadModules } from './modules/registry.ts';
 import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
+import { maskHookUrl, registerIncidents } from './incidents/routes.ts';
 import { startIngressReload } from './scheduler/ingress-reload.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
@@ -24,7 +25,8 @@ export async function buildApp(
   const app = Fastify({
     trustProxy: '127.0.0.1',
     // тела запросов и cookie не логируются: в них пароли, токены и сессии
-    logger: { level: config.logLevel, redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
+    logger: { level: config.logLevel, serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: maskHookUrl(r.url), host: r.hostname, remoteAddress: r.ip }) },
+     redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
   });
 
   // битый модуль роняет запуск с понятной ошибкой
@@ -46,6 +48,7 @@ export async function buildApp(
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient);
   registerFirewall(app, db, registry, makeClient);
+  registerIncidents(app, db);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

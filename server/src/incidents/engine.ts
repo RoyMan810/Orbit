@@ -1,0 +1,330 @@
+// Движок инцидентов (ADR 0006, CR-28 п. 2, 3, 9): чистые функции над Db, время приходит параметром.
+import type { Db } from '../db/index.ts';
+
+export interface Ctx {
+  now: Date;
+  /** topology.monitoring.points */
+  points: string[];
+  defaults: { interval_s: number; failure: number; success: number };
+}
+
+interface Check {
+  id: string;
+  source: 'gatus' | 'orbit' | 'komodo';
+  object: string;
+  depends: string;
+  title: string;
+  location: string;
+  interval_s: number;
+  failure_threshold: number;
+  success_threshold: number;
+  gatus_key: string | null;
+}
+interface Sig { check_id: string; point: string; state: 'ok' | 'fail' | 'unknown'; fails: number; oks: number; first_fail_at: string | null }
+interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; started_at: string; closed_at: string | null; parent_id: number | null }
+
+const FLAP_MS = 10 * 60_000;
+const iso = (d: Date) => d.toISOString();
+const rows = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).all(...p) as unknown as T[];
+const row = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).get(...p) as unknown as T | undefined;
+const getCheck = (db: Db, id: string) => row<Check>(db, 'SELECT * FROM checks WHERE id = ?', id);
+const dependsOf = (c: Check): string[] => JSON.parse(c.depends) as string[];
+
+// ---------- состояние проверки по точкам ----------
+
+/** Точка недоступна, если открыт инцидент monitoring:<точка> или server:<точка>. */
+function pointDown(db: Db, point: string): boolean {
+  return !!row(db, "SELECT 1 FROM incidents WHERE state = 'open' AND object IN (?, ?)", `monitoring:${point}`, `server:${point}`);
+}
+
+type Eff = 'ok' | 'fail' | 'unknown';
+/** Итог проверки с учётом точек и «предупреждение наблюдения» (fail только в части точек). */
+function effective(db: Db, ctx: Ctx, c: Check): { state: Eff; warning: boolean } {
+  const sigs = rows<Sig>(db, 'SELECT * FROM signals WHERE check_id = ?', c.id);
+  if (c.source !== 'gatus') return { state: sigs[0]?.state ?? 'unknown', warning: false };
+  const live = (pts: string[]) => pts.filter((p) => !pointDown(db, p));
+  const states = live(ctx.points).map((p) => sigs.find((s) => s.point === p)?.state ?? 'unknown');
+  if (!states.length) return { state: 'unknown', warning: false };
+  const fails = states.filter((s) => s === 'fail').length;
+  if (fails === states.length) return { state: 'fail', warning: false };
+  if (states.includes('ok')) return { state: 'ok', warning: fails > 0 };
+  return { state: 'unknown', warning: fails > 0 };
+}
+
+// ---------- окна обслуживания ----------
+
+interface Win { starts_at: string; duration_minutes: number; repeat: 'none' | 'daily' | 'weekly'; scope: string }
+function windowActive(w: Win, now: Date): boolean {
+  const start = Date.parse(w.starts_at);
+  const dur = w.duration_minutes * 60_000;
+  const period = w.repeat === 'daily' ? 86_400_000 : w.repeat === 'weekly' ? 7 * 86_400_000 : 0;
+  const t = now.getTime();
+  if (t < start) return false;
+  const k = period ? Math.floor((t - start) / period) : 0;
+  return t < start + k * period + dur;
+}
+function suppressed(db: Db, now: Date, object: string, depends: string[]): boolean {
+  return rows<Win>(db, 'SELECT * FROM maintenance_windows').some((w) => {
+    if (!windowActive(w, now)) return false;
+    const scope = JSON.parse(w.scope) as string[];
+    return !scope.length || scope.includes(object) || depends.some((d) => scope.includes(d));
+  });
+}
+
+// ---------- очередь уведомлений ----------
+
+function notify(db: Db, ctx: Ctx, kind: string, inc: Incident, extra: Record<string, unknown> = {}) {
+  const cause = getCheck(db, inc.cause_check);
+  const skipped = rows<{ title: string; location: string }>(
+    db,
+    "SELECT c.title, c.location FROM incident_signals s JOIN checks c ON c.id = s.check_id WHERE s.incident_id = ? AND s.role = 'skipped'",
+    inc.id,
+  ).map((s) => ({ check_title: s.title, location: s.location }));
+  const payload: Record<string, unknown> = {
+    incident_id: inc.id, object: inc.object, title: inc.title, check_title: cause?.title ?? '', location: cause?.location ?? '',
+    started_at: inc.started_at, ...extra,
+  };
+  if (skipped.length) payload.skipped = skipped;
+  if (inc.closed_at && inc.state === 'closed') {
+    payload.closed_at = inc.closed_at;
+    payload.duration_s = Math.round((Date.parse(inc.closed_at) - Date.parse(inc.started_at)) / 1000);
+  }
+  const t = iso(ctx.now);
+  db.prepare('INSERT INTO notify_queue (kind, payload, created_at, next_at) VALUES (?, ?, ?, ?)').run(kind, JSON.stringify(payload), t, t);
+}
+
+// ---------- ядро ----------
+
+const active = (db: Db, object: string) =>
+  row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state IN ('open', 'absorbed') ORDER BY id DESC LIMIT 1", object);
+
+function firstFail(db: Db, c: Check, ctx: Ctx): string {
+  const t = rows<Sig>(db, "SELECT * FROM signals WHERE check_id = ? AND state = 'fail' AND first_fail_at IS NOT NULL", c.id)
+    .map((s) => s.first_fail_at!).sort()[0];
+  return t ?? iso(ctx.now);
+}
+
+function addSignal(db: Db, ctx: Ctx, incident: number, c: Check, role: 'cause' | 'member' | 'skipped') {
+  db.prepare('INSERT OR IGNORE INTO incident_signals (incident_id, check_id, point, role, at) VALUES (?, ?, ?, ?, ?)')
+    .run(incident, c.id, '', role, iso(ctx.now));
+}
+
+function closeIncident(db: Db, ctx: Ctx, inc: Incident) {
+  db.prepare("UPDATE incidents SET state = 'closed', closed_at = ? WHERE id = ?").run(iso(ctx.now), inc.id);
+  const closed = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', inc.id)!;
+  if (inc.state === 'open') notify(db, ctx, 'incident.close', closed);
+  // поглощённые, чьи проверки всё ещё неуспешны, становятся самостоятельными; пропущенные перепроверяются
+  for (const ch of rows<Incident>(db, "SELECT * FROM incidents WHERE parent_id = ? AND state = 'absorbed'", inc.id)) {
+    db.prepare("UPDATE incidents SET state = 'open', parent_id = NULL WHERE id = ?").run(ch.id);
+  }
+  for (const s of rows<{ check_id: string }>(db, "SELECT check_id FROM incident_signals WHERE incident_id = ? AND role = 'skipped'", inc.id)) {
+    reevaluate(db, ctx, s.check_id);
+  }
+}
+
+/** Приводит инциденты в соответствие с текущим состоянием проверки. */
+function reevaluate(db: Db, ctx: Ctx, checkId: string) {
+  const c = getCheck(db, checkId);
+  if (!c) return;
+  const eff = effective(db, ctx, c).state;
+  const held = rows<Incident>(
+    db,
+    `SELECT i.* FROM incidents i JOIN incident_signals s ON s.incident_id = i.id
+     WHERE s.check_id = ? AND s.role IN ('cause', 'member') AND i.state IN ('open', 'absorbed')`,
+    checkId,
+  );
+  if (eff === 'ok') {
+    for (const inc of held) {
+      const members = rows<{ check_id: string }>(db, "SELECT DISTINCT check_id FROM incident_signals WHERE incident_id = ? AND role IN ('cause', 'member')", inc.id);
+      if (members.every((m) => { const mc = getCheck(db, m.check_id); return mc && effective(db, ctx, mc).state === 'ok'; })) closeIncident(db, ctx, inc);
+    }
+    return;
+  }
+  if (eff !== 'fail' || held.length) return;
+
+  const deps = dependsOf(c);
+  const own = active(db, c.object);
+  if (own) return addSignal(db, ctx, own.id, c, 'member');
+  for (const d of deps) {
+    const parent = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'open' ORDER BY id DESC LIMIT 1", d);
+    if (parent) return addSignal(db, ctx, parent.id, c, 'skipped');
+  }
+  if (suppressed(db, ctx.now, c.object, deps)) return;
+
+  const last = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'closed' ORDER BY closed_at DESC LIMIT 1", c.object);
+  if (last?.closed_at && ctx.now.getTime() - Date.parse(last.closed_at) <= FLAP_MS) {
+    db.prepare("UPDATE incidents SET state = 'open', closed_at = NULL, reopen_count = reopen_count + 1 WHERE id = ?").run(last.id);
+    addSignal(db, ctx, last.id, c, 'member');
+    return notify(db, ctx, 'incident.reopen', { ...last, state: 'open', closed_at: null });
+  }
+
+  const r = db.prepare('INSERT INTO incidents (object, state, cause_check, title, started_at, opened_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(c.object, 'open', c.id, c.title, firstFail(db, c, ctx), iso(ctx.now));
+  const inc = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', Number(r.lastInsertRowid))!;
+  addSignal(db, ctx, inc.id, c, 'cause');
+  notify(db, ctx, 'incident.open', inc);
+  // зависимые объекты, открытые раньше родителя, поглощаются
+  for (const o of rows<Incident>(db, "SELECT * FROM incidents WHERE state = 'open' AND id <> ?", inc.id)) {
+    const oc = getCheck(db, o.cause_check);
+    if (oc && dependsOf(oc).includes(c.object)) {
+      db.prepare("UPDATE incidents SET state = 'absorbed', parent_id = ? WHERE id = ?").run(inc.id, o.id);
+      notify(db, ctx, 'incident.absorbed', { ...o, state: 'absorbed' }, { cause: { incident_id: inc.id, object: inc.object, title: inc.title } });
+    }
+  }
+}
+
+function setSignal(db: Db, ctx: Ctx, checkId: string, point: string, state: Eff, o: { message?: string; fails?: number; oks?: number; firstFail?: string } = {}) {
+  const prev = row<Sig>(db, 'SELECT * FROM signals WHERE check_id = ? AND point = ?', checkId, point);
+  const changed = !prev || prev.state !== state;
+  const ff = state === 'fail' ? (prev?.state === 'fail' && prev.first_fail_at ? prev.first_fail_at : o.firstFail ?? iso(ctx.now)) : null;
+  db.prepare(
+    `INSERT INTO signals (check_id, point, state, message, fails, oks, first_fail_at, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (check_id, point) DO UPDATE SET state = excluded.state, message = excluded.message, fails = excluded.fails,
+       oks = excluded.oks, first_fail_at = excluded.first_fail_at, changed_at = CASE WHEN ? THEN excluded.changed_at ELSE changed_at END`,
+  ).run(checkId, point, state, o.message ?? '', o.fails ?? prev?.fails ?? 0, o.oks ?? prev?.oks ?? 0, ff, iso(ctx.now), changed ? 1 : 0);
+}
+
+// ---------- входы ----------
+
+export function recordGatus(db: Db, ctx: Ctx, e: { point: string; group?: string; name?: string; state: 'TRIGGERED' | 'RESOLVED'; id: string }): boolean {
+  const c = getCheck(db, e.id);
+  if (!c) return false;
+  const fail = e.state === 'TRIGGERED';
+  const first = iso(new Date(ctx.now.getTime() - (c.failure_threshold - 1) * c.interval_s * 1000));
+  setSignal(db, ctx, c.id, e.point, fail ? 'fail' : 'ok', { firstFail: first });
+  reevaluate(db, ctx, c.id);
+  return true;
+}
+
+export interface OrbitSignal {
+  id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; message: string;
+  first_fail_at?: string; failure?: number; success?: number; interval_s?: number;
+}
+export function recordOrbit(db: Db, ctx: Ctx, s: OrbitSignal): void {
+  db.prepare(
+    `INSERT INTO checks (id, source, object, depends, title, location, interval_s, failure_threshold, success_threshold, updated_at)
+     VALUES (?, 'orbit', ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET object = excluded.object, depends = excluded.depends, title = excluded.title, location = excluded.location,
+       interval_s = excluded.interval_s, failure_threshold = excluded.failure_threshold, success_threshold = excluded.success_threshold, updated_at = excluded.updated_at`,
+  ).run(s.id, s.object, JSON.stringify(s.depends ?? []), s.title, s.location ?? '', s.interval_s ?? ctx.defaults.interval_s,
+    s.failure ?? ctx.defaults.failure, s.success ?? ctx.defaults.success, iso(ctx.now));
+  const c = getCheck(db, s.id)!;
+  const prev = row<Sig>(db, "SELECT * FROM signals WHERE check_id = ? AND point = ''", s.id);
+  const fails = s.ok ? 0 : (prev?.fails ?? 0) + 1;
+  const oks = s.ok ? (prev?.oks ?? 0) + 1 : 0;
+  let state: Eff = prev?.state ?? 'unknown';
+  if (fails >= c.failure_threshold) state = 'fail';
+  else if (oks >= c.success_threshold) state = 'ok';
+  const firstFail = fails === 1 ? s.first_fail_at ?? iso(ctx.now) : prev?.first_fail_at ?? undefined;
+  setSignal(db, ctx, s.id, '', state, { message: s.message, fails, oks, firstFail });
+  // first_fail_at хранится и при накоплении неудач до порога
+  if (state !== 'fail' && fails > 0) db.prepare("UPDATE signals SET first_fail_at = ? WHERE check_id = ? AND point = ''").run(firstFail ?? null, s.id);
+  reevaluate(db, ctx, s.id);
+}
+
+export interface KomodoAlert {
+  _id?: { $oid?: string }; ts?: number; resolved?: boolean; target?: { type?: string; id?: string };
+  data?: { type?: string; data?: Record<string, unknown> };
+}
+export function komodoDedupKey(a: KomodoAlert): string {
+  return `${a._id?.$oid ?? `${a.data?.type}+${a.target?.id}+${a.ts}`}:${a.resolved ? 1 : 0}`;
+}
+
+const KIND: Record<string, [string, string]> = { ServerCpu: ['cpu', 'CPU'], ServerMem: ['mem', 'память'], ServerDisk: ['disk', 'диск'] };
+
+/** Определяет проверку Komodo по тревоге; создаёт строку каталога, если её нет. null: тип не ведёт сигналов. */
+function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff } | null {
+  const d = a.data?.data ?? {};
+  const name = String(d.name ?? '');
+  const type = a.data?.type ?? '';
+  let id: string; let object: string; let depends: string[] = []; let title: string; let state: Eff;
+  if (!name) return null;
+  if (type === 'ServerUnreachable') {
+    id = `komodo.server.${name}`; object = `server:${name}`; title = 'Сервер недоступен (Komodo)'; state = a.resolved ? 'ok' : 'fail';
+  } else if (type === 'StackStateChange') {
+    id = `komodo.stack.${name}`;
+    const server = String(d.server_name ?? '');
+    object = `service:${server}:${name}`; depends = [`server:${server}`]; title = `Стек ${name}`;
+    const to = String(d.to ?? '');
+    state = to === 'running' ? 'ok' : to === 'unknown' ? 'unknown' : 'fail';
+    if (getCheck(db, id)) object = '';
+  } else if (KIND[type]) {
+    const [kind, label] = KIND[type];
+    id = `komodo.resource.${name}.${kind}`; object = `resource:${name}:${kind}`; depends = [`server:${name}`];
+    title = `Ресурс ${label}: ${name}`; state = a.resolved ? 'ok' : 'fail';
+  } else return null;
+  if (object) {
+    db.prepare(
+      `INSERT OR IGNORE INTO checks (id, source, object, depends, title, location, interval_s, failure_threshold, success_threshold, updated_at)
+       VALUES (?, 'komodo', ?, ?, ?, '', ?, ?, ?, ?)`,
+    ).run(id, object, JSON.stringify(depends), title, ctx.defaults.interval_s, ctx.defaults.failure, ctx.defaults.success, iso(ctx.now));
+  }
+  return { id, state };
+}
+
+export function recordKomodo(db: Db, ctx: Ctx, a: KomodoAlert): boolean {
+  const k = komodoCheck(db, ctx, a);
+  if (!k) return false;
+  setSignal(db, ctx, k.id, '', k.state, { firstFail: iso(new Date(a.ts ?? ctx.now.getTime())) });
+  reevaluate(db, ctx, k.id);
+  return true;
+}
+
+export function tick(db: Db, ctx: Ctx): void {
+  for (const c of rows<Check>(db, 'SELECT * FROM checks')) reevaluate(db, ctx, c.id);
+}
+
+// ---------- сверка ----------
+
+export interface GatusStatus { key: string; results?: { success: boolean; timestamp?: string }[] }
+
+/** statuses = null: точка недоступна, её сигналы «неизвестно». */
+export function reconcileGatus(db: Db, ctx: Ctx, point: string, statuses: GatusStatus[] | null): void {
+  for (const c of rows<Check>(db, "SELECT * FROM checks WHERE source = 'gatus'")) {
+    if (statuses === null) { setSignal(db, ctx, c.id, point, 'unknown'); reevaluate(db, ctx, c.id); continue; }
+    const res = statuses.find((s) => s.key === c.gatus_key)?.results ?? [];
+    const tail = (n: number) => (res.length >= n ? res.slice(-n) : []);
+    const okRun = tail(c.success_threshold);
+    const failRun = tail(c.failure_threshold);
+    if (okRun.length && okRun.every((r) => r.success)) setSignal(db, ctx, c.id, point, 'ok');
+    else if (failRun.length && failRun.every((r) => !r.success)) setSignal(db, ctx, c.id, point, 'fail', { firstFail: failRun[0].timestamp ?? iso(ctx.now) });
+    else continue;
+    reevaluate(db, ctx, c.id);
+  }
+}
+
+/** openAlerts = null: Komodo недоступен. */
+export function reconcileKomodo(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null): void {
+  const serverChecks = rows<Check>(db, "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')");
+  if (openAlerts === null) {
+    for (const c of serverChecks) { setSignal(db, ctx, c.id, '', 'unknown'); reevaluate(db, ctx, c.id); }
+    return;
+  }
+  const open = new Set<string>();
+  for (const a of openAlerts) {
+    if (a.resolved !== false || !a.data?.type || a.data.type === 'StackStateChange') continue;
+    const k = komodoCheck(db, ctx, a);
+    if (!k) continue;
+    open.add(k.id);
+    setSignal(db, ctx, k.id, '', 'fail', { firstFail: iso(new Date(a.ts ?? ctx.now.getTime())) });
+    reevaluate(db, ctx, k.id);
+  }
+  for (const c of serverChecks) {
+    if (open.has(c.id)) continue;
+    setSignal(db, ctx, c.id, '', 'ok');
+    reevaluate(db, ctx, c.id);
+  }
+}
+
+// ---------- для API ----------
+
+export function monitoringState(db: Db, ctx: Ctx) {
+  const out = rows<Check>(db, 'SELECT * FROM checks ORDER BY object, id').map((c) => {
+    const e = effective(db, ctx, c);
+    return {
+      id: c.id, object: c.object, title: c.title, location: c.location, state: e.state, observation_warning: e.warning,
+      signals: rows<Sig & { message: string; changed_at: string }>(db, 'SELECT * FROM signals WHERE check_id = ? ORDER BY point', c.id),
+    };
+  });
+  return { points: ctx.points.map((p) => ({ point: p, available: !pointDown(db, p) })), checks: out };
+}
