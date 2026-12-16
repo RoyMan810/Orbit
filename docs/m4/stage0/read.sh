@@ -1,0 +1,13 @@
+# прототип read.sh modules/firewall-ufw: секции с маркерами, только чтение
+s() { echo "### orbit:$1"; }
+s os; . /etc/os-release; echo "$ID $VERSION_ID"
+s ufw-version; command -v ufw >/dev/null && ufw version | sed -n 1p || echo none
+s ufw-conf; grep -h '^ENABLED=' /etc/ufw/ufw.conf 2>/dev/null; grep -h '^IPV6=' /etc/default/ufw 2>/dev/null
+s status; ufw status verbose 2>&1
+s added; ufw show added 2>&1
+s sshd-port; sshd -T 2>/dev/null | awk '/^port /{print $2}'
+s rollback-timer; systemctl show orbit-ufw-rollback.timer -p ActiveState,NextElapseUSecMonotonic
+s docker-backend; docker info --format '{{json .FirewallBackend}}' 2>&1
+s ip-forward; sysctl -n net.ipv4.ip_forward
+s docker-published; for c in $(docker ps -q 2>/dev/null); do docker inspect -f '{{.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}' $c; done
+s end

@@ -238,6 +238,18 @@
             "properties": {
               "ssh": {
                 "$ref": "#/definitions/ssh"
+              },
+              "manage": {
+                "type": "boolean"
+              },
+              "delete_foreign": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "string",
+                  "maxLength": 300,
+                  "pattern": "^ufw [^\\n\\r]+$"
+                }
               }
             }
           },

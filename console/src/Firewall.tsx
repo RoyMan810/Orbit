@@ -1,0 +1,130 @@
+import { useEffect, useState } from 'react';
+import { api, useDraft } from './api.ts';
+import { FieldIssues, IssueList } from './Issues.tsx';
+import { checkVerdict, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setFwPerServer, toggleForeign, type FirewallServer, type Topology } from './lib.ts';
+import { Link } from './nav.tsx';
+import { text } from './text.ts';
+
+const t = text.firewall;
+const red = { color: '#b00020' } as const;
+const warn = { color: '#8a6d00' } as const;
+/** boolean | null словами: null это «неизвестно», не «нет». */
+const yn = (v: boolean | null) => (v === null ? t.unknown : v ? t.yes : t.no);
+
+function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit: (n: Topology) => void; issues: import('./lib.ts').Issue[] }) {
+  const o = s.observed;
+  const per = fwPerServer(top, s.id);
+  const manage = per.manage ?? false;
+  const marked = per.delete_foreign ?? [];
+  const base = `firewall.per_server.${s.id}`;
+  return (
+    <fieldset>
+      <legend>{s.id}{s.address && ` (${s.address})`}</legend>
+      <label><input type="checkbox" checked={manage} onChange={(e) => edit(setFwPerServer(top, s.id, { manage: e.target.checked }))} /> {t.manage}</label>
+      {manage && s.observed?.enabled !== true && <p style={warn}>{t.manageWarn}</p>}
+      <FieldIssues issues={issues} path={base} deep />
+      {s.observed_error && <p role="alert" style={red}>{t.readError}: {s.observed_error}</p>}
+      {o && (
+        <p>
+          {!o.installed ? t.notInstalled : o.enabled ? t.enabled : t.disabled}
+          {o.defaults && <>; {t.defaults}: {o.defaults.incoming}/{o.defaults.outgoing}/{o.defaults.routed}</>}
+          {o.ipv6 !== null && <>; {t.ipv6}: {yn(o.ipv6)}</>}
+          {o.rollback_armed && <strong style={red}> {t.rollbackArmed}</strong>}
+        </p>
+      )}
+      {(s.warnings.length > 0 || s.drift.length > 0) && <ul style={warn}>{[...s.warnings, ...s.drift].map((w, n) => <li key={n}>{w}</li>)}</ul>}
+
+      {manage && (
+        <>
+          <h4>{t.desired}</h4>
+          <table><tbody>
+            {s.desired.map((r, n) => (
+              <tr key={n}><td>{fmtPort(r.port)}/{r.proto}</td><td>{fmtFrom(r.from, t.all)}</td><td>{r.tag}</td><td>{!s.diff ? t.unknown : isPlannedAdd(s.diff, r) ? t.willAdd : t.present}</td></tr>
+            ))}
+          </tbody></table>
+          {s.diff && s.diff.remove.length > 0 && (
+            <><h4>{t.willRemove}</h4><ul>{s.diff.remove.map((r, n) => <li key={n}><code>{r.raw}</code></li>)}</ul></>
+          )}
+        </>
+      )}
+
+      {s.foreign.length > 0 && (
+        <>
+          <h4>{t.foreign}</h4>
+          <p>{t.foreignHint}</p>
+          <table><tbody>
+            {s.foreign.map((r) => (
+              <tr key={r.raw}>
+                <td><code>{r.raw}</code></td>
+                <td><label><input type="checkbox" checked={marked.includes(r.raw)} onChange={(e) => edit(setFwPerServer(top, s.id, { delete_foreign: toggleForeign(per.delete_foreign, r.raw, e.target.checked) }))} /> {t.deleteForeign}</label></td>
+              </tr>
+            ))}
+          </tbody></table>
+        </>
+      )}
+
+      {o?.docker && (
+        <>
+          <h4>{t.docker}</h4>
+          <p>{t.backend}: {o.docker.backend ?? '—'}; ip_forward: {yn(o.docker.ip_forward)}</p>
+          {o.docker.backend === 'nftables' && <p style={warn}>{t.nftables}</p>}
+          {o.docker.backend === 'nftables' && o.docker.ip_forward === false && <p style={red}>{t.noForward}</p>}
+          <ul style={warn}>{o.docker.published.map((p, n) => <li key={n}>{t.published(p.port, p.proto, p.container, p.host_ip)}</li>)}</ul>
+        </>
+      )}
+
+      {s.check && (
+        <>
+          <h4>{t.check} ({t.checkedAt} {s.check.at}{s.check.from_server && `, ${s.check.from_server}`})</h4>
+          {s.check.status === 'not-checked' && <p>{t.notChecked}: {s.check.reason}</p>}
+          {s.check.status === 'done' && (
+            <table>
+              <thead><tr><th>{t.cols.address}</th><th>{t.cols.port}</th><th>{t.cols.expect}</th><th>{t.cols.result}</th></tr></thead>
+              <tbody>
+                {s.check.results.map((c, n) => {
+                  const v = checkVerdict(c);
+                  return (
+                    <tr key={n} style={v === 'mismatch' ? red : v === 'unknown' ? warn : undefined}>
+                      <td>{c.address}</td><td>{c.port}/{c.proto}</td><td>{t.expect[c.expect]}</td>
+                      <td>{t.result[c.result]} ({t.verdict[v]})</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+    </fieldset>
+  );
+}
+
+export function Firewall() {
+  const d = useDraft();
+  const [servers, setServers] = useState<FirewallServer[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    api<{ servers: FirewallServer[] }>('/api/firewall').then((r) => setServers(r.servers), (e: Error) => setErr(e.message));
+  }, []);
+  const runCheck = () => {
+    setChecking(true);
+    api<{ servers: FirewallServer[] }>('/api/firewall/check', 'POST', {}).then((r) => setServers(r.servers), (e: Error) => setErr(e.message)).finally(() => setChecking(false));
+  };
+
+  const top = d.topology;
+  if (d.error || err) return <p role="alert">{d.error ?? err}</p>;
+  if (!top || !servers) return <p>{text.loading}</p>;
+  return (
+    <>
+      <h2>{text.nav.firewall}</h2>
+      <IssueList issues={d.issues} />
+      <p>
+        <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{text.save}</button>{' '}
+        <button disabled={checking} onClick={runCheck}>{checking ? t.checking : t.checkRun}</button>{' '}
+        <Link href="/plan">{t.toPlan}</Link> {d.status}
+      </p>
+      {servers.map((s) => <Card key={s.id} s={s} top={top} edit={d.setTopology} issues={d.issues} />)}
+    </>
+  );
+}

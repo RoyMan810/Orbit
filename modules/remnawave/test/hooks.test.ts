@@ -5,7 +5,7 @@ import { buildContext } from '../../../server/src/render/context.ts';
 import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
-import { grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
+import { firewall, grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
 import { redactInbound } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
@@ -409,5 +409,88 @@ describe('grant (CR-22)', () => {
     expect(r.status).toBe('fail');
     expect(r.message).toContain('не объявил права');
     expect(panel.calls).toEqual([]);
+  });
+});
+
+describe('firewall', () => {
+  type Rule = { port: number | [number, number]; proto: string; from: string };
+  const fw = (r: { out?: string }) => JSON.parse(r.out!) as { status: string; message?: string; firewall?: { rules: Rule[]; drift?: string[] } };
+  /** Панель с подключённой нодой main и заданными inbound (rawInbound с «секретом»). */
+  async function withInbounds(raws: Record<string, unknown>[], topo = t1()) {
+    const { panel, secrets } = await wired();
+    await run(wire, panel, input('wire', 'node', 'main', topo, secrets));
+    panel.state.inbounds = raws.map((rawInbound, n) => ({ uuid: `in-${n}`, profileUuid: PROFILE, tag: `t${n}`, rawInbound: { ...rawInbound, privateKey: 'TOP-SECRET-KEY' } }));
+    return { panel, i: input('firewall', 'node', 'main', topo, secrets) };
+  }
+  const rulesOf = async (raws: Record<string, unknown>[], topo = t1()) => {
+    const { panel, i } = await withInbounds(raws, topo);
+    const r = await run(firewall, panel, i);
+    expect(r.out).not.toContain('TOP-SECRET-KEY');
+    return fw(r);
+  };
+
+  it('shadowsocks tcp,udp -> два правила; vless raw -> tcp', async () => {
+    const r = await rulesOf([{ protocol: 'shadowsocks', port: 1234, settings: { network: 'tcp,udp' } }, { protocol: 'vless', port: '443', streamSettings: { network: 'raw' } }]);
+    expect(r.firewall!.rules).toEqual([
+      { port: 1234, proto: 'tcp', from: 'any' },
+      { port: 1234, proto: 'udp', from: 'any' },
+      { port: 443, proto: 'tcp', from: 'any' },
+    ]);
+  });
+  it('hysteria и xhttp h3 -> udp, xhttp h3+h2 -> tcp', async () => {
+    const r = await rulesOf([
+      { protocol: 'hysteria', port: 8443, streamSettings: { network: 'hysteria' } },
+      { protocol: 'vless', port: 9443, streamSettings: { network: 'xhttp', tlsSettings: { alpn: ['h3'] } } },
+      { protocol: 'vless', port: 9444, streamSettings: { network: 'xhttp', tlsSettings: { alpn: ['h3', 'h2'] } } },
+    ]);
+    expect(r.firewall!.rules.map((x) => `${x.port}/${x.proto}`)).toEqual(['8443/udp', '9443/udp', '9444/tcp']);
+  });
+  it('диапазон и список портов', async () => {
+    const r = await rulesOf([{ protocol: 'vless', port: '1000-1002' }, { protocol: 'vless', port: '80,2000-2010' }]);
+    expect(r.firewall!.rules.map((x) => x.port)).toEqual([[1000, 1002], 80, [2000, 2010]]);
+  });
+  it('listen на loopback пропущен, env: в drift', async () => {
+    const r = await rulesOf([{ protocol: 'vless', port: 10000, listen: '127.0.0.1' }, { protocol: 'vless', port: 'env:XRAY_PORT' }]);
+    expect(r.firewall!.rules).toEqual([]);
+    expect(r.firewall!.drift).toEqual(['порт inbound t1 задан переменной окружения, правило не создано']);
+  });
+  it('bridge-порт входящего каскада: vless tcp, hysteria2 udp, от сервера-источника', async () => {
+    const t = t1();
+    const link = { kind: 'cascade' as const, to: 'main', expected_exit_ip: '203.0.113.9' };
+    t.links = [
+      { ...link, id: 'a', from: 'edge1', outbound: 'vless', bridge_port: 8444 },
+      { ...link, id: 'b', from: 'edge2', outbound: 'hysteria2', bridge_port: 8445 },
+      { ...link, id: 'c', from: 'main', to: 'other', outbound: 'vless', bridge_port: 8446 },
+    ];
+    const r = await rulesOf([{ protocol: 'vless', port: 10000, listen: '127.0.0.1' }], t);
+    expect(r.firewall!.rules).toEqual([
+      { port: 8444, proto: 'tcp', from: 'server:edge1' },
+      { port: 8445, proto: 'udp', from: 'server:edge2' },
+    ]);
+  });
+  it('нет inbound или профиля у ноды: fail без секретов, не ok с пустым списком', async () => {
+    const none = await withInbounds([]);
+    const r1 = fw(await run(firewall, none.panel, none.i));
+    expect(r1).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдены активные inbound') });
+    const { panel, i } = await withInbounds([{ protocol: 'vless', port: 443 }]);
+    (panel.state.nodes[0] as { configProfile?: unknown }).configProfile = undefined;
+    const out = await run(firewall, panel, i);
+    expect(fw(out)).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдены активные inbound') });
+    expect(out.out).not.toContain('TOP-SECRET-KEY');
+  });
+  it('ответ панели не JSON: сообщение без фрагмента тела', async () => {
+    const { panel, i } = await withInbounds([{ protocol: 'vless', port: 443 }]);
+    const deps = { ...panel.deps, fetch: (async (u: string, init?: RequestInit) => (String(u).endsWith('/api/nodes') ? new Response('{"k":TOP-SECRET-BODY', { status: 200 }) : panel.deps.fetch(u, init))) as typeof fetch };
+    const out = await execute(firewall, i, deps);
+    expect(fw(out).status).toBe('fail');
+    expect(out.out).not.toContain('TOP-SECRET-BODY');
+  });
+  it('нода не найдена в панели -> fail с причиной; роль не node -> пусто без обращения к панели', async () => {
+    const { panel, secrets } = await wired();
+    const r = fw(await run(firewall, panel, input('firewall', 'node', 'main', t1(), secrets)));
+    expect(r).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдена') });
+    const p = fakePanel();
+    expect(fw(await run(firewall, p, input('firewall', 'panel', 'main')))).toEqual({ status: 'ok', firewall: { rules: [] } });
+    expect(p.calls).toEqual([]);
   });
 });

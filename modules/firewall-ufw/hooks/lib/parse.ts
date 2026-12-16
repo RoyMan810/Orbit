@@ -1,0 +1,96 @@
+// Разбор вывода read.sh в FirewallState (чистые функции, без ввода-вывода).
+import type { FirewallState, ObservedRule } from '../../../../server/src/hooks/runner.ts';
+
+/** Секции `### orbit:<имя>`; без `### orbit:end` вывод считается битым. */
+export function splitSections(text: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  let cur: string[] | null = null;
+  let ended = false;
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^### orbit:(\S+)$/.exec(line);
+    if (m) {
+      if (m[1] === 'end') {
+        ended = true;
+        break;
+      }
+      cur = out[m[1]] = [];
+    } else cur?.push(line);
+  }
+  if (!ended) throw new Error('вывод чтения состояния оборван: нет «### orbit:end»');
+  return out;
+}
+
+const PORT = String.raw`(\d+)(?::(\d+))?`;
+const FROM_FORM = new RegExp(String.raw`^from (\S+) to any port ${PORT}(?: proto (tcp|udp))?$`);
+const SHORT_FORM = new RegExp(String.raw`^${PORT}(?:/(tcp|udp))?$`);
+
+const portOf = (a: string, b?: string): number | [number, number] => (b ? [Number(a), Number(b)] : Number(a));
+
+/** Строка `ufw <действие> ...` из `ufw show added`. Неизвестная форма: port 0, proto any (ядро сочтёт правило чужим), raw сохранён. */
+export function parseRule(raw: string): ObservedRule {
+  const unknown: ObservedRule = { port: 0, proto: 'any', from: null, comment: null, v6: null, raw, delete_argv: null };
+  const head = /^ufw (allow|deny|limit|reject) (.*)$/.exec(raw);
+  if (!head) return unknown;
+  const cm = / comment '([^']*)'$/.exec(head[2]);
+  const spec = cm ? head[2].slice(0, cm.index) : head[2];
+  // не allow: правило чужое, метку не принимаем
+  const comment = head[1] === 'allow' ? (cm?.[1] ?? null) : null;
+  const argv = (spec: string) => ['delete', head[1], ...spec.split(' '), ...(cm ? ['comment', cm[1]] : [])];
+  let m = FROM_FORM.exec(spec);
+  if (m) return { port: portOf(m[2], m[3]), proto: (m[4] as 'tcp' | 'udp' | undefined) ?? 'any', from: m[1], comment, v6: m[1].includes(':'), raw, delete_argv: argv(spec) };
+  m = SHORT_FORM.exec(spec);
+  if (m) return { port: portOf(m[1], m[2]), proto: (m[3] as 'tcp' | 'udp' | undefined) ?? 'any', from: null, comment, v6: null, raw, delete_argv: argv(spec) };
+  return unknown;
+}
+
+const kv = (lines: string[] = []) => Object.fromEntries(lines.flatMap((l) => { const m = /^(\w+)=(.*)$/.exec(l.trim()); return m ? [[m[1], m[2]]] : []; }));
+
+function parseDocker(s: Record<string, string[]>): FirewallState['docker'] {
+  // публикации разбираются независимо от бэкенда: `docker info` мог отдать null или ошибку, а контейнеры при этом есть
+  let backend: string | null = null;
+  let backendOk = true;
+  try {
+    backend = (JSON.parse((s['docker-backend'] ?? []).join('\n')) as { Driver?: string } | null)?.Driver ?? null;
+  } catch {
+    backendOk = false;
+  }
+  const fwd = (s['ip-forward'] ?? []).join('').trim();
+  const published: NonNullable<FirewallState['docker']>['published'] = [];
+  for (const line of s['docker-published'] ?? []) {
+    const [name, mode, json] = line.split('|');
+    if (!json || mode === 'host') continue;
+    let ports: Record<string, { HostIp: string; HostPort: string }[] | null>;
+    try {
+      ports = JSON.parse(json);
+    } catch {
+      continue;
+    }
+    for (const [key, binds] of Object.entries(ports ?? {})) {
+      const proto = key.split('/')[1];
+      if (proto !== 'tcp' && proto !== 'udp') continue;
+      for (const b of binds ?? []) if (['', '0.0.0.0', '::'].includes(b.HostIp)) published.push({ container: name.replace(/^\//, ''), port: Number(b.HostPort), proto, host_ip: b.HostIp });
+    }
+  }
+  if (!backendOk && published.length === 0) return null; // docker не установлен или не отвечает
+  return { backend, ip_forward: fwd === '' ? null : fwd === '1', published };
+}
+
+export function parseObserved(text: string): FirewallState {
+  const s = splitSections(text);
+  const installed = (s['ufw-version'] ?? []).join('').trim() !== 'none' && (s['ufw-version'] ?? []).join('').trim() !== '';
+  const conf = kv(s['ufw-conf']);
+  const status = (s.status ?? []).find((l) => l.startsWith('Status:'));
+  const d = /^Default: (\w+) \(incoming\), (\w+) \(outgoing\), (\w+) \(routed\)$/m.exec((s.status ?? []).join('\n'));
+  const sshd = Number((s['sshd-port'] ?? [])[0]);
+  const timer = kv(s['rollback-timer']);
+  return {
+    installed,
+    enabled: status ? status === 'Status: active' : conf.ENABLED === 'yes',
+    ipv6: conf.IPV6 ? conf.IPV6 === 'yes' : null,
+    defaults: d ? { incoming: d[1], outgoing: d[2], routed: d[3] } : null,
+    sshd_port: Number.isInteger(sshd) && sshd > 0 ? sshd : null,
+    rollback_armed: !!timer.NextElapseUSecMonotonic && timer.NextElapseUSecMonotonic !== 'infinity',
+    rules: (s.added ?? []).filter((l) => l.startsWith('ufw ')).map(parseRule),
+    docker: parseDocker(s),
+  };
+}

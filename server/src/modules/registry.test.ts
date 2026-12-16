@@ -204,3 +204,23 @@ describe('exposePort', () => {
     expect(exposePort(e, { p: 9100 }, { p: 9000 })).toBe(9100);
   });
 });
+
+describe('loadModules: firewall (CR-25)', () => {
+  const mod = (from: string) =>
+    fixture({ foo: { 'module.yaml': base().replace('    stack:', `    firewall:\n      - {port: 80, proto: tcp, from: "${from}"}\n    stack:`), 't.hbs': '' } });
+  it('допустимые from и config_key', () => {
+    for (const f of ['any', 'admin', 'managed', 'role:controller', 'role:ingress', 'role:bar', 'server:main']) expect(() => loadModules(mod(f)), f).not.toThrow();
+  });
+  it('неизвестная роль и неверный from', () => {
+    expect(errorsOf(mod('role:ghost'))).toEqual(['modules/foo/module.yaml: roles.bar.firewall[0].from: роль "ghost" неизвестна']);
+    expect(errorsOf(mod('nowhere')).length).toBeGreaterThan(0);
+  });
+  it('модуль без ролей допустим, поле firewall модуля отвергается', () => {
+    const ok = fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\nprovides:\n  - {capability: firewall.ufw}\n' } });
+    expect(loadModules(ok).get('ufw')?.roles).toEqual({});
+    expect(errorsOf(fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\n' } })).length).toBeGreaterThan(0);
+    expect(errorsOf(fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\nprovides: []\n' } })).length).toBeGreaterThan(0);
+    const bad = fixture({ ufw: { 'module.yaml': 'id: ufw\nversion: 1.0.0\nroles: {}\nprovides:\n  - {capability: firewall.ufw}\nfirewall: []\n' } });
+    expect(errorsOf(bad)[0]).toContain('лишнее поле "firewall"');
+  });
+});

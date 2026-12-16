@@ -13,9 +13,9 @@ const version = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() a
 describe('migrate', () => {
   it('применяет миграции на чистой БД и повторный запуск ничего не делает', () => {
     const db = openDb(':memory:');
-    expect(version(db)).toBe(3);
+    expect(version(db)).toBe(4);
     migrate(db);
-    expect(version(db)).toBe(3);
+    expect(version(db)).toBe(4);
     expect(listJournal(db)).toEqual({ revisions: [], procedures: [] });
   });
 

@@ -3,6 +3,7 @@ import { join, resolve, sep } from 'node:path';
 import type { ErrorObject, ValidateFunction } from 'ajv';
 import { parse } from 'yaml';
 import { createAjv } from '../ajv.ts';
+import type { FirewallFrom } from '../hooks/runner.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
 import { writeOnlyInSchema } from '../topology/secrets.ts';
 import schema from './manifest.schema.json' with { type: 'json' };
@@ -26,11 +27,17 @@ export interface ExposeSpec {
 }
 /** Фактический порт expose по параметрам роли и модуля (те же правила, что у ports[] с config_key). */
 export function exposePort(e: ExposeSpec, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
-  if (typeof e.port === 'number') return e.port;
-  const own = roleConfig?.[e.port.config_key];
-  const v = typeof own === 'number' ? own : moduleConfig?.[e.port.config_key];
-  return typeof v === 'number' ? v : e.port.default;
+  return resolvePort(e.port, roleConfig, moduleConfig);
 }
+/** Порт из числа или параметра: role_config роли, затем modules.<id>.config, иначе default. */
+export function resolvePort(port: ExposePort, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
+  if (typeof port === 'number') return port;
+  const own = roleConfig?.[port.config_key];
+  const v = typeof own === 'number' ? own : moduleConfig?.[port.config_key];
+  return typeof v === 'number' ? v : port.default;
+}
+/** Статическое правило файрвола роли (CR-25): порт, протокол и допустимые источники. */
+export type FirewallDecl = ({ port: number } | { config_key: string; default: number }) & { proto: 'tcp' | 'udp'; from: FirewallFrom };
 export interface PortSpec {
   port: number;
   proto: 'tcp' | 'udp';
@@ -83,8 +90,10 @@ export interface RoleSpec {
   restart_dangerous?: boolean;
   /** Роли нужен адрес сервера: без корректного адреса топология невалидна (R1). По умолчанию false. */
   requires_address?: boolean;
+  /** Правила файрвола роли (CR-25); сервер с manage получает их автоматически. */
+  firewall?: FirewallDecl[];
 }
-export type HookName = 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
+export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
 export interface ModuleManifest {
   id: string;
   version: string;
@@ -92,7 +101,6 @@ export interface ModuleManifest {
   requires?: Requirement[];
   provides?: Provision[];
   config_schema?: string;
-  firewall?: (PortSpec & { from?: string })[];
   backup?: Record<string, unknown>;
   checks?: string;
   detect?: Record<string, unknown>;
@@ -255,6 +263,16 @@ export function loadModules(dir: string): ModuleRegistry {
       }
     }
     modules.set(m.id, m);
+  }
+  // firewall.from = role:<роль>: роль должна быть известна (роль модуля, ingress или встроенная)
+  const knownRoles = new Set([...Object.keys(BUILTIN_ROLES), INGRESS_ROLE, ...[...modules.values()].flatMap((m) => Object.keys(m.roles))]);
+  for (const m of modules.values()) {
+    for (const [rn, role] of Object.entries(m.roles)) {
+      (role.firewall ?? []).forEach((f, i) => {
+        const ref = f.from.startsWith('role:') ? f.from.slice(5) : null;
+        if (ref !== null && !knownRoles.has(ref)) errors.push(`modules/${m.id}/module.yaml: roles.${rn}.firewall[${i}].from: роль "${ref}" неизвестна`);
+      });
+    }
   }
   if (errors.length) throw new ModuleLoadError(errors);
   type Compiled = { validate: ValidateFunction } | undefined;

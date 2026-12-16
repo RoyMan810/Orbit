@@ -126,3 +126,8 @@ export function renderTopology(topology: Topology, registry: ModuleRegistry): De
   }
   return { servers };
 }
+
+/** Шаблон Handlebars вне стеков (скрипты модулей, например firewall-ufw): те же хелперы, строгий режим. */
+export function renderTemplate(file: string, ctx: unknown): string {
+  return hbs.compile(readFileSync(file, 'utf8'), { strict: true, noEscape: true })(ctx);
+}

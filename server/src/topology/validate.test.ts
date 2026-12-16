@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
+import type { FirewallDecl } from '../modules/registry.ts';
 import type { Topology } from './types.ts';
 import { validateTopology } from './validate.ts';
 
@@ -273,5 +274,48 @@ describe('validateTopology: B1', () => {
     const t = singleServer();
     t.firewall.admin_allow_from = [];
     expect(check(t)).toMatchObject([{ rule: 'R6', severity: 'error', path: 'firewall.admin_allow_from' }]);
+  });
+});
+
+describe('validateTopology: управление файрволом (CR-25)', () => {
+  const managed = () => {
+    const t = twoServers();
+    t.firewall.admin_allow_from = ['198.51.100.7'];
+    t.firewall.per_server = { ru1: { manage: true } };
+    return t;
+  };
+  const withFw = (rules: FirewallDecl[]) => {
+    const r = fixtureRegistry();
+    r.roleOwner('test-node')!.role.firewall = rules;
+    return r;
+  };
+  it('без manage: delete_foreign даёт предупреждение', () => {
+    const t = managed();
+    t.firewall.per_server = { ru1: { delete_foreign: ['ufw allow 25'] } };
+    expect(check(t)).toMatchObject([{ rule: 'R6', severity: 'warning', path: 'firewall.per_server.ru1.delete_foreign' }]);
+  });
+  it('нет источников SSH', () => {
+    const t = managed();
+    t.firewall.admin_allow_from = [];
+    expect(check(t).map((i) => i.path)).toEqual(['firewall.admin_allow_from', 'firewall.per_server.ru1.ssh.allow_from']);
+    t.firewall.per_server!.ru1.ssh = { allow_from: ['192.0.2.1'] };
+    expect(check(t).map((i) => i.path)).toEqual(['firewall.admin_allow_from']);
+  });
+  it('порт SSH вне диапазона', () => {
+    const t = managed();
+    t.firewall.ssh = { port: 70000 };
+    expect(check(t)).toMatchObject([{ rule: 'schema' }]);
+  });
+  it('role:/managed/server: требуют IP адреса других серверов', () => {
+    const t = managed();
+    t.servers[3].address = 'de1.example.com';
+    const r = validateTopology(t, withFw([{ port: 2222, proto: 'tcp', from: 'managed' }]));
+    expect(r).toEqual([expect.objectContaining({ rule: 'R6', severity: 'error', path: 'servers[3].address' })]);
+    t.servers[3].address = '203.0.113.32'; t.servers[0].address = '203.0.113.10';
+    expect(validateTopology(t, withFw([{ port: 2222, proto: 'tcp', from: 'managed' }]))).toEqual([]);
+  });
+  it('server: на несуществующий сервер', () => {
+    const r = validateTopology(managed(), withFw([{ port: 2222, proto: 'tcp', from: 'server:ghost' }]));
+    expect(r).toMatchObject([{ rule: 'R6', severity: 'error', path: 'firewall.per_server.ru1' }]);
   });
 });

@@ -52,7 +52,7 @@ export interface PanelNode {
   isConnected?: boolean;
   isConnecting?: boolean;
   isDisabled?: boolean;
-  configProfile?: { activeConfigProfileUuid?: string | null };
+  configProfile?: { activeConfigProfileUuid?: string | null; activeInbounds?: (string | { uuid: string })[] };
 }
 export interface PanelUser {
   uuid?: string;
@@ -141,7 +141,13 @@ export class PanelClient {
     }
     const text = await res.text();
     if (!text) return undefined as T;
-    const json = JSON.parse(text) as { response?: T };
+    let json: { response?: T };
+    try {
+      json = JSON.parse(text) as { response?: T };
+    } catch {
+      // текст ошибки JSON.parse цитирует тело ответа, а оно может содержать секреты
+      throw new PanelUnreachable(`Remnawave ${method} ${path}: ответ не JSON`);
+    }
     return (json.response ?? json) as T;
   }
 
@@ -191,6 +197,10 @@ export class PanelClient {
   async profileInbounds(token: string, profileUuid: string): Promise<string[]> {
     const r = await this.call<{ inbounds: { uuid: string; profileUuid: string }[] }>('GET', '/api/config-profiles/inbounds', { token });
     return r.inbounds.filter((i) => i.profileUuid === profileUuid).map((i) => i.uuid);
+  }
+  /** Inbound всех профилей вместе с rawInbound (секреты!): только для разбора портов хуком firewall, дальше не передавать. */
+  async inboundsRaw(token: string): Promise<{ uuid: string; profileUuid: string; tag?: string; port?: number; rawInbound?: unknown }[]> {
+    return (await this.call<{ inbounds: { uuid: string; profileUuid: string; tag?: string; port?: number; rawInbound?: unknown }[] }>('GET', '/api/config-profiles/inbounds', { token })).inbounds;
   }
   // TODO(не проверено на стенде): форма ответа GET /api/nodes (ожидается массив), поля uuid/name/address/port/isConnected (по контракту 3.4.21)
   async listNodes(token: string): Promise<PanelNode[]> {

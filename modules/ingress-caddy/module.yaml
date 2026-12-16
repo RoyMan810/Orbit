@@ -34,3 +34,5 @@ roles:
         mv .fullchain.pem.new fullchain.pem && mv .privkey.pem.new privkey.pem; } ||
         { rm -f .fullchain.pem.new .privkey.pem.new; exit 1; }) &&
         {{/if}}{{/each}}true
+hooks:
+  firewall: hooks/firewall.ts

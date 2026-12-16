@@ -1,0 +1,8 @@
+# Модуль firewall-ufw: поставщик возможности firewall (ADR 0005). Документация: README.md
+id: firewall-ufw
+version: 1.0.0
+roles: {}
+provides:
+  - {capability: firewall.ufw}
+hooks:
+  discover: hooks/discover.ts

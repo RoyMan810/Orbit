@@ -4,6 +4,8 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "version", "roles"],
+  "if": { "properties": { "roles": { "type": "object", "maxProperties": 0 } } },
+  "then": { "required": ["provides"], "properties": { "provides": { "type": "array", "minItems": 1 } } },
   "definitions": {
     "relPath": { "type": "string", "minLength": 1, "description": "Относительный путь внутри каталога модуля" },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
@@ -83,6 +85,28 @@
           "required": ["config_key", "default", "proto"],
           "description": "Номер порта берётся из servers[].role_config.<роль>.<config_key>, затем из modules.<id>.config.<config_key>, иначе default",
           "properties": { "config_key": { "type": "string", "minLength": 1 }, "default": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" } }
+        }
+      ]
+    },
+    "firewallFrom": {
+      "type": "string",
+      "pattern": "^(any|admin|managed|role:[a-z][a-z0-9]*(-[a-z0-9]+)*|server:[a-z0-9][a-z0-9-]{0,62})$",
+      "description": "Источник: any, admin, managed (все серверы топологии), role:<роль>, server:<id>"
+    },
+    "firewallDecl": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["port", "proto", "from"],
+          "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["config_key", "default", "proto", "from"],
+          "description": "Номер порта берётся из servers[].role_config.<роль>.<config_key>, затем из modules.<id>.config.<config_key>, иначе default",
+          "properties": { "config_key": { "type": "string", "minLength": 1 }, "default": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" } }
         }
       ]
     },
@@ -173,6 +197,7 @@
         "optional": { "type": "boolean", "description": "Необязательная роль (ТЗ 7)" },
         "network_mode": { "type": "string", "description": "Например host" },
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
+        "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
         "requires_address": { "type": "boolean", "description": "Роли нужен адрес сервера (IPv4, IPv6 или имя хоста); проверяется до применения (R1)" }
       },
       "if": { "type": "object", "properties": { "ports": {} }, "required": ["ports"] },
@@ -184,7 +209,6 @@
     "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$", "description": "semver" },
     "roles": {
       "type": "object",
-      "minProperties": 1,
       "propertyNames": { "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$" },
       "additionalProperties": { "$ref": "#/definitions/role" },
       "description": "Роли модуля: имя роли глобально уникально (R1)"
@@ -192,16 +216,6 @@
     "requires": { "$ref": "#/definitions/requires" },
     "provides": { "$ref": "#/definitions/provides" },
     "config_schema": { "$ref": "#/definitions/relPath", "description": "JSON Schema параметров; из неё строятся формы" },
-    "firewall": {
-      "type": "array",
-      "description": "Порты помимо ingress",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["port", "proto"],
-        "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "type": "string" } }
-      }
-    },
     "backup": { "type": "object", "description": "Что бэкапить (форма уточняется в задаче о бэкапах)" },
     "checks": { "$ref": "#/definitions/relPath", "description": "Файл проверок Gatus (только endpoints)" },
     "detect": { "type": "object", "description": "Признаки для принятия существующей установки" },
@@ -210,6 +224,7 @@
       "additionalProperties": false,
       "description": "Исполняемые файлы модуля с JSON на входе и выходе",
       "properties": {
+        "firewall": { "$ref": "#/definitions/relPath", "description": "CR-25: правила файрвола роли, которые нельзя описать статически (выход: firewall.rules)" },
         "install": { "$ref": "#/definitions/relPath" },
         "wire": { "$ref": "#/definitions/relPath" },
         "grant": { "$ref": "#/definitions/relPath", "description": "CR-22: выдаёт токен потребителю возможности (вход grant: capability, scopes, consumer)" },

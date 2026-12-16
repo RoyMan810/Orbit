@@ -29,6 +29,9 @@ roles:
     config_schema: node.config_schema.json
     ports:
       - {config_key: node_port, default: 2222, proto: tcp}
+    # порт управления только с адреса панели (ТЗ 11); inbound и bridge-порты считает хук firewall
+    firewall:
+      - {config_key: node_port, default: 2222, proto: tcp, from: 'role:panel'}
     requires:
       - {capability: remnawave.api}
     stack:
@@ -64,3 +67,4 @@ hooks:
   health: hooks/health.ts
   remove: hooks/remove.ts
   options: hooks/options.ts
+  firewall: hooks/firewall.ts

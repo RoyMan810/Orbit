@@ -165,3 +165,53 @@ export function groupSteps<T extends StepLike>(steps: T[]): { server: string; st
   }
   return out;
 }
+
+// Экран Файрвол: типы ответа GET /api/firewall (контракт T4) и чистые функции показа.
+export type FwPort = number | [number, number];
+export interface FirewallRuleLine { port: FwPort; proto: 'tcp' | 'udp'; from: string | null; tag: string }
+export interface ObservedRule { port: FwPort; proto: 'tcp' | 'udp' | 'any'; from: string | null; comment: string | null; v6: boolean | null; raw: string }
+export interface FirewallState {
+  installed: boolean; enabled: boolean; ipv6: boolean | null;
+  defaults: { incoming: string; outgoing: string; routed: string } | null;
+  sshd_port: number | null; rollback_armed: boolean; rules: ObservedRule[];
+  docker: { backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[] } | null;
+}
+export interface CheckResult { address: string; port: number; proto: 'tcp' | 'udp'; expect: 'open' | 'closed'; result: 'open' | 'closed' | 'filtered-pass' | 'unknown' }
+export interface FirewallServer {
+  id: string; address: string | null; manage: boolean;
+  observed: FirewallState | null; observed_error: string | null;
+  desired: FirewallRuleLine[]; warnings: string[];
+  diff: { add: FirewallRuleLine[]; remove: ObservedRule[] } | null;
+  foreign: ObservedRule[]; drift: string[];
+  check: { at: string; from_server: string | null; status: 'done' | 'not-checked'; reason: string | null; results: CheckResult[] } | null;
+}
+
+export const fmtPort = (p: FwPort): string => (typeof p === 'number' ? String(p) : `${p[0]}:${p[1]}`);
+export const fmtFrom = (from: string | null, all: string): string => from ?? all;
+const sameLine = (a: FirewallRuleLine, b: FirewallRuleLine) => fmtPort(a.port) === fmtPort(b.port) && a.proto === b.proto && a.from === b.from && a.tag === b.tag;
+/** Желаемое правило будет добавлено, если оно есть в diff.add. */
+export const isPlannedAdd = (diff: FirewallServer['diff'], r: FirewallRuleLine): boolean => !!diff?.add.some((a) => sameLine(a, r));
+
+/** Итог проверки снаружи: ok только при совпадении с ожиданием; unknown не выдаётся за ok. */
+export function checkVerdict(c: CheckResult): 'ok' | 'mismatch' | 'unknown' {
+  if (c.result === 'unknown') return 'unknown';
+  // filtered-pass (порт пропущен файрволом, отказ в соединении) для expect closed значит «открыт правилом»
+  if (c.expect === 'closed') return c.result === 'closed' ? 'ok' : 'mismatch';
+  return c.result === 'open' || c.result === 'filtered-pass' ? 'ok' : 'mismatch';
+}
+
+type FwPerServer = { manage?: boolean; delete_foreign?: string[]; [k: string]: unknown };
+export const fwPerServer = (t: Topology, id: string): FwPerServer => ((t.firewall.per_server as Record<string, FwPerServer> | undefined)?.[id] ?? {});
+/** Копия топологии с изменённым firewall.per_server.<id>. */
+export function setFwPerServer(t: Topology, id: string, patch: FwPerServer): Topology {
+  const per = (t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {};
+  return { ...t, firewall: { ...t.firewall, per_server: { ...per, [id]: { ...per[id], ...patch } } } };
+}
+/** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик). */
+export function removeServer(t: Topology, id: string): Topology {
+  const per = { ...((t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {}) };
+  delete per[id];
+  return { ...t, servers: t.servers.filter((s) => s.id !== id), firewall: { ...t.firewall, ...(t.firewall.per_server ? { per_server: per } : {}) } };
+}
+/** Включает/снимает отметку «удалить» у чужого правила. */
+export const toggleForeign = (list: string[] | undefined, raw: string, on: boolean): string[] => [...(list ?? []).filter((x) => x !== raw), ...(on ? [raw] : [])];

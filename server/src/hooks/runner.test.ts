@@ -35,6 +35,10 @@ describe('runHook', () => {
   it('таймаут: исход неизвестен', async () => {
     await expect(runHook(hook('hang.ts'), input, { timeoutMs: 300 })).rejects.toBeInstanceOf(HookUnknownError);
   });
+  it('поле firewall: верная форма проходит, неверная правило отклоняется', async () => {
+    expect((await runHook(hook('firewall-ok.ts'), input)).firewall?.rules).toHaveLength(2);
+    await expect(runHook(hook('firewall-bad.ts'), input)).rejects.toThrow('firewall неверной формы');
+  });
   it('вывод больше лимита: ошибка', async () => {
     await expect(runHook(hook('echo-keys.ts'), input, { maxOutputBytes: 5 })).rejects.toThrow('вывод больше');
   });
