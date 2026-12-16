@@ -317,8 +317,14 @@ export const options: Handler = async (input, deps) => {
   }
   const profiles = await c.listProfiles(token);
   // service_user: поле связи links[].service_user (CR-28 п. 5), список имён отдаётся при запросе для роли panel
-  const service_user = input.role === 'panel' ? (await c.listUsernames(token)).map((u) => ({ const: u, title: u })) : undefined;
-  return ok(undefined, { options: { config_profile: profiles.map((p) => ({ const: p.uuid, title: p.name })), ...(service_user ? { service_user } : {}) } });
+  const base = profiles.map((p) => ({ const: p.uuid, title: p.name }));
+  if (input.role !== 'panel') return ok(undefined, { options: { config_profile: base } });
+  // сбой списка пользователей не ломает остальные поля: degraded с сообщением, service_user пуст
+  try {
+    return ok(undefined, { options: { config_profile: base, service_user: (await c.listUsernames(token)).map((u) => ({ const: u, title: u })) } });
+  } catch (e) {
+    return { status: 'degraded', message: `Список пользователей панели недоступен: ${(e as Error).message}`, options: { config_profile: base, service_user: [] } };
+  }
 };
 
 // ---- firewall

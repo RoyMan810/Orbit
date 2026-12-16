@@ -1,6 +1,7 @@
 // Хук checks (ADR 0006, CR-28 п. 5, 6): только чтение API панели. Отдаёт цели пробы по связям и сигналы Orbit:
 // C3 (monitor и служебный пользователь каскада), сверка учётных данных с outbound ноды-входа, статус нод в панели.
 // Вызывается один раз на панель (роль panel); для прочих ролей возвращает пустой результат.
+import { isIP } from 'node:net';
 import type { HookChecks, HookInput } from '../../../../server/src/hooks/runner.ts';
 import type { TopologyLink } from '../../../../server/src/topology/types.ts';
 import { clientOf, findNode, MONITOR_USER, need } from './handlers.ts';
@@ -24,9 +25,25 @@ export function userProblem(u: PanelUser | null, name: string, now: Date): strin
   return null;
 }
 
-/** Учётные данные outbound ноды-входа к выходу связи: плоская форма (settings.address/id) и vnext[0]. */
-export function findOutboundId(config: unknown, exit: { address: string | null; port: number }): { id: string | null; seen: string[] } {
+/** Лимит трафика задан, но userTraffic в ответе панели не пришёл: проверка пропущена, об этом пишем в message (не fail). */
+export const limitNote = (u: PanelUser | null): string => (u?.trafficLimitBytes && typeof u.userTraffic?.usedTrafficBytes !== 'number' ? '; лимит трафика не проверен: панель не вернула userTraffic' : '');
+
+const normIp = (a: string): string | null => {
+  const v = isIP(a);
+  return v === 4 ? a : v === 6 ? new URL(`http://[${a}]`).hostname.slice(1, -1) : null;
+};
+/** same/differ: оба IP (сравнение нормализованное) или строки равны; unknown: хотя бы одна сторона домен и строки разные. */
+export function compareAddr(a: string, b: string): 'same' | 'differ' | 'unknown' {
+  const x = normIp(a);
+  const y = normIp(b);
+  if (x && y) return x === y ? 'same' : 'differ';
+  return a.toLowerCase() === b.toLowerCase() ? 'same' : 'unknown';
+}
+
+/** Учётные данные outbound ноды-входа к выходу связи: плоская форма (settings.address/id) и vnext[0]. undecided: нашёлся outbound с тем же портом, но адреса домен и IP несопоставимы. */
+export function findOutboundId(config: unknown, exit: { address: string | null; port: number }): { id: string | null; seen: string[]; undecided: boolean } {
   const seen: string[] = [];
+  let undecided = false;
   for (const o of Array.isArray(obj(config).outbounds) ? (obj(config).outbounds as unknown[]) : []) {
     const ob = obj(o);
     if (ob.protocol !== 'vless') continue;
@@ -36,11 +53,17 @@ export function findOutboundId(config: unknown, exit: { address: string | null; 
     const address = flat ? st.address : vnext.address;
     const port = flat ? st.port : vnext.port;
     seen.push(`${String(address)}:${String(port)}`);
-    if (port !== exit.port || (exit.address && address !== exit.address)) continue;
+    if (port !== exit.port) continue;
+    const cmp = exit.address && typeof address === 'string' ? compareAddr(address, exit.address) : 'same';
+    if (cmp === 'differ') continue;
+    if (cmp === 'unknown') {
+      undecided = true;
+      continue;
+    }
     const id = flat ? st.id : obj(Array.isArray(vnext.users) ? vnext.users[0] : undefined).id;
-    return { id: typeof id === 'string' ? id.toLowerCase() : null, seen };
+    return { id: typeof id === 'string' ? id.toLowerCase() : null, seen, undecided: false };
   }
-  return { id: null, seen };
+  return { id: null, seen, undecided };
 }
 
 export const checks: Handler = async (input, deps) => {
@@ -91,16 +114,16 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
     const object = `link:${l.id}`;
     const sig = (id: string, title: string, problem: string | null, okMessage: string): Signal => ({ id, object, depends: panelDep, title, ok: !problem, message: problem ?? okMessage });
     const mp = userProblem(monitor, MONITOR_USER, now);
-    signals.push(sig(`c3.${slug(l.id)}.monitor`, `C3 связь ${l.id}: пользователь ${MONITOR_USER}`, mp, `Пользователь ${MONITOR_USER} активен`));
+    signals.push(sig(`c3.${slug(l.id)}.monitor`, `C3 связь ${l.id}: пользователь ${MONITOR_USER}`, mp, `Пользователь ${MONITOR_USER} активен${limitNote(monitor)}`));
     const entry = ctx.server_addresses[l.from];
     if (monitor && !mp && subBase && entry) {
-      probe_targets.push({ link: l.id, subscription_url: `${subBase}/${monitor.shortUuid}/json`, entry_address: entry, expected_exit_ip: l.expected_exit_ip });
+      probe_targets.push({ link: l.id, subscription_url: `${subBase}/${monitor.shortUuid}/json`, entry_address: entry, expected_exit_ip: l.expected_exit_ip, depends: [`service:${input.server}:remnawave.panel`, `service:${l.from}:remnawave.node`, `service:${l.to}:remnawave.node`] });
     }
     if (!l.service_user) continue;
 
     const user = await c.userByName(token, l.service_user);
     const up = userProblem(user, l.service_user, now);
-    signals.push(sig(`c3.${slug(l.id)}.service-user`, `C3 связь ${l.id}: служебный пользователь ${l.service_user}`, up, `Служебный пользователь ${l.service_user} активен`));
+    signals.push(sig(`c3.${slug(l.id)}.service-user`, `C3 связь ${l.id}: служебный пользователь ${l.service_user}`, up, `Служебный пользователь ${l.service_user} активен${limitNote(user)}`));
 
     // hysteria2: соответствия учётных данных нет, сверку не делаем
     if (l.outbound !== 'vless' || !user) continue;
@@ -108,14 +131,18 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
     const profileUuid = entryNode?.configProfile?.activeConfigProfileUuid;
     const profile = profiles.find((p) => p.uuid === profileUuid);
     let problem: string | null;
+    let okMessage = 'Учётные данные outbound совпадают с пользователем';
     if (!entryNode || !profile) problem = `Не удалось найти профиль ноды-входа ${l.from} в панели: сверка учётных данных невозможна`;
     else {
       const found = findOutboundId(profile.config, { address: ctx.server_addresses[l.to] ?? null, port: l.bridge_port });
-      if (found.id === null) problem = `В профиле ноды-входа ${l.from} нет vless outbound к ${ctx.server_addresses[l.to] ?? l.to}:${l.bridge_port}${found.seen.length ? ` (есть: ${found.seen.join(', ')})` : ''}`;
+      if (found.id === null && found.undecided) {
+        problem = null;
+        okMessage = 'Адрес задан доменом, сверка не выполнена';
+      } else if (found.id === null) problem = `В профиле ноды-входа ${l.from} нет vless outbound к ${ctx.server_addresses[l.to] ?? l.to}:${l.bridge_port}${found.seen.length ? ` (есть: ${found.seen.join(', ')})` : ''}`;
       else if (found.id !== (user.vlessUuid ?? '').toLowerCase()) problem = `Учётные данные outbound профиля ${profile.name} не совпадают с vlessUuid пользователя ${l.service_user}: пароль или пользователь выхода сменились, каскад не работает`;
       else problem = null;
     }
-    signals.push(sig(`c3.${slug(l.id)}.credentials`, `Связь ${l.id}: учётные данные outbound и пользователь ${l.service_user}`, problem, 'Учётные данные outbound совпадают с пользователем'));
+    signals.push(sig(`c3.${slug(l.id)}.credentials`, `Связь ${l.id}: учётные данные outbound и пользователь ${l.service_user}`, problem, okMessage));
   }
   return { probe_targets, signals };
 }

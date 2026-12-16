@@ -25,6 +25,8 @@ export function fakePanel(opts: { base?: string } = {}) {
     /** Первый запрос с такими method и path оборвётся после применения (исход неизвестен). */
     dropAfterWrite: undefined as string | undefined,
     down: false,
+    /** GET /api/users отвечает 500 (проверка degraded в options). */
+    usersListFails: false,
     sub: { status: 200, body: JSON.stringify([{ outbounds: [{ protocol: 'vless', settings: { vnext: [{ address: 'node.example.com', port: 443 }] } }] }]) },
   };
   const calls: Call[] = [];
@@ -104,6 +106,7 @@ export function fakePanel(opts: { base?: string } = {}) {
       return json(200, { isDeleted: true });
     }
     if (method === 'GET' && path === '/api/users') {
+      if (state.usersListFails) return json(500);
       const q = new URLSearchParams(search);
       const start = Number(q.get('start') ?? 0);
       return json(200, { total: state.users.length, users: state.users.slice(start, start + Number(q.get('size') ?? 100)) });

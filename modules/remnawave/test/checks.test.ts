@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderChecks } from '../../../server/src/monitoring/checks.ts';
 import { buildContext } from '../../../server/src/render/context.ts';
 import type { HookChecks, HookInput } from '../../../server/src/hooks/runner.ts';
-import { checks } from '../hooks/lib/checks.ts';
+import { checks, compareAddr } from '../hooks/lib/checks.ts';
 import { options } from '../hooks/lib/handlers.ts';
 import { execute } from '../hooks/lib/io.ts';
 import { fakePanel } from './fake-panel.ts';
@@ -58,7 +58,7 @@ describe('remnawave: хук checks', () => {
   it('всё в порядке: цели пробы и ok-сигналы с id из алфавита', async () => {
     const { run } = setup();
     const { out } = await run();
-    expect(out.checks.probe_targets).toEqual([{ link: 'ru-de', subscription_url: 'https://sub.example.com/mon1/json', entry_address: '203.0.113.21', expected_exit_ip: '203.0.113.22' }]);
+    expect(out.checks.probe_targets).toEqual([{ link: 'ru-de', subscription_url: 'https://sub.example.com/mon1/json', entry_address: '203.0.113.21', expected_exit_ip: '203.0.113.22', depends: expect.any(Array) }]);
     expect(out.checks.signals!.map((s) => s.id)).toEqual(['panel.api', 'node.node1', 'node.node2', 'c3.ru-de.monitor', 'c3.ru-de.service-user', 'c3.ru-de.credentials']);
     expect(out.checks.signals!.filter((s) => !s.ok)).toEqual([]);
     for (const s of out.checks.signals!) expect(s.id).toMatch(/^[a-z0-9.-]+$/);
@@ -155,10 +155,41 @@ describe('remnawave: хук checks', () => {
   });
 });
 
+describe('remnawave: сверка адресов и примечания C3', () => {
+  it('probe_targets несут зависимости: панель и обе ноды', async () => {
+    const { run } = setup();
+    expect((await run()).out.checks.probe_targets![0].depends).toEqual(['service:main:remnawave.panel', 'service:node1:remnawave.node', 'service:node2:remnawave.node']);
+  });
+  it('compareAddr: IP нормализованно, домен против IP не сравнивается', () => {
+    expect(compareAddr('2001:DB8::1', '2001:db8:0:0:0:0:0:1')).toBe('same');
+    expect(compareAddr('203.0.113.1', '203.0.113.2')).toBe('differ');
+    expect(compareAddr('exit.example.com', '203.0.113.2')).toBe('unknown');
+    expect(compareAddr('Exit.Example.com', 'exit.example.com')).toBe('same');
+  });
+  it('outbound с доменом, адрес выхода IP: сверка не выполнена, но не fail', async () => {
+    const { run } = setup({ outbounds: [{ protocol: 'vless', settings: { vnext: [{ address: 'exit.example.com', port: 10444, users: [{ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }] }] } }] });
+    expect(sig((await run()).out.checks, 'c3.ru-de.credentials')).toMatchObject({ ok: true, message: 'Адрес задан доменом, сверка не выполнена' });
+  });
+  it('лимит задан, userTraffic не пришёл: пометка в message без fail', async () => {
+    const { p, run } = setup();
+    Object.assign(p.state.users[1], { trafficLimitBytes: 1000 });
+    const s = sig((await run()).out.checks, 'c3.ru-de.service-user');
+    expect(s.ok).toBe(true);
+    expect(s.message).toContain('userTraffic');
+  });
+});
+
 describe('remnawave: options для service_user', () => {
   it('роль panel отдаёт имена пользователей', async () => {
     const { p, input } = setup();
     const r = await execute(options, input('panel'), p.deps);
     expect(JSON.parse(r.out!).options.service_user).toEqual([{ const: 'monitor', title: 'monitor' }, { const: 'cascade', title: 'cascade' }]);
+  });
+  it('сбой списка пользователей: degraded, config_profile остаётся', async () => {
+    const { p, input } = setup();
+    p.state.usersListFails = true;
+    const o = JSON.parse((await execute(options, input('panel'), p.deps)).out!);
+    expect(o.status).toBe('degraded');
+    expect(o.options).toEqual({ config_profile: [{ const: PROFILE, title: 'entry' }], service_user: [] });
   });
 });
