@@ -52,6 +52,13 @@ deny all;
 {{! Тип сайта выбирает ядро (kind). ws с allow: Komodo, агенты подключаются с любых адресов (M0, С-П11-5) }}
 {{#*inline "http"}}
 {{> access}}
+{{! Приёмники: путь открыт всем и идёт в тот же upstream; allow all перекрывает allow/deny уровня server }}
+{{#each open_paths}}
+location {{this}} {
+    allow all;
+    {{> proxy upstream=../upstream}}
+}
+{{/each}}
 {{! Маршруты по путям (expose.routes) идут раньше location /; слэш после upstream срезает совпавший префикс }}
 {{#each routes}}
 location {{path}} {
@@ -103,12 +110,26 @@ server {
 {{#each ingress.sites}}
 
 # {{module}}/{{role}} ({{kind}})
+{{#if open_paths.length}}
+{{! Секрет приёмника лежит в пути (ТЗ 4.2): в журнале всё после префикса заменяется на ***.
+    map с именованным захватом: nginx.org/en/docs/http/ngx_http_map_module.html; log_format: nginx.org/en/docs/http/ngx_http_log_module.html }}
+map $request_uri $orbit_log_uri_{{@index}} {
+    default $request_uri;
+{{#each open_paths}}
+    ~^(?<open_prefix>{{this}}).* "${open_prefix}***";
+{{/each}}
+}
+log_format orbit_masked_{{@index}} '$remote_addr - $remote_user [$time_local] "$request_method $orbit_log_uri_{{@index}} $server_protocol" $status $body_bytes_sent "$http_referer" "$http_user_agent"';
+{{/if}}
 server {
     listen 443 ssl;
 {{#if @root.module.config.ipv6}}
     listen [::]:443 ssl;
 {{/if}}
     server_name {{domain}};
+{{#if open_paths.length}}
+    access_log /var/log/nginx/access.log orbit_masked_{{@index}};
+{{/if}}
 
     ssl_certificate /etc/nginx/certs/{{domain}}/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/{{domain}}/privkey.pem;

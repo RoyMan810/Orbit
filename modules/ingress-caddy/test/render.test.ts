@@ -78,18 +78,25 @@ describe('ingress-caddy', () => {
     const s = caddyfile(t1());
     const denied = ['komodo.example.com', 'orbit.example.com', 'panel.example.com', 'sub.example.com'].filter((d) => block(s, d).includes('@denied'));
     expect(denied).toEqual(['komodo.example.com', 'orbit.example.com']);
-    expect(block(s, 'komodo.example.com')).toMatch(/handle \/ws\/periphery\* \{\n\s+reverse_proxy[\s\S]*?\n\s+handle \{\n\s+@denied not remote_ip 198\.51\.100\.7 127\.0\.0\.1 ::1\n\s+respond @denied 403/);
-    expect(block(s, 'orbit.example.com')).toContain('@denied not remote_ip 198.51.100.7\n');
+    expect(block(s, 'komodo.example.com')).toMatch(/handle \/ws\/periphery\* \{\n\s+reverse_proxy[\s\S]*?\n\s+handle \{\n\s+@denied not remote_ip 198\.51\.100\.7 203\.0\.113\.11 127\.0\.0\.1 ::1\n\s+respond @denied 403/);
+    expect(block(s, 'orbit.example.com')).toContain('@denied not remote_ip 198.51.100.7 203.0.113.11\n');
     expect(block(s, 'orbit.example.com')).not.toContain('127.0.0.1 ::1');
     expect(block(s, 'orbit.example.com')).not.toContain('/ws/periphery');
   });
   it('пустой admin_allow_from: сайты контроллера закрыты, а не открыты', () => {
     const t = t1();
     t.firewall.admin_allow_from = [];
+    t.servers.forEach((s) => delete s.address);
     const s = caddyfile(t);
     expect(block(s, 'orbit.example.com')).toContain('respond 403');
     expect(block(s, 'orbit.example.com')).not.toContain('reverse_proxy {');
     expect(block(s, 'komodo.example.com')).toContain('@denied not remote_ip 127.0.0.1 ::1');
+  });
+  it('open_paths: /hooks/ без guard и фильтр журнала request>uri', () => {
+    const b = block(caddyfile(t1()), 'orbit.example.com');
+    expect(b).toMatch(/handle \/hooks\/\* \{\n\s+reverse_proxy http:\/\/127\.0\.0\.1:8080/);
+    expect(b).toContain('request>uri regexp ^(/hooks/).* ${1}***');
+    expect(block(caddyfile(t1()), 'panel.example.com')).not.toContain('log {');
   });
   it('заголовки прокси и stream_close_delay только у ws', () => {
     const s = caddyfile(t1());

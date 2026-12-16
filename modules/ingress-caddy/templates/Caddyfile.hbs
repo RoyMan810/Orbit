@@ -49,6 +49,12 @@ respond 403
 {{/inline}}
 {{! Тип сайта выбирает ядро (kind). Маршруты по путям идут раньше общего handle; handle_path срезает префикс }}
 {{#*inline "http"}}
+{{! Приёмники: путь открыт всем в тот же upstream, без guard }}
+{{#each open_paths}}
+    handle {{this}}* {
+        {{> proxy upstream=../upstream}}
+    }
+{{/each}}
 {{#each routes}}
     handle{{#if strip_prefix}}_path{{/if}} {{path}}* {
         {{> guard restricted=../restricted allow=../allow}}
@@ -97,6 +103,20 @@ http:// {
 
 # {{module}}/{{role}} ({{kind}})
 {{domain}} {
+{{#if open_paths.length}}
+{{! Секрет приёмника лежит в пути (ТЗ 4.2): в журнале остаток после префикса заменяется на ***.
+    Фильтр regexp: caddyserver.com/docs/caddyfile/directives/log (RE2, группы ${1}) }}
+    log {
+        format filter {
+            wrap console
+            fields {
+{{#each open_paths}}
+                request>uri regexp ^({{this}}).* ${1}***
+{{/each}}
+            }
+        }
+    }
+{{/if}}
 {{> (lookup @root.module.config 'cert_mode') site=true}}
 {{> (lookup . 'kind')}}
 }

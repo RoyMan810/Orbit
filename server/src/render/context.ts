@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
 import { adminSecretRefs } from '../topology/secrets.ts';
@@ -28,6 +29,8 @@ export interface IngressSite {
   restricted: boolean;
   /** Маршруты по путям из expose.routes (длинные пути раньше); пусто, если их нет. */
   routes: { path: string; upstream: string; strip_prefix: boolean }[];
+  /** Пути без allow/deny к тому же upstream (приёмники); остаток пути в журнале доступа маскируется. */
+  open_paths: string[];
 }
 
 /** Всё, что видит шаблон роли. Логику топологии считает ядро, шаблон только подставляет и перебирает. */
@@ -72,11 +75,22 @@ export function variableName(moduleId: string, secret: string): string {
   return `${moduleId}_${secret}`.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
 }
 
+/** Роли с placement: link-from, которые ядро ставит на сервер само (сервер стоит from связи, модуль включён). */
+export function autoRoles(t: Topology, registry: ModuleRegistry, serverId: string): string[] {
+  if (!t.links.some((l) => l.from === serverId)) return [];
+  return Object.keys(t.modules).flatMap((id) => Object.entries(registry.get(id)?.roles ?? {}).filter(([, r]) => r.placement === 'link-from').map(([n]) => n));
+}
+
+/** Действующие роли сервера: назначенные администратором плюс автоматические (link-from). Единое место для рендера, плана, файрвола и проверок. */
+export function effectiveRoles(t: Topology, registry: ModuleRegistry, server: TopologyServer): string[] {
+  return [...server.roles, ...autoRoles(t, registry, server.id).filter((r) => !server.roles.includes(r))];
+}
+
 /** Все роли топологии с их модулями (роль ingress берётся у модуля ingress-<тип>). Неизвестные роли пропускаются: их ловит validateTopology. */
 export function placedRoles(t: Topology, registry: ModuleRegistry): PlacedRole[] {
   const out: PlacedRole[] = [];
   for (const server of t.servers) {
-    for (const name of server.roles) {
+    for (const name of effectiveRoles(t, registry, server)) {
       const builtin = BUILTIN_ROLES[name];
       if (builtin) {
         out.push({ server, name, moduleId: null, role: builtin });
@@ -109,6 +123,11 @@ export function capabilityProvider(placed: PlacedRole[], registry: ModuleRegistr
   return ordered.find(
     (p) => p.moduleId && p.name !== INGRESS_ROLE && [...(p.role.provides ?? []), ...(registry.get(p.moduleId)?.provides ?? [])].some((c) => c.capability === capability),
   );
+}
+
+/** ТЗ 17: allow-список сайтов контроллера: адреса администратора и IP серверов топологии (имена хостов пропускаются), без дублей. */
+export function controllerAllow(t: Topology): string[] {
+  return [...new Set([...t.firewall.admin_allow_from, ...t.servers.flatMap((s) => (s.address && isIP(s.address) ? [s.address] : []))])];
 }
 
 export function buildContext(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string): RenderContext {
@@ -169,14 +188,14 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
         const domain = e.domain_key ? topology.domains[e.domain_key] : undefined;
         if (!e.domain_key || !domain) continue;
         // ТЗ 17: интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
-        const allow = p.moduleId === null ? topology.firewall.admin_allow_from : null;
+        const allow = p.moduleId === null ? controllerAllow(topology) : null;
         const routes = (e.routes ?? []).flatMap((r) => {
           const te = asList(registry.get(p.moduleId!)?.roles[r.role]?.expose)[0];
           const port = te && exposePort(te, p.server.role_config?.[r.role], topology.modules[p.moduleId!]?.config);
           return port === undefined ? [] : [{ path: r.path, upstream: `http://127.0.0.1:${port}`, strip_prefix: r.strip_prefix ?? false }];
         });
         routes.sort((a, b) => b.path.length - a.path.length);
-        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null, routes });
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null, routes, open_paths: e.open_paths ?? [] });
       }
     }
     sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));
