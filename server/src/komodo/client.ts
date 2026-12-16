@@ -225,7 +225,12 @@ export class KomodoClient {
   // ListStacks без параметров: [{id, name, info:{server_id, state, project_missing, ...}}] (docs/m2/stand-results.md).
   // TODO(стенд): значение info.state === 'running' у работающего проекта не подтверждено.
   listStacks() {
-    return this.call<{ id: string; name: string; info?: { state?: string; project_missing?: boolean } }[]>('read', 'ListStacks');
+    return this.call<{ id: string; name: string; info?: { state?: string; project_missing?: boolean; server_name?: string } }[]>('read', 'ListStacks');
+  }
+
+  /** Постранично по 100 без limit; `query: {resolved: false}` фильтрует (стенд M5, K4: список; форма `{alerts, next_page}` по исследованию 2.3). */
+  listAlerts(query: object = {}, page = 0) {
+    return this.call<{ alerts: unknown[]; next_page?: number | null }>('read', 'ListAlerts', { query, page });
   }
 
   getStack(stack: string) {
