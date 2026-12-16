@@ -62,7 +62,7 @@ export async function buildApp(
   registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
-  registerPlan(app, db, registry, makeClient);
+  registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerFirewall(app, db, registry, makeClient);
   registerIncidents(app, db, registry);
 

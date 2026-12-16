@@ -8,6 +8,7 @@ import { collectFirewall } from '../firewall/observe.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
+import { syncRoleSecrets } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
@@ -42,6 +43,8 @@ export interface ApplyDeps {
   firewallConfirm?: FirewallApplyDeps['confirm'];
   /** Мониторинг (T6a): значения секретов целей пробы (только в памяти) и каталог проверок для записи после успеха. */
   monitoring?: MonitoringInfo | null;
+  /** Каталог секретов контроллера: сюда пишутся секреты ролей для хука checks в фоне (CR-28 п. 1). */
+  secretsDir?: string;
 }
 
 /**
@@ -449,6 +452,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   }
   // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
   if (status === 'succeeded' && d.monitoring) syncChecks(db, d.monitoring.catalog.checks);
+  if (status === 'succeeded' && d.secretsDir) {
+    try {
+      (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
+    } catch (e) {
+      // применение выполнено, но фоновые проверки без секретов будут пропускаться: статус failed с понятной причиной
+      softFail = true;
+      error = scrub(`Секреты ролей для фоновых проверок не записаны: ${msg(e)}`);
+    }
+  }
   if (softFail && status === 'succeeded') status = 'failed';
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);

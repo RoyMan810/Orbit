@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -13,6 +13,7 @@ import { emptyTopology, type Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
 import { collectMonitoring } from './collect.ts';
 import { buildCatalog, gatusKey } from './gatus.ts';
+import { readRoleSecrets, syncRoleSecrets } from './role-secrets.ts';
 import { syncChecks } from './step.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'orbit-gatus-'));
@@ -80,6 +81,21 @@ describe('каталог Gatus точек', () => {
       ['cascade.link-1.c2', 'monitoring-gatus_cascade-link-1-c2', 'ctl, mon', 'link:link-1'],
       ['cascade.link-1.c1', 'monitoring-gatus_cascade-link-1-c1', 'ctl, mon', 'link:link-1'],
     ]);
+    expect(c.checks.map((r) => r.points)).toEqual([['ctl', 'mon'], ['ctl', 'mon']]);
+  });
+
+  it('точка без адреса: C2 на ней не рендерится, в checks.points только точки проверки; C1 на обеих', () => {
+    const t = t3();
+    delete t.servers[0].address;
+    const c = catalog(t);
+    expect(c.checks.map((r) => [r.id, r.points])).toEqual([['cascade.link-1.c1', ['ctl', 'mon']], ['cascade.link-1.c2', ['mon']]]);
+    expect(endpoints(c, 'ctl', 'monitoring-gatus').map((e) => e.name)).toEqual(['cascade.link-1.c1']);
+    expect(endpoints(c, 'mon', 'monitoring-gatus').map((e) => e.name)).toEqual(['cascade.link-1.c1', 'cascade.link-1.c2']);
+  });
+
+  it('зависимости связи из хука дописываются проверкам link:<id>', () => {
+    const c = catalog(t3(), { linkDepends: { 'link-1': ['service:main:remnawave.panel', 'server:node1'] } });
+    expect(c.checks[0].depends).toEqual(['server:node1', 'server:node2', 'service:main:remnawave.panel']);
   });
 
   it('пороги: глобальные и у связи (связь главнее), интервал из топологии', () => {
@@ -282,5 +298,30 @@ describe('связка с планом и применением', () => {
     await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: null, plan: p, replan: async () => p, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 }, monitoring: p.monitoring });
     expect(k.variables.get('MONITORING_GATUS_HOOK_GATUS')).toBe('installer-secret-value-0123456789');
     expect(db.prepare("SELECT sha256 FROM hook_secrets WHERE source = 'gatus'").get()).toBeTruthy();
+  });
+});
+
+describe('секреты ролей для фоновых хуков', () => {
+  it('пишутся в roles/<сервер>.<модуль>.<роль>.json (600), устаревшие файлы удаляются', async () => {
+    const k = fakeKomodo();
+    k.variables.set('MONITORING_GATUS_HOOK_GATUS', 'real-secret-value');
+    k.variables.set('MONITORING_GATUS_PROBE_TARGETS', 'W10=');
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-secrets-'));
+    mkdirSync(join(dir, 'roles'));
+    writeFileSync(join(dir, 'roles', 'old.remnawave.panel.json'), '{}');
+    const reg = withHook();
+    const hidden = await syncRoleSecrets({ client: k.api as never, registry: reg, topology: t3(), secretsDir: dir });
+    expect(hidden).toContain('real-secret-value');
+    expect(await readRoleSecrets(dir, 'mon', 'monitoring-gatus', 'monitoring')).toEqual({ HOOK_GATUS: 'real-secret-value', PROBE_TARGETS: 'W10=' });
+    expect(existsSync(join(dir, 'roles', 'old.remnawave.panel.json'))).toBe(false);
+    expect(existsSync(join(dir, 'roles', 'ctl.monitoring-gatus.monitoring.json'))).toBe(true);
+    if (process.platform !== 'win32') expect(statSync(join(dir, 'roles', 'mon.monitoring-gatus.monitoring.json')).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(dir, 'roles', 'mon.monitoring-gatus.monitoring.json'), 'utf8')).toContain('real-secret-value');
+    // роль убрана из топологии: файл удаляется
+    const t = t3();
+    t.servers = t.servers.filter((x) => x.id !== 'mon');
+    t.monitoring = { points: ['ctl'] };
+    await syncRoleSecrets({ client: k.api as never, registry: reg, topology: t, secretsDir: dir });
+    expect(existsSync(join(dir, 'roles', 'mon.monitoring-gatus.monitoring.json'))).toBe(false);
   });
 });

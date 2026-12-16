@@ -207,6 +207,7 @@
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
         "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
         "placement": { "enum": ["link-from"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; вручную не назначается" },
+        "link_options": { "type": "boolean", "description": "Хук options этой роли отдаёт options.service_user (имена пользователей для links[].service_user, экран Каскады)" },
         "avoid_monitoring_point": { "type": "boolean", "description": "R8: сервер с этой ролью не стоит делать точкой наблюдения (предупреждение)" },
         "checks": { "$ref": "#/definitions/relPath", "description": "Шаблон Handlebars проверок мониторинга роли" },
         "requires_address": { "type": "boolean", "description": "Роли нужен адрес сервера (IPv4, IPv6 или имя хоста); проверяется до применения (R1)" }

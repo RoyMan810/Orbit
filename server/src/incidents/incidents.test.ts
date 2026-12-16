@@ -30,6 +30,16 @@ beforeEach(() => {
   check('link.1', 'gatus', 'link:l1', ['server:n1']);
 });
 
+describe('кворум по точкам проверки (checks.points)', () => {
+  it('проверка есть только на p1: отказ на ней открывает инцидент; без списка точек нужен отказ на обеих', () => {
+    check('c2.only', 'gatus', 'link:l2', []);
+    db.prepare("UPDATE checks SET points = '[\"p1\"]' WHERE id = 'c2.only'").run();
+    gatus(at(0), 'c2.only', 'TRIGGERED', 'p1');
+    gatus(at(0), 'svc.a', 'TRIGGERED', 'p1');
+    expect(incidents().map((i) => i.object)).toEqual(['link:l2']);
+  });
+});
+
 /** n результатов-отказов, последний в момент at(min). */
 const fresh = (min: number, n: number) => Array.from({ length: n }, (_, i) => ({ success: false, timestamp: new Date(T0 + min * 60_000 - (n - 1 - i) * 1000).toISOString() }));
 

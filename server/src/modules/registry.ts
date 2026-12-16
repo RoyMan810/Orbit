@@ -102,6 +102,8 @@ export interface RoleSpec {
   placement?: 'link-from';
   /** Роль, чей сбой должен быть видимым: сервер с ней не стоит делать точкой наблюдения (R8, предупреждение). */
   avoid_monitoring_point?: boolean;
+  /** Хук options роли отдаёт options.service_user для экрана Каскады (CR-28 п. 5). */
+  link_options?: boolean;
   /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
   checks?: string;
 }

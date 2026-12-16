@@ -83,17 +83,17 @@ export async function applyAlerter(s: Step, client: StackApi): Promise<void> {
 /** Каталог проверок Gatus после применения: upsert и удаление исчезнувших; строки Komodo и Orbit (сигналы хуков) не трогаются. */
 export function syncChecks(db: Db, rows: CheckRow[], now = new Date()): void {
   const upsert = db.prepare(
-    `INSERT INTO checks (id, source, object, depends, title, location, interval_s, failure_threshold, success_threshold, gatus_key, updated_at)
-     VALUES (?, 'gatus', ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO checks (id, source, object, depends, title, location, interval_s, failure_threshold, success_threshold, gatus_key, points, updated_at)
+     VALUES (?, 'gatus', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET source = 'gatus', object = excluded.object, depends = excluded.depends, title = excluded.title, location = excluded.location,
        interval_s = excluded.interval_s, failure_threshold = excluded.failure_threshold, success_threshold = excluded.success_threshold,
-       gatus_key = excluded.gatus_key, updated_at = excluded.updated_at`,
+       gatus_key = excluded.gatus_key, points = excluded.points, updated_at = excluded.updated_at`,
   );
   const keep = new Set(rows.map((r) => r.id));
   const own = !db.isTransaction;
   if (own) db.exec('BEGIN');
   try {
-    for (const r of rows) upsert.run(r.id, r.object, JSON.stringify(r.depends), r.title, r.location, r.interval_s, r.failure_threshold, r.success_threshold, r.gatus_key, now.toISOString());
+    for (const r of rows) upsert.run(r.id, r.object, JSON.stringify(r.depends), r.title, r.location, r.interval_s, r.failure_threshold, r.success_threshold, r.gatus_key, JSON.stringify(r.points), now.toISOString());
     for (const { id } of db.prepare("SELECT id FROM checks WHERE source = 'gatus'").all() as { id: string }[]) {
       if (keep.has(id)) continue;
       db.prepare('DELETE FROM signals WHERE check_id = ?').run(id);

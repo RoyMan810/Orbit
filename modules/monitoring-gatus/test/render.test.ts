@@ -170,7 +170,7 @@ describe('monitoring-gatus: ingress и файрвол', () => {
 
 describe('monitoring-gatus: файл checks', () => {
   const ctx = (t: Topology) => ({
-    ...buildContext(t, registry, 'ctl', 'monitoring'),
+    ...buildContext(t, registry, 'mon', 'monitoring'),
     server_addresses: Object.fromEntries(t.servers.map((s) => [s.id, s.address ?? null])),
   });
   const run = (t: Topology) => parse(renderTemplate(join(modDir, 'templates/checks.yaml.hbs'), ctx(t))) as { id: string; object: string; depends: string[]; title: string; endpoint: { url: string; conditions: string[] } }[];
@@ -189,10 +189,10 @@ describe('monitoring-gatus: файл checks', () => {
     expect(items[1].endpoint.url).toBe('http://203.0.113.21:8082/status');
     expect(items[1].endpoint.conditions[1]).toBe('[BODY].n1-n2.c1.status != fail');
   });
-  it('проверки связей рендерит только первая точка: у остальных пустой список, id не повторяются', () => {
+  it('C2 не рендерится на точке без адреса: она всегда skipped и портит кворум', () => {
     const t = topo();
-    const second = parse(renderTemplate(join(modDir, 'templates/checks.yaml.hbs'), { ...buildContext(t, registry, 'mon', 'monitoring'), server_addresses: {} })) as unknown[];
-    expect(second).toEqual([]);
+    delete t.servers[1].address;
+    expect(run(t).map((i) => i.id)).toEqual(['cascade.n1-n2.c1']);
   });
   it('без связей файл это пустой список; без адреса входа C1 не создаётся', () => {
     const t = topo();

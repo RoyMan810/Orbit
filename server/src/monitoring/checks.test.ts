@@ -77,11 +77,14 @@ describe('renderChecks', () => {
     expect(r.errors[0]).toMatchObject({ module: 'tm', role: 'a' });
   });
 
-  it('id повторяется между серверами: вторая роль получает ошибку', () => {
+  it('один id у той же роли на разных серверах допустим, у другой роли ошибка', () => {
     const { t, registry } = setup('- {id: same, object: "server:s1", title: t, endpoint: {url: u}}');
     const r = renderChecks(t, registry);
-    expect(r.checks).toHaveLength(1);
-    expect(r.errors).toHaveLength(1);
-    expect(r.errors[0].message).toContain('занят');
+    expect(r.errors).toEqual([]);
+    expect(r.checks.map((c) => c.server)).toEqual(['s1', 's2']);
+    const other = setup('- {id: same, object: "server:s1", title: t, endpoint: {url: u}}', '- {id: same, object: "server:s1", title: t, endpoint: {url: u}}');
+    const e = renderChecks(other.t, other.registry).errors;
+    expect(e).toHaveLength(1);
+    expect(e[0].message).toContain('занят');
   });
 });

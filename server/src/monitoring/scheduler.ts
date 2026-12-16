@@ -13,6 +13,7 @@ import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { parseStoredTopology, type Topology } from '../topology/types.ts';
+import { readRoleSecrets } from './role-secrets.ts';
 import { fetchStatuses, setPointStatuses } from './statuses.ts';
 
 const FIRST_RUN_MS = 5_000;
@@ -32,8 +33,8 @@ export interface MonitoringOptions {
   log: Logger;
   /** По умолчанию клиент Komodo с ключом из secrets/komodo-service.json. */
   makeClient?: (key: { key: string; secret: string }) => MonitorClient;
-  /** Секреты роли для хука checks; по умолчанию Variables Komodo. */
-  loadSecrets?: (client: MonitorClient, moduleId: string, role: string) => Promise<Record<string, string>>;
+  /** Секреты роли для хука checks; по умолчанию файл roles/<сервер>.<модуль>.<роль>.json каталога секретов (его пишет применение), иначе Variables Komodo. */
+  loadSecrets?: (client: MonitorClient, moduleId: string, role: string, server: string) => Promise<Record<string, string>>;
   hook?: RunOptions;
   now?: () => Date;
   firstRunMs?: number;
@@ -82,12 +83,12 @@ async function stackStates(c: MonitorClient, o: MonitoringOptions): Promise<Stac
 /** Сигналы хука checks размещённых ролей (remnawave: один результат с роли panel, остальные роли отдают пустой). */
 async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) {
   const out: NonNullable<NonNullable<HookOutput['checks']>['signals']> = [];
-  const load = o.loadSecrets ?? ((cl, m, r) => loadRoleSecrets(cl as unknown as StackApi, o.registry, m, r));
+  const load = o.loadSecrets ?? (async (cl, m, r, sv) => (await readRoleSecrets(o.config.secretsDir, sv, m, r)) ?? loadRoleSecrets(cl as unknown as StackApi, o.registry, m, r));
   for (const p of placedRoles(t, o.registry)) {
     const m = p.moduleId ? o.registry.get(p.moduleId) : undefined;
     if (!m?.hooks?.checks || !p.role.stack) continue;
     try {
-      const secrets = await load(c, m.id, p.name);
+      const secrets = await load(c, m.id, p.name, p.server.id);
       // служебный пользователь видит секреты маской: хук с ней получил бы 401 и выдал ложный отказ
       if (Object.values(secrets).includes(MASKED)) {
         o.log.warn({ module: m.id, role: p.name }, 'мониторинг: хук checks пропущен, секрет роли недоступен служебному пользователю (маска)');

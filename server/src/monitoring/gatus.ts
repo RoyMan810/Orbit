@@ -22,6 +22,8 @@ export interface CheckRow {
   failure_threshold: number;
   success_threshold: number;
   gatus_key: string;
+  /** Точки, где проверка отрендерена (кворум движка); пусто: все точки. */
+  points: string[];
 }
 
 export interface CatalogInput {
@@ -34,6 +36,8 @@ export interface CatalogInput {
   applied?: Record<string, { failure: number; success: number }>;
   /** Проверки, по которым открыт инцидент: пока он открыт, пороги в файле не меняются (смена порога при открытом алерте теряет RESOLVED). */
   open?: Set<string>;
+  /** Зависимости связей от стеков нод и панели (из хука checks): link id -> объекты; дописываются всем проверкам `link:<id>`. */
+  linkDepends?: Record<string, string[]>;
 }
 
 export interface Catalog {
@@ -115,8 +119,18 @@ export function buildCatalog(input: CatalogInput): Catalog {
   };
 
   const byModule: Record<string, Endpoint[]> = Object.fromEntries(modules.map((id) => [id, []]));
+  // один id у роли на нескольких серверах (monitoring на каждой точке) = одна проверка; точки роли monitoring это сами серверы размещения
+  const byId = new Map<string, { def: CheckDef; servers: Set<string> }>();
   for (const c of input.checks) {
+    const e = byId.get(c.id) ?? { def: c, servers: new Set<string>() };
+    e.servers.add(c.server);
+    byId.set(c.id, e);
+  }
+  const where = new Map<string, string[] | null>();
+  for (const { def: c, servers } of byId.values()) {
     const link = c.object.startsWith('link:') ? t.links.find((l) => `link:${l.id}` === c.object) : undefined;
+    // у роли monitoring проверка живёт на точках размещения; у остальных ролей на всех точках
+    where.set(c.id, c.role === 'monitoring' ? points.filter((p) => servers.has(p)) : null);
     let failure = link?.thresholds?.failure ?? global.failure;
     let success = link?.thresholds?.success ?? global.success;
     const prev = input.applied?.[c.id];
@@ -136,13 +150,15 @@ export function buildCatalog(input: CatalogInput): Catalog {
     const key = gatusKey(c.module, c.id);
     claim(key, c.id);
     (byModule[c.module] ??= []).push(ep);
-    rows.push({ id: c.id, object: c.object, depends: c.depends, title: c.title, location: points.join(', '), interval_s, failure_threshold: failure, success_threshold: success, gatus_key: key });
+    const own = where.get(c.id) ?? [];
+    const depends = [...new Set([...c.depends, ...(link ? (input.linkDepends?.[link.id] ?? []) : [])])];
+    rows.push({ id: c.id, object: c.object, depends, title: c.title, location: (own.length ? own : points).join(', '), points: own, interval_s, failure_threshold: failure, success_threshold: success, gatus_key: key });
   }
 
   const files: Record<string, RenderedFile[]> = {};
   for (const point of points) {
     const here = t.servers.find((s) => s.id === point);
-    const list = Object.entries(byModule).map(([mod, eps]) => fileOf(`config/${mod}.yaml`, eps, errors));
+    const list = Object.entries(byModule).map(([mod, eps]) => fileOf(`config/${mod}.yaml`, eps.filter((e) => { const w = where.get(String(e.name)); return !w || w.includes(point); }), errors));
     // TCP-порты, которые должны быть закрыты снаружи (ADR 0005, 0006): без алертов, результат читает экран Файрвол
     const outside: Endpoint[] = [];
     for (const [sid, info] of Object.entries(input.firewall ?? {})) {

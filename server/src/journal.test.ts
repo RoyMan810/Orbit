@@ -13,9 +13,9 @@ const version = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() a
 describe('migrate', () => {
   it('применяет миграции на чистой БД и повторный запуск ничего не делает', () => {
     const db = openDb(':memory:');
-    expect(version(db)).toBe(5);
+    expect(version(db)).toBe(6);
     migrate(db);
-    expect(version(db)).toBe(5);
+    expect(version(db)).toBe(6);
     expect(listJournal(db)).toEqual({ revisions: [], procedures: [] });
   });
 
@@ -33,7 +33,7 @@ describe('migrate', () => {
 describe('migrate: защита версий', () => {
   it('user_version новее миграций -> ошибка', () => {
     const db = new DatabaseSync(':memory:');
-    db.exec('PRAGMA user_version = 6');
+    db.exec('PRAGMA user_version = 7');
     expect(() => migrate(db)).toThrow(/новее/);
   });
   it('повтор и пропуск номеров -> ошибка', () => {

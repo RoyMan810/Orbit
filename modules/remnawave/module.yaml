@@ -9,6 +9,7 @@ roles:
     description: Панель Remnawave (backend, PostgreSQL, Valkey) по docs.rw; порты только на 127.0.0.1
     restart_dangerous: true
     avoid_monitoring_point: true
+    link_options: true
     expose: {port: 3000, kind: http, domain_key: panel}
     checks: templates/checks/panel.yaml.hbs
     provides:

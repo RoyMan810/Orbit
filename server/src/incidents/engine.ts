@@ -21,6 +21,8 @@ interface Check {
   failure_threshold: number;
   success_threshold: number;
   gatus_key: string | null;
+  /** JSON: точки, где проверка отрендерена; пусто = все точки топологии. */
+  points?: string;
 }
 interface Sig { check_id: string; point: string; state: 'ok' | 'fail' | 'unknown'; fails: number; oks: number; first_fail_at: string | null }
 interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; started_at: string; closed_at: string | null; parent_id: number | null }
@@ -45,7 +47,9 @@ function effective(db: Db, ctx: Ctx, c: Check): { state: Eff; warning: boolean }
   const sigs = rows<Sig>(db, 'SELECT * FROM signals WHERE check_id = ?', c.id);
   if (c.source !== 'gatus') return { state: sigs[0]?.state ?? 'unknown', warning: false };
   const live = (pts: string[]) => pts.filter((p) => !pointDown(db, p));
-  const states = live(ctx.points).map((p) => sigs.find((s) => s.point === p)?.state ?? 'unknown');
+  const own = c.points ? (JSON.parse(c.points) as string[]) : [];
+  // кворум по точкам проверки; при пустом списке по всем точкам топологии
+  const states = live(own.length ? ctx.points.filter((p) => own.includes(p)) : ctx.points).map((p) => sigs.find((s) => s.point === p)?.state ?? 'unknown');
   if (!states.length) return { state: 'unknown', warning: false };
   const fails = states.filter((s) => s === 'fail').length;
   if (fails === states.length) return { state: 'fail', warning: false };

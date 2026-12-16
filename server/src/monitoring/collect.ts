@@ -53,7 +53,7 @@ const sha = (v: string) => createHash('sha256').update(v).digest('hex');
 const b64 = (x: unknown) => Buffer.from(JSON.stringify(x), 'utf8').toString('base64');
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-interface ProbeTarget { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string }
+interface ProbeTarget { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string; depends?: string[] }
 
 export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo | null> {
   const { db, client, registry, topology: t } = d;
@@ -79,6 +79,26 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   const rendered = renderChecks(t, registry, hookRules);
   warnings.push(...rendered.errors.map((e) => e.message));
 
+  // цели пробы от хука checks (панель отдаёт их один раз)
+  let fromHook: ProbeTarget[] | undefined;
+  if (t.links.length) {
+    for (const p of placed.filter((x) => x.moduleId && registry.get(x.moduleId)?.hooks?.checks && x.role.stack)) {
+      const m = registry.get(p.moduleId!)!;
+      try {
+        const out = await runHook(
+          join(registry.dirOf(m.id), m.hooks!.checks!),
+          { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, registry, p.server.id, p.name), secrets: await loadRoleSecrets(client, registry, m.id, p.name) },
+          hookRunOptions(m, d.hookOptions),
+        );
+        if (out.status !== 'fail' && out.checks?.probe_targets) fromHook = [...(fromHook ?? []), ...out.checks.probe_targets];
+      } catch (e) {
+        warnings.push(`цели пробы: хук checks роли ${p.name} (${m.id}) на ${p.server.id}: ${msg(e)}`);
+      }
+    }
+  }
+
+  const linkDepends = Object.fromEntries((fromHook ?? []).filter((x) => x.depends?.length).map((x) => [x.link, x.depends!]));
+
   // 2. каталог Gatus: пороги из таблицы checks, пока по проверке открыт инцидент
   const applied = Object.fromEntries(
     (db.prepare("SELECT id, failure_threshold AS f, success_threshold AS s FROM checks WHERE source = 'gatus'").all() as { id: string; f: number; s: number }[]).map((r) => [r.id, { failure: r.f, success: r.s }]),
@@ -86,7 +106,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   const open = new Set(
     (db.prepare("SELECT DISTINCT s.check_id AS id FROM incident_signals s JOIN incidents i ON i.id = s.incident_id WHERE i.state = 'open' AND s.role IN ('cause', 'member')").all() as { id: string }[]).map((r) => r.id),
   );
-  const catalog = buildCatalog({ topology: t, registry, checks: rendered.checks, firewall: d.firewall, applied, open });
+  const catalog = buildCatalog({ topology: t, registry, checks: rendered.checks, firewall: d.firewall, applied, open, linkDepends });
   if (catalog.errors.length) throw new PlanError(`Конфигурация Gatus не прошла проверку, файлы не записываются: ${catalog.errors.join('; ')}`);
   warnings.push(...catalog.deferred.map((id) => `Порог проверки ${id} отложен: по ней открыт инцидент, смена порога при открытом алерте потеряла бы закрытие. Применится после закрытия`));
 
@@ -118,34 +138,30 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   const values: Record<string, string> = {};
   const targets: string[] = [];
   const addr = (id: string) => t.servers.find((s) => s.id === id)?.address ?? null;
-  let fromHook: ProbeTarget[] | undefined;
-  if (t.links.length) {
-    for (const p of placed.filter((x) => x.moduleId && registry.get(x.moduleId)?.hooks?.checks && x.role.stack)) {
-      const m = registry.get(p.moduleId!)!;
-      try {
-        const out = await runHook(
-          join(registry.dirOf(m.id), m.hooks!.checks!),
-          { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, registry, p.server.id, p.name), secrets: await loadRoleSecrets(client, registry, m.id, p.name) },
-          hookRunOptions(m, d.hookOptions),
-        );
-        if (out.status !== 'fail' && out.checks?.probe_targets) fromHook = [...(fromHook ?? []), ...out.checks.probe_targets];
-      } catch (e) {
-        warnings.push(`цели пробы: хук checks роли ${p.name} (${m.id}) на ${p.server.id}: ${msg(e)}`);
-      }
-    }
-  }
   const links = [...t.links].sort((a, b) => (a.id < b.id ? -1 : 1));
-  // связи есть, а панель не ответила (probe_targets нет): undefined = оставить прежнее значение
-  const c2 = !t.links.length ? [] : fromHook === undefined ? undefined
-    : links.flatMap((l) => {
-        const h = fromHook?.find((x) => x.link === l.id);
-        return h ? [{ link: l.id, from: l.from, protocol: l.outbound, entry_address: h.entry_address, ...(addr(l.to) ? { bridge_host: addr(l.to) } : {}), bridge_port: l.bridge_port, subscription_url: h.subscription_url, expected_exit_ip: h.expected_exit_ip }] : [];
-      });
+  if (fromHook === undefined && t.links.length) warnings.push('цели пробы не получены от панели, прежние сохранены, сигналы связей могут быть устаревшими');
+  // Прежние цели не затираются: связь, для которой хук цель не отдал (панель недоступна, подписки нет), сохраняет прежнюю запись из Variable.
+  const c2 = (cur: string | null): unknown[] | undefined => {
+    if (!t.links.length) return [];
+    let prev: { link: string }[] = [];
+    try {
+      prev = cur ? (JSON.parse(Buffer.from(cur, 'base64').toString('utf8')) as { link: string }[]) : [];
+    } catch {
+      // прежнее значение не разобрано: сохранять нечего
+    }
+    if (fromHook === undefined && !prev.length) return undefined;
+    return links.flatMap((l) => {
+      const h = fromHook?.find((x) => x.link === l.id);
+      if (!h) return prev.filter((p) => p.link === l.id);
+      return [{ link: l.id, from: l.from, protocol: l.outbound, entry_address: h.entry_address, ...(addr(l.to) ? { bridge_host: addr(l.to) } : {}), bridge_port: l.bridge_port, subscription_url: h.subscription_url, expected_exit_ip: h.expected_exit_ip }];
+    });
+  };
   const c1 = links.flatMap((l) => (addr(l.to) ? [{ link: l.id, from: l.from, protocol: l.outbound, bridge_host: addr(l.to), bridge_port: l.bridge_port }] : []));
-  const wanted: [string, unknown | undefined, string][] = [[variableName(moduleId, 'PROBE_TARGETS'), c2, 'C2 (точки)']];
-  if (placed.some((p) => p.name === 'cascade-probe')) wanted.push([variableName(moduleId, 'PROBE_C1_TARGETS'), c1, 'C1 (ноды-входы)']);
-  for (const [variable, list, label] of wanted) {
+  const wanted: [string, (cur: string | null) => unknown[] | undefined, string][] = [[variableName(moduleId, 'PROBE_TARGETS'), c2, 'C2 (точки)']];
+  if (placed.some((p) => p.name === 'cascade-probe')) wanted.push([variableName(moduleId, 'PROBE_C1_TARGETS'), () => c1, 'C1 (ноды-входы)']);
+  for (const [variable, make, label] of wanted) {
     const cur = await valueOf(variable);
+    const list = make(cur);
     if (list === undefined) {
       if (t.links.length) warnings.push(`цели пробы ${label} не получены от панели, прежние сохранены`);
       if (cur === null) { values[variable] = b64([]); targets.push(variable); }

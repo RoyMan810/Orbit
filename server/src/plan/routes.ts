@@ -21,6 +21,8 @@ interface Run {
 }
 
 export interface PlanOptions {
+  /** Каталог секретов контроллера (файлы секретов ролей для фоновых проверок). */
+  secretsDir?: string;
   hook?: RunOptions;
   poll?: { intervalMs?: number; timeoutMs?: number };
 }
@@ -128,6 +130,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
           hookOptions: opts.hook,
           poll: opts.poll,
           monitoring: r.monitoring,
+          secretsDir: opts.secretsDir,
         })
           .catch((e) => {
             finishProcedure(db, procedure, 'unknown', msg(e));
@@ -212,13 +215,13 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     return { errors, warnings };
   }
 
-  // Экран Каскады (CR-28 п. 5): имена пользователей панели для links[].service_user; хук options роли panel (имя роли задано CR-28)
+  // Экран Каскады (CR-28 п. 5): имена пользователей панели для links[].service_user; хук options роли с link_options (по манифесту)
   app.get('/api/links/service-user-options', async (request, reply) => {
     const topology = readTopology('topology');
-    const panel = topology ? placedRoles(topology, registry).find((p) => p.name === 'panel' && p.moduleId && registry.get(p.moduleId)?.hooks?.options) : undefined;
+    const panel = topology ? placedRoles(topology, registry).find((p) => p.role.link_options && p.moduleId && registry.get(p.moduleId)?.hooks?.options) : undefined;
     if (!panel) return { service_user: [] };
     try {
-      const out = await callOptions(registry.get(panel.moduleId!)!, registry.get(panel.moduleId!)!.hooks!.options!, 'panel', panel.server.id, request.session!.jwt);
+      const out = await callOptions(registry.get(panel.moduleId!)!, registry.get(panel.moduleId!)!.hooks!.options!, panel.name, panel.server.id, request.session!.jwt);
       if (out.status === 'fail') return reply.code(502).send({ error: 'hook_failed', message: out.message ?? 'хук options отказал' });
       return { service_user: Array.isArray(out.options?.service_user) ? out.options.service_user : [], ...(out.message ? { message: out.message } : {}) };
     } catch (e) {
