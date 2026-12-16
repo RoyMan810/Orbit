@@ -38,8 +38,8 @@ const errCode = (e: unknown): string => {
 
 // ---------------------------------------------------------------- цели
 
-/** PROBE_TARGETS: JSON-массив или его base64 (base64 безопаснее в .env). Ошибка без значений полей. */
-export function parseTargets(raw: string | undefined, mode: 'point' | 'entry'): Target[] {
+/** PROBE_TARGETS: JSON-массив или его base64 (base64 безопаснее в .env). Негодное целиком значение: ошибка; негодная запись пропускается с onSkip (сообщение без значений полей). */
+export function parseTargets(raw: string | undefined, mode: 'point' | 'entry', onSkip: (message: string) => void = () => {}): Target[] {
   const text = (raw ?? '').trim();
   if (!text) return [];
   let arr: unknown;
@@ -50,8 +50,10 @@ export function parseTargets(raw: string | undefined, mode: 'point' | 'entry'): 
   }
   if (!Array.isArray(arr)) throw new Error('PROBE_TARGETS: ожидается массив');
   const str = (x: unknown) => typeof x === 'string' && x.length > 0;
-  return arr.map((t: Record<string, unknown>, i) => {
+  const out: Target[] = [];
+  arr.forEach((t: Record<string, unknown>, i) => {
     const bad = (f: string) => new Error(`PROBE_TARGETS[${i}]: поле ${f} отсутствует или неверно`);
+    try {
     if (!str(t?.link) || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(t.link as string)) throw bad('link');
     if (t.protocol !== 'vless' && t.protocol !== 'hysteria2') throw bad('protocol');
     if (mode === 'entry') {
@@ -61,8 +63,12 @@ export function parseTargets(raw: string | undefined, mode: 'point' | 'entry'): 
     } else {
       for (const f of ['entry_address', 'subscription_url', 'expected_exit_ip']) if (!str(t[f])) throw bad(f);
     }
-    return t as unknown as Target;
+    out.push(t as unknown as Target);
+    } catch (e) {
+      onSkip(`${(e as Error).message}, запись пропущена`);
+    }
   });
+  return out;
 }
 
 // ---------------------------------------------------------------- конфигурация Xray из подписки /json
@@ -127,6 +133,23 @@ export function xrayConfig(entry: Entry, port: number): Record<string, unknown> 
 
 // ---------------------------------------------------------------- сеть
 
+/** Канон адреса: без скобок, IPv6 в сжатой нижней форме, ::ffff:a.b.c.d как IPv4; не IP возвращается как есть. */
+export function normalizeIp(raw: string): string {
+  const s = raw.trim().replace(/^\[|\]$/g, '');
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(s);
+  if (mapped) return mapped[1];
+  if (isIP(s) === 6) return new URL(`http://[${s}]`).hostname.slice(1, -1);
+  return s;
+}
+
+function ipv6Bytes(canon: string): Buffer {
+  const [h, t] = canon.split('::');
+  const head = h ? h.split(':') : [];
+  const tail = t === undefined ? [] : t ? t.split(':') : [];
+  const groups = t === undefined ? head : [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail];
+  return Buffer.from(groups.flatMap((g) => { const n = parseInt(g, 16); return [n >> 8, n & 255]; }));
+}
+
 export function tcpConnect(host: string, port: number, timeoutMs: number): Promise<{ ms: number }> {
   return new Promise((resolve, reject) => {
     const t0 = Date.now();
@@ -168,8 +191,9 @@ export function socksGet(socksPort: number, host: string, port: number, path: st
         if (buf[0] !== 5 || buf[1] !== 0) return finish(Object.assign(new Error('socks'), { code: 'SOCKS_AUTH' }));
         buf = buf.subarray(2);
         stage = 1;
-        const ip = isIP(host);
-        const addr = ip === 4 ? Buffer.from([1, ...host.split('.').map(Number)]) : Buffer.concat([Buffer.from([3, Buffer.byteLength(host)]), Buffer.from(host)]);
+        const h = normalizeIp(host);
+        const ip = isIP(h);
+        const addr = ip === 4 ? Buffer.from([1, ...h.split('.').map(Number)]) : ip === 6 ? Buffer.concat([Buffer.from([4]), ipv6Bytes(h)]) : Buffer.concat([Buffer.from([3, Buffer.byteLength(h)]), Buffer.from(h)]);
         sock.write(Buffer.concat([Buffer.from([5, 1, 0]), addr, Buffer.from([port >> 8, port & 255])]));
       }
       if (stage === 1 && buf.length >= 4) {
@@ -200,7 +224,20 @@ export function isPrivateIPv4(a: string): boolean {
 
 // ---------------------------------------------------------------- проверки
 
+/** SIGTERM, ожидание выхода до graceMs, затем SIGKILL: порт socks не должен оставаться занятым. */
+async function stopChild(child: ReturnType<typeof spawn>, graceMs: number): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const done = new Promise<void>((r) => child.once('exit', () => r()));
+  child.kill('SIGTERM');
+  const timer = new Promise<'late'>((r) => setTimeout(() => r('late'), graceMs).unref());
+  if ((await Promise.race([done, timer])) === 'late') {
+    child.kill('SIGKILL');
+    await done;
+  }
+}
+
 export interface ProbeOptions {
+  killGraceMs: number;
   xray: string;
   c1TimeoutMs: number;
   c2TimeoutMs: number;
@@ -252,9 +289,9 @@ async function runEntry(entry: Entry, expectedIp: string, o: ProbeOptions): Prom
     const t1 = Date.now();
     try {
       const res = await socksGet(port, o.ipHost, o.ipPort, '/ip', o.c2TimeoutMs);
-      const ip = res.body.trim();
+      const ip = normalizeIp(res.body);
       if (res.status !== 200) return result('fail', `${label}: сервис IP ответил ${res.status}`);
-      if (ip !== expectedIp) return result('fail', `${label}: выходной IP ${ip}, ожидался ${expectedIp}`);
+      if (ip !== normalizeIp(expectedIp)) return result('fail', `${label}: выходной IP ${ip}, ожидался ${expectedIp}`);
       return result('ok', `${label}: выходной IP ${ip}`, Date.now() - t1);
     } catch (e) {
       if (errCode(e) === 'ETIMEDOUT') {
@@ -267,7 +304,7 @@ async function runEntry(entry: Entry, expectedIp: string, o: ProbeOptions): Prom
       return result('fail', `${label}: запрос к сервису IP через каскад не прошёл (${errCode(e)})`);
     }
   } finally {
-    child?.kill('SIGTERM');
+    if (child) await stopChild(child, o.killGraceMs);
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -322,7 +359,7 @@ export async function startProbe(env: Record<string, string | undefined>, log: (
   const mode = env.PROBE_MODE === 'entry' ? 'entry' : 'point';
   let targets: Target[] = [];
   try {
-    targets = parseTargets(env.PROBE_TARGETS, mode);
+    targets = parseTargets(env.PROBE_TARGETS, mode, log);
   } catch (e) {
     log((e as Error).message);
   }
@@ -332,7 +369,8 @@ export async function startProbe(env: Record<string, string | undefined>, log: (
     xray: env.PROBE_XRAY || '/usr/local/bin/xray',
     c1TimeoutMs: num(env.PROBE_C1_TIMEOUT_MS, 3000),
     c2TimeoutMs: num(env.PROBE_C2_TIMEOUT_MS, 15_000),
-    ipHost: env.PROBE_IP_HOST ?? '',
+    killGraceMs: num(env.PROBE_KILL_GRACE_MS, 3000),
+    ipHost: normalizeIp(env.PROBE_IP_HOST ?? ''),
     ipPort: num(env.PROBE_IP_PORT, 0),
   };
   const intervalMs = Math.max(1, num(env.PROBE_INTERVAL_S, 60)) * 1000;
@@ -365,8 +403,12 @@ export async function startProbe(env: Record<string, string | undefined>, log: (
     await listen(statusSrv, statusHost, statusPortWanted);
   } catch (e) {
     // адрес сервера может быть внешним адресом за NAT (его нет на интерфейсе): доступ тогда ограничивает файрвол
-    if (errCode(e) !== 'EADDRNOTAVAIL' || mode !== 'entry') throw e;
-    log(`адрес ${statusHost} не принадлежит интерфейсу, статус слушается на 0.0.0.0`);
+    // адрес может быть именем (listen резолвит его: ENOTFOUND) или внешним адресом, которого нет на интерфейсе
+    if (!['EADDRNOTAVAIL', 'ENOTFOUND', 'EAI_AGAIN', 'EAI_NONAME'].includes(errCode(e)) || mode !== 'entry') {
+      log(`статус: не удалось слушать ${statusHost}:${statusPortWanted} (${errCode(e)})`);
+      throw e;
+    }
+    log(`адрес ${statusHost} не принадлежит интерфейсу или не резолвится (${errCode(e)}), статус слушается на 0.0.0.0`);
     await listen(statusSrv, '0.0.0.0', statusPortWanted);
   }
 
@@ -375,7 +417,7 @@ export async function startProbe(env: Record<string, string | undefined>, log: (
   if (mode === 'point' && ipPortWanted) {
     // сервис IP: ответ — адрес клиента; его видит нода-выход каскада
     ipSrv = createHttp((req, res) => {
-      if (req.url?.split('?')[0] === '/ip') res.writeHead(200, { 'content-type': 'text/plain' }).end(`${(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')}\n`);
+      if (req.url?.split('?')[0] === '/ip') res.writeHead(200, { 'content-type': 'text/plain' }).end(`${normalizeIp(req.socket.remoteAddress ?? '')}\n`);
       else res.writeHead(404).end();
     });
     await listen(ipSrv, '0.0.0.0', ipPortWanted);
