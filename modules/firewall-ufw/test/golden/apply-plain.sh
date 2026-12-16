@@ -40,6 +40,9 @@ systemctl enable orbit-ufw-rollback.timer
 # restart, не enable --now: уже сработавший или активный в памяти таймер enable не перевзводит (стенд U2)
 systemctl restart orbit-ufw-rollback.timer
 [ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" != infinity ] || { echo "таймер отката не взведён, правила не тронуты"; exit 3; }
+# метка для ядра: дальше ненулевой код значит «правила могли измениться, вернёт таймер»; id нужен confirm.sh
+echo '11111111-2222-3333-4444-555555555555' > /var/lib/orbit/ufw-apply-id
+echo ORBIT-ROLLBACK-ARMED
 ufw default deny incoming
 ufw default allow outgoing
 ufw --force enable

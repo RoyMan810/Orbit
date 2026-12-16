@@ -13,6 +13,7 @@ import type { FirewallState } from '../hooks/runner.ts';
 import { loadModules } from '../modules/registry.ts';
 import { buildPlan, PlanError, type Step } from '../plan/plan.ts';
 import type { Topology } from '../topology/types.ts';
+import { collectFirewall } from './observe.ts';
 import { expectations, parseCheck, readChecks, runCheck } from './check.ts';
 import type { RuleLine } from './desired.ts';
 import { hostCommand } from './host.ts';
@@ -93,6 +94,32 @@ describe('шаг firewall.apply в плане', () => {
     expect(() => plan({ main: info({ state: null, error: 'нет связи' }) })).toThrow(new PlanError('не удалось прочитать файрвол сервера main: нет связи'));
     expect(() => plan({ main: info({ desired: [{ ...ssh, tag: "x'; reboot" }] }) })).toThrow(/недопустимое значение/);
   });
+  it('ssh_from в каноне ufw: /32 снимается, полный IPv6 сжимается, адреса без дублей', () => {
+    const t = topo();
+    t.firewall.admin_allow_from = ['203.0.113.7/32', '10.0.0.5/24', '2001:0db8:0000:0000:0000:0000:0000:0001', '203.0.113.7'];
+    const s = fwStep(plan({ main: info({ state: parseObserved(fixture('ubuntu-24.04-inactive')) }) }, t))!;
+    expect(s.data!.ssh_from).toEqual(['203.0.113.7', '10.0.0.0/24', '2001:db8::1']);
+  });
+  it('порт sshd не совпал или не прочитан, пустой ssh_from: PlanError', () => {
+    const inactive = parseObserved(fixture('ubuntu-24.04-inactive'));
+    expect(() => plan({ main: info({ state: { ...inactive, sshd_port: 2222 } }) })).toThrow(/в топологии 22, а sshd слушает 2222; исправьте топологию/);
+    expect(() => plan({ main: info({ state: { ...inactive, sshd_port: null } }) })).toThrow(/не прочитан/);
+    const t = topo();
+    t.firewall.admin_allow_from = [];
+    expect(() => plan({ main: info({ state: inactive }) }, t)).toThrow(/не заданы источники SSH/);
+  });
+  it('UFW включён, но incoming не deny: шаг есть, опасный; IPv6 выключен: предупреждение', () => {
+    const enabledAllow = { ...state(), rules: [], enabled: true, defaults: { incoming: 'allow', outgoing: 'allow', routed: 'deny' }, ipv6: false };
+    const p = plan({ main: info({ state: enabledAllow, desired: [] }) });
+    expect(fwStep(p)).toMatchObject({ dangerous: true, summary: expect.stringContaining('default deny incoming') });
+    expect(p.warnings).toContain('IPv6 в UFW выключен (IPV6=no) на сервере main: v6 не фильтруется');
+  });
+  it('контроллер: у сервера нет IP-адреса, агент не подключится: PlanError', () => {
+    const t = twoServers();
+    t.firewall.per_server = { main: { manage: true } };
+    t.servers[1].address = 'host.example';
+    expect(() => plan({ main: info({ state: parseObserved(fixture('ubuntu-24.04-inactive')) }) }, t)).toThrow(/агент сервера sub не сможет подключиться к контроллеру после включения UFW/);
+  });
   it('хеш учитывает data шага', () => {
     const a = plan({ main: info({ desired: [{ ...ssh, from: '198.51.100.8' }] }) }).hash;
     expect(a).not.toBe(plan({ main: info() }).hash);
@@ -103,17 +130,18 @@ describe('обёртка хоста', () => {
   it('nsenter только на контроллере', () => {
     expect(hostCommand('echo 1', true)).toContain('--entrypoint nsenter');
     expect(hostCommand('echo 1', true)).toContain(Buffer.from('echo 1').toString('base64'));
-    expect(hostCommand('echo 1', false)).toBe(`echo ${Buffer.from('echo 1').toString('base64')} | base64 -d | bash`);
+    expect(hostCommand('echo 1', false)).toBe(`bash -c "$(echo ${Buffer.from('echo 1').toString('base64')} | base64 -d)"`);
+    expect(hostCommand('echo 1', true)).toContain(`sh -c 'bash -c "$(base64 -d)"'`);
   });
 });
 
 /** Фейковый терминал: вид скрипта по содержимому base64. */
 function terminal(k: ReturnType<typeof fakeKomodo>, answers: Partial<Record<'read' | 'apply' | 'confirm' | 'check', () => { lines: string[]; exitCode: number | null }>> = {}) {
-  const log: { server: string; kind: string; command: string }[] = [];
-  k.api.executeTerminal.mockImplementation((async (server: string, command: string) => {
+  const log: { server: string; kind: string; command: string; terminal: string }[] = [];
+  k.api.executeTerminal.mockImplementation((async (server: string, command: string, terminal: string) => {
     const script = Buffer.from(/echo (\S+) \|/.exec(command)![1], 'base64').toString();
     const kind = script.includes('### orbit:end') ? 'read' : script.includes('orbit-ufw-rollback.timer') && script.includes('default deny') ? 'apply' : script.includes('CONFIRMED') ? 'confirm' : 'check';
-    log.push({ server, kind, command });
+    log.push({ server, kind, command, terminal });
     const def = { read: { lines: fixture('ubuntu-24.04-inactive').split('\n'), exitCode: 0 }, apply: { lines: ['ok'], exitCode: 0 }, confirm: { lines: ['CONFIRMED'], exitCode: 0 }, check: { lines: [], exitCode: 0 } }[kind as 'read'];
     return answers[kind as 'read']?.() ?? def;
   }) as never);
@@ -147,8 +175,33 @@ describe('применение firewall.apply', () => {
   it('apply код 3: ошибка шага, подтверждения нет', async () => {
     const r = await run({ apply: () => ({ lines: ['таймер не взведён'], exitCode: 3 }) });
     expect(r.status).toBe('failed');
-    expect(r.error).toContain('UFW не изменён (код 3): таймер не взведён');
+    expect(r.error).toContain('правила не менялись (код 3): таймер не взведён');
     expect(r.log.map((x) => x.kind)).not.toContain('confirm');
+  });
+  it('терминалы: apply и confirm orbit-firewall, чтение и проверка отдельно; id применения один', async () => {
+    const r = await run();
+    const ids = r.log.slice(0, 2).map((x) => /^[0-9a-f-]{36}$/m.exec(Buffer.from(/echo (\S+) \|/.exec(x.command)![1], 'base64').toString().match(/'([0-9a-f-]{36})'/)![1])![0]);
+    expect(ids[0]).toBe(ids[1]);
+    expect(r.log.map((x) => [x.kind, x.terminal])).toEqual([['apply', 'orbit-firewall'], ['confirm', 'orbit-firewall'], ['read', 'orbit-firewall-read']]);
+    const kk = fakeKomodo();
+    const log = terminal(kk, { check: () => ({ lines: [], exitCode: 0 }) });
+    const t = twoServers();
+    t.servers[0].roles.push('monitoring');
+    const db = openDb(':memory:');
+    await runCheck({ db, client: kk.api as never, registry: registry().registry, topology: t }, { sub: info({ desired: [{ port: 443, proto: 'tcp', from: null, tag: 'i' }] }) });
+    t.firewall.per_server = { sub: { manage: true } };
+    await collectFirewall({ client: kk.api as never, registry: registry().registry, topology: t }, ['sub']).catch(() => {});
+    expect(log.map((x) => [x.kind, x.terminal])).toEqual([['check', 'orbit-firewall-check'], ['read', 'orbit-firewall-read']]);
+  });
+  it('apply код 1: без метки правила не менялись (failed), с меткой исход неизвестен; код null: unknown', async () => {
+    const a = await run({ apply: () => ({ lines: ['apt: нет сети'], exitCode: 1 }) });
+    expect(a.status).toBe('failed');
+    expect(a.error).toContain('правила не менялись (код 1): apt: нет сети');
+    const b = await run({ apply: () => ({ lines: ['ORBIT-ROLLBACK-ARMED', 'ufw: ошибка'], exitCode: 1 }) });
+    expect(b.status).toBe('unknown');
+    expect(b.error).toContain('таймер отката вернёт');
+    const c = await run({ apply: () => ({ lines: [], exitCode: null }) });
+    expect(c.status).toBe('unknown');
   });
   it('confirm код 3: связь не подтверждена, failed', async () => {
     const r = await run({ confirm: () => ({ lines: ['ufw не активен', 'NOT-CONFIRMED'], exitCode: 3 }) });
@@ -186,6 +239,10 @@ describe('проверка снаружи', () => {
       state: state({ docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'a', port: 8082, proto: 'tcp', host_ip: '0.0.0.0' }, { container: 'a', port: 443, proto: 'tcp', host_ip: '::' }, { container: 'b', port: 9000, proto: 'tcp', host_ip: '127.0.0.1' }] } }),
     });
     expect(expectations(f, '203.0.113.12', '10.0.0.9').map((x) => `${x.port}/${x.proto}:${x.expect}`)).toEqual(['443/tcp:open', '2222/tcp:closed', '8082/tcp:closed']);
+  });
+  it('адрес мониторинга в каноне и внутри CIDR источника: порт не проверяется как closed', () => {
+    const f = info({ desired: [{ port: 9100, proto: 'tcp', from: '10.0.0.0/24', tag: 'mon' }, { port: 2222, proto: 'tcp', from: '10.1.0.0/24', tag: 'n' }] });
+    expect(expectations(f, '203.0.113.12', '10.0.0.9/32').map((x) => `${x.port}:${x.expect}`)).toEqual(['2222:closed', '8082:closed']);
   });
   it('разбор строк: нет строки или чужой результат = unknown', () => {
     const t = [{ address: 'a', port: 1, proto: 'tcp' as const, expect: 'open' as const }, { address: 'a', port: 2, proto: 'tcp' as const, expect: 'closed' as const }, { address: 'a', port: 3, proto: 'udp' as const, expect: 'closed' as const }];
@@ -234,6 +291,16 @@ describe('GET /api/firewall', () => {
     expect(servers[0]).toMatchObject({ desired: [], diff: null, observed: { installed: true, enabled: false }, observed_error: null, check: null });
     expect(servers[1]).toMatchObject({ address: '203.0.113.12', manage: true, diff: { add: [expect.objectContaining({ tag: 'ssh', port: 22 })], remove: [] }, foreign: [], drift: [] });
     expect(servers[1].desired).not.toHaveLength(0);
+  });
+  it('ошибка агента одного сервера: observed null и текст, остальные в ответе', async () => {
+    const base = k.api.executeTerminal.getMockImplementation()!;
+    k.api.executeTerminal.mockImplementation(((server: string, ...rest: unknown[]) => (server === 'sub' ? Promise.reject(new Error('agent down')) : (base as (...a: unknown[]) => unknown)(server, ...rest))) as never);
+    const r = await app.inject({ method: 'GET', url: '/api/firewall', headers: { cookie } });
+    expect(r.statusCode, r.body).toBe(200);
+    const { servers } = r.json() as { servers: Record<string, unknown>[] };
+    expect(servers.map((s) => s.id)).toEqual(['main', 'sub']);
+    expect(servers[1]).toMatchObject({ observed: null, observed_error: 'agent down' });
+    expect(servers[0]).toMatchObject({ observed_error: null });
   });
   it('POST /api/firewall/check: результат в ответе', async () => {
     const r = await app.inject({ method: 'POST', url: '/api/firewall/check', payload: {}, headers: { cookie } });

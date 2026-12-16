@@ -7,8 +7,8 @@
 | Файл | Назначение |
 | --- | --- |
 | `templates/read.sh` | Чтение состояния, только чтение. Секции `### orbit:<имя>`, в конце `### orbit:end`. Без ufw секции `status` и `added` пусты, `ufw-version` равна `none` |
-| `templates/apply.sh.hbs` | Применение. Контекст: `{rollback_seconds, install, add: [{port: number \| [a,b], proto, from: string \| null, comment}], remove: string[][]}` |
-| `templates/confirm.sh.hbs` | Подтверждение связи (CR-26). Контекст: `{ssh_port, ssh_from: string[]}`, ожидаемые строки `ufw show added` шаблон собирает сам |
+| `templates/apply.sh.hbs` | Применение. Контекст: `{apply_id, rollback_seconds, install, add: [{port: number \| [a,b], proto, from: string \| null, comment}], remove: string[][]}` |
+| `templates/confirm.sh.hbs` | Подтверждение связи (CR-26). Контекст: `{apply_id, ssh_port, ssh_from: string[]}` (адреса в каноне ufw), ожидаемые строки `ufw show added` шаблон собирает сам |
 | `templates/check.sh.hbs` | Проверка портов снаружи с хоста мониторинга. Контекст: `{targets: [{address, port, proto}]}` |
 | `hooks/discover.ts` | Разбор вывода `read.sh` (`input.observed`) в `FirewallState`. Нет `observed` или нет `### orbit:end`: `status: fail` |
 
@@ -22,6 +22,10 @@
 5. `default deny incoming`, `default allow outgoing`, затем `add`, затем `remove` (SSH не теряется при смене порта или адреса), `ufw --force enable`, вывод `ufw status verbose`.
 
 Откат: возвращает файлы из копии, включает UFW заново, если в копии `ENABLED=yes` (иначе выключает), затем `systemctl disable --now` своего таймера, удаляет юниты. Таймер `OnActiveSec`, `AccuracySec=1s`, `RemainAfterElapse=false`, `OnBootSec` не используется (срабатывает сразу при большом аптайме). Стенд U2: `enable --now` не перевзводит таймер, который уже «active» в памяти, поэтому `restart`. Подтверждение (`confirm.sh`) при успехе снимает таймер и юниты, при неудаче печатает причины и выходит с кодом 3: таймер остаётся и откатит.
+
+Идентификатор применения (`apply_id`, UUID от ядра): `apply.sh` после взвода таймера пишет его в `/var/lib/orbit/ufw-apply-id` и печатает `ORBIT-ROLLBACK-ARMED` (ненулевой код без метки: правила не менялись; с меткой: исход неизвестен, вернёт таймер). `confirm.sh`: таймер взведён и id совпал: проверки, при успехе запись id в `/var/lib/orbit/ufw-confirmed-id` и `CONFIRMED`; таймера нет и `ufw-confirmed-id` равен id: `CONFIRMED` (повтор после потерянного ответа); иначе код 3 «откат уже сработал, новые правила не стоят».
+
+Терминалы Komodo (стенд U11, второй вызов в тот же терминал обрывает первый): применение и подтверждение `orbit-firewall`, чтение `orbit-firewall-read`, проверка снаружи `orbit-firewall-check`.
 
 ## Свои и чужие правила
 

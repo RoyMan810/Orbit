@@ -4,7 +4,8 @@ import { isIP } from 'node:net';
 import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
-import { firewallProvider, providerScript, runScript } from './host.ts';
+import { canonAddr } from './desired.ts';
+import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
 
 export interface CheckResult { address: string; port: number; proto: 'tcp' | 'udp'; expect: 'open' | 'closed'; result: 'open' | 'closed' | 'filtered-pass' | 'unknown' }
@@ -13,18 +14,28 @@ export interface CheckSummary { at: string; from_server: string | null; status: 
 const ANY_HOST = new Set(['', '0.0.0.0', '::']);
 const RESULTS = new Set(['open', 'closed', 'filtered-pass', 'unknown']);
 
+/** Источник (адрес или CIDR в каноне ufw) содержит адрес: правило пускает адрес мониторинга. */
+function coversAddr(from: string, addr: string): boolean {
+  const [net, len] = from.split('/');
+  if (isIP(net) !== isIP(addr)) return false;
+  if (len === undefined) return net === addr;
+  // сеть в каноне: биты хоста обнулены, значит адрес внутри, если его канон по длине сети равен сети
+  return canonAddr(`${addr}/${len}`) === from;
+}
+
 /**
  * Ожидания по серверу: правило для всех = open; только для других источников = closed; публикация Docker в обход UFW = closed (риск обхода).
  * Одинаковые (порт, proto) схлопываются: open сильнее; порт, открытый адресу мониторинга, не проверяется. Диапазоны портов не проверяются.
  */
 export function expectations(f: FirewallInfo, address: string, monitorAddress: string | null): Omit<CheckResult, 'result'>[] {
+  const monitor = monitorAddress ? canonAddr(monitorAddress) : null;
   const byKey = new Map<string, Omit<CheckResult, 'result'>>();
   const skipped = new Set<string>();
   for (const r of f.desired) {
     if (typeof r.port !== 'number') continue;
     const key = `${r.port}/${r.proto}`;
     if (r.from === null) byKey.set(key, { address, port: r.port, proto: r.proto, expect: 'open' });
-    else if (r.from === monitorAddress) skipped.add(key);
+    else if (monitor && coversAddr(r.from, monitor)) skipped.add(key);
     else if (!byKey.has(key)) byKey.set(key, { address, port: r.port, proto: r.proto, expect: 'closed' });
   }
   for (const p of f.state?.docker?.published ?? []) {
@@ -75,7 +86,7 @@ export async function runCheck(d: CheckDeps, infos: Record<string, FirewallInfo>
   const mod = firewallProvider(d.registry);
   try {
     if (!mod) throw new Error('нет модуля-поставщика файрвола');
-    const r = await runScript(d.client, d.topology, monitor.id, providerScript(d.registry, mod, 'check.sh.hbs', { targets: all.map((t) => ({ address: t.address, port: t.port, proto: t.proto })) }));
+    const r = await runScript(d.client, d.topology, monitor.id, providerScript(d.registry, mod, 'check.sh.hbs', { targets: all.map((t) => ({ address: t.address, port: t.port, proto: t.proto })) }), TERMINAL.check);
     if (r.exitCode !== 0) throw new Error(`код ${r.exitCode ?? 'не получен'}: ${r.lines.slice(-3).join(' ')}`);
     for (const [id, list] of targets) save(id, { status: 'done', reason: null, results: parseCheck(r.lines, list) });
   } catch (e) {

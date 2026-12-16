@@ -22,12 +22,19 @@ export function providerScript(registry: ModuleRegistry, m: ModuleManifest, name
  */
 export function hostCommand(script: string, onController: boolean): string {
   const b64 = Buffer.from(script, 'utf8').toString('base64');
-  if (!onController) return `echo ${b64} | base64 -d | bash`;
-  return `IMG=$(docker inspect -f '{{.Image}}' $(hostname)); echo ${b64} | docker run --rm -i --privileged --pid=host --net=host --entrypoint nsenter "$IMG" -t 1 -m -u -n -i -- sh -c 'base64 -d | bash'`;
+  // скрипт не из stdin: команда внутри скрипта, читающая stdin, не съест остаток скрипта
+  if (!onController) return `bash -c "$(echo ${b64} | base64 -d)"`;
+  return `IMG=$(docker inspect -f '{{.Image}}' $(hostname)); echo ${b64} | docker run --rm -i --privileged --pid=host --net=host --entrypoint nsenter "$IMG" -t 1 -m -u -n -i -- sh -c 'bash -c "$(base64 -d)"'`;
 }
 
+/**
+ * Терминалы Komodo (стенд U11): второй вызов в тот же терминал обрывает первую команду без вывода и кода выхода,
+ * поэтому применение и подтверждение (сериализованы блокировкой apply), чтение и проверка снаружи идут в разные терминалы.
+ */
+export const TERMINAL = { apply: 'orbit-firewall', read: 'orbit-firewall-read', check: 'orbit-firewall-check' } as const;
+
 /** Имя сервера Komodo совпадает с id топологии (как у шага reload). Ошибка запроса или exitCode null: исход неизвестен. */
-export function runScript(client: Pick<StackApi, 'executeTerminal'>, t: Topology, server: string, script: string, timeoutMs?: number) {
+export function runScript(client: Pick<StackApi, 'executeTerminal'>, t: Topology, server: string, script: string, terminal: string, timeoutMs?: number) {
   const onController = !!t.servers.find((s) => s.id === server)?.roles.includes('controller');
-  return client.executeTerminal(server, hostCommand(script, onController), 'orbit', timeoutMs);
+  return client.executeTerminal(server, hostCommand(script, onController), terminal, timeoutMs);
 }
