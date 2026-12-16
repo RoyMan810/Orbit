@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkVerdict, fmtPort, removeServer, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
+import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -99,5 +99,74 @@ describe('firewall helpers', () => {
     expect(n.servers.map((s) => s.id)).toEqual(['y']);
     expect(n.firewall.per_server).toEqual({ y: { manage: false } });
     expect(removeServer({ ...t, firewall: { admin_allow_from: [] } } as Topology, 'x').firewall).toEqual({ admin_allow_from: [] });
+  });
+});
+
+describe('fmtDuration', () => {
+  it('единицы', () => {
+    expect(fmtDuration(45_000)).toBe('45 с');
+    expect(fmtDuration(5 * 60_000)).toBe('5 мин');
+    expect(fmtDuration(125 * 60_000)).toBe('2 ч 5 мин');
+    expect(fmtDuration(120 * 60_000)).toBe('2 ч');
+    expect(fmtDuration(25 * 3600_000)).toBe('1 д 1 ч');
+    expect(fmtDuration(48 * 3600_000)).toBe('2 д');
+  });
+  it('мусор даёт прочерк', () => {
+    expect(fmtDuration(-1)).toBe('—');
+    expect(fmtDuration(NaN)).toBe('—');
+  });
+});
+
+describe('incidentDuration', () => {
+  it('открытый считается до now, закрытый до closed_at', () => {
+    expect(incidentDuration({ started_at: '2026-01-01T00:00:00Z', closed_at: null }, Date.parse('2026-01-01T00:10:00Z'))).toBe(600_000);
+    expect(incidentDuration({ started_at: '2026-01-01T00:00:00Z', closed_at: '2026-01-01T00:05:00Z' }, Date.parse('2026-02-01T00:00:00Z'))).toBe(300_000);
+  });
+});
+
+describe('normalizeWindow', () => {
+  const f = { title: ' ночь ', starts_at: '2026-03-01T02:00', duration: '90', repeat: 'daily', scope: 'server:a, server:b\nlink:x' };
+  it('собирает тело запроса', () => {
+    const b = normalizeWindow(f)!;
+    expect(b.title).toBe('ночь');
+    expect(b.duration_minutes).toBe(90);
+    expect(b.scope).toEqual(['server:a', 'server:b', 'link:x']);
+    expect(b.starts_at).toBe(new Date('2026-03-01T02:00').toISOString());
+  });
+  it('пустые объекты = всё', () => expect(normalizeWindow({ ...f, scope: '' })!.scope).toEqual([]));
+  it('отвергает границы и мусор', () => {
+    expect(normalizeWindow({ ...f, duration: '0' })).toBeNull();
+    expect(normalizeWindow({ ...f, duration: '10081' })).toBeNull();
+    expect(normalizeWindow({ ...f, duration: '1.5' })).toBeNull();
+    expect(normalizeWindow({ ...f, starts_at: '' })).toBeNull();
+    expect(normalizeWindow({ ...f, repeat: 'monthly' })).toBeNull();
+  });
+});
+
+describe('связи и настройки в черновике', () => {
+  const base = { version: 1, servers: [], modules: {}, domains: {}, links: [{ id: 'a', kind: 'cascade', from: 'x', to: 'y', outbound: 'vless', bridge_port: 1, expected_exit_ip: '1.1.1.1' }, { id: 'b', kind: 'cascade', from: 'y', to: 'x', outbound: 'vless', bridge_port: 2, expected_exit_ip: '1.1.1.2' }], firewall: { admin_allow_from: [] } } as Topology;
+  it('removeLink убирает связь по индексу', () => expect(removeLink(base, 0).links.map((l) => l.id)).toEqual(['b']));
+  it('patchLink убирает пустые service_user и thresholds', () => {
+    const l = patchLink(base.links[0], { service_user: 'u', thresholds: { failure: 2 } });
+    expect(l.service_user).toBe('u');
+    const c = patchLink(l, { service_user: '', thresholds: { failure: undefined } });
+    expect('service_user' in c).toBe(false);
+    expect('thresholds' in c).toBe(false);
+  });
+  it('patchMonitoring убирает пустое и пустой раздел', () => {
+    const t = patchMonitoring(base, { points: ['m'], interval_seconds: 60, thresholds: { failure: 3 } });
+    expect(t.monitoring).toEqual({ points: ['m'], interval_seconds: 60, thresholds: { failure: 3 } });
+    const t2 = patchMonitoring(patchMonitoring(t, { points: [], interval_seconds: undefined }), { thresholds: { failure: undefined } });
+    expect('monitoring' in t2).toBe(false);
+  });
+  it('setDeadman задаёт и очищает, пустой notifications уходит', () => {
+    const t = setDeadman(base, ' https://hc.example/p ');
+    expect(t.notifications).toEqual({ deadman_url: 'https://hc.example/p' });
+    expect('notifications' in setDeadman(t, '')).toBe(false);
+    expect(setDeadman({ ...t, notifications: { deadman_url: 'https://x.y', panel_notifications: true } }, '').notifications).toEqual({ panel_notifications: true });
+  });
+  it('r8Issues отбирает только R8', () => {
+    const mk = (rule: string) => ({ rule, severity: 'warning', path: 'p', message: 'm', hint: '' }) as Issue;
+    expect(r8Issues([mk('R1'), mk('R8')])).toHaveLength(1);
   });
 });
