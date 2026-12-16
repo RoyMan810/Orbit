@@ -3,7 +3,8 @@
 FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818
 COPY --from=ghcr.io/xtls/xray-core@sha256:9812e382e229e9ed63fd179bf1a4e3fe244c12ff3ae4fd8128745d79c87575ab /usr/local/bin/xray /usr/local/bin/xray
 WORKDIR /app
-COPY lib.ts probe.ts ./
+# Komodo пишет файлы стека с правами 600 от root: без --chmod пользователь node их не прочитает
+COPY --chmod=0444 lib.ts probe.ts ./
 # Метка orbit.probe.sha256 ставится из compose (build.labels): хеш этих файлов нельзя положить в сам Dockerfile
 USER node
 CMD ["node", "probe.ts"]
