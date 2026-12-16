@@ -84,13 +84,13 @@ describe('каталог Gatus точек', () => {
     expect(c.checks.map((r) => r.points)).toEqual([['ctl', 'mon'], ['ctl', 'mon']]);
   });
 
-  it('точка без адреса: C2 на ней не рендерится, в checks.points только точки проверки; C1 на обеих', () => {
+  it('точка без адреса: C1 и C2 на ней не рендерятся, в checks.points только точки проверки', () => {
     const t = t3();
     delete t.servers[0].address;
     const c = catalog(t);
-    expect(c.checks.map((r) => [r.id, r.points])).toEqual([['cascade.link-1.c1', ['ctl', 'mon']], ['cascade.link-1.c2', ['mon']]]);
-    expect(endpoints(c, 'ctl', 'monitoring-gatus').map((e) => e.name)).toEqual(['cascade.link-1.c1']);
-    expect(endpoints(c, 'mon', 'monitoring-gatus').map((e) => e.name)).toEqual(['cascade.link-1.c1', 'cascade.link-1.c2']);
+    expect(c.checks.map((r) => [r.id, r.points])).toEqual([['cascade.link-1.c2', ['mon']], ['cascade.link-1.c1', ['mon']]]);
+    expect(endpoints(c, 'ctl', 'monitoring-gatus')).toEqual([]);
+    expect(endpoints(c, 'mon', 'monitoring-gatus').map((e) => e.name)).toEqual(['cascade.link-1.c2', 'cascade.link-1.c1']);
   });
 
   it('зависимости связи из хука дописываются проверкам link:<id>', () => {

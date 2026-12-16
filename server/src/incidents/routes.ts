@@ -39,7 +39,8 @@ export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): C
     const p = t ? placedRoles(t, registry).find((x) => x.moduleId && x.role.stack && x.server.id === server && `${x.server.id}-${x.name}` === stack) : undefined;
     return p ? `service:${server}:${p.moduleId}.${p.name}` : null;
   };
-  return { now, points, defaults: { interval_s: m.interval_seconds ?? 60, failure: m.thresholds?.failure ?? 3, success: m.thresholds?.success ?? 2 }, stackObject };
+  const pointStacks = Object.fromEntries(points.flatMap((p) => { const o = t ? placedRoles(t, registry).find((x) => x.moduleId && x.role.stack && x.server.id === p && x.name === 'monitoring') : undefined; return o ? [[p, `service:${p}:${o.moduleId}.${o.name}`]] : []; }));
+  return { now, points, pointStacks, defaults: { interval_s: m.interval_seconds ?? 60, failure: m.thresholds?.failure ?? 3, success: m.thresholds?.success ?? 2 }, stackObject };
 }
 
 /** Терпимый разбор: тело Gatus бывает невалидным JSON (П4). */
