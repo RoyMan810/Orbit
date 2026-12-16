@@ -1,11 +1,13 @@
-{{!-- Проверки Subscription Page: HTTPS домена подписки и срок сертификата. --}}
-{{!-- TODO(не проверено на стенде): корень домена подписки без shortUuid, взят допуск < 500 --}}
+{{!-- Проверка Subscription Page снаружи: TLS домена подписки и срок сертификата. --}}
+{{!-- Стенд M5 (subscription-page 8.0.1): без действующего shortUuid соединение рвётся на любом пути, --}}
+{{!-- /internal/health отвечает только изнутри контейнера. Поэтому HTTP-проверки без секрета нет: --}}
+{{!-- работу приложения проверяют C2 (проба берёт подписку monitor) и healthcheck контейнера в Komodo. --}}
 - id: https.{{server.id}}.subscription
   object: service:{{server.id}}:remnawave.subscription-page
   depends: [server:{{server.id}}]
-  title: HTTPS подписки {{domains.subscription}}
+  title: TLS подписки {{domains.subscription}}
   endpoint:
-    url: "https://{{domains.subscription}}/"
+    url: "tls://{{domains.subscription}}:443"
     conditions:
-      - "[STATUS] < 500"
+      - "[CONNECTED] == true"
       - "[CERTIFICATE_EXPIRATION] > 168h"
