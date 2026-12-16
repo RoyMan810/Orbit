@@ -66,7 +66,7 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
-const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter']);
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets']);
 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -211,6 +211,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   };
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
+  let roleSecretsDone = false;
   const exec = async (s: Step): Promise<string | undefined> => {
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
@@ -272,6 +273,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         return;
       }
       case 'firewall.apply':
+        // начало применения: результаты Gatus старше него для проверки снаружи не годятся
+        db.prepare('INSERT INTO firewall_apply (server, started_at) VALUES (?, ?) ON CONFLICT (server) DO UPDATE SET started_at = excluded.started_at').run(s.server, new Date().toISOString());
         await applyFirewall({ client, registry, topology: d.topology, confirm: d.firewallConfirm, note: (message) => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message }) }, s);
         // проверка снаружи исход шага не меняет
         try {
@@ -283,6 +286,11 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       case 'monitoring.secrets':
         if (!d.monitoring) throw new PlanError('Данные мониторинга не переданы в применение');
         (await applyMonitoringSecrets(s, { db, client, info: d.monitoring, save: (n, v) => saveVariable(client, n, v) })).forEach((v) => known.add(v));
+        return;
+      case 'monitoring.role-secrets':
+        if (!d.secretsDir) throw new PlanError('Каталог секретов контроллера не задан');
+        (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
+        roleSecretsDone = true;
         return;
       case 'monitoring.alerter':
         await applyAlerter(s, client);
@@ -451,8 +459,9 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
   }
   // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
-  if (status === 'succeeded' && d.monitoring) syncChecks(db, d.monitoring.catalog.checks);
-  if (status === 'succeeded' && d.secretsDir) {
+  // monitoring === null: мониторинга в топологии нет (точек нет), строки gatus убираются; undefined: применение без мониторинга (тесты)
+  if (status === 'succeeded' && d.monitoring !== undefined) syncChecks(db, d.monitoring?.catalog.checks ?? []);
+  if (status === 'succeeded' && d.secretsDir && !roleSecretsDone) {
     try {
       (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
     } catch (e) {

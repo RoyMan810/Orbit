@@ -186,7 +186,7 @@ describe('monitoring-gatus: файл checks', () => {
     for (const i of items) {
       expect(i.id).toMatch(/^[a-z0-9.-]+$/);
       expect(i.object).toBe('link:n1-n2');
-      expect(i.depends).toEqual(['server:node1', 'server:node2']);
+      expect(i.depends).toEqual(['server:node1', 'server:node2', ...(i.id.endsWith('c1') ? ['service:node1:monitoring-gatus.cascade-probe'] : [])]);
       expect(Object.keys(i).sort()).toEqual(['depends', 'endpoint', 'id', 'object', 'title']);
       expect(i.endpoint).not.toHaveProperty('alerts');
     }
@@ -194,10 +194,10 @@ describe('monitoring-gatus: файл checks', () => {
     expect(items[1].endpoint.url).toBe('http://203.0.113.21:8082/status');
     expect(items[1].endpoint.conditions[1]).toBe('[BODY].n1-n2.c1.status == any(ok, skipped)');
   });
-  it('C2 не рендерится на точке без адреса: она всегда skipped и портит кворум', () => {
+  it('C1 и C2 не рендерятся на точке без адреса: они всегда skipped и портят кворум', () => {
     const t = topo();
     delete t.servers[1].address;
-    expect(run(t).map((i) => i.id)).toEqual(['cascade.n1-n2.c1']);
+    expect(run(t) ?? []).toEqual([]);
   });
   it('без связей файл это пустой список; без адреса входа C1 не создаётся', () => {
     const t = topo();

@@ -8,6 +8,8 @@ export interface Ctx {
   defaults: { interval_s: number; failure: number; success: number };
   /** Объект сервиса по имени стека Komodo (из применённой топологии): service:<сервер>:<модуль>.<роль>; null: стек не наш. */
   stackObject?: (server: string, stack: string) => string | null;
+  /** Точка -> объект стека её роли monitoring (service:<сервер>:<модуль>.<роль>): открытый инцидент стека делает точку недоступной. */
+  pointStacks?: Record<string, string>;
 }
 
 interface Check {
@@ -37,8 +39,10 @@ const dependsOf = (c: Check): string[] => JSON.parse(c.depends) as string[];
 // ---------- состояние проверки по точкам ----------
 
 /** Точка недоступна, если открыт инцидент monitoring:<точка> или server:<точка>. */
-function pointDown(db: Db, point: string): boolean {
-  return !!row(db, "SELECT 1 FROM incidents WHERE state = 'open' AND object IN (?, ?)", `monitoring:${point}`, `server:${point}`);
+function pointDown(db: Db, ctx: Ctx, point: string): boolean {
+  // нечитаемая точка (statuses не получены) в кворум не входит: её сигналы unknown, отказ на другой точке не должен теряться
+  if (row(db, 'SELECT 1 FROM point_status WHERE point = ? AND readable = 0', point)) return true;
+  return !!row(db, "SELECT 1 FROM incidents WHERE state = 'open' AND object IN (?, ?, ?)", `monitoring:${point}`, `server:${point}`, ctx.pointStacks?.[point] ?? '');
 }
 
 type Eff = 'ok' | 'fail' | 'unknown';
@@ -46,7 +50,7 @@ type Eff = 'ok' | 'fail' | 'unknown';
 function effective(db: Db, ctx: Ctx, c: Check): { state: Eff; warning: boolean } {
   const sigs = rows<Sig>(db, 'SELECT * FROM signals WHERE check_id = ?', c.id);
   if (c.source !== 'gatus') return { state: sigs[0]?.state ?? 'unknown', warning: false };
-  const live = (pts: string[]) => pts.filter((p) => !pointDown(db, p));
+  const live = (pts: string[]) => pts.filter((p) => !pointDown(db, ctx, p));
   const own = c.points ? (JSON.parse(c.points) as string[]) : [];
   // кворум по точкам проверки; при пустом списке по всем точкам топологии
   const states = live(own.length ? ctx.points.filter((p) => own.includes(p)) : ctx.points).map((p) => sigs.find((s) => s.point === p)?.state ?? 'unknown');
@@ -334,6 +338,7 @@ export interface GatusStatus { key: string; results?: { success: boolean; timest
 
 /** statuses = null: точка недоступна, её сигналы «неизвестно». */
 function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStatus[] | null): void {
+  db.prepare('INSERT INTO point_status (point, readable, at) VALUES (?, ?, ?) ON CONFLICT (point) DO UPDATE SET readable = excluded.readable, at = excluded.at').run(point, statuses === null ? 0 : 1, iso(ctx.now));
   for (const c of rows<Check>(db, "SELECT * FROM checks WHERE source = 'gatus'")) {
     if (statuses === null) { setSignal(db, ctx, c.id, point, 'unknown'); reevaluate(db, ctx, c.id); continue; }
     let res = statuses.find((s) => s.key === c.gatus_key)?.results ?? [];
@@ -414,5 +419,5 @@ export function monitoringState(db: Db, ctx: Ctx) {
       signals: rows<Sig & { message: string; changed_at: string }>(db, 'SELECT * FROM signals WHERE check_id = ? ORDER BY point', c.id),
     };
   });
-  return { points: ctx.points.map((p) => ({ point: p, available: !pointDown(db, p) })), checks: out };
+  return { points: ctx.points.map((p) => ({ point: p, available: !pointDown(db, ctx, p) })), checks: out };
 }

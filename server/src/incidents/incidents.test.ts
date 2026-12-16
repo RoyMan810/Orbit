@@ -30,6 +30,36 @@ beforeEach(() => {
   check('link.1', 'gatus', 'link:l1', ['server:n1']);
 });
 
+describe('A7: проба и точка', () => {
+  const stackDown = (c: Ctx, server: string, stack: string, to: string) =>
+    recordKomodo(db, c, { _id: { $oid: `${stack}${to}` }, ts: c.now.getTime(), resolved: to === 'running', data: { type: 'StackStateChange', data: { name: stack, server_name: server, from: 'running', to } } });
+
+  it('остановлена проба ноды-входа: один инцидент (стек пробы), C1 поглощён', () => {
+    check('c1.l1', 'gatus', 'link:l1', ['server:n1', 'service:n1:mg.cascade-probe']);
+    const c = { ...at(0), stackObject: (s: string, n: string) => (n === 'n1-cascade-probe' ? `service:${s}:mg.cascade-probe` : null) };
+    for (const p of ['p1', 'p2']) gatus(c, 'c1.l1', 'TRIGGERED', p);
+    stackDown({ ...c, now: new Date(T0 + 60_000) }, 'n1', 'n1-cascade-probe', 'stopped');
+    expect(incidents().map((i) => [i.object, i.state])).toEqual([['link:l1', 'absorbed'], ['service:n1:mg.cascade-probe', 'open']]);
+  });
+
+  it('остановлен Gatus точки: её проверки исключены из кворума, отказ на другой точке открывает инцидент', () => {
+    const c = { ...at(0), pointStacks: { p1: 'service:p1:mg.monitoring' }, stackObject: (s: string, n: string) => (n === 'p1-monitoring' ? `service:${s}:mg.monitoring` : null) };
+    stackDown(c, 'p1', 'p1-monitoring', 'stopped');
+    gatus(c, 'svc.a', 'TRIGGERED', 'p2');
+    expect(incidents().map((i) => i.object)).toEqual(['service:p1:mg.monitoring', 'service:n1:app.web']);
+  });
+
+  it('точка, чьи statuses не прочитались, исключена из кворума; её сигналы unknown', () => {
+    reconcileGatus(db, at(0), 'p1', null);
+    gatus(at(0), 'svc.a', 'TRIGGERED', 'p2');
+    expect(incidents().map((i) => i.object)).toEqual(['service:n1:app.web']);
+    expect((db.prepare("SELECT state FROM signals WHERE check_id = 'svc.a' AND point = 'p1'").get() as { state: string }).state).toBe('unknown');
+    // точка снова читается: кворум по обеим (p1 пока unknown, инцидент остаётся открытым по p2)
+    reconcileGatus(db, at(1), 'p1', []);
+    expect(db.prepare('SELECT readable FROM point_status WHERE point = ?').get('p1')).toEqual({ readable: 1 });
+  });
+});
+
 describe('кворум по точкам проверки (checks.points)', () => {
   it('проверка есть только на p1: отказ на ней открывает инцидент; без списка точек нужен отказ на обеих', () => {
     check('c2.only', 'gatus', 'link:l2', []);

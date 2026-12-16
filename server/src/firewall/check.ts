@@ -7,7 +7,7 @@ import type { Topology } from '../topology/types.ts';
 import { canonAddr } from './desired.ts';
 import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
-import { freshStatuses } from '../monitoring/statuses.ts';
+import { allStatuses } from '../monitoring/statuses.ts';
 
 export interface CheckResult { address: string; port: number; proto: 'tcp' | 'udp'; expect: 'open' | 'closed'; result: 'open' | 'closed' | 'filtered-pass' | 'unknown' }
 export interface CheckSummary { at: string; from_server: string | null; status: 'done' | 'not-checked'; reason: string | null; results: CheckResult[] }
@@ -60,7 +60,7 @@ export function parseCheck(lines: string[], targets: Omit<CheckResult, 'result'>
 export const readChecks = (db: Db): Record<string, CheckSummary> =>
   Object.fromEntries((db.prepare('SELECT server, body FROM firewall_check').all() as { server: string; body: string }[]).map((r) => [r.server, JSON.parse(r.body) as CheckSummary]));
 
-interface CheckDeps { db: Db; client: Pick<StackApi, 'executeTerminal'>; registry: ModuleRegistry; topology: Topology }
+interface CheckDeps { db: Db; client: Pick<StackApi, 'executeTerminal'>; registry: ModuleRegistry; topology: Topology; now?: () => Date }
 
 /** Статусы старше этого не считаются результатом проверки: «устарело» не выдаётся за «закрыт». */
 const OUTSIDE_MAX_AGE_MS = 10 * 60_000;
@@ -70,15 +70,18 @@ const OUTSIDE_MAX_AGE_MS = 10 * 60_000;
  * Условие `[CONNECTED] == false`: успех = порт закрыт. null: результата нет, нужен запасной путь (check.sh).
  * Несколько точек: открытым порт считается, если его видит хоть одна.
  */
-function outsideFromGatus(db: Db, server: string, t: Omit<CheckResult, 'result'>): { result: CheckResult['result']; point: string } | null {
+function outsideFromGatus(db: Db, server: string, t: Omit<CheckResult, 'result'>, now: number): { result: CheckResult['result']; point: string; at: number } | null {
   const id = `outside.${server}.${t.port}-${t.proto}`;
   const key = (db.prepare('SELECT gatus_key FROM checks WHERE id = ?').get(id) as { gatus_key: string | null } | undefined)?.gatus_key;
-  let found: { result: CheckResult['result']; point: string } | null = null;
-  for (const [point, statuses] of freshStatuses(OUTSIDE_MAX_AGE_MS, server)) {
+  // годятся только результаты позже начала последнего firewall.apply сервера (правила уже другие) и не старше OUTSIDE_MAX_AGE_MS; время берётся из результата, а не из момента чтения
+  const since = Date.parse((db.prepare('SELECT started_at FROM firewall_apply WHERE server = ?').get(server) as { started_at: string } | undefined)?.started_at ?? '') || 0;
+  let found: { result: CheckResult['result']; point: string; at: number } | null = null;
+  for (const [point, statuses] of allStatuses(server)) {
     const last = statuses.find((x) => (key ? x.key === key : x.name === id))?.results?.at(-1);
-    if (!last) continue;
+    const at = Date.parse(last?.timestamp ?? '');
+    if (!last || !Number.isFinite(at) || at <= since || now - at > OUTSIDE_MAX_AGE_MS) continue;
     const result = last.success ? 'closed' : 'open';
-    if (!found || result === 'open') found = { result, point };
+    if (!found || result === 'open') found = { result, point, at };
   }
   return found;
 }
@@ -89,9 +92,9 @@ function outsideFromGatus(db: Db, server: string, t: Omit<CheckResult, 'result'>
  */
 export async function runCheck(d: CheckDeps, infos: Record<string, FirewallInfo>): Promise<void> {
   const monitor = d.topology.servers.find((s) => s.roles.includes('monitoring'));
-  const at = new Date().toISOString();
-  const save = (server: string, c: Omit<CheckSummary, 'at' | 'from_server'>, from = monitor?.id ?? null) =>
-    d.db.prepare('INSERT INTO firewall_check (server, body) VALUES (?, ?) ON CONFLICT(server) DO UPDATE SET body = excluded.body').run(server, JSON.stringify({ at, from_server: from, ...c }));
+  const nowMs = (d.now?.() ?? new Date()).getTime();
+  const save = (server: string, c: Omit<CheckSummary, 'at' | 'from_server'>, from = monitor?.id ?? null, at = nowMs) =>
+    d.db.prepare('INSERT INTO firewall_check (server, body) VALUES (?, ?) ON CONFLICT(server) DO UPDATE SET body = excluded.body').run(server, JSON.stringify({ at: new Date(at).toISOString(), from_server: from, ...c }));
   const skip = (server: string, reason: string) => save(server, { status: 'not-checked', reason, results: [] });
 
   const targets = new Map<string, Omit<CheckResult, 'result'>[]>();
@@ -102,12 +105,12 @@ export async function runCheck(d: CheckDeps, infos: Record<string, FirewallInfo>
     else targets.set(id, expectations(f, address, monitor?.address ?? null));
   }
   // порты с результатом Gatus; остальные цели идут в check.sh
-  const viaGatus = new Map<string, { target: CheckResult; point: string }[]>();
+  const viaGatus = new Map<string, { target: CheckResult; point: string; at: number }[]>();
   const rest = new Map<string, Omit<CheckResult, 'result'>[]>();
   for (const [id, list] of targets) {
     for (const t of list) {
-      const g = outsideFromGatus(d.db, id, t);
-      if (g) viaGatus.set(id, [...(viaGatus.get(id) ?? []), { target: { ...t, result: g.result }, point: g.point }]);
+      const g = outsideFromGatus(d.db, id, t, nowMs);
+      if (g) viaGatus.set(id, [...(viaGatus.get(id) ?? []), { target: { ...t, result: g.result }, point: g.point, at: g.at }]);
       else rest.set(id, [...(rest.get(id) ?? []), t]);
     }
   }
@@ -136,6 +139,7 @@ export async function runCheck(d: CheckDeps, infos: Record<string, FirewallInfo>
     if (!g.length && why) { skip(id, why); continue; }
     const rows: CheckResult[] = g.map((x) => x.target);
     if (r.length) rows.push(...(script && 'lines' in script && !reason ? parseCheck(script.lines, r) : r.map((t) => ({ ...t, result: 'unknown' as const }))));
-    save(id, { status: 'done', reason: null, results: list.map((t) => rows.find((x) => x.port === t.port && x.proto === t.proto)!) }, g[0]?.point ?? monitor?.id ?? null);
+    save(id, { status: 'done', reason: null, results: list.map((t) => rows.find((x) => x.port === t.port && x.proto === t.proto)!) }, g[0]?.point ?? monitor?.id ?? null, // at: время самого старого результата Gatus (запасной путь отработал сейчас)
+      Math.min(...g.map((x) => x.at), nowMs));
   }
 }

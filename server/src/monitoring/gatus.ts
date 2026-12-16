@@ -168,7 +168,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
         if (x.expect !== 'closed' || x.proto !== 'tcp') continue;
         const id = `outside.${sid}.${x.port}-tcp`;
         claim(`${point}:${gatusKey('outside', id)}`, id);
-        outside.push({ name: id, group: 'outside', interval: `${interval_s}s`, url: `tcp://${x.address}:${x.port}`, client: { timeout: '3s' }, conditions: ['[CONNECTED] == false'] });
+        outside.push({ name: id, group: 'outside', interval: `${interval_s}s`, url: `tcp://${isIP(x.address) === 6 ? `[${x.address}]` : x.address}:${x.port}`, client: { timeout: '3s' }, conditions: ['[CONNECTED] == false'] });
       }
     }
     list.push(fileOf('config/outside.yaml', outside, errors));

@@ -10,6 +10,8 @@ roles:
     restart_dangerous: true
     avoid_monitoring_point: true
     link_options: true
+    # хук checks читает только токен Orbit (hooks/lib/checks.ts); пароль администратора в фоновый файл не попадает
+    checks_secrets: [API_TOKEN]
     expose: {port: 3000, kind: http, domain_key: panel}
     checks: templates/checks/panel.yaml.hbs
     provides:

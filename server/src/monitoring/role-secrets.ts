@@ -1,12 +1,11 @@
 // Секреты ролей для хука checks в фоне (CR-28 п. 1): служебный пользователь Komodo видит секретные Variables маской,
 // поэтому при применении (сессия администратора) Orbit кладёт их в каталог секретов контроллера: roles/<сервер>.<модуль>.<роль>.json, 600.
-// Не в SQLite, не в журнал, не в лог, не в план.
-import { mkdir, readdir, readFile, rename, rm, writeFile, chmod } from 'node:fs/promises';
+// В файл попадают только секреты, объявленные у роли в checks_secrets. Не в SQLite, не в журнал, не в лог, не в план.
+import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { loadRoleSecrets } from '../apply/apply.ts';
-import type { StackApi } from '../komodo/client.ts';
+import { KomodoError, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { placedRoles } from '../render/context.ts';
+import { placedRoles, variableName } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
 
 const SAFE = /^[A-Za-z0-9-]+$/;
@@ -31,31 +30,72 @@ export async function readRoleSecrets(secretsDir: string, server: string, module
 }
 
 async function write(secretsDir: string, file: string, secrets: Record<string, string>): Promise<void> {
-  const path = join(dirOf(secretsDir), file);
-  await mkdir(dirOf(secretsDir), { recursive: true, mode: 0o700 });
+  const dir = dirOf(secretsDir);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700); // mode при создании зависит от umask, а каталог мог появиться раньше
+  const path = join(dir, file);
   const tmp = `${path}.tmp`;
   await writeFile(tmp, JSON.stringify(secrets), { mode: 0o600 });
-  await chmod(tmp, 0o600); // mode при создании зависит от umask
+  await chmod(tmp, 0o600); // то же для файла, в том числе уцелевшего tmp
   await rename(tmp, path);
 }
 
+/** Роли топологии, которым нужен файл: с хуком checks и стеком. */
+function wanted(registry: ModuleRegistry, topology: Topology) {
+  return placedRoles(topology, registry)
+    .filter((p) => p.moduleId && p.role.stack && registry.get(p.moduleId)?.hooks?.checks)
+    .map((p) => ({ file: nameOf(p.server.id, p.moduleId!, p.name), module: p.moduleId!, declared: p.role.checks_secrets ?? [] }));
+}
+
 /**
- * Записывает секреты ролей с хуком checks и удаляет файлы ролей, которых в топологии больше нет.
- * Возвращает все записанные значения (для маскирования в ошибках).
+ * Записывает секреты ролей с хуком checks (только объявленные в checks_secrets, существующие в Komodo) и удаляет файлы
+ * ролей, которых в топологии больше нет, и остатки .tmp. Возвращает записанные значения (для маскирования в ошибках).
  */
 export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>; registry: ModuleRegistry; topology: Topology; secretsDir: string }): Promise<string[]> {
   const hidden: string[] = [];
   const want = new Set<string>();
-  for (const p of placedRoles(d.topology, d.registry)) {
-    if (!p.moduleId || !p.role.stack || !d.registry.get(p.moduleId)?.hooks?.checks) continue;
-    const file = nameOf(p.server.id, p.moduleId, p.name);
-    const secrets = await loadRoleSecrets(d.client as StackApi, d.registry, p.moduleId, p.name);
-    await write(d.secretsDir, file, secrets);
-    want.add(file);
+  for (const r of wanted(d.registry, d.topology)) {
+    const secrets: Record<string, string> = {};
+    for (const key of r.declared) {
+      try {
+        secrets[key] = (await d.client.getVariable(variableName(r.module, key))).value;
+      } catch (e) {
+        // Variable ещё нет (до wire): в файл не попадает, следующее применение дополнит
+        if (!(e instanceof KomodoError)) throw e;
+      }
+    }
+    await write(d.secretsDir, r.file, secrets);
+    want.add(r.file);
     hidden.push(...Object.values(secrets));
   }
   for (const f of await readdir(dirOf(d.secretsDir)).catch(() => [] as string[])) {
-    if (f.endsWith('.json') && !want.has(f)) await rm(join(dirOf(d.secretsDir), f), { force: true });
+    if ((f.endsWith('.json') && !want.has(f)) || f.endsWith('.tmp')) await rm(join(dirOf(d.secretsDir), f), { force: true });
   }
   return hidden;
+}
+
+/**
+ * Файлы, которые нужно (пере)записать: нет файла или набор ключей не равен ожидаемому (объявленные секреты, чьи Variables уже есть).
+ * Сверка только по именам файлов и ключей, значения не читаются. variables: имена Variables Komodo.
+ */
+export async function staleRoleSecrets(d: { registry: ModuleRegistry; topology: Topology; secretsDir: string; variables: string[] }): Promise<string[]> {
+  const stale: string[] = [];
+  const have = new Set(d.variables);
+  const files = new Set(await readdir(dirOf(d.secretsDir)).catch(() => [] as string[]));
+  const list = wanted(d.registry, d.topology);
+  const names = new Set(list.map((r) => r.file));
+  for (const r of list) {
+    const text = files.has(r.file) ? await readFile(join(dirOf(d.secretsDir), r.file), 'utf8').catch(() => null) : null;
+    let keys: string[] | null;
+    try {
+      const v = text === null ? null : (JSON.parse(text) as unknown);
+      keys = v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort() : null;
+    } catch {
+      keys = null;
+    }
+    const expected = r.declared.filter((k) => have.has(variableName(r.module, k))).sort();
+    if (!keys || JSON.stringify(keys) !== JSON.stringify(expected)) stale.push(r.file);
+  }
+  for (const f of files) if ((f.endsWith('.json') && !names.has(f)) || f.endsWith('.tmp')) stale.push(f);
+  return stale;
 }

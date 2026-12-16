@@ -1,6 +1,6 @@
 // Чтение statuses Gatus точки через терминал Komodo (ADR 0006, «Сверка») и кэш последних ответов.
 import type { KomodoClient } from '../komodo/client.ts';
-import { resolvePort } from '../modules/registry.ts';
+import { resolvePort, type ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
 import { runScript } from '../firewall/host.ts';
 
@@ -20,10 +20,12 @@ const END = 'ORBIT_STATUSES_END';
 // eslint-disable-next-line no-control-regex
 const ESC = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
 
-/** Порт веба Gatus: role_config роли monitoring-ui, затем modules.monitoring-gatus.config, иначе 8081. */
-export function gatusPort(t: Topology, server: string): number {
-  const rc = t.servers.find((s) => s.id === server)?.role_config?.['monitoring-ui'];
-  return resolvePort({ config_key: 'gatus_port', default: 8081 }, rc, t.modules['monitoring-gatus']?.config);
+/** Порт веба Gatus: role_config роли веба и config модуля (имена из манифеста, поле monitoring), иначе 8081. */
+export function gatusPort(t: Topology, server: string, registry: ModuleRegistry): number {
+  const m = registry.list().find((x) => x.monitoring?.web_role);
+  if (!m) return 8081;
+  const rc = t.servers.find((s) => s.id === server)?.role_config?.[m.monitoring!.web_role!];
+  return resolvePort({ config_key: m.monitoring!.web_port_key ?? 'gatus_port', default: 8081 }, rc, t.modules[m.id]?.config);
 }
 
 /** Скрипт чтения. pageSize: результатов на endpoint (по умолчанию в Gatus 50), хватает для порогов; не проверено на стенде. */
@@ -45,8 +47,8 @@ export function parseStatuses(lines: string[]): GatusEndpointStatus[] | null {
 }
 
 /** Ошибка недоступности точки: текст без секретов. */
-export async function fetchStatuses(client: Pick<KomodoClient, 'executeTerminal'>, t: Topology, point: string): Promise<GatusEndpointStatus[]> {
-  const r = await runScript(client, t, point, statusesScript(gatusPort(t, point)), MONITOR_TERMINAL, 30_000);
+export async function fetchStatuses(client: Pick<KomodoClient, 'executeTerminal'>, t: Topology, point: string, registry: ModuleRegistry): Promise<GatusEndpointStatus[]> {
+  const r = await runScript(client, t, point, statusesScript(gatusPort(t, point, registry)), MONITOR_TERMINAL, 30_000);
   if (r.exitCode !== 0) throw new Error(`чтение statuses точки ${point}: код ${r.exitCode ?? 'не получен'}`);
   const st = parseStatuses(r.lines);
   if (!st) throw new Error(`чтение statuses точки ${point}: вывод не разобран`);
@@ -72,6 +74,9 @@ export const getPointStatuses = (point: string, maxAgeMs: number, now = Date.now
   return c && now - c.at <= maxAgeMs ? c.statuses : null;
 };
 export const clearStatusCache = () => cache.clear();
+
+/** Последние statuses всех точек, кроме `except`, с временем чтения; свежесть решает вызывающий по времени результатов. */
+export const allStatuses = (except: string): [string, GatusEndpointStatus[]][] => [...cache.entries()].filter(([p]) => p !== except).map(([p, c]) => [p, c.statuses]);
 
 /** Свежие statuses всех точек, кроме `except` (точка на самом сервере проверяет не «снаружи»). */
 export const freshStatuses = (maxAgeMs: number, except: string, now = Date.now()): [string, GatusEndpointStatus[]][] =>
