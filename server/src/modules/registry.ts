@@ -96,6 +96,8 @@ export interface RoleSpec {
   firewall?: FirewallDecl[];
   /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается. */
   placement?: 'link-from';
+  /** Роль, чей сбой должен быть видимым: сервер с ней не стоит делать точкой наблюдения (R8, предупреждение). */
+  avoid_monitoring_point?: boolean;
   /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
   checks?: string;
 }

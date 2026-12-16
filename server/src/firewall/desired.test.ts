@@ -87,6 +87,14 @@ describe('desiredRules', () => {
     expect(r.main.rules.filter((x) => x.port === 9400).map((x) => x.from)).toEqual(['203.0.113.22']);
     expect(r.main.rules.filter((x) => x.port === 9500).map((x) => x.from)).toEqual(['2001:db8::21']);
   });
+  it('link-exit: expected_exit_ip важнее address сервера, пустой даёт address', () => {
+    const reg = registryWith({ 'test-panel': [{ port: 9400, proto: 'tcp', from: 'link-exit' }] });
+    const t = manage(t2(), 'main');
+    t.links = [{ id: 'l', kind: 'cascade', from: 'node1', to: 'node2', outbound: 'vless', bridge_port: 9999, expected_exit_ip: '192.0.2.99' }];
+    expect(desiredRules(t, reg).main.rules.filter((x) => x.port === 9400).map((x) => x.from)).toEqual(['192.0.2.99']);
+    t.links[0].expected_exit_ip = '';
+    expect(desiredRules(t, reg).main.rules.filter((x) => x.port === 9400).map((x) => x.from)).toEqual(['203.0.113.22']);
+  });
   it('встроенная роль в role:, дубликаты схлопываются, первый tag выигрывает', () => {
     const reg = registryWith({ 'test-panel': [{ port: 8080, proto: 'tcp', from: 'role:monitoring' }], 'test-node': [{ port: 8080, proto: 'tcp', from: 'server:ctl' }] });
     const t = t2();

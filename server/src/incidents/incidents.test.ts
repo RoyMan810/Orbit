@@ -2,7 +2,14 @@ import Fastify from 'fastify';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
 import { reconcileGatus, reconcileKomodo, recordGatus, recordKomodo, recordOrbit, tick, monitoringState, type Ctx } from './engine.ts';
-import { maskHookUrl, parseLoose, registerIncidents, setHookSecret } from './routes.ts';
+import { resolve } from 'node:path';
+import { loadModules } from '../modules/registry.ts';
+import { buildApp } from '../app.ts';
+import { loadConfig } from '../config.ts';
+import { isPathTraversal } from './path-guard.ts';
+import { ctxFromDb, maskHookUrl, parseLoose, registerIncidents, setHookSecret } from './routes.ts';
+
+const registry = loadModules(resolve(import.meta.dirname, '../../../modules'));
 
 let db: Db;
 const T0 = Date.parse('2026-12-16T10:00:00Z');
@@ -35,9 +42,35 @@ describe('A7: остановлен сервер', () => {
     down(at(10), 'n1', true);
     expect(incidents()[0].state).toBe('closed');
     const q = queue();
-    expect(q.slice(0, 2).map((x) => x.kind)).toEqual(['incident.open', 'incident.close']); // дальше: ещё неуспешные пропущенные получают свои инциденты
+    expect(q.map((x) => x.kind)).toEqual(['incident.open', 'incident.close']);
+    // зависимые не открывают инциденты по устаревшим сигналам
+    expect(incidents()).toHaveLength(1);
+    tick(db, at(11));
+    expect(incidents()).toHaveLength(1);
+    // свежий результат после закрытия родителя открывает собственный инцидент
+    gatus(at(12), 'svc.a', 'TRIGGERED', 'p1'); gatus(at(12), 'svc.a', 'TRIGGERED', 'p2');
+    expect(incidents()).toHaveLength(2);
     expect(q[1].duration_s).toBe(600);
     expect(q[1].skipped).toHaveLength(3);
+  });
+
+  it('транзитивные зависимости: связь через сервис сервера панели -> один инцидент', () => {
+    check('site.1', 'gatus', 'service:n1:app.site', ['service:n1:app.web']);
+    down(at(0), 'n1', false);
+    for (const p of ['p1', 'p2']) gatus(at(1), 'site.1', 'TRIGGERED', p);
+    expect(incidents()).toHaveLength(1);
+    expect(db.prepare("SELECT check_id FROM incident_signals WHERE role = 'skipped'").all()).toEqual([{ check_id: 'site.1' }]);
+  });
+
+  it('поглощённый закрывается молча вместе с родителем, живой отказ открывается с уведомлением', () => {
+    for (const p of ['p1', 'p2']) gatus(at(0), 'svc.a', 'TRIGGERED', p);
+    down(at(1), 'n1', false);
+    down(at(30), 'n1', true);
+    expect(incidents().map((i) => i.state)).toEqual(['closed', 'closed']);
+    expect(queue().map((x) => x.kind)).toEqual(['incident.open', 'incident.open', 'incident.absorbed', 'incident.close']);
+    for (const p of ['p1', 'p2']) gatus(at(31), 'svc.a', 'TRIGGERED', p);
+    expect(incidents().filter((i) => i.state === 'open')).toHaveLength(1);
+    expect(queue().at(-1)?.kind).toMatch(/incident\.(open|reopen)/);
   });
 
   it('зависимый открыт раньше родителя: absorbed', () => {
@@ -149,7 +182,7 @@ describe('приёмники', () => {
   const stackBody = (to: string) => JSON.stringify({ _id: { $oid: 'a1' }, ts: T0, resolved: true, data: { type: 'StackStateChange', data: { name: 'node2-node', server_name: 'node2', from: 'running', to } } });
   async function app() {
     const a = Fastify({ logger: false });
-    registerIncidents(a, db, () => new Date(T0));
+    registerIncidents(a, db, registry, () => new Date(T0));
     await a.ready();
     return a;
   }
@@ -164,12 +197,13 @@ describe('приёмники', () => {
   it('Komodo: стек создаёт сигнал, дубль игнорируется', async () => {
     const a = await app();
     setHookSecret(db, 'komodo', 's');
+    check('komodo.stack.node2-node', 'komodo', 'service:node2:remnawave.node', ['server:node2']);
     for (let i = 0; i < 2; i++) {
       const r = await a.inject({ method: 'POST', url: '/hooks/komodo/s', headers: { 'content-type': 'application/json' }, payload: stackBody('stopped') });
       expect(r.statusCode).toBe(200);
     }
     expect(db.prepare('SELECT * FROM events').all()).toHaveLength(1);
-    expect(incidents().map((i) => i.object)).toEqual(['service:node2:node2-node']);
+    expect(incidents().map((i) => i.object)).toEqual(['service:node2:remnawave.node']);
   });
 
   it('Gatus: невалидный JSON разобран', async () => {
@@ -181,8 +215,43 @@ describe('приёмники', () => {
   });
 
   it('путь с секретом маскируется в логе', () => {
-    expect(maskHookUrl('/hooks/gatus/p1/SECRET?x=1')).toBe('/hooks/gatus/p1/***');
-    expect(maskHookUrl('/hooks/komodo/SECRET')).toBe('/hooks/komodo/***');
+    expect(maskHookUrl('/hooks/gatus/p1/SECRET?x=1')).toBe('/hooks/***');
+    expect(maskHookUrl('/hooks/gatus/SECRET')).toBe('/hooks/***');
+    expect(maskHookUrl('/hooks/komodo/SECRET')).toBe('/hooks/***');
     expect(maskHookUrl('/api/health')).toBe('/api/health');
+  });
+});
+
+describe('контекст из применённой топологии', () => {
+  const applied = (t: unknown) => db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
+  const topo = { servers: [{ id: 'main', roles: ['controller', 'monitoring'] }, { id: 'node2', roles: ['node'] }], links: [], modules: { remnawave: {} } };
+
+  it('пустые points: серверы с ролью monitoring; черновик игнорируется', () => {
+    db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('topology', ?, 'a', 'x')").run(JSON.stringify({ monitoring: { points: ['draft'] } }));
+    applied(topo);
+    expect(ctxFromDb(db, registry).points).toEqual(['main']);
+  });
+
+  it('стек Komodo сопоставляется с service:<сервер>:<модуль>.<роль>; чужой стек и переходные состояния игнорируются', async () => {
+    applied(topo);
+    const stack = (name: string, to: string) => ({ _id: { $oid: name + to }, ts: T0, resolved: true, data: { type: 'StackStateChange', data: { name, server_name: 'node2', to } } });
+    const c = ctxFromDb(db, registry, new Date(T0));
+    expect(recordKomodo(db, c, stack('node2-node', 'deploying'))).toBe(false);
+    expect(recordKomodo(db, c, stack('foreign', 'stopped'))).toBe(false);
+    expect(recordKomodo(db, c, stack('node2-node', 'stopped'))).toBe(true);
+    expect(incidents().map((i) => i.object)).toEqual(['service:node2:remnawave.node']);
+  });
+});
+
+describe('защита пути', () => {
+  it('сегмент .. и закодированные %2e %2f %5c отклоняются', () => {
+    for (const u of ['/hooks/../api/x', '/hooks/..%2Fapi', '/hooks/%2e%2e/api', '/a%5Cb', '/a%2F', '/x/%2E%2E/y', '/..']) expect(isPathTraversal(u), u).toBe(true);
+    for (const u of ['/hooks/komodo/abc', '/api/x?p=a%2Fb', '/a..b']) expect(isPathTraversal(u), u).toBe(false);
+  });
+  it('приложение отвечает 400', async () => {
+    const a = await buildApp({ ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:' });
+    expect((await a.inject('/hooks/..%2Fapi/health')).statusCode).toBe(400);
+    expect((await a.inject('/api/health')).statusCode).toBe(200);
+    await a.close();
   });
 });

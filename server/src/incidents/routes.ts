@@ -1,8 +1,11 @@
 // Приёмники событий (ТЗ 4.2) и API инцидентов для Console.
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
+import type { ModuleRegistry } from '../modules/registry.ts';
+import { effectiveRoles, placedRoles } from '../render/context.ts';
+import { parseStoredTopology } from '../topology/types.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
 const sha = (v: string) => createHash('sha256').update(v).digest();
@@ -19,16 +22,23 @@ function secretOk(db: Db, source: string, value: string): boolean {
   return !!r && timingSafeEqual(Buffer.from(r.sha256, 'hex'), sha(value));
 }
 
-/** Секрет и точка в пути не должны попасть в лог: всё после /hooks/<source>/ (и точки у gatus) заменяется на ***. */
+/** Секрет в пути не должен попасть в лог: всё после /hooks/ заменяется на ***. */
 export function maskHookUrl(url: string): string {
-  return url.replace(/^(\/hooks\/gatus\/[^/?]*\/|\/hooks\/komodo\/).*$/, '$1***');
+  return url.replace(/^(\/hooks\/).*$/, '$1***');
 }
 
-/** Контекст движка из сохранённого черновика топологии (мониторинг: точки, интервал, пороги). */
-export function ctxFromDb(db: Db, now = new Date()): Ctx {
-  const r = db.prepare("SELECT body FROM drafts WHERE id = 'topology'").get() as { body: string } | undefined;
-  const m = (r ? (JSON.parse(r.body) as { monitoring?: { points?: string[]; interval_seconds?: number; thresholds?: { failure?: number; success?: number } } }).monitoring : undefined) ?? {};
-  return { now, points: m.points ?? [], defaults: { interval_s: m.interval_seconds ?? 60, failure: m.thresholds?.failure ?? 3, success: m.thresholds?.success ?? 2 } };
+/** Контекст движка из применённой топологии (а не черновика): точки, интервал, пороги, сопоставление стеков. */
+export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): Ctx {
+  const r = db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
+  const t = r ? parseStoredTopology(r.body) : null;
+  const m = t?.monitoring ?? {};
+  // пустые points: все серверы с ролью monitoring (с учётом автоматических ролей)
+  const points = m.points?.length ? m.points : (t?.servers ?? []).filter((s) => effectiveRoles(t!, registry, s).includes('monitoring')).map((s) => s.id);
+  const stackObject = (server: string, stack: string) => {
+    const p = t ? placedRoles(t, registry).find((x) => x.moduleId && x.role.stack && x.server.id === server && `${x.server.id}-${x.name}` === stack) : undefined;
+    return p ? `service:${server}:${p.moduleId}.${p.name}` : null;
+  };
+  return { now, points, defaults: { interval_s: m.interval_seconds ?? 60, failure: m.thresholds?.failure ?? 3, success: m.thresholds?.success ?? 2 }, stackObject };
 }
 
 /** Терпимый разбор: тело Gatus бывает невалидным JSON (П4). */
@@ -45,7 +55,7 @@ export function parseLoose(body: string): Record<string, unknown> {
   return out;
 }
 
-export function registerIncidents(app: FastifyInstance, db: Db, now: () => Date = () => new Date()) {
+export function registerIncidents(app: FastifyInstance, db: Db, registry: ModuleRegistry, now: () => Date = () => new Date()) {
   // свой разбор тела в области /hooks: любой content-type как текст
   void app.register(async (s) => {
     s.removeAllContentTypeParsers();
@@ -72,10 +82,9 @@ export function registerIncidents(app: FastifyInstance, db: Db, now: () => Date 
       const state = e.state === 'TRIGGERED' || e.state === 'RESOLVED' ? e.state : null;
       const id = typeof e.id === 'string' ? e.id : '';
       if (!state || !id) return reply.code(200).send({ ok: true });
-      const minute = now().toISOString().slice(0, 16);
       const point = req.params.point;
-      ingest('gatus', `${point}:${id}:${state}:${minute}`, body,
-        () => recordGatus(db, ctxFromDb(db, now()), { point, group: String(e.group ?? ''), name: String(e.name ?? ''), state, id }), req.log);
+      ingest('gatus', `gatus:${randomUUID()}`, body,
+        () => recordGatus(db, ctxFromDb(db, registry, now()), { point, group: String(e.group ?? ''), name: String(e.name ?? ''), state, id }), req.log);
       return { ok: true };
     });
 
@@ -83,7 +92,7 @@ export function registerIncidents(app: FastifyInstance, db: Db, now: () => Date 
       if (!secretOk(db, 'komodo', req.params.secret)) return reply.code(404).send();
       const body = typeof req.body === 'string' ? req.body : '';
       const a = parseLoose(body) as KomodoAlert;
-      ingest('komodo', komodoDedupKey(a), body, () => recordKomodo(db, ctxFromDb(db, now()), a), req.log);
+      ingest('komodo', komodoDedupKey(a), body, () => recordKomodo(db, ctxFromDb(db, registry, now()), a), req.log);
       return { ok: true };
     });
   });
@@ -98,17 +107,19 @@ export function registerIncidents(app: FastifyInstance, db: Db, now: () => Date 
   });
 
   app.get<{ Params: { id: string } }>('/api/incidents/:id', async (req, reply) => {
-    const inc = db.prepare('SELECT * FROM incidents WHERE id = ?').get(Number(req.params.id));
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return reply.code(400).send({ error: 'bad_id' });
+    const inc = db.prepare('SELECT * FROM incidents WHERE id = ?').get(id);
     if (!inc) return reply.code(404).send({ error: 'not_found' });
     const signals = db.prepare(
       `SELECT s.check_id, s.point, s.role, s.at, c.title, c.location, c.object FROM incident_signals s
        LEFT JOIN checks c ON c.id = s.check_id WHERE s.incident_id = ? ORDER BY s.at`,
-    ).all(Number(req.params.id));
-    const absorbed = db.prepare("SELECT * FROM incidents WHERE parent_id = ? AND state = 'absorbed'").all(Number(req.params.id));
+    ).all(id);
+    const absorbed = db.prepare("SELECT * FROM incidents WHERE parent_id = ? AND state = 'absorbed'").all(id);
     return { incident: inc, signals, absorbed };
   });
 
-  app.get('/api/monitoring/state', async () => monitoringState(db, ctxFromDb(db, now())));
+  app.get('/api/monitoring/state', async () => monitoringState(db, ctxFromDb(db, registry, now())));
 
   app.get('/api/maintenance/windows', async () =>
     (db.prepare('SELECT * FROM maintenance_windows ORDER BY id').all() as { scope: string }[]).map((w) => ({ ...w, scope: JSON.parse(w.scope) as string[] })));
@@ -131,7 +142,7 @@ export function registerIncidents(app: FastifyInstance, db: Db, now: () => Date 
   });
 
   app.delete<{ Params: { id: string } }>('/api/maintenance/windows/:id', async (req, reply) => {
-    const r = db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(Number(req.params.id));
+    const r = db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(Number.isInteger(Number(req.params.id)) ? Number(req.params.id) : -1);
     if (!Number(r.changes)) return reply.code(404).send({ error: 'not_found' });
     addRevision(db, req.session?.username ?? 'unknown', `Окно обслуживания #${req.params.id} удалено`);
     return { ok: true };

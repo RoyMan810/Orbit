@@ -25,6 +25,8 @@ export interface NotifierOptions {
   config: Pick<Config, 'secretsDir'>;
   log: Logger;
   fetch?: TelegramFetch;
+  /** Пауза между частями длинного сообщения (1 с на чат); в тестах подменяется. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promise<void> } {
@@ -32,6 +34,7 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
   let groupSends: number[] = [];
   let lastWarn = 0;
   let running = false;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   const controllerDomain = () => {
     const r = o.db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
@@ -48,10 +51,11 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
       const isGroup = !!chatId && chatId.startsWith('-');
       groupSends = groupSends.filter((t) => now - t < 60_000);
       if (isGroup && groupSends.length >= 20) return;
+      // строго по порядку id: закрытие не обгоняет открытие; пауза (429, backoff) головной строки держит весь чат
       const row = o.db
-        .prepare('SELECT id, kind, payload, created_at, attempts FROM notify_queue WHERE sent_at IS NULL AND next_at <= ? ORDER BY id LIMIT 1')
-        .get(new Date(now).toISOString()) as Row | undefined;
-      if (!row) return;
+        .prepare('SELECT id, kind, payload, created_at, attempts, next_at FROM notify_queue WHERE sent_at IS NULL AND next_at <> ? ORDER BY id LIMIT 1')
+        .get(NEVER) as (Row & { next_at: string }) | undefined;
+      if (!row || row.next_at > new Date(now).toISOString()) return;
       if (now - Date.parse(row.created_at) > EXPIRE_MS) {
         o.db.prepare('UPDATE notify_queue SET last_error = ?, next_at = ? WHERE id = ?').run('просрочено', NEVER, row.id);
         return;
@@ -75,7 +79,9 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
       const backoff = Math.min(MAX_BACKOFF_MS, 5000 * 2 ** row.attempts);
       for (let i = 0; i < parts.length; i++) {
         try {
+          if (i > 0) await sleep(1000); // не чаще 1 сообщения в секунду в чат
           await tg.sendMessage({ chatId: chat, topicId: topic, text: parts[i] });
+          lastSend = Date.now();
         } catch (e) {
           if (!(e instanceof TelegramError)) return fail('внутренняя ошибка', backoff);
           if (e.httpStatus === 429) return fail(e.message, (e.retryAfter ?? 1) * 1000);

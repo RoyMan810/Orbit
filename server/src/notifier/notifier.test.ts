@@ -45,6 +45,7 @@ describe('очередь', () => {
   let db: Db;
   let fetchMock: ReturnType<typeof vi.fn>;
   let logs: string[];
+  let slept: number[];
   let n: ReturnType<typeof startNotifier>;
   const rows = () => db.prepare('SELECT * FROM notify_queue ORDER BY id').all() as { sent_at: string | null; last_error: string | null; next_at: string; attempts: number }[];
   beforeEach(() => {
@@ -57,7 +58,8 @@ describe('очередь', () => {
     setSetting(db, 'telegram.topic_id', '7');
     fetchMock = vi.fn(async () => ok());
     logs = [];
-    n = startNotifier({ db, config: { secretsDir: dir }, log: { warn: (o, m) => logs.push(JSON.stringify(o) + m) }, fetch: fetchMock as never });
+    slept = [];
+    n = startNotifier({ db, config: { secretsDir: dir }, log: { warn: (o, m) => logs.push(JSON.stringify(o) + m) }, fetch: fetchMock as never, sleep: async (ms) => { slept.push(ms); } });
   });
   afterEach(() => {
     n.stop();
@@ -102,6 +104,29 @@ describe('очередь', () => {
     advance(26_000);
     await n.tick();
     expect(rows()[0].sent_at).not.toBeNull();
+  });
+
+  it('строки одного чата уходят строго по порядку: пауза головной строки держит остальные', async () => {
+    enqueue(db, 'test', {});
+    enqueue(db, 'test', {});
+    fetchMock.mockResolvedValueOnce(json({ ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 30 } }, 429));
+    await n.tick();
+    advance(2000);
+    await n.tick();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(rows().map((r) => r.sent_at)).toEqual([null, null]);
+    advance(30_000);
+    await n.tick();
+    advance(2000);
+    await n.tick();
+    expect(rows().every((r) => r.sent_at)).toBe(true);
+  });
+
+  it('части длинного сообщения идут с паузой 1 с', async () => {
+    enqueue(db, 'config.applied', { summary: 'x'.repeat(9000) });
+    await n.tick();
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(1);
+    expect(slept).toEqual(Array(fetchMock.mock.calls.length - 1).fill(1000));
   });
 
   it('migrate_to_chat_id: обновляет чат и повторяет', async () => {

@@ -347,8 +347,9 @@ describe('M5: link-from, мониторинг, схема', () => {
     t.monitoring = { points: ['ctl', 'ru1'] };
     expect(check(t).some((i) => i.severity === 'error' && i.path === 'monitoring.points[1]')).toBe(true);
     t.servers[2].roles = ['node', 'monitoring'];
-    const alias: typeof reg = { ...reg, roleOwner: (n) => reg.roleOwner(n === 'node' ? 'test-node' : n) };
-    const w = validateTopology(t, alias).filter((i) => i.rule === 'R8');
+    t.servers[2].roles = ['test-node', 'monitoring'];
+    reg.roleOwner('test-node')!.role.avoid_monitoring_point = true;
+    const w = validateTopology(t, reg).filter((i) => i.rule === 'R8');
     expect(w).toHaveLength(1);
     expect(w[0].path).toBe('monitoring.points[1]');
     t.monitoring = { points: ['zz'] };
