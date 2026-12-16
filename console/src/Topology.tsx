@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { domainKeys, setRole, type TLink, type Topology as T } from './lib.ts';
+import { domainKeys, removeServer, setRole, type TLink, type Topology as T } from './lib.ts';
 import { navigate, Link } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
@@ -82,7 +82,7 @@ export function Topology() {
               </details>
             );
           })}
-          <p><button onClick={() => edit({ ...t, servers: t.servers.filter((_, n) => n !== i) })}>{text.topology.removeServer}</button></p>
+          <p><button onClick={() => edit(removeServer(t, s.id))}>{text.topology.removeServer}</button></p>
         </fieldset>
       ))}
       <p>

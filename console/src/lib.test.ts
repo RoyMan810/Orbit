@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { checkVerdict, fmtPort, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
+import { checkVerdict, fmtPort, removeServer, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -92,5 +92,12 @@ describe('firewall helpers', () => {
     const t = { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [], per_server: { x: { manage: true } } } } as Topology;
     const n = setFwPerServer(t, 'x', { delete_foreign: ['r'] });
     expect(n.firewall.per_server).toEqual({ x: { manage: true, delete_foreign: ['r'] } });
+  });
+  it('removeServer убирает сервер и его per_server, соседей не трогает', () => {
+    const t = { version: 1, servers: [{ id: 'x', roles: [] }, { id: 'y', roles: [] }], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [], per_server: { x: { manage: true }, y: { manage: false } } } } as unknown as Topology;
+    const n = removeServer(t, 'x');
+    expect(n.servers.map((s) => s.id)).toEqual(['y']);
+    expect(n.firewall.per_server).toEqual({ y: { manage: false } });
+    expect(removeServer({ ...t, firewall: { admin_allow_from: [] } } as Topology, 'x').firewall).toEqual({ admin_allow_from: [] });
   });
 });

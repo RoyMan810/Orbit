@@ -207,5 +207,11 @@ export function setFwPerServer(t: Topology, id: string, patch: FwPerServer): Top
   const per = (t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {};
   return { ...t, firewall: { ...t.firewall, per_server: { ...per, [id]: { ...per[id], ...patch } } } };
 }
+/** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик). */
+export function removeServer(t: Topology, id: string): Topology {
+  const per = { ...((t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {}) };
+  delete per[id];
+  return { ...t, servers: t.servers.filter((s) => s.id !== id), firewall: { ...t.firewall, ...(t.firewall.per_server ? { per_server: per } : {}) } };
+}
 /** Включает/снимает отметку «удалить» у чужого правила. */
 export const toggleForeign = (list: string[] | undefined, raw: string, on: boolean): string[] => [...(list ?? []).filter((x) => x !== raw), ...(on ? [raw] : [])];
