@@ -258,7 +258,7 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
   const d = a.data?.data ?? {};
   const name = String(d.name ?? '');
   const type = a.data?.type ?? '';
-  let id: string; let object = ''; let depends: string[] = []; let title = ''; let state: Eff;
+  let id: string; let object: string; let depends: string[] = []; let title = ''; let state: Eff;
   if (!name) return null;
   if (type === 'ServerUnreachable') {
     id = `komodo.server.${name}`; object = `server:${name}`; title = 'Сервер недоступен (Komodo)'; state = a.resolved ? 'ok' : 'fail';
