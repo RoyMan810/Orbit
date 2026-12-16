@@ -342,25 +342,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "telegram": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "chat_id": {
-              "type": [
-                "integer",
-                "string",
-                "null"
-              ]
-            },
-            "topic_id": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            }
-          }
-        },
         "panel_notifications": {
           "type": "boolean"
         },

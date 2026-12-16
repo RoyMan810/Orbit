@@ -386,4 +386,12 @@ describe('M5: link-from, мониторинг, схема', () => {
     expect(t.maintenance).toEqual({ update_window_minutes: 30 });
     expect(check(t).filter((i) => i.rule === 'schema')).toEqual([]);
   });
+  it('старый черновик с notifications.telegram читается без ошибки, поле убирается', () => {
+    const t = parseStoredTopology(JSON.stringify({ ...twoServers(), notifications: { telegram: { chat_id: 1 }, deadman_url: 'https://hc.example/p' } }));
+    expect(t.notifications).toEqual({ deadman_url: 'https://hc.example/p' });
+    expect(check(t).filter((i) => i.rule === 'schema')).toEqual([]);
+    const x = twoServers();
+    x.notifications = { telegram: { chat_id: 1 } } as never;
+    expect(check(x).some((i) => i.rule === 'schema')).toBe(true);
+  });
 });
