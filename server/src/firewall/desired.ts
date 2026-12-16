@@ -80,13 +80,22 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
         if (!c) warnings.push(`адрес сервера ${x.id} не IP, правило ${what} для него не создано`);
         return c ? [c] : [];
       });
+    /** Адрес выхода связи: expected_exit_ip, если задан (реальный внешний IP выхода), иначе address сервера. */
+    const linkExits = (what: string): string[] =>
+      [...new Set(t.links.filter((l) => l.to !== s.id).flatMap((l) => {
+        const addr = l.expected_exit_ip || t.servers.find((x) => x.id === l.to)?.address;
+        if (!addr) { warnings.push(`у выхода связи ${l.id} нет адреса: он выпал из источников правила ${what}`); return []; }
+        const c = canonAddr(addr);
+        if (!c) warnings.push(`адрес выхода связи ${l.id} не IP, правило ${what} для него не создано`);
+        return c ? [c] : [];
+      }))];
     const expand = (from: FirewallFrom, what: string): (string | null)[] => {
       if (from === 'any') return [null];
       const [res, label] =
         from === 'admin' ? [t.firewall.admin_allow_from.map((a) => canonAddr(a) ?? a), 'admin']
         : from === 'managed' ? [addrsOf(() => true, what, true), 'managed']
         : from.startsWith('role:') ? [addrsOf((x) => effectiveRoles(t, registry, x).includes(from.slice(5)), what, true), `серверов с ролью ${from.slice(5)}`]
-        : from === 'link-exit' ? [addrsOf((x) => t.links.some((l) => l.to === x.id), what, true), 'выходов связей']
+        : from === 'link-exit' ? [linkExits(what), 'выходов связей']
         : [addrsOf((x) => x.id === from.slice(7), what, false), `сервера "${from.slice(7)}"`];
       if (res.length === 0) warnings.push(`нет адресов источника (${label}) для правила ${what}`);
       return res;
