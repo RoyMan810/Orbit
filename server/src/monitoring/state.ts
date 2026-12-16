@@ -1,7 +1,7 @@
 // Итоги по связям для экрана Каскады: C1/C2/C3 по точкам (ADR 0006).
 import type { Db } from '../db/index.ts';
 import type { Ctx } from '../incidents/engine.ts';
-import { getPointStatuses, probeMessage } from './statuses.ts';
+import { getPointStatuses, probeMessage, probeSkipped } from './statuses.ts';
 
 export type LinkState = 'ok' | 'fail' | 'skipped' | 'unknown';
 export interface LinkCheckState {
@@ -33,7 +33,7 @@ export function linksState(db: Db, ctx: Ctx): LinkSummary[] {
       const s = sigs.find((x) => x.check_id === c.id && x.point === point);
       const probe = c.source === 'gatus' ? getPointStatuses(point, 10 * ctx.defaults.interval_s * 1000, ctx.now.getTime())?.find((x) => x.key === c.gatus_key) : undefined;
       let state: LinkState = s?.state ?? 'unknown';
-      if (state === 'fail' && skipped) state = 'skipped';
+      if ((state === 'fail' && skipped) || (state === 'ok' && probeSkipped(probe))) state = 'skipped';
       return { point, state, message: s?.message || probeMessage(probe), at: s?.changed_at ?? null };
     });
     const entry = out.get(link) ?? { link, checks: [] };

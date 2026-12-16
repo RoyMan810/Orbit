@@ -274,3 +274,14 @@ describe('проверка снаружи для экрана Файрвол', (
     expect(readChecks(db).sub.results[0].result).toBe('open');
   });
 });
+
+describe('probeSkipped', () => {
+  it('успех с подставленным skipped -> пропущено; ok и отказ -> нет', async () => {
+    const { probeSkipped } = await import('./statuses.ts');
+    const st = (success: boolean, v: string) => ({ key: 'k', results: [{ success, conditionResults: [{ condition: `[BODY].link-1.c2.status (${v}) == any(ok, skipped)`, success }] }] });
+    expect(probeSkipped(st(true, 'skipped'))).toBe(true);
+    expect(probeSkipped(st(true, 'ok'))).toBe(false);
+    expect(probeSkipped(st(false, 'fail'))).toBe(false);
+    expect(probeSkipped(undefined)).toBe(false);
+  });
+});

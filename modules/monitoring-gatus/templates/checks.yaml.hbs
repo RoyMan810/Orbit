@@ -10,6 +10,9 @@
   title: "C2: выходной IP каскада {{id}}"
   endpoint:
     url: "http://127.0.0.1:{{../module.config.probe_port}}/status"
+    # подставленное значение в conditionResults и для успешного условия: так Orbit отличает skipped от ok (исходники Gatus v5.38.0, ui.go)
+    ui:
+      resolve-successful-conditions: true
     conditions:
       - "[STATUS] == 200"
       # позитивная форма: нет ключа связи в ответе даёт (INVALID), а не «ок» (исходники Gatus v5.38.0); skipped инцидента не открывает
@@ -24,6 +27,8 @@
   title: "C1: TCP до bridge-порта каскада {{id}}"
   endpoint:
     url: "http://{{lookup ../server_addresses from}}:{{../module.config.probe_port}}/status"
+    ui:
+      resolve-successful-conditions: true
     conditions:
       - "[STATUS] == 200"
       - "[BODY].{{id}}.c1.status == any(ok, skipped)"

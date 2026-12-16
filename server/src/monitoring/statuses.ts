@@ -63,6 +63,12 @@ export function probeMessage(s: GatusEndpointStatus | undefined): string {
   return parts.join('; ').slice(0, 300);
 }
 
+/** Последний результат успешен, но проба ответила skipped (видно при ui.resolve-successful-conditions: `[BODY].x.c2.status (skipped) == any(ok, skipped)`). */
+export function probeSkipped(s: GatusEndpointStatus | undefined): boolean {
+  const r = s?.results?.at(-1);
+  return !!r?.success && (r.conditionResults ?? []).some((c) => /\(skipped\) == any\(/.test(c.condition));
+}
+
 // ---------- кэш последних statuses по точкам ----------
 // Нужен экрану Файрвол и состоянию связей; после перезапуска пуст до первого цикла (старт сразу после запуска).
 const cache = new Map<string, { at: number; statuses: GatusEndpointStatus[] }>();
