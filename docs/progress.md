@@ -40,7 +40,7 @@
 ## Стенд сейчас
 
 - Снимки: `pre-M2`, `pre-M3` на всех 6 VM; `a3-nginx` (orbit-main), `a4-nginx` (ctl, main, node1, node2); `pre-M4` на ctl, main, node1, node2, deb (T2 на Caddy до UFW).
-- Работают ctl, main, node1, node2, deb: T2 на Caddy, образ `orbit:m4-d5b8519` (копия данных Orbit до M4: `/root/orbit-data.pre-m4` на ctl). UFW включён Orbit на всех пяти; роль monitoring на ctl; deb пятым сервером без ролей (конфиг periphery M0 в `/root/komodo.m0`); каскад link-1 node1→node2 (bridge 10444) только для правила файрвола. На deb контейнеры M0 g-pub (0.0.0.0:8082, обход UFW) и g-local.
+- Работают ctl, main, node1, node2, deb: T2 на Caddy, образ `orbit:m4-07389d4` (копия данных Orbit до M4: `/root/orbit-data.pre-m4` на ctl). UFW включён Orbit на всех пяти; роль monitoring на ctl; deb пятым сервером без ролей (конфиг periphery M0 в `/root/komodo.m0`); каскад link-1 node1→node2 (bridge 10444) только для правила файрвола. На deb контейнеры M0 g-pub (0.0.0.0:8082, обход UFW) и g-local.
 - После холодного старта ctl и node1 иногда виснут в initramfs: `VBoxManage controlvm <vm> reset`. Часы VM без NTP отстают: `date -u -s @<epoch хоста>` (иначе не проходит TOTP).
 - Образ Orbit: скрипт scratchpad `redeploy.sh` (git archive HEAD → сборка на node2 → docker load на ctl → тег в compose.yaml). Помощник `kt <сервер> <команда>` на ctl вызывает терминал Komodo служебным пользователем.
 - Учётки стенда (вне репозитория): scratchpad сессии (`ctl-admin.json` и др.); M1: `C:\Users\Roman\orbit-lab-ca\admin.json`. Scratchpad может быть очищен: учётки восстанавливаются только переустановкой с lab-base.
@@ -48,9 +48,10 @@
 
 ## Итог M4 (16.12.2026)
 
-- ТЗ 1.6: CR-25 (правила файрвола у роли с `from`, хук `firewall`, `manage` и `delete_foreign`), CR-26 (подтверждение через агента, постоянные юниты отката с `OnActiveSec`). ADR docs/adr/0005-m4-firewall-ufw.md. Исследования docs/m4/research-ufw.md, docs/m4/research-xray-inbounds.md. Журнал стенда docs/m4/stand-results.md (этап 0 U1–U11, R1; приёмка A6).
+- ТЗ 1.6 и 1.7: CR-25 (правила файрвола у роли с `from`, хук `firewall`, `manage` и `delete_foreign`), CR-26 (подтверждение через агента, постоянные юниты отката с `OnActiveSec`), CR-27 (443 контроллера всем). ADR docs/adr/0005-m4-firewall-ufw.md. Исследования docs/m4/research-ufw.md, docs/m4/research-xray-inbounds.md. Журнал стенда docs/m4/stand-results.md (этап 0 U1–U11, R1; приёмка A6).
 - Код: ядро `server/src/firewall/` (желаемые правила, diff, шаг плана `firewall.apply`, применение с подтверждением и id применения, проверка снаружи, API), modules/firewall-ufw (read, apply, confirm, check, юниты отката, хук discover), хуки `firewall` remnawave (NODE_PORT с панели, inbound из API, bridge каскада) и ingress-nginx/caddy, экран Console «Файрвол».
 - Ревью волн 1 и 2 (Opus), исправления fix-1 и fix-2, повторное ревью без блокирующих. 567 тестов (1 пропущен).
+- Ревью PR #10 (сам оркестратор): исправлены тупик «Убрать сервер» при записи `per_server`, остановка всего плана из-за одного недоступного сервера, скрытая смена политики исходящих, риск nftables, немедленный откат при сбое apply; CR-27 (443 контроллера всем, ТЗ 1.7) по решению заказчика.
 - Найдено на приёмке: пейджер systemctl в TTY терминала Komodo ломал разбор read.sh; проверка адресов требовала IP у самого контроллера; предупреждение о включении UFW показывалось и при включённом.
 
 ## Итог M3 (15.12.2026)
