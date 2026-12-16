@@ -1,0 +1,58 @@
+# Модуль monitoring-gatus: Gatus, проба каскада, точки наблюдения (ADR 0006). Документация и отклонения: README.md
+id: monitoring-gatus
+version: 0.1.0
+config_schema: config_schema.json
+roles:
+  monitoring:
+    description: "Точка наблюдения: Gatus и проба в режиме точки (C2, сервис IP)"
+    network_mode: host
+    # Порты, которые роль держит на хосте (R5): статус пробы на 127.0.0.1, сервис IP открыт нодам-выходам.
+    # Порт веба Gatus (gatus_port, 127.0.0.1) здесь не объявлен: его занимает роль monitoring-ui (expose), и R5 считал бы двойное занятие
+    ports:
+      - {config_key: probe_port, default: 8082, proto: tcp}
+      - {config_key: ip_port, default: 8083, proto: tcp}
+    # Сервис IP: адрес клиента видят ноды-выходы каскадов (ТЗ 11, CR-28 п. 4)
+    firewall:
+      - {config_key: ip_port, default: 8083, proto: tcp, from: link-exit}
+    requires_address: true
+    checks: templates/checks.yaml.hbs
+    stack:
+      run_directory: /opt/orbit/gatus
+      project_name: orbit-gatus
+      # URL приёмника Orbit содержит секрет: он попадает в env стека, а не в файл конфигурации
+      secrets: [HOOK_GATUS, PROBE_TARGETS]
+      # значения Variables (MONITORING_GATUS_HOOK_GATUS, MONITORING_GATUS_PROBE_TARGETS) пишет ядро Orbit
+      core_secrets: [HOOK_GATUS, PROBE_TARGETS]
+      env_template: templates/monitoring.env.hbs
+      files:
+        - {template: templates/monitoring.compose.yaml.hbs, path: compose.yaml, compose: true}
+        # Каталог config монтируется целиком (однофайловый bind-mount теряет обновления). Остальные файлы каталога пишет ядро.
+        - {template: templates/00-core.yaml.hbs, path: config/00-core.yaml, on_change: restart, services: [gatus]}
+        - {template: probe/Dockerfile, path: probe/Dockerfile}
+        - {template: probe/lib.ts, path: probe/lib.ts}
+        - {template: probe/probe.ts, path: probe/probe.ts}
+  monitoring-ui:
+    description: "Публикует веб Gatus этого сервера через ingress (нужны роль monitoring, ingress и domains.monitoring); сайт открыт только администратору"
+    optional: true
+    expose: {port: {config_key: gatus_port, default: 8081}, kind: http, domain_key: monitoring, admin_only: true}
+  cascade-probe:
+    description: "Проба каскада на ноде-входе связи (C1); ставится ядром на серверы links[].from"
+    placement: link-from
+    network_mode: host
+    ports:
+      - {config_key: probe_port, default: 8082, proto: tcp}
+    # Статус пробы читают только точки наблюдения
+    firewall:
+      - {config_key: probe_port, default: 8082, proto: tcp, from: 'role:monitoring'}
+    requires_address: true
+    stack:
+      run_directory: /opt/orbit/probe
+      project_name: orbit-probe
+      secrets: [PROBE_C1_TARGETS]
+      core_secrets: [PROBE_C1_TARGETS]
+      env_template: templates/cascade-probe.env.hbs
+      files:
+        - {template: templates/cascade-probe.compose.yaml.hbs, path: compose.yaml, compose: true}
+        - {template: probe/Dockerfile, path: probe/Dockerfile}
+        - {template: probe/lib.ts, path: probe/lib.ts}
+        - {template: probe/probe.ts, path: probe/probe.ts}
