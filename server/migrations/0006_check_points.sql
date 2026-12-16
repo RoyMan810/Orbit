@@ -8,3 +8,9 @@ CREATE TABLE point_status (
   readable INTEGER NOT NULL,
   at TEXT NOT NULL
 );
+
+-- Начало последнего firewall.apply сервера: результаты проверки снаружи старше него не годятся (правила уже другие).
+CREATE TABLE firewall_apply (
+  server TEXT PRIMARY KEY,
+  started_at TEXT NOT NULL
+);

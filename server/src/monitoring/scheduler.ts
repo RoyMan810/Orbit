@@ -126,7 +126,7 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
     // (а) точки параллельно: недоступная не останавливает остальных
     const fetched = await Promise.all(points.map(async (point) => {
       try {
-        return { point, statuses: await fetchStatuses(client, applied, point) };
+        return { point, statuses: await fetchStatuses(client, applied, point, o.registry) };
       } catch (e) {
         o.log.error({ point, err: msg(e) }, 'мониторинг: точка недоступна');
         return { point, statuses: null };
@@ -154,15 +154,20 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
   }
 }
 
+/** Пауза до следующего цикла: шаг от старта предыдущего; цикл длиннее интервала: следующий сразу после него (без наложения). */
+export const nextDelay = (startedMs: number, intervalMs: number, nowMs: number): number => Math.max(0, startedMs + intervalMs - nowMs);
+
 /** Цепочка таймеров: следующий цикл ставится после завершения предыдущего, наложения нет. Первый запуск через несколько секунд после старта. */
 export function startMonitoring(o: MonitoringOptions): { stop(): void } {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   const intervalMs = () => o.intervalMs ?? ctxFromDb(o.db, o.registry).defaults.interval_s * 1000;
   const run = async () => {
+    const started = Date.now();
     await monitorOnce(o);
     if (stopped) return;
-    timer = setTimeout(() => void run(), intervalMs());
+    // шаг от старта цикла: длинный цикл не растягивает период; не успели за интервал: следующий сразу после этого, без наложения
+    timer = setTimeout(() => void run(), nextDelay(started, intervalMs(), Date.now()));
     timer.unref();
   };
   timer = setTimeout(() => void run(), o.firstRunMs ?? FIRST_RUN_MS);

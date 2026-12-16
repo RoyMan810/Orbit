@@ -25,6 +25,15 @@ export function monitoringSteps(info: MonitoringInfo): { head: Step[]; tail: Ste
       data: { hooks, targets },
     });
   }
+  if (info.roleSecrets.length) {
+    tail.push({
+      ...base,
+      id: 'monitoring:monitoring.role-secrets',
+      kind: 'monitoring.role-secrets',
+      summary: `Секреты фоновых проверок: записать файлы ролей (${info.roleSecrets.length}) в каталог секретов контроллера (значения в плане не показываются)`,
+      diff: info.roleSecrets.join('\n'),
+    });
+  }
   const a = info.alerter;
   if (a.action) {
     tail.push({
@@ -40,7 +49,7 @@ export function monitoringSteps(info: MonitoringInfo): { head: Step[]; tail: Ste
 }
 
 /**
- * Секреты мониторинга. Новый секрет приёмника генерируется здесь (32 байта, base64url); существующий принимается как есть.
+ * Секреты мониторинга. Новый секрет приёмника генерируется здесь (32 байта, base64url); существующий (Variable есть, хеша нет) принимается как есть.
  * Возвращает все значения, которые нельзя показывать (для маскирования текстов ошибок).
  */
 export async function applyMonitoringSecrets(

@@ -8,7 +8,7 @@ import type { FirewallInfo } from '../firewall/observe.ts';
 import { loadModules } from '../modules/registry.ts';
 import { emptyTopology } from '../topology/types.ts';
 import { twoServers } from '../../test/topology-fixtures.ts';
-import { monitorOnce, startMonitoring, type MonitorClient } from './scheduler.ts';
+import { monitorOnce, nextDelay, startMonitoring, type MonitorClient } from './scheduler.ts';
 import { linksState } from './state.ts';
 import { clearStatusCache, parseStatuses, probeMessage, setPointStatuses, statusesScript } from './statuses.ts';
 
@@ -136,6 +136,13 @@ describe('цикл мониторинга', () => {
   });
 });
 
+describe('шаг планировщика', () => {
+  it('шаг от старта цикла; цикл длиннее интервала даёт нулевую паузу', () => {
+    expect(nextDelay(0, 1000, 600)).toBe(400);
+    expect(nextDelay(0, 1000, 1500)).toBe(0);
+  });
+});
+
 describe('хук checks', () => {
   let mods: string;
   beforeEach(() => {
@@ -181,7 +188,7 @@ describe('состояние связей', () => {
 
 describe('проверка снаружи для экрана Файрвол', () => {
   const info = (): FirewallInfo => ({ state: { enabled: true, rules: [], default_incoming: 'deny', default_outgoing: 'allow', ipv6: true } as never, error: null, desired: [{ port: 22, proto: 'tcp', from: '198.51.100.7', tag: 'ssh' }], warnings: [], drift: [], skip: null });
-  const deps = (t = twoServers()) => ({ db, client: { executeTerminal: exec } as never, registry: loadModules(join(root, 'modules')), topology: t });
+  const deps = (t = twoServers()) => ({ db, client: { executeTerminal: exec } as never, registry: loadModules(join(root, 'modules')), topology: t, now: () => new Date(Date.parse(T) + 60_000) });
 
   it('порт из statuses точки: успех [CONNECTED] == false = закрыт, check.sh не запускается', async () => {
     const t = twoServers();
@@ -193,6 +200,19 @@ describe('проверка снаружи для экрана Файрвол', (
     expect(readChecks(db).sub).toMatchObject({ status: 'done', from_server: 'main', results: [{ port: 22, expect: 'closed', result: 'closed' }] });
     setPointStatuses('main', [{ key: 'outside_sub-22-tcp', results: res(false) }]);
     await runCheck(deps(t), { sub: info() });
+    expect(readChecks(db).sub.results[0].result).toBe('open');
+  });
+  it('at = время результата Gatus; результаты старше начала firewall.apply игнорируются (запасной путь)', async () => {
+    const t = twoServers();
+    t.servers[0].roles.push('monitoring');
+    addCheck('outside.sub.22-tcp', 'outside_sub-22-tcp', 'server:sub');
+    setPointStatuses('main', [{ key: 'outside_sub-22-tcp', results: res(true) }]);
+    await runCheck(deps(t), { sub: info() });
+    expect(readChecks(db).sub.at).toBe(new Date(Date.parse(T) + 2000).toISOString());
+    db.prepare("INSERT INTO firewall_apply (server, started_at) VALUES ('sub', ?)").run(new Date(Date.parse(T) + 30_000).toISOString());
+    exec.mockResolvedValue({ lines: ['203.0.113.12 22 tcp open'], exitCode: 0 });
+    await runCheck(deps(t), { sub: info() });
+    expect(exec).toHaveBeenCalledOnce();
     expect(readChecks(db).sub.results[0].result).toBe('open');
   });
   it('нет statuses (или устарели): запасной путь check.sh', async () => {

@@ -106,6 +106,8 @@ export interface RoleSpec {
   avoid_monitoring_point?: boolean;
   /** Хук options роли отдаёт options.service_user для экрана Каскады (CR-28 п. 5). */
   link_options?: boolean;
+  /** Секреты, которые хук checks получает в фоне из файла секретов контроллера. */
+  checks_secrets?: string[];
   /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
   checks?: string;
 }
@@ -123,6 +125,7 @@ export interface ModuleManifest {
   hooks?: Partial<Record<HookName, string>>;
   /** Таймаут хука модуля, секунды (по умолчанию в runHook 60). */
   hooks_timeout_s?: number;
+  monitoring?: { hook_secret?: string; probe_targets?: string[]; web_role?: string; web_port_key?: string };
   images?: string;
   compatibility?: string;
 }

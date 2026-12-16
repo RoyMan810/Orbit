@@ -50,7 +50,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
         const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook });
-        monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook });
+        monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
         return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, monitoring, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
       const current = await plan();

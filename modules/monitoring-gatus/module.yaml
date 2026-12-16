@@ -2,6 +2,12 @@
 id: monitoring-gatus
 version: 0.1.0
 config_schema: config_schema.json
+# Имена секретов и роль веба Gatus для ядра (сборка каталога, цели пробы, чтение statuses)
+monitoring:
+  hook_secret: HOOK_GATUS
+  probe_targets: [PROBE_TARGETS, PROBE_C1_TARGETS]
+  web_role: monitoring-ui
+  web_port_key: gatus_port
 roles:
   monitoring:
     description: "Точка наблюдения: Gatus и проба в режиме точки (C2, сервис IP)"

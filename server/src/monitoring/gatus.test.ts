@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -13,7 +13,7 @@ import { emptyTopology, type Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
 import { collectMonitoring } from './collect.ts';
 import { buildCatalog, gatusKey } from './gatus.ts';
-import { readRoleSecrets, syncRoleSecrets } from './role-secrets.ts';
+import { readRoleSecrets, staleRoleSecrets, syncRoleSecrets } from './role-secrets.ts';
 import { syncChecks } from './step.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'orbit-gatus-'));
@@ -148,6 +148,14 @@ describe('каталог Gatus точек', () => {
     expect(c.checks.some((r) => r.id.startsWith('outside.'))).toBe(false);
   });
 
+  it('IPv6 в tcp:// оборачивается в квадратные скобки', () => {
+    const t = t3();
+    t.servers[2].address = '2001:db8::21';
+    const info = { state: { rules: [], docker: null } as never, error: null, desired: [{ port: 9000, proto: 'tcp' as const, from: '198.51.100.7', tag: 'x' }], warnings: [], drift: [], skip: null };
+    const c = catalog(t, { firewall: { node1: info } });
+    expect(endpoints(c, 'ctl', 'outside')[0].url).toBe('tcp://[2001:db8::21]:9000');
+  });
+
   it('невалидное поле: ошибка до записи, файлы не выдаются как годные', () => {
     const t = t3();
     const bad = renderChecks(t, registry).checks.map((c) => ({ ...c, endpoint: { ...c.endpoint, alerts: [] } }));
@@ -181,8 +189,8 @@ describe('syncChecks', () => {
 });
 
 describe('связка с планом и применением', () => {
-  async function plan(k: ReturnType<typeof fakeKomodo>, db: ReturnType<typeof openDb>, t: Topology, applied: Topology | null, reg = withHook()): Promise<Plan & { monitoring: Awaited<ReturnType<typeof collectMonitoring>> }> {
-    const monitoring = await collectMonitoring({ db, client: k.api as never, registry: reg, topology: t });
+  async function plan(k: ReturnType<typeof fakeKomodo>, db: ReturnType<typeof openDb>, t: Topology, applied: Topology | null, reg = withHook(), secretsDir?: string): Promise<Plan & { monitoring: Awaited<ReturnType<typeof collectMonitoring>> }> {
+    const monitoring = await collectMonitoring({ db, client: k.api as never, registry: reg, topology: t, secretsDir });
     const komodo = await fetchKomodoState(k.api as never, orbitStackNames(t, applied, reg));
     return { ...buildPlan({ topology: t, applied, registry: reg, komodo, monitoring }), monitoring };
   }
@@ -258,6 +266,55 @@ describe('связка с планом и применением', () => {
     const s = p3.steps.find((x) => x.kind === 'monitoring.secrets')!;
     expect(JSON.stringify(s)).not.toContain('secretShortUuid');
     expect(s.diff).toContain('цели пробы');
+    // смена целей: принудительный деплой затронутых стеков (точки и нода-вход), Variable без этого проба не увидит
+    expect(p3.steps.filter((x) => x.kind === 'stack.deploy').map((x) => x.id).sort()).toEqual(['ctl-monitoring:stack.deploy', 'mon-monitoring:stack.deploy', 'node1-cascade-probe:stack.deploy']);
+    expect(p3.steps[0].kind).toBe('monitoring.secrets');
+    await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: t, plan: p3, replan: async () => p3, author: 'a', procedure: 2, emit: () => {}, poll: { intervalMs: 1 }, monitoring: p3.monitoring });
+    expect((await plan(k, db, t, t, reg)).steps).toEqual([]);
+  });
+
+  it('смена секрета приёмника Gatus (первый план после установщика) передеплоивает стеки точек', async () => {
+    const k = fakeKomodo();
+    const db = openDb(':memory:');
+    const reg = withHook();
+    const t = t3();
+    const first = await plan(k, db, t, null, reg);
+    await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: null, plan: first, replan: async () => first, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 }, monitoring: first.monitoring });
+    k.variables.delete('MONITORING_GATUS_HOOK_GATUS');
+    const p = await plan(k, db, t, t, reg);
+    expect(p.steps.map((x) => x.id)).toEqual(['monitoring:monitoring.secrets', 'ctl-monitoring:stack.deploy', 'mon-monitoring:stack.deploy']);
+    expect(p.steps[1].summary).toContain('сменились секреты мониторинга');
+  });
+
+  it('шаг секретов фоновых проверок: нет файлов — шаг есть, после записи план пуст; объявленные ключи и права', async () => {
+    const k = fakeKomodo();
+    const db = openDb(':memory:');
+    const reg = withHook();
+    reg.get('monitoring-gatus')!.roles.monitoring.checks_secrets = ['HOOK_GATUS'];
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-secrets-'));
+    const t = t3();
+    const first = await plan(k, db, t, null, reg, dir);
+    await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: null, plan: first, replan: async () => first, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 }, monitoring: first.monitoring, secretsDir: dir });
+    // в файле только объявленный ключ, PROBE_TARGETS (Variable есть) не попадает
+    expect(await readRoleSecrets(dir, 'mon', 'monitoring-gatus', 'monitoring')).toEqual({ HOOK_GATUS: k.variables.get('MONITORING_GATUS_HOOK_GATUS') });
+    expect(await readRoleSecrets(dir, 'node1', 'monitoring-gatus', 'cascade-probe')).toEqual({});
+    expect((await plan(k, db, t, t, reg, dir)).steps).toEqual([]);
+    // файл потерян: шаг в плане (без значений), повтор восстанавливает
+    rmSync(join(dir, 'roles', 'mon.monitoring-gatus.monitoring.json'));
+    const again = await plan(k, db, t, t, reg, dir);
+    expect(again.steps.map((x) => x.kind)).toEqual(['monitoring.role-secrets']);
+    expect(JSON.stringify(again.steps)).not.toContain(k.variables.get('MONITORING_GATUS_HOOK_GATUS')!);
+    await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: t, plan: again, replan: async () => again, author: 'a', procedure: 2, emit: () => {}, poll: { intervalMs: 1 }, monitoring: again.monitoring, secretsDir: dir });
+    expect((await plan(k, db, t, t, reg, dir)).steps).toEqual([]);
+  });
+
+  it('мониторинга в топологии нет (monitoring = null): строки checks с источником gatus удаляются, остальные остаются', async () => {
+    const k = fakeKomodo();
+    const db = openDb(':memory:');
+    syncChecks(db, catalog().checks);
+    db.prepare("INSERT INTO checks (id, source, object, title, updated_at) VALUES ('komodo.server.x', 'komodo', 'server:x', 't', 'x')").run();
+    await runApply({ db, client: k.api as never, registry: withHook(), topology: t3(), applied: null, plan: { steps: [], hash: '' }, replan: async () => ({ steps: [], hash: '' }), author: 'a', procedure: 1, emit: () => {}, monitoring: null });
+    expect((db.prepare('SELECT id FROM checks').all() as { id: string }[]).map((r) => r.id)).toEqual(['komodo.server.x']);
   });
 
   it('открытый инцидент откладывает порог: файл прежний, в плане предупреждение, строка checks прежняя', async () => {
@@ -310,9 +367,13 @@ describe('секреты ролей для фоновых хуков', () => {
     mkdirSync(join(dir, 'roles'));
     writeFileSync(join(dir, 'roles', 'old.remnawave.panel.json'), '{}');
     const reg = withHook();
+    reg.get('monitoring-gatus')!.roles.monitoring.checks_secrets = ['HOOK_GATUS'];
     const hidden = await syncRoleSecrets({ client: k.api as never, registry: reg, topology: t3(), secretsDir: dir });
     expect(hidden).toContain('real-secret-value');
-    expect(await readRoleSecrets(dir, 'mon', 'monitoring-gatus', 'monitoring')).toEqual({ HOOK_GATUS: 'real-secret-value', PROBE_TARGETS: 'W10=' });
+    expect(await readRoleSecrets(dir, 'mon', 'monitoring-gatus', 'monitoring')).toEqual({ HOOK_GATUS: 'real-secret-value' });
+    if (process.platform !== 'win32') expect(statSync(join(dir, 'roles')).mode & 0o777).toBe(0o700);
+    writeFileSync(join(dir, 'roles', 'x.tmp'), 'остаток');
+    expect(await staleRoleSecrets({ registry: reg, topology: t3(), secretsDir: dir, variables: ['MONITORING_GATUS_HOOK_GATUS'] })).toEqual(['x.tmp']);
     expect(existsSync(join(dir, 'roles', 'old.remnawave.panel.json'))).toBe(false);
     expect(existsSync(join(dir, 'roles', 'ctl.monitoring-gatus.monitoring.json'))).toBe(true);
     if (process.platform !== 'win32') expect(statSync(join(dir, 'roles', 'mon.monitoring-gatus.monitoring.json')).mode & 0o777).toBe(0o600);

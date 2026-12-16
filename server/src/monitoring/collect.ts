@@ -13,6 +13,7 @@ import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedFile } from '../render/render.ts';
 import type { Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
+import { staleRoleSecrets } from './role-secrets.ts';
 import { buildCatalog, monitoringPoints, type Catalog } from './gatus.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 
@@ -37,6 +38,10 @@ export interface MonitoringInfo {
   };
   /** Значения Variables целей пробы (содержат subscription_url). Только в памяти: в план, журнал и лог не попадают. */
   values: Record<string, string>;
+  /** Стеки, которым нужен принудительный деплой после записи Variables (смена целей пробы или секрета приёмника). */
+  redeploy: string[];
+  /** Файлы секретов ролей для фоновых проверок, которые нужно (пере)записать (только имена). */
+  roleSecrets: string[];
   alerter: { action: 'create' | 'update' | null; config: AlerterConfig; before?: AlerterConfig };
 }
 
@@ -47,6 +52,8 @@ export interface CollectDeps {
   topology: Topology;
   firewall?: Record<string, FirewallInfo>;
   hookOptions?: RunOptions;
+  /** Каталог секретов контроллера: сверка файлов секретов ролей для фоновых проверок. */
+  secretsDir?: string;
 }
 
 const sha = (v: string) => createHash('sha256').update(v).digest('hex');
@@ -63,6 +70,11 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   const roleOf = (server: string) => placed.find((p) => p.server.id === server && p.name === 'monitoring' && p.moduleId && p.role.stack);
   if (!points.length || !points.every((p) => roleOf(p))) return null;
   const moduleId = roleOf(points[0])!.moduleId!;
+  const mon = registry.get(moduleId)?.monitoring;
+  if (!mon?.hook_secret) return null; // манифест без поля monitoring: имён секретов нет
+  // стеки, роли которых получают core-секрет `secret` модуля: им после смены значения нужен принудительный деплой (DeployStackIfChanged Variable не видит)
+  const stacksOf = (secret: string) => placed.filter((p) => p.moduleId === moduleId && p.role.stack?.core_secrets?.includes(secret)).map((p) => `${p.server.id}-${p.name}`);
+  const redeploy = new Set<string>();
   const warnings: string[] = [];
 
   // 1. правила хуков firewall: нужны шаблонам checks (firewall_ports)
@@ -121,14 +133,16 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   };
   const notes: string[] = [];
   const hooks: MonitoringInfo['secrets']['hooks'] = [];
-  for (const [source, variable] of [['gatus', variableName(moduleId, 'HOOK_GATUS')], ['komodo', KOMODO_HOOK_VARIABLE]] as const) {
+  for (const [source, variable] of [['gatus', variableName(moduleId, mon.hook_secret)], ['komodo', KOMODO_HOOK_VARIABLE]] as const) {
     const value = await valueOf(variable);
     const row = db.prepare('SELECT sha256 FROM hook_secrets WHERE source = ?').get(source) as { sha256: string } | undefined;
     if (value === null) {
       hooks.push({ source, variable, create: true });
+      // новый секрет приёмника Gatus: стеки точек (в том числе Gatus контроллера) перечитывают env только при пересоздании
+      if (source === 'gatus') stacksOf(mon.hook_secret).forEach((x) => redeploy.add(x));
       notes.push(`создать секрет приёмника ${source} (Variable ${variable})`);
     } else if (row?.sha256 !== sha(value)) {
-      // значение (например, от установщика) уже работает в стеках: Orbit принимает его, а не заменяет, иначе Gatus контроллера остался бы со старым
+      // Variable есть, а хеша нет (например, потеряна БД Orbit): значение уже работает в стеках, Orbit принимает его, а не заменяет
       hooks.push({ source, variable, create: false });
       notes.push(`принять существующий секрет приёмника ${source} (Variable ${variable}), хеш в хранилище Orbit`);
     }
@@ -157,20 +171,27 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
     });
   };
   const c1 = links.flatMap((l) => (addr(l.to) ? [{ link: l.id, from: l.from, protocol: l.outbound, bridge_host: addr(l.to), bridge_port: l.bridge_port }] : []));
-  const wanted: [string, (cur: string | null) => unknown[] | undefined, string][] = [[variableName(moduleId, 'PROBE_TARGETS'), c2, 'C2 (точки)']];
-  if (placed.some((p) => p.name === 'cascade-probe')) wanted.push([variableName(moduleId, 'PROBE_C1_TARGETS'), () => c1, 'C1 (ноды-входы)']);
-  for (const [variable, make, label] of wanted) {
+  // какие core-секреты это цели пробы и чьи: у ролей с placement link-from цели ноды-входа (C1, без подписки), у остальных цели точки (C2)
+  const wanted: { secret: string; variable: string; make: (cur: string | null) => unknown[] | undefined; label: string }[] = [];
+  for (const secret of mon.probe_targets ?? []) {
+    const roles = placed.filter((p) => p.moduleId === moduleId && p.role.stack?.core_secrets?.includes(secret));
+    if (!roles.length) continue;
+    const entry = roles[0].role.placement === 'link-from';
+    wanted.push({ secret, variable: variableName(moduleId, secret), make: entry ? () => c1 : c2, label: entry ? 'C1 (ноды-входы)' : 'C2 (точки)' });
+  }
+  for (const { secret, variable, make, label } of wanted) {
     const cur = await valueOf(variable);
     const list = make(cur);
     if (list === undefined) {
       if (t.links.length) warnings.push(`цели пробы ${label} не получены от панели, прежние сохранены`);
-      if (cur === null) { values[variable] = b64([]); targets.push(variable); }
+      if (cur === null) { values[variable] = b64([]); targets.push(variable); stacksOf(secret).forEach((x) => redeploy.add(x)); }
       continue;
     }
     const next = b64(list);
     if (cur === next) continue;
     values[variable] = next;
     targets.push(variable);
+    stacksOf(secret).forEach((x) => redeploy.add(x));
     notes.push(`цели пробы ${label} изменены: связей ${(list as unknown[]).length} (значения не показываются)`);
   }
 
@@ -193,7 +214,8 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
     }
   }
 
+  const roleSecrets = d.secretsDir ? await staleRoleSecrets({ registry, topology: t, secretsDir: d.secretsDir, variables: (await client.listVariables()).map((v) => v.name) }) : [];
   const files = Object.fromEntries(points.map((p) => [`${p}-monitoring`, catalog.files[p]]));
   const server = t.servers.find((s) => s.roles.includes('controller'))?.id ?? points[0];
-  return { catalog, files, warnings, server, secrets: { hooks, targets, notes }, values, alerter };
+  return { catalog, files, warnings, server, secrets: { hooks, targets, notes }, values, alerter, redeploy: [...redeploy], roleSecrets };
 }

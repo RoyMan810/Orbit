@@ -207,6 +207,7 @@
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
         "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
         "placement": { "enum": ["link-from"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; вручную не назначается" },
+        "checks_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хуку checks в фоне: только они попадают в файл секретов контроллера (CR-28 п. 1)" },
         "link_options": { "type": "boolean", "description": "Хук options этой роли отдаёт options.service_user (имена пользователей для links[].service_user, экран Каскады)" },
         "avoid_monitoring_point": { "type": "boolean", "description": "R8: сервер с этой ролью не стоит делать точкой наблюдения (предупреждение)" },
         "checks": { "$ref": "#/definitions/relPath", "description": "Шаблон Handlebars проверок мониторинга роли" },
@@ -249,6 +250,17 @@
         "remove": { "$ref": "#/definitions/relPath" },
         "checks": { "$ref": "#/definitions/relPath", "description": "Только читает: цели пробы и сигналы проверок (выход: checks)" },
         "options": { "$ref": "#/definitions/relPath", "description": "CR-18: только читает, возвращает допустимые значения полей config_schema" }
+      }
+    },
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Модуль точки наблюдения (Gatus): имена секретов и роль веба, которые ядро не зашивает",
+      "properties": {
+        "hook_secret": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "core_secrets: секрет приёмника событий" },
+        "probe_targets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "core_secrets: цели пробы (у ролей с placement link-from цели ноды-входа без подписки, у остальных цели точки)" },
+        "web_role": { "type": "string", "description": "Роль, чей role_config и config модуля задают порт веба Gatus" },
+        "web_port_key": { "type": "string", "description": "Ключ порта веба Gatus (по умолчанию 8081)" }
       }
     },
     "hooks_timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Таймаут одного запуска хука модуля, секунды (по умолчанию 60)" },
