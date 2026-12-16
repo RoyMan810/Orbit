@@ -7,6 +7,7 @@ import type { Topology } from '../topology/types.ts';
 import { canonAddr } from './desired.ts';
 import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
+import { freshStatuses } from '../monitoring/statuses.ts';
 
 export interface CheckResult { address: string; port: number; proto: 'tcp' | 'udp'; expect: 'open' | 'closed'; result: 'open' | 'closed' | 'filtered-pass' | 'unknown' }
 export interface CheckSummary { at: string; from_server: string | null; status: 'done' | 'not-checked'; reason: string | null; results: CheckResult[] }
@@ -61,35 +62,80 @@ export const readChecks = (db: Db): Record<string, CheckSummary> =>
 
 interface CheckDeps { db: Db; client: Pick<StackApi, 'executeTerminal'>; registry: ModuleRegistry; topology: Topology }
 
-/** Проверяет серверы из `infos` одним запуском на сервере мониторинга и сохраняет последний результат. Сбой проверки не бросает исключений: он записывается как not-checked. */
+/** Статусы старше этого не считаются результатом проверки: «устарело» не выдаётся за «закрыт». */
+const OUTSIDE_MAX_AGE_MS = 10 * 60_000;
+
+/**
+ * Проверка снаружи из Gatus (ADR 0006): endpoint `outside.<сервер>.<порт>-<proto>` точки, которая стоит не на этом сервере.
+ * Условие `[CONNECTED] == false`: успех = порт закрыт. null: результата нет, нужен запасной путь (check.sh).
+ * Несколько точек: открытым порт считается, если его видит хоть одна.
+ */
+function outsideFromGatus(db: Db, server: string, t: Omit<CheckResult, 'result'>): { result: CheckResult['result']; point: string } | null {
+  const id = `outside.${server}.${t.port}-${t.proto}`;
+  const key = (db.prepare('SELECT gatus_key FROM checks WHERE id = ?').get(id) as { gatus_key: string | null } | undefined)?.gatus_key;
+  let found: { result: CheckResult['result']; point: string } | null = null;
+  for (const [point, statuses] of freshStatuses(OUTSIDE_MAX_AGE_MS, server)) {
+    const last = statuses.find((x) => (key ? x.key === key : x.name === id))?.results?.at(-1);
+    if (!last) continue;
+    const result = last.success ? 'closed' : 'open';
+    if (!found || result === 'open') found = { result, point };
+  }
+  return found;
+}
+
+/**
+ * Проверяет серверы из `infos` и сохраняет последний результат. Порты, для которых Gatus точки дал результат, берутся из statuses;
+ * остальные идут запасным путём: одним запуском check.sh на сервере мониторинга. Сбой проверки не бросает исключений: он записывается как not-checked.
+ */
 export async function runCheck(d: CheckDeps, infos: Record<string, FirewallInfo>): Promise<void> {
   const monitor = d.topology.servers.find((s) => s.roles.includes('monitoring'));
   const at = new Date().toISOString();
-  const save = (server: string, c: Omit<CheckSummary, 'at' | 'from_server'>) =>
-    d.db.prepare('INSERT INTO firewall_check (server, body) VALUES (?, ?) ON CONFLICT(server) DO UPDATE SET body = excluded.body').run(server, JSON.stringify({ at, from_server: monitor?.id ?? null, ...c }));
+  const save = (server: string, c: Omit<CheckSummary, 'at' | 'from_server'>, from = monitor?.id ?? null) =>
+    d.db.prepare('INSERT INTO firewall_check (server, body) VALUES (?, ?) ON CONFLICT(server) DO UPDATE SET body = excluded.body').run(server, JSON.stringify({ at, from_server: from, ...c }));
   const skip = (server: string, reason: string) => save(server, { status: 'not-checked', reason, results: [] });
 
   const targets = new Map<string, Omit<CheckResult, 'result'>[]>();
   for (const [id, f] of Object.entries(infos)) {
     const address = d.topology.servers.find((s) => s.id === id)?.address;
-    if (!monitor) skip(id, 'в топологии нет роли monitoring');
-    else if (id === monitor.id) skip(id, 'мониторинг на этом же сервере');
-    else if (!address || !isIP(address)) skip(id, 'у сервера нет IP-адреса в топологии');
+    if (!address || !isIP(address)) skip(id, 'у сервера нет IP-адреса в топологии');
     else if (!f.state) skip(id, 'состояние файрвола не прочитано');
-    else targets.set(id, expectations(f, address, monitor.address ?? null));
+    else targets.set(id, expectations(f, address, monitor?.address ?? null));
   }
-  const all = [...targets.values()].flat();
-  if (!monitor || !all.length) {
-    for (const id of targets.keys()) save(id, { status: 'done', reason: null, results: [] });
-    return;
+  // порты с результатом Gatus; остальные цели идут в check.sh
+  const viaGatus = new Map<string, { target: CheckResult; point: string }[]>();
+  const rest = new Map<string, Omit<CheckResult, 'result'>[]>();
+  for (const [id, list] of targets) {
+    for (const t of list) {
+      const g = outsideFromGatus(d.db, id, t);
+      if (g) viaGatus.set(id, [...(viaGatus.get(id) ?? []), { target: { ...t, result: g.result }, point: g.point }]);
+      else rest.set(id, [...(rest.get(id) ?? []), t]);
+    }
   }
-  const mod = firewallProvider(d.registry);
-  try {
-    if (!mod) throw new Error('нет модуля-поставщика файрвола');
-    const r = await runScript(d.client, d.topology, monitor.id, providerScript(d.registry, mod, 'check.sh.hbs', { targets: all.map((t) => ({ address: t.address, port: t.port, proto: t.proto })) }), TERMINAL.check);
-    if (r.exitCode !== 0) throw new Error(`код ${r.exitCode ?? 'не получен'}: ${r.lines.slice(-3).join(' ')}`);
-    for (const [id, list] of targets) save(id, { status: 'done', reason: null, results: parseCheck(r.lines, list) });
-  } catch (e) {
-    for (const id of targets.keys()) skip(id, `проверка не выполнена: ${e instanceof Error ? e.message : String(e)}`);
+  const scriptTargets = new Map<string, Omit<CheckResult, 'result'>[]>();
+  const noScript = (id: string) => (!monitor ? 'в топологии нет роли monitoring' : id === monitor.id ? 'мониторинг на этом же сервере' : null);
+  for (const [id, list] of rest) if (!noScript(id)) scriptTargets.set(id, list);
+  const all = [...scriptTargets.values()].flat();
+  let script: { lines: string[] } | { error: string } | null = null;
+  if (monitor && all.length) {
+    const mod = firewallProvider(d.registry);
+    try {
+      if (!mod) throw new Error('нет модуля-поставщика файрвола');
+      const r = await runScript(d.client, d.topology, monitor.id, providerScript(d.registry, mod, 'check.sh.hbs', { targets: all.map((t) => ({ address: t.address, port: t.port, proto: t.proto })) }), TERMINAL.check);
+      if (r.exitCode !== 0) throw new Error(`код ${r.exitCode ?? 'не получен'}: ${r.lines.slice(-3).join(' ')}`);
+      script = { lines: r.lines };
+    } catch (e) {
+      script = { error: `проверка не выполнена: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
+  for (const [id, list] of targets) {
+    const g = viaGatus.get(id) ?? [];
+    const r = rest.get(id) ?? [];
+    const reason = noScript(id) ?? (script && 'error' in script ? script.error : null);
+    // всё без результата и путь запасной недоступен: как раньше, сервер не проверен
+    const why = r.length ? reason : noScript(id);
+    if (!g.length && why) { skip(id, why); continue; }
+    const rows: CheckResult[] = g.map((x) => x.target);
+    if (r.length) rows.push(...(script && 'lines' in script && !reason ? parseCheck(script.lines, r) : r.map((t) => ({ ...t, result: 'unknown' as const }))));
+    save(id, { status: 'done', reason: null, results: list.map((t) => rows.find((x) => x.port === t.port && x.proto === t.proto)!) }, g[0]?.point ?? monitor?.id ?? null);
   }
 }
