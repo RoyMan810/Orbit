@@ -11,6 +11,7 @@ import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
 import { maskHookUrl, registerIncidents } from './incidents/routes.ts';
+import { isPathTraversal } from './incidents/path-guard.ts';
 import { startIngressReload } from './scheduler/ingress-reload.ts';
 import { startNotifier } from './notifier/queue.ts';
 import { startDeadman } from './notifier/deadman.ts';
@@ -43,6 +44,11 @@ export async function buildApp(
   app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
   app.addHook('onClose', async () => db.close());
 
+  // защита в глубину: сырой путь с .., %2e, %2f, %5c отклоняется до любой маршрутизации и проверок
+  app.addHook('onRequest', async (request, reply) => {
+    if (isPathTraversal(request.raw.url ?? '')) return reply.code(400).send({ error: 'bad_path' });
+  });
+
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
   const auth = await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain);
 
@@ -55,7 +61,7 @@ export async function buildApp(
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient);
   registerFirewall(app, db, registry, makeClient);
-  registerIncidents(app, db);
+  registerIncidents(app, db, registry);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

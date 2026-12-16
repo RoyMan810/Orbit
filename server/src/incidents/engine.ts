@@ -6,6 +6,8 @@ export interface Ctx {
   /** topology.monitoring.points */
   points: string[];
   defaults: { interval_s: number; failure: number; success: number };
+  /** Объект сервиса по имени стека Komodo (из применённой топологии): service:<сервер>:<модуль>.<роль>; null: стек не наш. */
+  stackObject?: (server: string, stack: string) => string | null;
 }
 
 interface Check {
@@ -113,13 +115,29 @@ function closeIncident(db: Db, ctx: Ctx, inc: Incident) {
   db.prepare("UPDATE incidents SET state = 'closed', closed_at = ? WHERE id = ?").run(iso(ctx.now), inc.id);
   const closed = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', inc.id)!;
   if (inc.state === 'open') notify(db, ctx, 'incident.close', closed);
-  // поглощённые, чьи проверки всё ещё неуспешны, становятся самостоятельными; пропущенные перепроверяются
+  // Сигналы зависимых устарели: пока родитель стоял, их отказы могли быть следствием. Неуспешные сбрасываются в
+  // «неизвестно» и откроют инцидент только по свежему событию/результату (с порогом заново). Поглощённые закрываются
+  // молча; если отказ жив, свежий сигнал откроет инцидент уже с уведомлением.
+  const stale = (checkId: string) =>
+    db.prepare("UPDATE signals SET state = 'unknown', fails = 0, oks = 0, first_fail_at = NULL, changed_at = ? WHERE check_id = ? AND state = 'fail'").run(iso(ctx.now), checkId);
   for (const ch of rows<Incident>(db, "SELECT * FROM incidents WHERE parent_id = ? AND state = 'absorbed'", inc.id)) {
-    db.prepare("UPDATE incidents SET state = 'open', parent_id = NULL WHERE id = ?").run(ch.id);
+    db.prepare("UPDATE incidents SET state = 'closed', closed_at = ? WHERE id = ?").run(iso(ctx.now), ch.id);
+    for (const m of rows<{ check_id: string }>(db, "SELECT DISTINCT check_id FROM incident_signals WHERE incident_id = ? AND role IN ('cause', 'member')", ch.id)) stale(m.check_id);
   }
-  for (const s of rows<{ check_id: string }>(db, "SELECT check_id FROM incident_signals WHERE incident_id = ? AND role = 'skipped'", inc.id)) {
-    reevaluate(db, ctx, s.check_id);
+  for (const sk of rows<{ check_id: string }>(db, "SELECT check_id FROM incident_signals WHERE incident_id = ? AND role = 'skipped'", inc.id)) stale(sk.check_id);
+}
+
+/** Объекты-предки по depends транзитивно (через depends проверок объектов-родителей из каталога). */
+function ancestors(db: Db, depends: string[]): string[] {
+  const seen: string[] = [];
+  const queue = [...depends];
+  while (queue.length) {
+    const o = queue.shift()!;
+    if (seen.includes(o)) continue;
+    seen.push(o);
+    for (const c of rows<Check>(db, 'SELECT * FROM checks WHERE object = ?', o)) queue.push(...dependsOf(c));
   }
+  return seen;
 }
 
 /** Приводит инциденты в соответствие с текущим состоянием проверки. */
@@ -145,8 +163,10 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string) {
   const deps = dependsOf(c);
   const own = active(db, c.object);
   if (own) return addSignal(db, ctx, own.id, c, 'member');
-  for (const d of deps) {
-    const parent = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'open' ORDER BY id DESC LIMIT 1", d);
+  for (const d of ancestors(db, deps)) {
+    let parent = active(db, d);
+    // у поглощённого инцидента сигнал прикрепляется к его корню
+    while (parent?.state === 'absorbed' && parent.parent_id) parent = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', parent.parent_id);
     if (parent) return addSignal(db, ctx, parent.id, c, 'skipped');
   }
   if (suppressed(db, ctx.now, c.object, deps)) return;
@@ -166,7 +186,7 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string) {
   // зависимые объекты, открытые раньше родителя, поглощаются
   for (const o of rows<Incident>(db, "SELECT * FROM incidents WHERE state = 'open' AND id <> ?", inc.id)) {
     const oc = getCheck(db, o.cause_check);
-    if (oc && dependsOf(oc).includes(c.object)) {
+    if (oc && ancestors(db, dependsOf(oc)).includes(c.object)) {
       db.prepare("UPDATE incidents SET state = 'absorbed', parent_id = ? WHERE id = ?").run(inc.id, o.id);
       notify(db, ctx, 'incident.absorbed', { ...o, state: 'absorbed' }, { cause: { incident_id: inc.id, object: inc.object, title: inc.title } });
     }
@@ -186,7 +206,7 @@ function setSignal(db: Db, ctx: Ctx, checkId: string, point: string, state: Eff,
 
 // ---------- входы ----------
 
-export function recordGatus(db: Db, ctx: Ctx, e: { point: string; group?: string; name?: string; state: 'TRIGGERED' | 'RESOLVED'; id: string }): boolean {
+function recordGatusImpl(db: Db, ctx: Ctx, e: { point: string; group?: string; name?: string; state: 'TRIGGERED' | 'RESOLVED'; id: string }): boolean {
   const c = getCheck(db, e.id);
   if (!c) return false;
   const fail = e.state === 'TRIGGERED';
@@ -200,7 +220,7 @@ export interface OrbitSignal {
   id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; message: string;
   first_fail_at?: string; failure?: number; success?: number; interval_s?: number;
 }
-export function recordOrbit(db: Db, ctx: Ctx, s: OrbitSignal): void {
+function recordOrbitImpl(db: Db, ctx: Ctx, s: OrbitSignal): void {
   db.prepare(
     `INSERT INTO checks (id, source, object, depends, title, location, interval_s, failure_threshold, success_threshold, updated_at)
      VALUES (?, 'orbit', ?, ?, ?, ?, ?, ?, ?, ?)
@@ -232,22 +252,32 @@ export function komodoDedupKey(a: KomodoAlert): string {
 
 const KIND: Record<string, [string, string]> = { ServerCpu: ['cpu', 'CPU'], ServerMem: ['mem', 'память'], ServerDisk: ['disk', 'диск'] };
 
+// ContainerStateChange сигнала не даёт: пишется только в events (на стенде M5 событие не приходило, формат не проверен).
 /** Определяет проверку Komodo по тревоге; создаёт строку каталога, если её нет. null: тип не ведёт сигналов. */
 function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff } | null {
   const d = a.data?.data ?? {};
   const name = String(d.name ?? '');
   const type = a.data?.type ?? '';
-  let id: string; let object: string; let depends: string[] = []; let title: string; let state: Eff;
+  let id: string; let object = ''; let depends: string[] = []; let title = ''; let state: Eff;
   if (!name) return null;
   if (type === 'ServerUnreachable') {
     id = `komodo.server.${name}`; object = `server:${name}`; title = 'Сервер недоступен (Komodo)'; state = a.resolved ? 'ok' : 'fail';
   } else if (type === 'StackStateChange') {
     id = `komodo.stack.${name}`;
     const server = String(d.server_name ?? '');
-    object = `service:${server}:${name}`; depends = [`server:${server}`]; title = `Стек ${name}`;
-    const to = String(d.to ?? '');
-    state = to === 'running' ? 'ok' : to === 'unknown' ? 'unknown' : 'fail';
+    // StackState Komodo (docs/m5/research-gatus-komodo-telegram.md 2.5): отказ только stopped/down/dead/unhealthy/paused;
+    // deploying, restarting, created, removing и прочие переходные не дают ложный инцидент при каждом применении
+    const to = String(d.to ?? '').toLowerCase();
+    if (to === 'running') state = 'ok';
+    else if (to === 'unknown') state = 'unknown';
+    else if (['stopped', 'down', 'dead', 'unhealthy', 'paused'].includes(to)) state = 'fail';
+    else return null;
     if (getCheck(db, id)) object = '';
+    else {
+      const o = ctx.stackObject?.(server, name);
+      if (!o) return null; // неизвестный стек: только журнал events
+      object = o; depends = [`server:${server}`]; title = `Стек ${name}`;
+    }
   } else if (KIND[type]) {
     const [kind, label] = KIND[type];
     id = `komodo.resource.${name}.${kind}`; object = `resource:${name}:${kind}`; depends = [`server:${name}`];
@@ -262,7 +292,7 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
   return { id, state };
 }
 
-export function recordKomodo(db: Db, ctx: Ctx, a: KomodoAlert): boolean {
+function recordKomodoImpl(db: Db, ctx: Ctx, a: KomodoAlert): boolean {
   const k = komodoCheck(db, ctx, a);
   if (!k) return false;
   setSignal(db, ctx, k.id, '', k.state, { firstFail: iso(new Date(a.ts ?? ctx.now.getTime())) });
@@ -270,7 +300,7 @@ export function recordKomodo(db: Db, ctx: Ctx, a: KomodoAlert): boolean {
   return true;
 }
 
-export function tick(db: Db, ctx: Ctx): void {
+function tickImpl(db: Db, ctx: Ctx): void {
   for (const c of rows<Check>(db, 'SELECT * FROM checks')) reevaluate(db, ctx, c.id);
 }
 
@@ -279,7 +309,7 @@ export function tick(db: Db, ctx: Ctx): void {
 export interface GatusStatus { key: string; results?: { success: boolean; timestamp?: string }[] }
 
 /** statuses = null: точка недоступна, её сигналы «неизвестно». */
-export function reconcileGatus(db: Db, ctx: Ctx, point: string, statuses: GatusStatus[] | null): void {
+function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStatus[] | null): void {
   for (const c of rows<Check>(db, "SELECT * FROM checks WHERE source = 'gatus'")) {
     if (statuses === null) { setSignal(db, ctx, c.id, point, 'unknown'); reevaluate(db, ctx, c.id); continue; }
     const res = statuses.find((s) => s.key === c.gatus_key)?.results ?? [];
@@ -294,7 +324,7 @@ export function reconcileGatus(db: Db, ctx: Ctx, point: string, statuses: GatusS
 }
 
 /** openAlerts = null: Komodo недоступен. */
-export function reconcileKomodo(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null): void {
+function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null): void {
   const serverChecks = rows<Check>(db, "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')");
   if (openAlerts === null) {
     for (const c of serverChecks) { setSignal(db, ctx, c.id, '', 'unknown'); reevaluate(db, ctx, c.id); }
@@ -315,6 +345,26 @@ export function reconcileKomodo(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | nu
     reevaluate(db, ctx, c.id);
   }
 }
+
+// Обработка одного события в одной транзакции: сбой не оставляет половину изменений.
+function atomic<T>(db: Db, fn: () => T): T {
+  if (db.isTransaction) return fn();
+  db.exec('BEGIN');
+  try {
+    const r = fn();
+    db.exec('COMMIT');
+    return r;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+export const recordGatus = (db: Db, ctx: Ctx, e: Parameters<typeof recordGatusImpl>[2]) => atomic(db, () => recordGatusImpl(db, ctx, e));
+export const recordOrbit = (db: Db, ctx: Ctx, s: OrbitSignal) => atomic(db, () => recordOrbitImpl(db, ctx, s));
+export const recordKomodo = (db: Db, ctx: Ctx, a: KomodoAlert) => atomic(db, () => recordKomodoImpl(db, ctx, a));
+export const tick = (db: Db, ctx: Ctx) => atomic(db, () => tickImpl(db, ctx));
+export const reconcileGatus = (db: Db, ctx: Ctx, point: string, st: GatusStatus[] | null) => atomic(db, () => reconcileGatusImpl(db, ctx, point, st));
+export const reconcileKomodo = (db: Db, ctx: Ctx, a: KomodoAlert[] | null) => atomic(db, () => reconcileKomodoImpl(db, ctx, a));
 
 // ---------- для API ----------
 

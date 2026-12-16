@@ -56,7 +56,11 @@ deny all;
 {{#each open_paths}}
 location {{this}} {
     allow all;
-    {{> proxy upstream=../upstream}}
+    {{! URI в proxy_pass: nginx передаёт нормализованный путь (не сырой, без ..%2F), nginx.org proxy_pass.
+        error_log crit: при недоступном Orbit строка request: с секретом в журнал ошибок не попадает }}
+    error_log /var/log/nginx/error.log crit;
+    proxy_pass {{../upstream}}{{this}};
+    {{> proxy_headers}}
 }
 {{/each}}
 {{! Маршруты по путям (expose.routes) идут раньше location /; слэш после upstream срезает совпавший префикс }}
