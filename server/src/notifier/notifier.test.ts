@@ -122,6 +122,35 @@ describe('очередь', () => {
     expect(rows().every((r) => r.sent_at)).toBe(true);
   });
 
+  it('400 на сообщении: строка failed, очередь идёт дальше', async () => {
+    enqueue(db, 'test', {});
+    enqueue(db, 'test', {});
+    fetchMock.mockResolvedValueOnce(json({ ok: false, error_code: 400, description: "can't parse entities" }, 400));
+    await n.tick();
+    expect(rows()[0].last_error).toContain('parse');
+    advance(2000);
+    await n.tick();
+    expect(rows().map((r) => !!r.sent_at)).toEqual([false, true]);
+  });
+
+  it('401, 403 и chat not found: пауза всего чата с ростом, лог раз в 10 минут без токена', async () => {
+    enqueue(db, 'test', {});
+    enqueue(db, 'test', {});
+    fetchMock.mockResolvedValue(json({ ok: false, error_code: 403, description: `Forbidden ${TOKEN}` }, 403));
+    await n.tick();
+    advance(2000);
+    await n.tick();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(rows()[0].attempts).toBe(1);
+    expect(rows()[1].attempts).toBe(0);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).not.toContain(TOKEN);
+    advance(5000);
+    await n.tick();
+    expect(rows()[0].next_at).toBe(new Date(Date.now() + 10_000).toISOString());
+    expect(logs).toHaveLength(1);
+  });
+
   it('части длинного сообщения идут с паузой 1 с', async () => {
     enqueue(db, 'config.applied', { summary: 'x'.repeat(9000) });
     await n.tick();
@@ -144,7 +173,7 @@ describe('очередь', () => {
     await n.tick();
     expect(rows()[0].next_at).toBe(new Date(Date.now() + 5000).toISOString());
     advance(5000);
-    fetchMock.mockResolvedValueOnce(json({ ok: false, error_code: 400, description: `can't parse ${TOKEN}` }, 400));
+    fetchMock.mockResolvedValueOnce(json({ ok: false, error_code: 403, description: `can't parse ${TOKEN}` }, 403));
     await n.tick();
     expect(rows()[0].attempts).toBe(2);
     expect(rows()[0].next_at).toBe(new Date(Date.now() + 10_000).toISOString());

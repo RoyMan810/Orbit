@@ -33,6 +33,7 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
   let lastSend = 0;
   let groupSends: number[] = [];
   let lastWarn = 0;
+  let lastErrWarn = 0;
   let running = false;
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
@@ -91,7 +92,18 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
             i--; // повтор в новый чат
             continue;
           }
-          return fail(e.message, backoff); // сеть, 5xx и прочие 4xx: повтор с нарастающей паузой
+          const shared = e.httpStatus === 401 || e.httpStatus === 403 || /chat not found/i.test(e.message);
+          if (e.httpStatus === 400 && !shared) {
+            // ошибка самого сообщения: строка помечается failed, очередь идёт дальше
+            o.db.prepare('UPDATE notify_queue SET attempts = attempts + 1, last_error = ?, next_at = ? WHERE id = ?').run(scrubToken(e.message, token), NEVER, row.id);
+            return;
+          }
+          if (shared && Date.now() - lastErrWarn >= WARN_EVERY_MS) {
+            // общая для всех строк ошибка (токен, права, чат): пауза чата с нарастающей задержкой, в лог раз в 10 мин
+            lastErrWarn = Date.now();
+            o.log.warn({}, `Telegram отклоняет сообщения: ${scrubToken(e.message, token)}`);
+          }
+          return fail(e.message, backoff); // сеть, 5xx и прочие: повтор с нарастающей паузой
         }
       }
       o.db.prepare('UPDATE notify_queue SET sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?').run(new Date().toISOString(), row.id);
