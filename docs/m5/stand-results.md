@@ -1,0 +1,42 @@
+# M5: журнал стенда
+
+## Подготовка (16.12.2026)
+
+- deb убран из топологии экраном Топология («Убрать сервер», план пуст: ролей у deb не было) и удалён из Komodo экраном Серверы (подтверждение именем). VM deb выключена.
+- Снимок `pre-M5` снят со всех шести выключенных VM (конец M4, deb уже удалён из Komodo).
+- mon откачена на `lab-base`. На неё установлены лабораторный УЦ и `/etc/hosts` стенда (окружение стенда, как на остальных VM), затем выполнена команда подключения A2 из Console. mon в сети, агент 2.3.4. `get.docker.com` поставил Docker 29.10.2: остальные VM Ubuntu на Docker 28.
+- После холодного старта ctl и main зависли в initramfs, помог `controlvm reset`. Время VM выставлено с хоста.
+- Каскад node1 → node2 настроен в панели через API администратора панели. Это настройка Remnawave, отступление от A18 как в M2–M3:
+  - профиль `orbit-exit`: `SS_EXIT` :1234 и `BRIDGE` VLESS raw без TLS :10444; в freedom `finalRules: [{action: allow, network: tcp, ip: [192.168.56.10/32, 192.168.56.30/32]}]`;
+  - сквад `orbit-cascade` с `BRIDGE` и пользователь `cascade` в нём;
+  - профиль `orbit-entry`: `SS_ENTRY` :1234 и `VLESS_IN` raw без TLS :8443, outbound `TO_NODE2` (`vnext`, UUID `cascade`), маршрут обоих inbound в `TO_NODE2`;
+  - inbound входа добавлены в сквад `orbit-monitor`, хосты `node1`, `node1-vless`, `node2` переведены на новые профили.
+- Профили нод выбраны в Console (форма роли node), черновик сохранён, но **план пуст** (дефект D1 ниже). Ноды переключены на профили через API панели, обе `connected`. Следующий план из Console открыл правила новых inbound (node1 +1, node2 +1), повторный план пуст.
+
+## Этап 0
+
+| ID | Итог | Доказательство |
+| --- | --- | --- |
+| X1 | подтверждено | `ghcr.io/xtls/xray-core:26.11.9` = `sha256:9812e382e229e9ed63fd179bf1a4e3fe244c12ff3ae4fd8128745d79c87575ab` (совпадает с исследованием), linux/amd64, ENTRYPOINT `/usr/local/bin/xray`, CMD `-confdir /usr/local/etc/xray/`, пользователь 65532 |
+| X2 (C2) | **подтверждено** | mon: подписка monitor `https://sub.m2.lab.internal/<shortUuid>/json` (UA `Xray-core`) отдаёт 2 конфига с адресом node1 (`shadowsocks`, `vless`). На каждый поднят inbound socks, запрос к сервису IP на mon (`nginx`, `return 200 $remote_addr`) через каскад вернул `192.168.56.22` = `expected_exit_ip` за 17–28 мс |
+| X3 | **подтверждено** | ключ `finalRules` в freedom профиля принимает Xray ноды 3.4.6: адрес из правила allow (192.168.56.30) проходит, адрес не из правила (10.10.0.30) блокируется, соединение висит до тайм-аута клиента (15 с) |
+| G1 | подтверждено | Gatus `stable@sha256:085ed63d…` (v5.38.0) в host-сети, `GATUS_CONFIG_PATH=/config` каталогом, `web.address 127.0.0.1:8081`, sqlite. `${HOOK_SECRET}` из env подставляется в `alerting.custom.url` |
+| G2 | подтверждено | тело с безопасными плейсхолдерами — валидный JSON: `{"state":"TRIGGERED","group":"test","name":"tcp-down","id":"t.tcp-down"}`, `Content-Type: application/json`. RESOLVED отдельным POST через ~5 с после восстановления (порог success 1) |
+| G3 | подтверждено | `statuses`: `key` = `<group>_<name>` (`test_closed-port`), `results[]` с `success`, `timestamp`, `duration`, `errors`, `conditionResults[{condition, success}]` |
+| G4 | подтверждено | `tcp://<IP>:22` с `[CONNECTED] == false` и `client.timeout: 3s` на порт, закрытый UFW (DROP): успех за 3 с, без алерта |
+| G5 | **подтверждено, важно** | после невалидного файла в каталоге (`skip-invalid-config-update: true`) Gatus остановил **и проверки, и веб-сервер** («Server has shut», «Canceling current execution», «Failed to load new configuration»). API не отвечал до следующего валидного изменения (через ~60 с), затем всё восстановилось, открытый алерт загружен из sqlite («Loaded 1 persisted»). Orbit обязан проверять конфигурацию до записи |
+| K1 | подтверждено | Core резолвит `orbit.m2.lab.internal` (extra_hosts установщика). **Core не доверяет лабораторному УЦ**: `InvalidCertificate(UnknownIssuer)`. Секрет в тексте ошибки замаскирован (`<ORBIT_HOOK_TEST>`). Core (Debian 13) берёт корни из системного хранилища контейнера: после добавления УЦ в `/etc/ssl/certs/ca-certificates.crt` TLS прошёл (временно, в слое контейнера) |
+| K2 | **подтверждено, важно** | Core приходит к ingress контроллера с адреса моста Docker: allow-список сайта Orbit отвечает 403. Путь `/hooks/` должен быть открыт всем (CR-28 п. 9) |
+| K3 | подтверждено | тела (приёмник в сети `komodo_default`): `Test` (`resolved:true`, `OK`); `StackStateChange` через 16 с после `docker stop remnanode` на node2 (`WARNING`, `resolved:true`, `data.data: {id, name: node2-node, server_id, server_name: node2, from: running, to: stopped}`, без `_id`), восстановление отдельным событием `from: stopped, to: running`; `ServerUnreachable` mon через 31 с после остановки periphery (`CRITICAL`, `resolved:false`, `_id.$oid`, `data.data.err.error`), закрытие тем же `_id` с `resolved:true`, `OK`, `resolved_ts`. `ContainerStateChange` не приходил |
+| K4 | подтверждено | служебный пользователь `orbit-service` (ключ из `secrets/komodo-service.json`) читает `ListAlerts`: `{query: {}, page: 0}` 25 записей, `next_page: null`; `{query: {resolved: false}}` фильтрует |
+| B1 | **опровергнуто** для `image:` + `build:` | Komodo DeployStack выполняет `compose pull`, pull падает на образе, который собирается локально («pull access denied»), деплой не идёт |
+| B2 | **подтверждено** | работает `image: orbit-probe:<метка> ` + `pull_policy: build` + `build: {context: .}`: pull «Skipped», `compose up` собирает. Смена Dockerfile и тега пересобирает образ и пересоздаёт контейнер. В образе Xray 26.11.9 (`COPY --from=xray@digest`) и метка `orbit.probe.sha256`. Сервис без `image:` тоже работает, но без пересборки при изменениях |
+| R1 | подтверждено | `PATCH /api/users` требует `username` (или `uuid`; у пользователя 3.4.11 поле `id` числовое, `uuid` нет). `expireAt` в прошлом: 400 «Expiration date cannot be in the past» |
+| R2 | подтверждено | `expireAt` = now+2 мин: статус EXPIRED не позже 15 с после срока. C2 через каскад сразу падает (curl rc=52, 0,2–1 с). Возврат `expireAt` сразу даёт ACTIVE, C2 снова проходит |
+| R3 | подтверждено | `by-username` отдаёт `id, shortUuid, username, status, trafficLimitBytes, trafficLimitStrategy, expireAt, …, vlessUuid, ssPassword, trojanPassword, subscriptionUrl, activeInternalSquads, userTraffic{usedTrafficBytes, …}`. Токен Orbit читает пользователей, но не пишет профили (403): профили и сквады пишет только администратор панели |
+| T1 | подтверждено | тестовый бот из .env: `getMe` ok; `sendMessage` с `parse_mode: HTML`, экранированными `&lt; &amp; &gt;`, `link_preview_options` ok (message_id 90). Неэкранированный `<` даёт 400 «can't parse entities» |
+
+## Найдено
+
+- **D1 (дефект с M2).** План не замечает изменения параметров роли, которые читает только хук (например, `config_profile` ноды): стек не меняется, и шаг wire не появляется. Смена профиля ноды в Console молча не применяется. Исправление: шаг wire и health при изменении `role_config` или параметров модуля относительно применённой топологии.
+- Core доверяет только своему системному хранилищу. Со своим сертификатом от частного УЦ alerter Komodo не доставит события. Нужно доверие к УЦ контроллера в Core (вынужденное отклонение compose Komodo, ADR 0006).
