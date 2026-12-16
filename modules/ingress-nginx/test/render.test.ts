@@ -88,17 +88,31 @@ describe('ingress-nginx', () => {
   it('B1: пустой admin_allow_from: сайты контроллера закрыты (deny all), а не открыты', () => {
     const t = t1();
     t.firewall.admin_allow_from = [];
+    t.servers.forEach((s) => delete s.address); // адреса серверов тоже входят в allow (ТЗ 17)
     const blocks = site(t).split('\nserver {').slice(1);
     for (const d of ['komodo.example.com', 'orbit.example.com']) {
       const b = blocks.find((x) => x.includes(`server_name ${d};`))!;
       expect(b).toContain('deny all;');
-      expect(b.replace(/allow (127\.0\.0\.1|::1|all);/g, '')).not.toMatch(/allow /);
+      expect(b.replace(/location \/hooks\/ \{[\s\S]*?\n {4}\}/, '').replace(/allow (127\.0\.0\.1|::1|all);/g, '')).not.toMatch(/allow /);
     }
+  });
+  it('open_paths: /hooks/ без allow/deny, путь маскируется в журнале; allow = админ + IP серверов без дублей', () => {
+    const t = withNginx(topologyFixtures.t2());
+    t.servers[1].address = 'host.example.com';
+    t.firewall.admin_allow_from = ['203.0.113.10', '198.51.100.7'];
+    const s = site(t);
+    const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
+    expect(orbit.match(/allow 203\.0\.113\.10;/g)).toHaveLength(1);
+    expect(orbit).not.toContain('host.example.com');
+    expect(orbit).toMatch(/location \/hooks\/ \{\n\s+allow all;/);
+    expect(orbit).toContain('access_log /var/log/nginx/access.log orbit_masked_');
+    expect(s).toMatch(/~\^\(\?<open_prefix>\/hooks\/\)\.\* "\$\{open_prefix\}\*\*\*";/);
+    expect(s).not.toMatch(/log_format [^\n]*"\$request"/);
   });
   it('I9: extra_config не попадает в сайты контроллера; фигурные скобки запрещены схемой', () => {
     const s = site(withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: { 'orbit.example.com': 'allow all;' } }));
     const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
-    expect(orbit).not.toContain('allow all');
+    expect(orbit.replace(/location \/hooks\/ \{[\s\S]*?\n {4}\}/, '')).not.toContain('allow all');
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'location / { }' } })).not.toEqual([]);
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'client_max_body_size 5m;' } })).toEqual([]);
   });

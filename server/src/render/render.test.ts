@@ -95,7 +95,7 @@ describe('render', () => {
   it('allow только у сайтов контроллера, сайты отсортированы по домену', () => {
     const sites = buildContext(twoServers(), registry, 'main', 'ingress').ingress!.sites;
     expect(sites.map((s) => s.domain)).toEqual(['komodo.example.com', 'orbit.example.com', 'panel.example.com']);
-    expect(sites.map((s) => s.allow)).toEqual([['198.51.100.7'], ['198.51.100.7'], null]);
+    expect(sites.map((s) => s.allow)).toEqual([['198.51.100.7', '203.0.113.11', '203.0.113.12'], ['198.51.100.7', '203.0.113.11', '203.0.113.12'], null]);
     expect(buildContext(twoServers(), registry, 'sub', 'ingress').ingress!.sites).toHaveLength(1);
   });
 

@@ -75,6 +75,18 @@ describe('desiredRules', () => {
     expect(r.node2.rules.map((x) => x.from)).toContain('2001:db8::21');
   });
 
+  it('link-exit: адреса серверов, стоящих to связи; role: видит автоматические роли', () => {
+    const reg = registryWith({ 'test-panel': [{ port: 9400, proto: 'tcp', from: 'link-exit' }, { port: 9500, proto: 'tcp', from: 'role:test-node' }] });
+    reg.roleOwner('test-node')!.role.placement = 'link-from';
+    const t = manage(t2(), 'main');
+    t.servers[2].roles = [];
+    t.servers[3].roles = [];
+    t.links = [{ id: 'l', kind: 'cascade', from: 'node1', to: 'node2', outbound: 'vless', bridge_port: 9999, expected_exit_ip: '203.0.113.22' }];
+    t.modules['test-node'] = {};
+    const r = desiredRules(t, reg);
+    expect(r.main.rules.filter((x) => x.port === 9400).map((x) => x.from)).toEqual(['203.0.113.22']);
+    expect(r.main.rules.filter((x) => x.port === 9500).map((x) => x.from)).toEqual(['2001:db8::21']);
+  });
   it('встроенная роль в role:, дубликаты схлопываются, первый tag выигрывает', () => {
     const reg = registryWith({ 'test-panel': [{ port: 8080, proto: 'tcp', from: 'role:monitoring' }], 'test-node': [{ port: 8080, proto: 'tcp', from: 'server:ctl' }] });
     const t = t2();

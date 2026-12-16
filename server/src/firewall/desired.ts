@@ -2,7 +2,7 @@
 import { isIP } from 'node:net';
 import type { FirewallFrom, HookFirewallRule, ObservedRule, PortOrRange } from '../hooks/runner.ts';
 import { resolvePort, type ModuleRegistry } from '../modules/registry.ts';
-import { placedRoles } from '../render/context.ts';
+import { effectiveRoles, placedRoles } from '../render/context.ts';
 import { sshPort, sshSources } from '../topology/validate.ts';
 import type { Topology } from '../topology/types.ts';
 
@@ -85,7 +85,8 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
       const [res, label] =
         from === 'admin' ? [t.firewall.admin_allow_from.map((a) => canonAddr(a) ?? a), 'admin']
         : from === 'managed' ? [addrsOf(() => true, what, true), 'managed']
-        : from.startsWith('role:') ? [addrsOf((x) => x.roles.includes(from.slice(5)), what, true), `серверов с ролью ${from.slice(5)}`]
+        : from.startsWith('role:') ? [addrsOf((x) => effectiveRoles(t, registry, x).includes(from.slice(5)), what, true), `серверов с ролью ${from.slice(5)}`]
+        : from === 'link-exit' ? [addrsOf((x) => t.links.some((l) => l.to === x.id), what, true), 'выходов связей']
         : [addrsOf((x) => x.id === from.slice(7), what, false), `сервера "${from.slice(7)}"`];
       if (res.length === 0) warnings.push(`нет адресов источника (${label}) для правила ${what}`);
       return res;

@@ -24,6 +24,8 @@ export interface ExposeSpec {
   domain_key?: string;
   /** Маршруты по путям на домене роли; role: другая роль того же модуля с expose. */
   routes?: { path: string; role: string; strip_prefix?: boolean }[];
+  /** Пути без allow/deny (например, приёмники /hooks/); в журнале доступа остаток пути после префикса маскируется. */
+  open_paths?: string[];
 }
 /** Фактический порт expose по параметрам роли и модуля (те же правила, что у ports[] с config_key). */
 export function exposePort(e: ExposeSpec, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
@@ -92,8 +94,12 @@ export interface RoleSpec {
   requires_address?: boolean;
   /** Правила файрвола роли (CR-25); сервер с manage получает их автоматически. */
   firewall?: FirewallDecl[];
+  /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается. */
+  placement?: 'link-from';
+  /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
+  checks?: string;
 }
-export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
+export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options' | 'checks';
 export interface ModuleManifest {
   id: string;
   version: string;
@@ -234,6 +240,7 @@ export function loadModules(dir: string): ModuleRegistry {
       else owners.set(rn, { module: m, role });
     }
     for (const [rn, role] of Object.entries(m.roles)) {
+      if (role.checks) checkFile(`roles.${rn}.checks`, role.checks);
       if (role.stack?.env_template) checkFile(`roles.${rn}.stack.env_template`, role.stack.env_template);
       if (role.config_schema) {
         const abs = checkFile(`roles.${rn}.config_schema`, role.config_schema);
