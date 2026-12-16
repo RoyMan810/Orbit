@@ -1,4 +1,4 @@
-// Топология контроллера: Orbit, Komodo и их ingress nginx как экземпляр модуля ingress-nginx (ТЗ 4.1).
+// Топология контроллера: Orbit, Komodo, их ingress nginx (модуль ingress-nginx) и Gatus контроллера (модуль monitoring-gatus) (ТЗ 4.1, CR-28 п. 8).
 // Одна функция для CLI установщика и для черновика Orbit, чтобы файлы совпадали байт в байт.
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
@@ -20,7 +20,7 @@ export interface ControllerOptions {
 
 export function controllerTopology(o: ControllerOptions): Topology {
   const t = emptyTopology(o.adminAllow);
-  t.servers = [{ id: o.serverName, roles: ['controller', 'ingress'], ingress: 'nginx' }];
+  t.servers = [{ id: o.serverName, roles: ['controller', 'ingress', 'monitoring'], ingress: 'nginx' }];
   t.domains = { controller: o.orbitDomain, komodo: o.komodoDomain };
   t.modules = {
     'ingress-nginx': {
@@ -32,6 +32,7 @@ export function controllerTopology(o: ControllerOptions): Topology {
         extra_config: {},
       },
     },
+    'monitoring-gatus': { config: {} },
   };
   return t;
 }

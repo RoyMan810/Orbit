@@ -1,0 +1,30 @@
+# Проба каскада на ноде-входе node1. Создаётся Orbit, правки вручную будут перезаписаны.
+# Файл .env пишет Komodo из environment стека.
+services:
+  probe:
+    # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов пробы.
+    # image + pull_policy: build: без них Komodo падает на compose pull (стенд M5, B2)
+    image: orbit-probe:86ce8b958757
+    pull_policy: build
+    build:
+      context: ./probe
+      labels:
+        orbit.probe.sha256: 86ce8b9587579779b4809bd172622f241d25ae47aeb4252f7b79897e72469326
+    container_name: orbit-probe
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PROBE_MODE=entry
+      - PROBE_SERVER=node1
+      - PROBE_TARGETS=${PROBE_TARGETS}
+      - PROBE_INTERVAL_S=60
+      # статус на адресе сервера: читают точки наблюдения, остальных режет файрвол (если адрес за NAT, проба слушает 0.0.0.0)
+      - PROBE_STATUS_HOST=203.0.113.21
+      - PROBE_STATUS_PORT=8082

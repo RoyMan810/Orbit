@@ -9,5 +9,4 @@ export const BUILTIN_ROLES: Record<string, RoleSpec> = {
       { port: 9120, kind: 'ws', domain_key: 'komodo' },
     ],
   },
-  monitoring: { description: 'Gatus: проверки и оповещения' },
 };

@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "gatus_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8081, "description": "Порт веб-интерфейса и API Gatus на 127.0.0.1 (8080 занимает Orbit на контроллере)" },
+    "probe_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8082, "description": "Порт статуса пробы: на точке 127.0.0.1, на ноде-входе адрес сервера (доступ только с точек наблюдения)" },
+    "ip_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8083, "description": "Порт сервиса IP точки наблюдения (отвечает адресом клиента; открыт нодам-выходам каскадов)" },
+    "probe_interval_seconds": { "type": "integer", "minimum": 10, "maximum": 3600, "default": 60, "description": "Как часто проба повторяет проверки C1 и C2, секунды" }
+  }
+}

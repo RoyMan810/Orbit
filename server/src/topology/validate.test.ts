@@ -17,7 +17,7 @@ function twoServers(): Topology {
       { id: 'ru1', roles: ['test-node'] },
       { id: 'de1', roles: ['test-node'] },
     ],
-    modules: { 'test-panel': {}, 'test-sub': {}, 'test-node': {} },
+    modules: { 'test-panel': {}, 'test-sub': {}, 'test-node': {}, 'test-monitoring': {} },
     links: [{ id: 'ru1-de1', kind: 'cascade', from: 'ru1', to: 'de1', outbound: 'vless', bridge_port: 9999, expected_exit_ip: '203.0.113.22' }],
   };
 }

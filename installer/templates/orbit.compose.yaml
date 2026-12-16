@@ -1,5 +1,6 @@
-# Orbit и Gatus контроллера. Создаётся установщиком (installer/install.sh).
-# nginx и acme.sh контроллера живут в отдельном стеке /opt/orbit/ingress (проект orbit-ingress, модуль ingress-nginx): их рендерит образ Orbit.
+# Orbit. Создаётся установщиком (installer/install.sh).
+# nginx и acme.sh контроллера живут в отдельном стеке /opt/orbit/ingress (проект orbit-ingress, модуль ingress-nginx), Gatus и проба в /opt/orbit/gatus
+# (проект orbit-gatus, модуль monitoring-gatus): их рендерит образ Orbit.
 
 services:
   orbit:
@@ -34,12 +35,3 @@ services:
       - ./secrets:/secrets
 @@ORBIT_CA_VOLUME@@
 
-  gatus:
-    # Orbit: образ закреплён по digest (в README Gatus только плавающий тег stable)
-    image: ghcr.io/twin/gatus:stable@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415
-    restart: unless-stopped
-    ports:
-      # R3: только 127.0.0.1; ingress в M1 Gatus не публикует
-      - 127.0.0.1:8081:8080
-    volumes:
-      - ./gatus/config.yaml:/config/config.yaml:ro

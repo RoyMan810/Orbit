@@ -39,7 +39,7 @@ export interface RenderContext {
   /** Имя роли, для которой рендерится шаблон. */
   role: string;
   /** Параметры модуля из topology.modules[id].config с подставленными default схемы (секретов там нет). */
-  module: { id: string; version: string; config: Record<string, unknown> };
+  module: { id: string; version: string; /** Каталог модуля на диске (для helper file_sha256). */ dir: string; config: Record<string, unknown> };
   /** Параметры этого экземпляра роли (servers[].role_config.<роль>) с подставленными default схемы роли; без схемы {}. */
   role_config: Record<string, unknown>;
   /** Для каждой известной роли (ядра и всех модулей): на каких серверах топологии она стоит. Пусто, если не размещена: `{{#if placed_roles.[subscription-page]}}`. */
@@ -171,7 +171,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
   const ctx: RenderContext = {
     server: { id: server.id, address: server.address ?? null },
     role: roleName,
-    module: { id: manifest.id, version: manifest.version, config: registry.configWithDefaults(manifest.id, topology.modules[manifest.id]?.config) },
+    module: { id: manifest.id, version: manifest.version, dir: registry.dirOf(manifest.id), config: registry.configWithDefaults(manifest.id, topology.modules[manifest.id]?.config) },
     role_config: registry.roleConfigWithDefaults(manifest.id, roleName, server.role_config?.[roleName]),
     placed_roles: placedRoleNames,
     local_roles: Object.fromEntries(Object.entries(placedRoleNames).map(([n, ids]) => [n, ids.includes(serverId)])),
@@ -191,14 +191,15 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
         const domain = e.domain_key ? topology.domains[e.domain_key] : undefined;
         if (!e.domain_key || !domain) continue;
         // ТЗ 17: интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
-        const allow = p.moduleId === null ? controllerAllow(topology) : null;
+        const restricted = p.moduleId === null || !!e.admin_only;
+        const allow = restricted ? controllerAllow(topology) : null;
         const routes = (e.routes ?? []).flatMap((r) => {
           const te = asList(registry.get(p.moduleId!)?.roles[r.role]?.expose)[0];
           const port = te && exposePort(te, p.server.role_config?.[r.role], topology.modules[p.moduleId!]?.config);
           return port === undefined ? [] : [{ path: r.path, upstream: `http://127.0.0.1:${port}`, strip_prefix: r.strip_prefix ?? false }];
         });
         routes.sort((a, b) => b.path.length - a.path.length);
-        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted: p.moduleId === null, routes, open_paths: e.open_paths ?? [] });
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted, routes, open_paths: e.open_paths ?? [] });
       }
     }
     sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));

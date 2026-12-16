@@ -26,6 +26,8 @@ export interface ExposeSpec {
   routes?: { path: string; role: string; strip_prefix?: boolean }[];
   /** Пути без allow/deny (например, приёмники /hooks/); в журнале доступа остаток пути после префикса маскируется. */
   open_paths?: string[];
+  /** Сайт только с адресов администратора и серверов топологии (allow-список ТЗ 17), как интерфейсы контроллера. */
+  admin_only?: boolean;
 }
 /** Фактический порт expose по параметрам роли и модуля (те же правила, что у ports[] с config_key). */
 export function exposePort(e: ExposeSpec, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
@@ -66,6 +68,8 @@ export interface RoleSpec {
     secrets?: string[];
     /** Секреты только для хуков (не в .env): хук может вернуть их в secrets, ядро сохранит Variable сразу. */
     hook_secrets?: string[];
+    /** Секреты из secrets, значения которых записывает ядро Orbit (приёмники, цели пробы), а не хук модуля. */
+    core_secrets?: string[];
     /** Шаблон переменных окружения стека: заменяет строки ИМЯ=[[VARIABLE]] по secrets. */
     env_template?: string;
     /** Перезагрузка без перезапуска контейнера: `docker compose exec <service> sh -c <command>` или `host_command` на хосте в run_directory. Строки только из манифеста. */
@@ -205,7 +209,7 @@ export function loadModules(dir: string): ModuleRegistry {
       files.forEach((f, i) => checkFile(`roles.${rn}.stack.files[${i}].template`, f.template));
       if (files.some((f) => f.on_change === 'reload') && !role.stack?.reload) err(`roles.${rn}.stack`, 'есть файл с on_change: reload, но нет stack.reload');
       // requires[].secret снимает проверку только со своего секрета
-      const granted = new Set([...(role.requires ?? []), ...(m.requires ?? [])].flatMap((r) => (r.secret ? [r.secret] : [])));
+      const granted = new Set([...(role.requires ?? []), ...(m.requires ?? [])].flatMap((r) => (r.secret ? [r.secret] : [])).concat(role.stack?.core_secrets ?? []));
       if (!m.hooks?.install && !m.hooks?.wire) {
         for (const s of role.stack?.secrets ?? []) {
           if (!granted.has(s)) err(`roles.${rn}.stack.secrets`, `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);

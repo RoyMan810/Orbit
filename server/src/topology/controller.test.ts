@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.ts';
+import { renderControllerGatus } from '../cli/render-controller-gatus.ts';
 import { renderControllerIngress } from '../cli/render-controller-ingress.ts';
 import { loadConfig } from '../config.ts';
 import { openDb } from '../db/index.ts';
@@ -57,16 +58,38 @@ describe('топология контроллера', () => {
     expect(existsSync(join(out, 'compose.yaml'))).toBe(false);
   });
 
+  it('Gatus контроллера: CLI пишет файлы стека monitoring и .env с секретом; в .env нет [[...]], цели пусты', () => {
+    const out = mkdtempSync(join(tmpdir(), 'orbit-cli-gatus-'));
+    const args = ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--admin-allow', opts.adminAllow.join(','), '--server-name', 'orbit-ctl'];
+    const hook = 'a'.repeat(16) + 'B-c_d';
+    const written = renderControllerGatus(args, { ORBIT_HOOK_GATUS: hook }, modulesDir);
+    const stack = renderTopology(controllerTopology(opts), registry).servers['orbit-ctl'].stacks.find((s) => s.role === 'monitoring')!;
+    expect(written.sort()).toEqual([...stack.files.map((f) => f.path), '.env'].sort());
+    for (const f of stack.files) expect(readFileSync(join(out, f.path), 'utf8')).toBe(f.contents);
+    expect(readFileSync(join(out, '.env'), 'utf8')).toBe(`ORBIT_HOOK_GATUS=${hook}\nPROBE_TARGETS=W10=\n`);
+    expect(readFileSync(join(out, 'config/00-core.yaml'), 'utf8')).toContain('https://orbit.lab.internal/hooks/gatus/orbit-ctl/${ORBIT_HOOK_GATUS}');
+    expect(stack.run_directory).toBe('/opt/orbit/gatus');
+  });
+
+  it('Gatus контроллера: без секрета или с негодным секретом ошибка, файлов нет', () => {
+    const out = mkdtempSync(join(tmpdir(), 'orbit-cli-gatus-'));
+    const args = ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--admin-allow', '1.1.1.1', '--server-name', 'orbit-ctl'];
+    expect(() => renderControllerGatus(args, {}, modulesDir)).toThrow('ORBIT_HOOK_GATUS');
+    expect(() => renderControllerGatus(args, { ORBIT_HOOK_GATUS: 'short' }, modulesDir)).toThrow('ORBIT_HOOK_GATUS');
+    expect(() => renderControllerGatus(['--out', out], { ORBIT_HOOK_GATUS: 'x'.repeat(20) }, modulesDir)).toThrow('--orbit-domain');
+    expect(existsSync(join(out, '.env'))).toBe(false);
+  });
+
   it('план взятия под управление: stack.create и deploy; файлы совпадают с записанными установщиком — после создания план пуст', async () => {
     const t = controllerTopology(opts);
     const k = fakeKomodo();
-    const plan = async () => buildPlan({ topology: t, applied: null, registry, komodo: await fetchKomodoState(k.api as never, ['orbit-ctl-ingress']) });
+    const plan = async () => buildPlan({ topology: t, applied: null, registry, komodo: await fetchKomodoState(k.api as never, ['orbit-ctl-ingress', 'orbit-ctl-monitoring']) });
     const first = (await plan()).steps;
     expect(first.find((s) => s.kind === 'stack.create')).toMatchObject({ stack: 'orbit-ctl-ingress', server: 'orbit-ctl' });
     expect(first.find((s) => s.kind === 'stack.create')!.data!.config).toMatchObject({ run_directory: '/opt/orbit/ingress', project_name: 'orbit-ingress', post_deploy: { command: 'sh ./certs.sh issue' } });
     // стек есть в Komodo, файлы на диске совпадают (записаны установщиком), проект запущен, deployed_contents null
-    const stack = renderTopology(t, registry).servers['orbit-ctl'].stacks[0];
-    k.stacks.set(stack.name, { config: first.find((x) => x.kind === 'stack.create')!.data!.config as Record<string, unknown>, files: new Map(stack.files.map((f) => [f.path, f.contents])), deployed: null, running: true });
+    for (const stack of renderTopology(t, registry).servers['orbit-ctl'].stacks)
+      k.stacks.set(stack.name, { config: first.find((x) => x.kind === 'stack.create' && x.stack === stack.name)!.data!.config as Record<string, unknown>, files: new Map(stack.files.map((f) => [f.path, f.contents])), deployed: null, running: true });
     const steps = (await plan()).steps.map((s) => s.kind);
     expect(steps).not.toContain('file.write');
     expect(steps).not.toContain('stack.deploy');
@@ -95,10 +118,10 @@ describe('черновик контроллера', () => {
     const r = await app.inject({ url: '/api/draft', headers: { cookie: `orbit_session=${login.cookies[0].value}` } });
     expect(r.json().issues).toEqual([]);
     expect(r.json().topology).toMatchObject({
-      servers: [{ id: 'orbit-ctl', roles: ['controller', 'ingress'], ingress: 'nginx' }],
+      servers: [{ id: 'orbit-ctl', roles: ['controller', 'ingress', 'monitoring'], ingress: 'nginx' }],
       domains: { controller: 'orbit.lab.internal', komodo: 'komodo.lab.internal' },
       firewall: { admin_allow_from: ['198.51.100.7'] },
-      modules: { 'ingress-nginx': { config: { cert_mode: 'custom' } } },
+      modules: { 'ingress-nginx': { config: { cert_mode: 'custom' } }, 'monitoring-gatus': {} },
     });
     await app.close();
   });

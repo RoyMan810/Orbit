@@ -1,0 +1,25 @@
+{{#unless links.length}}
+[]
+{{/unless}}
+{{#each links}}
+- id: cascade.{{id}}.c2
+  object: link:{{id}}
+  depends: ["server:{{from}}", "server:{{to}}"]
+  title: "C2: выходной IP каскада {{id}}"
+  endpoint:
+    url: "http://127.0.0.1:{{../module.config.probe_port}}/status"
+    conditions:
+      - "[STATUS] == 200"
+      - "[BODY].{{id}}.c2.status != fail"
+{{#if (lookup ../server_addresses from)}}
+- id: cascade.{{id}}.c1
+  object: link:{{id}}
+  depends: ["server:{{from}}", "server:{{to}}"]
+  title: "C1: TCP до bridge-порта каскада {{id}}"
+  endpoint:
+    url: "http://{{lookup ../server_addresses from}}:{{../module.config.probe_port}}/status"
+    conditions:
+      - "[STATUS] == 200"
+      - "[BODY].{{id}}.c1.status != fail"
+{{/if}}
+{{/each}}
