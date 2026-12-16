@@ -83,6 +83,7 @@ export const text = {
     docker: 'Docker',
     backend: 'Бэкенд',
     published: (port: number, proto: string, container: string, ip: string) => `порт ${port}/${proto} контейнера ${container} открыт на ${ip} в обход UFW; закрытие будет в M7 (принятие)`,
+    nftables: 'бэкенд nftables: DOCKER-USER не действует, опубликованные порты контейнеров подчиняются FORWARD UFW (ТЗ 11)',
     noForward: 'демон не стартует после перезагрузки без net.ipv4.ip_forward=1',
     check: 'Проверка снаружи',
     checkRun: 'Проверить снаружи',
