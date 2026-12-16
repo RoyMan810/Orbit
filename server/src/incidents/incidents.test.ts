@@ -30,7 +30,47 @@ beforeEach(() => {
   check('link.1', 'gatus', 'link:l1', ['server:n1']);
 });
 
+/** n результатов-отказов, последний в момент at(min). */
+const fresh = (min: number, n: number) => Array.from({ length: n }, (_, i) => ({ success: false, timestamp: new Date(T0 + min * 60_000 - (n - 1 - i) * 1000).toISOString() }));
+
 describe('A7: остановлен сервер', () => {
+  it('цепочка из трёх уровней закрывается целиком', () => {
+    check('site.1', 'gatus', 'service:n1:app.site', ['service:n1:app.web']);
+    for (const id of ['site.1', 'svc.a']) for (const p of ['p1', 'p2']) gatus(at(0), id, 'TRIGGERED', p);
+    down(at(1), 'n1', false);
+    expect(incidents().map((i) => i.state)).toEqual(['absorbed', 'absorbed', 'open']);
+    down(at(5), 'n1', true);
+    expect(incidents().map((i) => i.state)).toEqual(['closed', 'closed', 'closed']);
+  });
+
+  it('сверка по старым результатам не открывает инцидент, по свежим открывает', () => {
+    db.prepare("UPDATE checks SET gatus_key = 'g_a' WHERE id = 'svc.a'").run();
+    down(at(0), 'n1', false);
+    for (const p of ['p1', 'p2']) gatus(at(1), 'svc.a', 'TRIGGERED', p);
+    down(at(30), 'n1', true);
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(31), p, [{ key: 'g_a', results: fresh(20, 3) }]);
+    expect(incidents()).toHaveLength(1);
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(32), p, [{ key: 'g_a', results: [...fresh(20, 3), ...fresh(31, 3)] }]);
+    expect(incidents()).toHaveLength(2);
+    expect(incidents()[1].started_at).toBe(fresh(31, 3)[0].timestamp);
+  });
+
+  it('сверка Komodo по состояниям стеков, старая запись каталога переписывается', () => {
+    db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify({ servers: [{ id: 'node2', roles: ['node'] }], links: [], modules: { remnawave: {} } }));
+    check('komodo.stack.node2-node', 'komodo', 'service:node2:node2-node', ['server:node2']);
+    const c = { ...ctxFromDb(db, registry, new Date(T0)) };
+    reconcileKomodo(db, c, [], [{ server: 'node2', stack: 'node2-node', state: 'deploying' }]);
+    expect(incidents()).toHaveLength(0);
+    reconcileKomodo(db, c, [], [{ server: 'node2', stack: 'node2-node', state: 'stopped' }]);
+    expect(incidents().map((i) => i.object)).toEqual(['service:node2:remnawave.node']);
+    reconcileKomodo(db, c, [], [{ server: 'node2', stack: 'node2-node', state: 'running' }]);
+    expect(incidents()[0].state).toBe('closed');
+    // стек, которого нет в топологии: старая запись удаляется
+    check('komodo.stack.gone-x', 'komodo', 'service:gone:gone-x', ['server:gone']);
+    reconcileKomodo(db, c, [], [{ server: 'gone', stack: 'gone-x', state: 'stopped' }]);
+    expect(db.prepare("SELECT 1 FROM checks WHERE id = 'komodo.stack.gone-x'").get()).toBeUndefined();
+  });
+
   it('один инцидент, зависимые skipped, закрытие с duration', () => {
     down(at(0), 'n1', false);
     for (const id of ['svc.a', 'svc.b', 'link.1']) for (const p of ['p1', 'p2']) gatus(at(1), id, 'TRIGGERED', p);
@@ -48,7 +88,9 @@ describe('A7: остановлен сервер', () => {
     tick(db, at(11));
     expect(incidents()).toHaveLength(1);
     // свежий результат после закрытия родителя открывает собственный инцидент
-    gatus(at(12), 'svc.a', 'TRIGGERED', 'p1'); gatus(at(12), 'svc.a', 'TRIGGERED', 'p2');
+    // Gatus повторно TRIGGERED не шлёт: отказ поднимает сверка по свежим результатам
+    db.prepare("UPDATE checks SET gatus_key = 'g_a' WHERE id = 'svc.a'").run();
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(12), p, [{ key: 'g_a', results: fresh(12, 3) }]);
     expect(incidents()).toHaveLength(2);
     expect(q[1].duration_s).toBe(600);
     expect(q[1].skipped).toHaveLength(3);
@@ -68,7 +110,8 @@ describe('A7: остановлен сервер', () => {
     down(at(30), 'n1', true);
     expect(incidents().map((i) => i.state)).toEqual(['closed', 'closed']);
     expect(queue().map((x) => x.kind)).toEqual(['incident.open', 'incident.open', 'incident.absorbed', 'incident.close']);
-    for (const p of ['p1', 'p2']) gatus(at(31), 'svc.a', 'TRIGGERED', p);
+    db.prepare("UPDATE checks SET gatus_key = 'g_a' WHERE id = 'svc.a'").run();
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(31), p, [{ key: 'g_a', results: fresh(31, 3) }]);
     expect(incidents().filter((i) => i.state === 'open')).toHaveLength(1);
     expect(queue().at(-1)?.kind).toMatch(/incident\.(open|reopen)/);
   });

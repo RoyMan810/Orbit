@@ -142,9 +142,11 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
   });
 
   app.delete<{ Params: { id: string } }>('/api/maintenance/windows/:id', async (req, reply) => {
-    const r = db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(Number.isInteger(Number(req.params.id)) ? Number(req.params.id) : -1);
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id)) return reply.code(400).send({ error: 'bad_id' });
+    const r = db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(id);
     if (!Number(r.changes)) return reply.code(404).send({ error: 'not_found' });
-    addRevision(db, req.session?.username ?? 'unknown', `Окно обслуживания #${req.params.id} удалено`);
+    addRevision(db, req.session?.username ?? 'unknown', `Окно обслуживания #${id} удалено`);
     return { ok: true };
   });
 }

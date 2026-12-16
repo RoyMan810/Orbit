@@ -120,11 +120,16 @@ function closeIncident(db: Db, ctx: Ctx, inc: Incident) {
   // молча; если отказ жив, свежий сигнал откроет инцидент уже с уведомлением.
   const stale = (checkId: string) =>
     db.prepare("UPDATE signals SET state = 'unknown', fails = 0, oks = 0, first_fail_at = NULL, changed_at = ? WHERE check_id = ? AND state = 'fail'").run(iso(ctx.now), checkId);
-  for (const ch of rows<Incident>(db, "SELECT * FROM incidents WHERE parent_id = ? AND state = 'absorbed'", inc.id)) {
-    db.prepare("UPDATE incidents SET state = 'closed', closed_at = ? WHERE id = ?").run(iso(ctx.now), ch.id);
-    for (const m of rows<{ check_id: string }>(db, "SELECT DISTINCT check_id FROM incident_signals WHERE incident_id = ? AND role IN ('cause', 'member')", ch.id)) stale(m.check_id);
-  }
-  for (const sk of rows<{ check_id: string }>(db, "SELECT check_id FROM incident_signals WHERE incident_id = ? AND role = 'skipped'", inc.id)) stale(sk.check_id);
+  // вся цепочка поглощённых вниз, иначе потомок навсегда остаётся absorbed при закрытом родителе
+  const release = (id: number) => {
+    for (const sk of rows<{ check_id: string }>(db, "SELECT check_id FROM incident_signals WHERE incident_id = ? AND role = 'skipped'", id)) stale(sk.check_id);
+    for (const ch of rows<Incident>(db, "SELECT * FROM incidents WHERE parent_id = ? AND state = 'absorbed'", id)) {
+      db.prepare("UPDATE incidents SET state = 'closed', closed_at = ? WHERE id = ?").run(iso(ctx.now), ch.id);
+      for (const m of rows<{ check_id: string }>(db, "SELECT DISTINCT check_id FROM incident_signals WHERE incident_id = ? AND role IN ('cause', 'member')", ch.id)) stale(m.check_id);
+      release(ch.id);
+    }
+  };
+  release(inc.id);
 }
 
 /** Объекты-предки по depends транзитивно (через depends проверок объектов-родителей из каталога). */
@@ -167,7 +172,7 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string) {
     let parent = active(db, d);
     // у поглощённого инцидента сигнал прикрепляется к его корню
     while (parent?.state === 'absorbed' && parent.parent_id) parent = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', parent.parent_id);
-    if (parent) return addSignal(db, ctx, parent.id, c, 'skipped');
+    if (parent?.state === 'open') return addSignal(db, ctx, parent.id, c, 'skipped');
   }
   if (suppressed(db, ctx.now, c.object, deps)) return;
 
@@ -250,6 +255,12 @@ export function komodoDedupKey(a: KomodoAlert): string {
   return `${a._id?.$oid ?? `${a.data?.type}+${a.target?.id}+${a.ts}`}:${a.resolved ? 1 : 0}`;
 }
 
+/** StackState Komodo (docs/m5/research-gatus-komodo-telegram.md 2.5): отказ только stopped/down/dead/unhealthy/paused; переходные состояния null. */
+function stackState(to: string): Eff | null {
+  const t = to.toLowerCase();
+  return t === 'running' ? 'ok' : t === 'unknown' ? 'unknown' : ['stopped', 'down', 'dead', 'unhealthy', 'paused'].includes(t) ? 'fail' : null;
+}
+
 const KIND: Record<string, [string, string]> = { ServerCpu: ['cpu', 'CPU'], ServerMem: ['mem', 'память'], ServerDisk: ['disk', 'диск'] };
 
 // ContainerStateChange сигнала не даёт: пишется только в events (на стенде M5 событие не приходило, формат не проверен).
@@ -267,14 +278,23 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
     const server = String(d.server_name ?? '');
     // StackState Komodo (docs/m5/research-gatus-komodo-telegram.md 2.5): отказ только stopped/down/dead/unhealthy/paused;
     // deploying, restarting, created, removing и прочие переходные не дают ложный инцидент при каждом применении
-    const to = String(d.to ?? '').toLowerCase();
-    if (to === 'running') state = 'ok';
-    else if (to === 'unknown') state = 'unknown';
-    else if (['stopped', 'down', 'dead', 'unhealthy', 'paused'].includes(to)) state = 'fail';
-    else return null;
-    if (getCheck(db, id)) object = '';
-    else {
-      const o = ctx.stackObject?.(server, name);
+    const st = stackState(String(d.to ?? ''));
+    if (!st) return null;
+    state = st;
+    const o = ctx.stackObject?.(server, name);
+    const ex = getCheck(db, id);
+    if (ex) {
+      object = '';
+      if (o && ex.object !== o) {
+        // каталог со старым объектом переписывается на service:<сервер>:<модуль>.<роль>
+        db.prepare('UPDATE checks SET object = ?, depends = ?, updated_at = ? WHERE id = ?').run(o, JSON.stringify([`server:${server}`]), iso(ctx.now), id);
+      } else if (!o && ex.object === `service:${server}:${name}`) {
+        // старая запись неизвестного стека: убрать вместе с сигналом
+        db.prepare('DELETE FROM signals WHERE check_id = ?').run(id);
+        db.prepare('DELETE FROM checks WHERE id = ?').run(id);
+        return null;
+      }
+    } else {
       if (!o) return null; // неизвестный стек: только журнал events
       object = o; depends = [`server:${server}`]; title = `Стек ${name}`;
     }
@@ -312,7 +332,10 @@ export interface GatusStatus { key: string; results?: { success: boolean; timest
 function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStatus[] | null): void {
   for (const c of rows<Check>(db, "SELECT * FROM checks WHERE source = 'gatus'")) {
     if (statuses === null) { setSignal(db, ctx, c.id, point, 'unknown'); reevaluate(db, ctx, c.id); continue; }
-    const res = statuses.find((s) => s.key === c.gatus_key)?.results ?? [];
+    let res = statuses.find((s) => s.key === c.gatus_key)?.results ?? [];
+    // после сброса сигнала в unknown (закрытие родителя, недоступная точка) верны только результаты позже сброса
+    const prev = row<Sig & { changed_at: string }>(db, 'SELECT * FROM signals WHERE check_id = ? AND point = ?', c.id, point);
+    if (prev?.state === 'unknown') res = res.filter((r) => Date.parse(r.timestamp ?? '') > Date.parse(prev.changed_at));
     const tail = (n: number) => (res.length >= n ? res.slice(-n) : []);
     const okRun = tail(c.success_threshold);
     const failRun = tail(c.failure_threshold);
@@ -323,8 +346,19 @@ function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStat
   }
 }
 
-/** openAlerts = null: Komodo недоступен. */
-function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null): void {
+export interface StackInfo { server: string; stack: string; state: string }
+
+/** openAlerts = null: Komodo недоступен. stacks: текущие состояния стеков (undefined: не сверять; null: недоступны, сигналы стеков unknown). */
+function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null, stacks?: StackInfo[] | null): void {
+  if (stacks === null) {
+    for (const c of rows<Check>(db, "SELECT * FROM checks WHERE id LIKE 'komodo.stack.%'")) { setSignal(db, ctx, c.id, '', 'unknown'); reevaluate(db, ctx, c.id); }
+  }
+  for (const st of stacks ?? []) {
+    const k = komodoCheck(db, ctx, { resolved: true, data: { type: 'StackStateChange', data: { name: st.stack, server_name: st.server, to: st.state } } });
+    if (!k) continue;
+    setSignal(db, ctx, k.id, '', k.state);
+    reevaluate(db, ctx, k.id);
+  }
   const serverChecks = rows<Check>(db, "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')");
   if (openAlerts === null) {
     for (const c of serverChecks) { setSignal(db, ctx, c.id, '', 'unknown'); reevaluate(db, ctx, c.id); }
@@ -364,7 +398,7 @@ export const recordOrbit = (db: Db, ctx: Ctx, s: OrbitSignal) => atomic(db, () =
 export const recordKomodo = (db: Db, ctx: Ctx, a: KomodoAlert) => atomic(db, () => recordKomodoImpl(db, ctx, a));
 export const tick = (db: Db, ctx: Ctx) => atomic(db, () => tickImpl(db, ctx));
 export const reconcileGatus = (db: Db, ctx: Ctx, point: string, st: GatusStatus[] | null) => atomic(db, () => reconcileGatusImpl(db, ctx, point, st));
-export const reconcileKomodo = (db: Db, ctx: Ctx, a: KomodoAlert[] | null) => atomic(db, () => reconcileKomodoImpl(db, ctx, a));
+export const reconcileKomodo = (db: Db, ctx: Ctx, a: KomodoAlert[] | null, stacks?: StackInfo[] | null) => atomic(db, () => reconcileKomodoImpl(db, ctx, a, stacks));
 
 // ---------- для API ----------
 
