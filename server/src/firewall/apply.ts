@@ -31,9 +31,12 @@ export async function applyFirewall(d: FirewallApplyDeps, s: Step): Promise<void
   if (!/^[0-9a-f-]{36}$/.test(apply_id)) throw new PlanError('недопустимый id применения');
   const script = providerScript(d.registry, mod, 'apply.sh.hbs', { apply_id, rollback_seconds: ROLLBACK_SECONDS, install: data.install, add: data.add, remove: data.remove });
   const r = await runScript(d.client, d.topology, s.server, script, TERMINAL.apply);
-  if (r.exitCode === null) throw new Error(`применение UFW: код выхода не получен; таймер отката вернёт прежние правила в течение ${ROLLBACK_SECONDS / 60} минут`);
   // метка печатается после взвода таймера: до неё правила не менялись, после таймер вернёт прежние
   const armed = r.lines.some((l) => l.trim() === 'ORBIT-ROLLBACK-ARMED');
+  if (r.exitCode === null) {
+    throw new Error(armed ? `применение UFW: код выхода не получен; таймер отката вернёт прежние правила в течение ${ROLLBACK_SECONDS / 60} минут` : 'применение UFW: код выхода не получен; если таймер отката успел взвестись, он вернёт прежние правила');
+  }
+  if (r.exitCode !== 0 && r.lines.some((l) => l.trim() === 'ORBIT-ROLLED-BACK')) throw new PlanError(`применение UFW не удалось (код ${r.exitCode}), прежние правила возвращены: ${tail(r.lines)}`);
   if (r.exitCode !== 0 && !armed) throw new PlanError(`правила не менялись (код ${r.exitCode}): ${tail(r.lines)}`);
   if (r.exitCode !== 0) throw new Error(`применение UFW завершилось с кодом ${r.exitCode}: ${tail(r.lines)}; таймер отката вернёт прежние правила в течение ${ROLLBACK_SECONDS / 60} минут`);
 

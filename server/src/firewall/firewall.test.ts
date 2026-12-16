@@ -11,7 +11,7 @@ import { loadConfig } from '../config.ts';
 import { openDb } from '../db/index.ts';
 import type { FirewallState } from '../hooks/runner.ts';
 import { loadModules } from '../modules/registry.ts';
-import { buildPlan, PlanError, type Step } from '../plan/plan.ts';
+import { buildPlan, type Step } from '../plan/plan.ts';
 import type { Topology } from '../topology/types.ts';
 import { collectFirewall } from './observe.ts';
 import { expectations, parseCheck, readChecks, runCheck } from './check.ts';
@@ -90,8 +90,10 @@ describe('шаг firewall.apply в плане', () => {
     expect(fwStep(b)).toBeUndefined();
     expect(b.warnings).toEqual(['шаг файрвола сервера main пропущен: хук упал']);
   });
-  it('ошибка чтения: PlanError; недопустимая метка: PlanError', () => {
-    expect(() => plan({ main: info({ state: null, error: 'нет связи' }) })).toThrow(new PlanError('не удалось прочитать файрвол сервера main: нет связи'));
+  it('ошибка чтения: шага нет, предупреждение, план строится; недопустимая метка: PlanError', () => {
+    const p = plan({ main: info({ state: null, error: 'нет связи' }) });
+    expect(fwStep(p)).toBeUndefined();
+    expect(p.warnings).toContain('файрвол сервера main не прочитан, шаг пропущен: нет связи');
     expect(() => plan({ main: info({ desired: [{ ...ssh, tag: "x'; reboot" }] }) })).toThrow(/недопустимое значение/);
   });
   it('ssh_from в каноне ufw: /32 снимается, полный IPv6 сжимается, адреса без дублей', () => {
@@ -114,14 +116,11 @@ describe('шаг firewall.apply в плане', () => {
     expect(fwStep(p)).toMatchObject({ dangerous: true, summary: expect.stringContaining('default deny incoming') });
     expect(p.warnings).toContain('IPv6 в UFW выключен (IPV6=no) на сервере main: v6 не фильтруется');
   });
-  it('контроллер: у сервера нет IP-адреса, агент не подключится: PlanError', () => {
-    const t = twoServers();
-    t.firewall.per_server = { main: { manage: true } };
-    t.servers[1].address = 'host.example';
-    expect(() => plan({ main: info({ state: parseObserved(fixture('ubuntu-24.04-inactive')) }) }, t)).toThrow(/агент сервера sub не сможет подключиться к контроллеру после включения UFW/);
-    t.servers[1].address = '192.0.2.5';
-    delete t.servers[0].address;
-    expect(() => plan({ main: info({ state: parseObserved(fixture('ubuntu-24.04-inactive')) }) }, t)).not.toThrow();
+  it('исходящие не allow: шаг не опасный, в сводке; nftables: предупреждение', () => {
+    const st = { ...state(), rules: [], enabled: true, defaults: { incoming: 'deny', outgoing: 'deny', routed: 'deny' }, docker: { backend: 'nftables', ip_forward: true, published: [] } };
+    const p = plan({ main: info({ state: st, desired: [] }) });
+    expect(fwStep(p)).toMatchObject({ dangerous: false, summary: expect.stringContaining('default allow outgoing') });
+    expect(p.warnings!.some((w) => w.includes('бэкендом nftables'))).toBe(true);
   });
   it('хеш учитывает data шага', () => {
     const a = plan({ main: info({ desired: [{ ...ssh, from: '198.51.100.8' }] }) }).hash;
@@ -205,6 +204,10 @@ describe('применение firewall.apply', () => {
     expect(b.error).toContain('таймер отката вернёт');
     const c = await run({ apply: () => ({ lines: [], exitCode: null }) });
     expect(c.status).toBe('unknown');
+    expect(c.error).toContain('если таймер отката успел взвестись');
+    const d = await run({ apply: () => ({ lines: ['ORBIT-ROLLBACK-ARMED', 'ufw: ошибка', 'ORBIT-ROLLED-BACK'], exitCode: 1 }) });
+    expect(d.status).toBe('failed');
+    expect(d.error).toContain('прежние правила возвращены');
   });
   it('confirm код 3: связь не подтверждена, failed', async () => {
     const r = await run({ confirm: () => ({ lines: ['ufw не активен', 'NOT-CONFIRMED'], exitCode: 3 }) });

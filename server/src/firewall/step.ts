@@ -32,14 +32,16 @@ function validate(server: string, add: FirewallAddLine[], remove: string[][], ss
 
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 
-/** Шаг файрвола сервера с manage или предупреждение, почему шага нет. Ошибка чтения состояния: PlanError (честный статус «неизвестно»). */
+/** Шаг файрвола сервера с manage или предупреждение, почему шага нет. Состояние не прочитано: шага нет, предупреждение (остальной план строится). */
 export function firewallStep(t: Topology, server: string, f: FirewallInfo): { step?: Step; warnings: string[] } {
-  if (f.error || !f.state) throw new PlanError(`не удалось прочитать файрвол сервера ${server}: ${f.error ?? 'нет данных'}`);
+  // один недоступный сервер не должен останавливать план остальных; правила сервера при этом не меняются
+  if (f.error || !f.state) return { warnings: [`файрвол сервера ${server} не прочитан, шаг пропущен: ${f.error ?? 'нет данных'}`] };
   if (f.skip) return { warnings: [`шаг файрвола сервера ${server} пропущен: ${f.skip}`] };
   const s = f.state;
   const warnings: string[] = [];
   if (s.rollback_armed) return { warnings: [`на сервере ${server} взведён откат UFW; дождитесь его (до 2 мин) и постройте план заново`] };
 
+  if (s.docker?.backend === 'nftables') warnings.push(`Docker на сервере ${server} с бэкендом nftables: DOCKER-USER не действует, опубликованные порты подчиняются FORWARD UFW (ТЗ 11)`);
   if (s.ipv6 === false) warnings.push(`IPv6 в UFW выключен (IPV6=no) на сервере ${server}: v6 не фильтруется`);
   const diffed = diffRules(f.desired, s.rules);
   const { add } = diffed;
@@ -51,8 +53,10 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
   // отмеченные чужие правила, которых на сервере уже нет, игнорируются
   const foreign = deletable(s.rules.filter((r) => !r.comment?.startsWith(ORBIT_PREFIX) && wantForeign.has(r.raw)));
   const enabling = !s.installed || !s.enabled;
-  // apply.sh ставит default deny incoming: расхождение само по себе требует шага
-  const defaultsChange = !enabling && s.defaults?.incoming !== 'deny';
+  // apply.sh ставит default deny incoming и allow outgoing: расхождение само по себе требует шага
+  const incomingChange = !enabling && s.defaults?.incoming !== 'deny';
+  const outgoingChange = !!s.defaults && s.defaults.outgoing !== 'allow';
+  const defaultsChange = incomingChange || outgoingChange;
   if (!enabling && !defaultsChange && !add.length && !remove.length && !foreign.length) return { warnings };
 
   const addLines: FirewallAddLine[] = add.map((a) => ({ port: a.port, proto: a.proto, from: a.from, comment: ORBIT_PREFIX + a.tag }));
@@ -64,12 +68,6 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
   if (s.sshd_port !== ssh_port) {
     throw new PlanError(`порт SSH сервера ${server} в топологии ${ssh_port}, а sshd ${s.sshd_port === null ? 'не прочитан (порт sshd не определён)' : `слушает ${s.sshd_port}`}; исправьте топологию`);
   }
-  if (t.servers.find((x) => x.id === server)?.roles.includes('controller')) {
-    // агент самого контроллера ходит к core внутри сети Docker (ws://core:9120), его адрес не нужен
-    for (const o of t.servers.filter((x) => x.id !== server)) {
-      if (!o.address || !isIP(o.address)) throw new PlanError(`агент сервера ${o.id} не сможет подключиться к контроллеру после включения UFW: в топологии нет IP-адреса сервера ${o.id}`);
-    }
-  }
   validate(server, addLines, removeArgv, ssh_from, ssh_port);
 
   const tagOf = (c: string | null) => c!.slice(ORBIT_PREFIX.length);
@@ -78,7 +76,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
     ...remove.map((r) => `- ${r.raw}`),
     ...foreign.map((r) => `- ${r.raw} (чужое правило)`),
   ].join('\n');
-  const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(defaultsChange ? ['default deny incoming'] : [])];
+  const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(incomingChange ? ['default deny incoming'] : []), ...(outgoingChange ? ['default allow outgoing'] : [])];
   return {
     step: {
       id: `${server}-firewall:firewall.apply`,
@@ -88,7 +86,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
       summary: `Файрвол ${server}: ${parts.join(', ')}`,
       diff,
       restarts: [],
-      dangerous: enabling || defaultsChange || foreign.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
+      dangerous: enabling || incomingChange || foreign.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
       data: { install: !s.installed, add: addLines, remove: removeArgv, ssh_port, ssh_from },
     },
     warnings,

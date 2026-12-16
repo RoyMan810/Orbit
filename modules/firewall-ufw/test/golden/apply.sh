@@ -44,6 +44,8 @@ systemctl restart orbit-ufw-rollback.timer
 # метка для ядра: дальше ненулевой код значит «правила могли измениться, вернёт таймер»; id нужен confirm.sh
 echo '11111111-2222-3333-4444-555555555555' > /var/lib/orbit/ufw-apply-id
 echo ORBIT-ROLLBACK-ARMED
+# сбой после взвода: вернуть прежние правила сразу, не ждать таймер (откат идемпотентен: если его прервут, таймер повторит)
+trap 'rc=$?; if [ $rc -ne 0 ]; then /usr/local/sbin/orbit-ufw-rollback && echo ORBIT-ROLLED-BACK; fi' EXIT
 ufw default deny incoming
 ufw default allow outgoing
 ufw allow from '192.168.56.1' to any port 22 proto tcp comment 'orbit:ssh'
