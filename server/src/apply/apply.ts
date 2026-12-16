@@ -7,6 +7,8 @@ import { runCheck } from '../firewall/check.ts';
 import { collectFirewall } from '../firewall/observe.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
+import type { MonitoringInfo } from '../monitoring/collect.ts';
+import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
@@ -38,6 +40,8 @@ export interface ApplyDeps {
   probeSite?: (address: string, domain: string) => Promise<boolean>;
   /** Ожидание подтверждения связи после применения UFW; подменяется в тестах. */
   firewallConfirm?: FirewallApplyDeps['confirm'];
+  /** Мониторинг (T6a): значения секретов целей пробы (только в памяти) и каталог проверок для записи после успеха. */
+  monitoring?: MonitoringInfo | null;
 }
 
 /**
@@ -59,7 +63,7 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
-const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create']);
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter']);
 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -273,6 +277,13 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           // результат прошлой проверки остаётся, экран покажет его время
         }
         return;
+      case 'monitoring.secrets':
+        if (!d.monitoring) throw new PlanError('Данные мониторинга не переданы в применение');
+        (await applyMonitoringSecrets(s, { db, client, info: d.monitoring, save: (n, v) => saveVariable(client, n, v) })).forEach((v) => known.add(v));
+        return;
+      case 'monitoring.alerter':
+        await applyAlerter(s, client);
+        return;
       case 'stack.remove':
         await wait(await client.destroyStack(s.stack));
         await client.deleteStack(s.stack);
@@ -436,6 +447,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
     addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
   }
+  // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
+  if (status === 'succeeded' && d.monitoring) syncChecks(db, d.monitoring.catalog.checks);
   if (softFail && status === 'succeeded') status = 'failed';
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
