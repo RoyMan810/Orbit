@@ -372,8 +372,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   if (points.length === 1) warn('monitoring.points', 'Точка наблюдения одна: если она недоступна, сбои не будут замечены.', 'Добавьте вторую точку на независимом сервере.');
   points.forEach((id, i) => {
     const si = t.servers.findIndex((s) => s.id === id);
-    const bad = si >= 0 && bySi[si].find((p) => p.name === 'panel' || p.name === 'node');
-    if (bad) warn(`monitoring.points[${i}]`, `Точка наблюдения "${id}" стоит на сервере с ролью ${bad.name}: сбой сервера отключит и наблюдение.`, 'Вынесите точку на отдельный сервер.');
+    const bad = si >= 0 && bySi[si].find((p) => p.role.avoid_monitoring_point);
+    if (bad) warn(`monitoring.points[${i}]`, `Точка наблюдения "${id}" стоит на сервере с ролью ${bad.name}: сбой сервера отключит и наблюдение.`, 'Вынесите точку на отдельный сервер, а на случай недоступности всех точек задайте внешний сервис «мёртвого человека» (notifications.deadman_url, ТЗ 6 R8).');
   });
 
   // ---- R7: каскады

@@ -8,6 +8,7 @@ roles:
   panel:
     description: Панель Remnawave (backend, PostgreSQL, Valkey) по docs.rw; порты только на 127.0.0.1
     restart_dangerous: true
+    avoid_monitoring_point: true
     expose: {port: 3000, kind: http, domain_key: panel}
     provides:
       - {capability: remnawave.api}
@@ -24,6 +25,7 @@ roles:
   node:
     description: Нода remnawave/node в host-сети; порт управления и профиль задаются для каждого сервера отдельно
     network_mode: host
+    avoid_monitoring_point: true
     # Панель подключается к ноде по адресу сервера, без него нода не зарегистрируется (хук wire)
     requires_address: true
     config_schema: node.config_schema.json
