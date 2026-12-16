@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,9 +13,9 @@ const version = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() a
 describe('migrate', () => {
   it('применяет миграции на чистой БД и повторный запуск ничего не делает', () => {
     const db = openDb(':memory:');
-    expect(version(db)).toBe(6);
+    expect(version(db)).toBe(7);
     migrate(db);
-    expect(version(db)).toBe(6);
+    expect(version(db)).toBe(7);
     expect(listJournal(db)).toEqual({ revisions: [], procedures: [] });
   });
 
@@ -30,10 +30,27 @@ describe('migrate', () => {
   });
 });
 
+describe('migrate: база версии 6', () => {
+  it('получает point_status и firewall_apply, которых не было в 0006', () => {
+    const src = join(import.meta.dirname, '../migrations');
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-mig-'));
+    for (const f of readdirSync(src).filter((n) => n < '0007')) copyFileSync(join(src, f), join(dir, f));
+    const db = new DatabaseSync(':memory:');
+    migrate(db, dir);
+    expect(version(db)).toBe(6);
+    const has = (t: string) => db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(t);
+    expect(has('point_status')).toBeUndefined();
+    migrate(db);
+    expect(version(db)).toBe(7);
+    expect(has('point_status')).toBeTruthy();
+    expect(has('firewall_apply')).toBeTruthy();
+  });
+});
+
 describe('migrate: защита версий', () => {
   it('user_version новее миграций -> ошибка', () => {
     const db = new DatabaseSync(':memory:');
-    db.exec('PRAGMA user_version = 7');
+    db.exec('PRAGMA user_version = 8');
     expect(() => migrate(db)).toThrow(/новее/);
   });
   it('повтор и пропуск номеров -> ошибка', () => {
