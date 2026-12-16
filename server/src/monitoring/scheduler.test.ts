@@ -184,6 +184,13 @@ describe('состояние связей', () => {
     db.prepare("INSERT INTO incidents (object, state, cause_check, title, started_at, opened_at) VALUES ('server:n1', 'open', 'c', 't', 'x', 'x')").run();
     expect(linksState(db, ctx)[0].checks[0].points[0].state).toBe('skipped');
   });
+
+  it('точки берутся из checks.points: проверки на p2 нет, значит и строки p2 нет', () => {
+    const ctx = { now: new Date(T), points: ['p1', 'p2'], defaults: { interval_s: 60, failure: 3, success: 2 } };
+    addCheck('cascade.l1.c2', 'cascade_l1-c2', 'link:l1');
+    db.prepare("UPDATE checks SET points = '[\"p1\"]'").run();
+    expect(linksState(db, ctx)[0].checks[0].points.map((x) => x.point)).toEqual(['p1']);
+  });
 });
 
 describe('проверка снаружи для экрана Файрвол', () => {
