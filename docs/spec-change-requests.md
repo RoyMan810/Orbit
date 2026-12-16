@@ -33,7 +33,7 @@
 | CR-22 | Хук grant: поставщик возможности выдаёт токен потребителю | 1.5 (14.12.2026) |
 | CR-23 | R2: общая сеть на одном сервере по документации проекта | 1.5 (14.12.2026) |
 | CR-24 | Webhook бота Bedolaga требует сертификат публичного УЦ | 1.5 (14.12.2026) |
-
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. Следующий номер: CR-25.
 | CR-25 | Правила файрвола у роли с полем `from`, хук `firewall`, `per_server.manage` и `delete_foreign` | 1.6 (16.12.2026) |
 | CR-26 | Подтверждение связи через агента Komodo; постоянные юниты отката с `OnActiveSec` | 1.6 (16.12.2026) |
+
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. Следующий номер: CR-27.
