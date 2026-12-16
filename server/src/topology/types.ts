@@ -64,7 +64,6 @@ export interface Topology {
   maintenance?: { update_window_minutes?: number };
   monitoring?: { points?: string[]; interval_seconds?: number; thresholds?: { failure?: number; success?: number } };
   notifications?: {
-    telegram?: { chat_id?: number | string | null; topic_id?: number | null };
     panel_notifications?: boolean;
     deadman_url?: string | null;
   };
@@ -82,10 +81,11 @@ export interface Issue {
   hint: string;
 }
 
-/** Разбор сохранённой топологии: убирает устаревшее maintenance.windows (окна теперь в таблице maintenance_windows), иначе схема отвергла бы старый черновик. */
+/** Разбор сохранённой топологии: убирает устаревшие maintenance.windows (окна в таблице maintenance_windows) и notifications.telegram (чат в настройках Orbit, CR-28 п. 11), иначе схема отвергла бы старый черновик. */
 export function parseStoredTopology(body: string): Topology {
   const t = JSON.parse(body) as Topology;
   if (t.maintenance) delete (t.maintenance as { windows?: unknown }).windows;
+  if (t.notifications) delete (t.notifications as { telegram?: unknown }).telegram;
   return t;
 }
 
