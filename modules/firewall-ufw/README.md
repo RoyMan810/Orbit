@@ -36,11 +36,20 @@
 - Значения в `add` ядро проверяет само: адреса IP/CIDR, порты числами, `comment` по `orbit:[a-z0-9.:-]+`. Шаблон дополнительно берёт `from` и `comment` в `{{sh}}` (кавычки не выходят из слова, тест `comment с кавычкой`).
 - `remove`: список токенов команд удаления (`string[][]`), без префикса `ufw` (`["delete","allow","from","10.0.0.1","to","any","port","22","proto","tcp","comment","orbit:ssh"]`; значение comment без кавычек). Берёт ядро из `ObservedRule.delete_argv` (разбор `hooks/lib/parse.ts`; неразобранная форма даёт `null`, такое правило удалить нельзя). Шаблон пишет `ufw <токены>` (токены уже начинаются с `delete`), каждый токен через `{{sh}}`, без `eval`.
 - Форма добавления совпадает с `show added` (проверена на стенде U1): с источником `ufw allow from <from> to any port <port> proto <proto> comment '<comment>'`, без источника `ufw allow <port>/<proto> comment '<comment>'`. Диапазон портов пишется `a:b`.
-- Контроллер: periphery в контейнере не видит ufw и systemd хоста. Ядро оборачивает все скрипты в `docker run --rm -i --privileged --pid=host --net=host --entrypoint nsenter <образ periphery> -t 1 -m -u -n -i -- sh -c "base64 -d | bash"`, скрипт идёт в stdin в base64 (стенд U4). Это вынужденное отклонение от ТЗ (доступ periphery к сокету Docker и так равен root на хосте).
+- Контроллер: periphery в контейнере не видит ufw и systemd хоста. Ядро оборачивает все скрипты в `docker run --rm -i --privileged --pid=host --net=host --entrypoint nsenter <образ periphery> -t 1 -m -u -n -i -- sh -c 'bash -c "$(base64 -d)"'`, скрипт идёт в stdin в base64 и исполняется не из stdin (стенд U4, A6). Это вынужденное отклонение от ТЗ (доступ periphery к сокету Docker и так равен root на хосте).
 
 ## Формат вывода check.sh
 
 Одна строка на цель: `<адрес> <порт> <proto> <результат>`. Для tcp проверка `timeout 3 bash -c '</dev/tcp/<адрес>/<порт>'` (IPv6-адрес как есть, стенд U5): код 0 `open`; 124 `closed` (DROP); код 1 и `Connection refused` в stderr `filtered-pass` (файрвол пропустил, никто не слушает); иначе `unknown`. UDP всегда `unknown`.
+
+## Особенности терминала Komodo
+
+- Терминал агента Komodo работает как TTY: `systemctl show` в stdout без `--no-pager` запускает less, его ESC-последовательности ломали заголовки секций read.sh (стенд M4, A6). Вызовы systemctl, которые пишут в stdout, идут с `--no-pager`; подстановки `$(...)` не TTY.
+- Параллельный вызов в тот же терминал обрывает выполняющуюся команду (U11), поэтому у применения, чтения и проверки свои терминалы: `orbit-firewall`, `orbit-firewall-read`, `orbit-firewall-check`.
+
+## Проверено на стенде (A6, 16.12.2026)
+
+Ubuntu 24.04 (ctl с periphery в контейнере, main, node1, node2) и Debian 13 (deb): включение UFW из Console, подтверждение связи, откат по таймеру при остановке агента и при перезагрузке до подтверждения, удаление чужого правила (v4 и v6), проверка снаружи с хоста monitoring, обнаружение публикации Docker в обход UFW. Подробности: docs/m4/stand-results.md.
 
 ## Не проверено на стенде
 
