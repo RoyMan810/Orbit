@@ -14,7 +14,7 @@ roles:
     # Сервис IP: адрес клиента видят ноды-выходы каскадов (ТЗ 11, CR-28 п. 4)
     firewall:
       - {config_key: ip_port, default: 8083, proto: tcp, from: link-exit}
-    requires_address: true
+    # Адрес точки нужен только для C2 (нода-выход должна дойти до сервиса IP): без него проба отвечает skipped, а топология контроллера остаётся валидной
     checks: templates/checks.yaml.hbs
     stack:
       run_directory: /opt/orbit/gatus

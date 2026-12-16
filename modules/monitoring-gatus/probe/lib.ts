@@ -274,6 +274,7 @@ async function runEntry(entry: Entry, expectedIp: string, o: ProbeOptions): Prom
 
 /** C2: подписка /json → конфиги с адресом ноды-входа → Xray → запрос к сервису IP точки через каскад. */
 export async function checkC2(t: Target, o: ProbeOptions): Promise<CheckResult> {
+  if (!o.ipHost || !o.ipPort) return result('skipped', 'у точки не задан адрес: сервис IP недоступен нодам-выходам');
   let url: URL;
   try {
     url = new URL(t.subscription_url!);

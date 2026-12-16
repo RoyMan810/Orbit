@@ -184,7 +184,7 @@ describe('сервис пробы', () => {
     const seen: string[] = [];
     const { port } = await listenHttp((req, res) => { seen.push(`${req.url} ${req.headers['user-agent']}`); res.writeHead(200).end('[]'); });
     const probe = await startProbe(
-      { PROBE_MODE: 'point', PROBE_TARGETS: JSON.stringify([{ link: 'a', protocol: 'vless', entry_address: 'e', subscription_url: `http://127.0.0.1:${port}/tok`, expected_exit_ip: '1.1.1.1' }]), PROBE_STATUS_PORT: String(await freePort()), PROBE_INTERVAL_S: '3600' },
+      { PROBE_MODE: 'point', PROBE_TARGETS: JSON.stringify([{ link: 'a', protocol: 'vless', entry_address: 'e', subscription_url: `http://127.0.0.1:${port}/tok`, expected_exit_ip: '1.1.1.1' }]), PROBE_STATUS_PORT: String(await freePort()), PROBE_IP_PORT: String(await freePort()), PROBE_IP_HOST: '203.0.113.10', PROBE_INTERVAL_S: '3600' },
       () => {},
     );
     closers.push(() => probe.close());
@@ -200,6 +200,10 @@ describe('сервис пробы', () => {
     const fresh = await startProbe({ PROBE_MODE: 'point', PROBE_TARGETS: JSON.stringify([{ link: 'a', protocol: 'vless', entry_address: 'e', subscription_url: `http://127.0.0.1:${port}/x`, expected_exit_ip: '1.1.1.1' }]), PROBE_STATUS_PORT: String(await freePort()), PROBE_INTERVAL_S: '3600' }, () => {});
     closers.push(() => fresh.close());
     expect(fresh.status().a.c2).toMatchObject({ status: 'skipped' });
+  });
+  it('без адреса точки C2 это skipped с понятным сообщением, подписка не запрашивается', async () => {
+    const p = await base(goodSub, '127.0.0.1', '');
+    expect(c2(p)).toMatchObject({ status: 'skipped', message: expect.stringContaining('не задан адрес') });
   });
   it('режим entry: C1 только по своим связям, статус c1', async () => {
     const open = await listenTcp();
