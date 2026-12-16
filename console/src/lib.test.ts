@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
+import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -99,6 +99,30 @@ describe('firewall helpers', () => {
     expect(n.servers.map((s) => s.id)).toEqual(['y']);
     expect(n.firewall.per_server).toEqual({ y: { manage: false } });
     expect(removeServer({ ...t, firewall: { admin_allow_from: [] } } as Topology, 'x').firewall).toEqual({ admin_allow_from: [] });
+  });
+  it('removeServer убирает сервер из monitoring.points, связи остаются; linksOfServer их находит', () => {
+    const t = { version: 1, servers: [{ id: 'x', roles: [] }, { id: 'y', roles: [] }], modules: {}, domains: {}, links: [{ id: 'link-1', from: 'x', to: 'y' }], firewall: { admin_allow_from: [] }, monitoring: { points: ['x', 'y'], interval_seconds: 30 } } as unknown as Topology;
+    const n = removeServer(t, 'x');
+    expect(n.monitoring).toEqual({ points: ['y'], interval_seconds: 30 });
+    expect(n.links).toHaveLength(1);
+    expect(linksOfServer(t, 'x')).toEqual(['link-1']);
+    expect(linksOfServer(t, 'z')).toEqual([]);
+  });
+  it('nextLinkId: следующий свободный номер, а не длина списка', () => {
+    expect(nextLinkId([])).toBe('link-1');
+    expect(nextLinkId([{ id: 'link-2' }, { id: 'a-b' }])).toBe('link-1');
+    expect(nextLinkId([{ id: 'link-1' }, { id: 'link-3' }])).toBe('link-2');
+  });
+  it('effectivePoints: пустой список = все кандидаты', () => {
+    expect(effectivePoints({ monitoring: {} } as Topology, ['a', 'b'])).toEqual(['a', 'b']);
+    expect(effectivePoints({ monitoring: { points: ['b'] } } as Topology, ['a', 'b'])).toEqual(['b']);
+  });
+  it('telegramFormError: токен, chat и topic по правилам сервера', () => {
+    expect(telegramFormError('', '-1001234', '')).toBeNull();
+    expect(telegramFormError('123456:' + 'a'.repeat(30), '@chan_1', '5')).toBeNull();
+    expect(telegramFormError('bad', '1', '')).toContain('Токен');
+    expect(telegramFormError('', 'abc', '')).toContain('Chat ID');
+    expect(telegramFormError('', '1', '0')).toContain('Topic');
   });
 });
 

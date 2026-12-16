@@ -211,11 +211,32 @@ export function setFwPerServer(t: Topology, id: string, patch: FwPerServer): Top
   const per = (t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {};
   return { ...t, firewall: { ...t.firewall, per_server: { ...per, [id]: { ...per[id], ...patch } } } };
 }
-/** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик). */
+/** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик) и точка из monitoring.points. Связи не трогаются: их правят на экране Каскады. */
 export function removeServer(t: Topology, id: string): Topology {
   const per = { ...((t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {}) };
   delete per[id];
-  return { ...t, servers: t.servers.filter((s) => s.id !== id), firewall: { ...t.firewall, ...(t.firewall.per_server ? { per_server: per } : {}) } };
+  const next = { ...t, servers: t.servers.filter((s) => s.id !== id), firewall: { ...t.firewall, ...(t.firewall.per_server ? { per_server: per } : {}) } };
+  return t.monitoring?.points?.includes(id) ? patchMonitoring(next, { points: t.monitoring.points.filter((x) => x !== id) }) : next;
+}
+/** Связи, где сервер на одном из концов: после его удаления их нужно поправить. */
+export const linksOfServer = (t: Topology, id: string): string[] => t.links.filter((l) => l.from === id || l.to === id).map((l) => l.id);
+/** Следующий свободный id новой связи: link-1, link-2, ... без повторов с существующими. */
+export function nextLinkId(links: { id: string }[]): string {
+  const used = new Set(links.map((l) => l.id));
+  let n = 1;
+  while (used.has(`link-${n}`)) n++;
+  return `link-${n}`;
+}
+/** Точки наблюдения для флажков: пустой список в топологии означает «все серверы с ролью monitoring». */
+export const effectivePoints = (t: Topology, candidates: string[]): string[] => (t.monitoring?.points?.length ? t.monitoring.points : candidates);
+const TG_TOKEN = /^[0-9]{3,20}:[A-Za-z0-9_-]{20,128}$/;
+const TG_CHAT = /^(-?[0-9]{1,20}|@[A-Za-z0-9_]{3,64})$/;
+/** Проверка полей Telegram до отправки (те же правила, что у сервера): текст ошибки по-русски или null. Пустой токен допустим: остаётся прежний. */
+export function telegramFormError(token: string, chat: string, topic: string): string | null {
+  if (token && !TG_TOKEN.test(token)) return 'Токен бота выглядит неверно: ожидается вид 123456:ABC-DEF…';
+  if (!TG_CHAT.test(chat)) return 'Chat ID: число (для групп с минусом) или @имя канала.';
+  if (topic.trim() && !(Number.isInteger(Number(topic)) && Number(topic) >= 1)) return 'Topic ID: целое число от 1.';
+  return null;
 }
 /** Включает/снимает отметку «удалить» у чужого правила. */
 export const toggleForeign = (list: string[] | undefined, raw: string, on: boolean): string[] => [...(list ?? []).filter((x) => x !== raw), ...(on ? [raw] : [])];

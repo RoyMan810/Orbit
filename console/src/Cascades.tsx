@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { numOrUndef, patchLink, removeLink, type LinkSummary, type TLink } from './lib.ts';
+import { nextLinkId, numOrUndef, patchLink, removeLink, type LinkSummary, type TLink } from './lib.ts';
 import { navigate, Link } from './nav.tsx';
 import { text } from './text.ts';
 
 const t = text.cascades;
-const emptyLink = (n: number): TLink => ({ id: `link-${n}`, kind: 'cascade', from: '', to: '', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '' });
+const emptyLink = (id: string): TLink => ({ id, kind: 'cascade', from: '', to: '', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '' });
 const color = { ok: '#1b5e20', fail: '#b00020', skipped: '#555', unknown: '#8a6d00' } as const;
 
 interface ServiceUserOptions { service_user?: { const: string; title?: string }[]; message?: string }
@@ -95,7 +95,7 @@ export function Cascades() {
           </fieldset>
         );
       })}
-      <button onClick={() => edit({ ...top, links: [...top.links, emptyLink(top.links.length + 1)] })}>{t.add}</button>
+      <button onClick={() => edit({ ...top, links: [...top.links, emptyLink(nextLinkId(top.links))] })}>{t.add}</button>
     </>
   );
 }
