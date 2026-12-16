@@ -31,6 +31,7 @@
         "kind": { "enum": ["http", "webhook", "ws"], "description": "Тип публикуемого порта; по нему ingress строит конфигурацию прокси" },
         "domain_key": { "type": "string", "minLength": 1, "description": "Ключ домена в topology.domains" },
         "open_paths": { "type": "array", "items": { "type": "string", "pattern": "^/[A-Za-z0-9._~/-]*/$" }, "description": "Пути без allow/deny; остаток пути в журнале доступа маскируется" },
+        "admin_only": { "type": "boolean", "description": "Сайт закрыт allow-списком администратора и серверов топологии (ТЗ 17), как интерфейсы контроллера" },
         "routes": {
           "type": "array",
           "description": "Маршруты по путям на домене этой роли: путь → другая роль того же модуля (например, /api/ → бот)",
@@ -149,6 +150,12 @@
             },
             "admin_secrets": { "type": "boolean", "description": "Роль читает writeOnly-секреты формы модуля в pre_deploy (контекст admin_secrets): смена секрета даёт деплой стека без перезапуска и reload" },
             "pre_deploy": { "type": "string", "minLength": 1, "description": "Шаблон Handlebars команды shell: Komodo выполняет её на хосте в run_directory перед compose up (stack.pre_deploy)" },
+            "core_secrets": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+              "description": "Подмножество secrets, значения которых записывает ядро Orbit (а не хук модуля): секреты приёмников и цели пробы. Проверка «некому выдать» их пропускает"
+            },
             "hook_secrets": {
               "type": "array",
               "uniqueItems": true,

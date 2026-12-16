@@ -1,0 +1,6 @@
+# Фикстура: роль monitoring без стека (в проде её объявляет модуль monitoring-gatus)
+id: test-monitoring
+version: 0.1.0
+roles:
+  monitoring:
+    description: Точка наблюдения (фикстура)
