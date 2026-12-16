@@ -3,12 +3,11 @@
 // (в) хук checks модулей -> сигналы Orbit, (г) tick (окна, уведомления). Недоступный источник даёт «неизвестно», а не «ок».
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { loadRoleSecrets } from '../apply/apply.ts';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { ctxFromDb } from '../incidents/routes.ts';
-import { reconcileGatus, reconcileKomodo, recordOrbit, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
+import { reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
 import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
@@ -33,8 +32,8 @@ export interface MonitoringOptions {
   log: Logger;
   /** По умолчанию клиент Komodo с ключом из secrets/komodo-service.json. */
   makeClient?: (key: { key: string; secret: string }) => MonitorClient;
-  /** Секреты роли для хука checks; по умолчанию файл roles/<сервер>.<модуль>.<роль>.json каталога секретов (его пишет применение), иначе Variables Komodo. */
-  loadSecrets?: (client: MonitorClient, moduleId: string, role: string, server: string) => Promise<Record<string, string>>;
+  /** Секреты роли для хука checks; по умолчанию файл roles/<сервер>.<модуль>.<роль>.json каталога секретов (его пишет применение). null: файла нет, хук не запускается. */
+  loadSecrets?: (client: MonitorClient, moduleId: string, role: string, server: string) => Promise<Record<string, string> | null>;
   hook?: RunOptions;
   now?: () => Date;
   firstRunMs?: number;
@@ -83,12 +82,18 @@ async function stackStates(c: MonitorClient, o: MonitoringOptions): Promise<Stac
 /** Сигналы хука checks размещённых ролей (remnawave: один результат с роли panel, остальные роли отдают пустой). */
 async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) {
   const out: NonNullable<NonNullable<HookOutput['checks']>['signals']> = [];
-  const load = o.loadSecrets ?? (async (cl, m, r, sv) => (await readRoleSecrets(o.config.secretsDir, sv, m, r)) ?? loadRoleSecrets(cl as unknown as StackApi, o.registry, m, r));
+  // без fallback на Variables: служебному пользователю они приходят маской, хук получил бы 401 и выдал ложный отказ
+  const load = o.loadSecrets ?? ((_cl, m, r, sv) => readRoleSecrets(o.config.secretsDir, sv, m, r));
+  const noSecrets: string[] = [];
   for (const p of placedRoles(t, o.registry)) {
     const m = p.moduleId ? o.registry.get(p.moduleId) : undefined;
     if (!m?.hooks?.checks || !p.role.stack) continue;
     try {
       const secrets = await load(c, m.id, p.name, p.server.id);
+      if (!secrets) {
+        noSecrets.push(`service:${p.server.id}:${m.id}.${p.name}`);
+        continue;
+      }
       // служебный пользователь видит секреты маской: хук с ней получил бы 401 и выдал ложный отказ
       if (Object.values(secrets).includes(MASKED)) {
         o.log.warn({ module: m.id, role: p.name }, 'мониторинг: хук checks пропущен, секрет роли недоступен служебному пользователю (маска)');
@@ -105,7 +110,7 @@ async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) 
       o.log.warn({ module: m.id, role: p.name, err: msg(e) }, 'мониторинг: хук checks не выполнен');
     }
   }
-  return out;
+  return { signals: out, noSecrets };
 }
 
 /** Один цикл. Исключения наружу не выходят: сбой источника отражается в сигналах, остальное продолжается. */
@@ -140,7 +145,9 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
     const [alerts, stacks] = [await openAlerts(client, o), await stackStates(client, o)];
     reconcileKomodo(o.db, ctxFromDb(o.db, o.registry, now()), alerts, stacks);
     // (в) хуки checks
-    for (const s of await hookSignals(client, o, applied)) {
+    const hooks = await hookSignals(client, o, applied);
+    for (const object of hooks.noSecrets) recordOrbitUnknown(o.db, ctxFromDb(o.db, o.registry, now()), object, 'секреты фоновых проверок ещё не записаны: примените план');
+    for (const s of hooks.signals) {
       try {
         recordOrbit(o.db, ctxFromDb(o.db, o.registry, now()), s);
       } catch (e) {

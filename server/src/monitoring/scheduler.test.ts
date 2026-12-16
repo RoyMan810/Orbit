@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
 import { readChecks, runCheck } from '../firewall/check.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
+import { ctxFromDb } from '../incidents/routes.ts';
+import { recordOrbit } from '../incidents/engine.ts';
 import { loadModules } from '../modules/registry.ts';
 import { emptyTopology } from '../topology/types.ts';
 import { twoServers } from '../../test/topology-fixtures.ts';
@@ -168,6 +170,37 @@ describe('хук checks', () => {
     await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: '#########' }) }));
     expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.l1'").get()).toEqual({ n: 0 });
     expect(log.warn).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('маска'));
+  });
+});
+
+describe('хук checks без файла секретов', () => {
+  it('сигналы роли становятся unknown, открытый инцидент остаётся, пустой message получает текст', async () => {
+    const mods = mkdtempSync(join(tmpdir(), 'orbit-mon-mods-'));
+    cpSync(join(root, 'server/test/fixtures/modules/test-dummy'), join(mods, 'test-dummy'), { recursive: true });
+    cpSync(join(root, 'server/test/fixtures/hooks/checks-ok.ts'), join(mods, 'test-dummy/hooks/checks.ts'));
+    writeFileSync(join(mods, 'package.json'), '{"type":"module"}');
+    const f = join(mods, 'test-dummy/module.yaml');
+    writeFileSync(f, readFileSync(f, 'utf8').replace('  health: hooks/health.ts', '  health: hooks/health.ts\n  checks: hooks/checks.ts'));
+    setApplied({ servers: [{ id: 'p1', roles: ['monitoring', 'dummy-web'], address: '203.0.113.1' }], modules: { 'test-dummy': {} }, domains: { dummy: 'd.example.com' }, monitoring: { points: ['p1'] } });
+    exec.mockResolvedValue(stream([]));
+    const reg = loadModules(mods);
+    const object = 'service:p1:test-dummy.dummy-web';
+    // сигнал в fail с пустым message: текст подставляется по умолчанию, инцидент открывается
+    const ctx = ctxFromDb(db, reg, new Date());
+    recordOrbit(db, ctx, { id: 'dummy.api', object, title: 'API', ok: false, message: '', failure: 1 });
+    expect(sig('dummy.api', '')).toBe('fail');
+    expect(db.prepare("SELECT message FROM signals WHERE check_id = 'dummy.api'").get()).toMatchObject({ message: expect.stringMatching(/.+/) });
+    expect(db.prepare("SELECT count(*) AS n FROM incidents WHERE state = 'open'").get()).toEqual({ n: 1 });
+    // файла секретов нет (dataDir пуст): хук не запускается, сигнал unknown, инцидент жив
+    await monitorOnce(opts({ registry: reg }));
+    expect(sig('dummy.api', '')).toBe('unknown');
+    expect(db.prepare("SELECT message FROM signals WHERE check_id = 'dummy.api'").get()).toMatchObject({ message: expect.stringContaining('примените план') });
+    expect(db.prepare("SELECT count(*) AS n FROM incidents WHERE state = 'open'").get()).toEqual({ n: 1 });
+    expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.l1'").get()).toEqual({ n: 0 });
+    // сигнал снова ok (пороги по умолчанию) закрывает инцидент
+    for (let i = 0; i < 5; i++) recordOrbit(db, ctxFromDb(db, reg, new Date()), { id: 'dummy.api', object, title: 'API', ok: true, message: 'ok' });
+    expect(db.prepare("SELECT count(*) AS n FROM incidents WHERE state = 'open'").get()).toEqual({ n: 0 });
+    rmSync(mods, { recursive: true, force: true });
   });
 });
 

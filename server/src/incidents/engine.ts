@@ -234,6 +234,8 @@ export interface OrbitSignal {
   first_fail_at?: string; failure?: number; success?: number; interval_s?: number;
 }
 function recordOrbitImpl(db: Db, ctx: Ctx, s: OrbitSignal): void {
+  // сигнал Orbit без текста причины недопустим: инцидент с пустым message ничего не объясняет
+  if (!s.message?.trim()) s = { ...s, message: s.ok ? 'проверка пройдена' : 'проверка не прошла, источник не указал причину' };
   db.prepare(
     `INSERT INTO checks (id, source, object, depends, title, location, interval_s, failure_threshold, success_threshold, updated_at)
      VALUES (?, 'orbit', ?, ?, ?, ?, ?, ?, ?, ?)
@@ -403,6 +405,14 @@ function atomic<T>(db: Db, fn: () => T): T {
   }
 }
 export const recordGatus = (db: Db, ctx: Ctx, e: Parameters<typeof recordGatusImpl>[2]) => atomic(db, () => recordGatusImpl(db, ctx, e));
+/** Сигналы Orbit объекта (проверки source='orbit') -> unknown: источник не выполнен. Открытый инцидент не закрывается, закроется по ok. */
+function orbitUnknownImpl(db: Db, ctx: Ctx, object: string, message: string): void {
+  for (const c of rows<{ id: string }>(db, "SELECT id FROM checks WHERE source = 'orbit' AND object = ?", object)) {
+    setSignal(db, ctx, c.id, '', 'unknown', { message, fails: 0, oks: 0 });
+    reevaluate(db, ctx, c.id);
+  }
+}
+export const recordOrbitUnknown = (db: Db, ctx: Ctx, object: string, message: string) => atomic(db, () => orbitUnknownImpl(db, ctx, object, message));
 export const recordOrbit = (db: Db, ctx: Ctx, s: OrbitSignal) => atomic(db, () => recordOrbitImpl(db, ctx, s));
 export const recordKomodo = (db: Db, ctx: Ctx, a: KomodoAlert) => atomic(db, () => recordKomodoImpl(db, ctx, a));
 export const tick = (db: Db, ctx: Ctx) => atomic(db, () => tickImpl(db, ctx));
