@@ -43,6 +43,18 @@ export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): C
   return { now, points, pointStacks, defaults: { interval_s: m.interval_seconds ?? 60, failure: m.thresholds?.failure ?? 3, success: m.thresholds?.success ?? 2 }, stackObject };
 }
 
+/** Объекты применённой топологии, к которым можно привязать окно обслуживания. */
+export function scopeObjects(db: Db, registry: ModuleRegistry): Set<string> {
+  const r = db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
+  const t = r ? parseStoredTopology(r.body) : null;
+  if (!t) return new Set();
+  return new Set([
+    ...t.servers.map((s) => `server:${s.id}`),
+    ...t.links.map((l) => `link:${l.id}`),
+    ...placedRoles(t, registry).flatMap((p) => (p.moduleId && p.role.stack ? [`service:${p.server.id}:${p.moduleId}.${p.name}`] : [])),
+  ]);
+}
+
 /** Терпимый разбор: тело Gatus бывает невалидным JSON (П4). */
 export function parseLoose(body: string): Record<string, unknown> {
   try {
@@ -103,8 +115,10 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
   app.get<{ Querystring: { state?: string; limit?: string } }>('/api/incidents', async (req, reply) => {
     const { state } = req.query;
     if (state && state !== 'open' && state !== 'closed') return reply.code(400).send({ error: 'bad_state' });
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 500);
     const where = state === 'open' ? "WHERE state IN ('open', 'absorbed')" : state === 'closed' ? "WHERE state = 'closed'" : '';
+    // открытые (и поглощённые) без limit отдаются все: старый открытый инцидент не должен вытесняться новыми закрытыми
+    if (state === 'open' && req.query.limit === undefined) return db.prepare(`SELECT * FROM incidents ${where} ORDER BY id DESC`).all();
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 500);
     return db.prepare(`SELECT * FROM incidents ${where} ORDER BY id DESC LIMIT ?`).all(limit);
   });
 
@@ -134,10 +148,13 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
     const dur = b.duration_minutes;
     const repeat = b.repeat ?? 'none';
     const scope = b.scope ?? [];
-    if (typeof b.starts_at !== 'string' || Number.isNaN(Date.parse(b.starts_at))) return reply.code(400).send({ error: 'bad_starts_at' });
-    if (!Number.isInteger(dur) || dur! < 1 || dur! > 10080) return reply.code(400).send({ error: 'bad_duration' });
-    if (!['none', 'daily', 'weekly'].includes(repeat)) return reply.code(400).send({ error: 'bad_repeat' });
-    if (!Array.isArray(scope) || scope.some((x) => typeof x !== 'string' || !x)) return reply.code(400).send({ error: 'bad_scope' });
+    if (typeof b.starts_at !== 'string' || Number.isNaN(Date.parse(b.starts_at))) return reply.code(400).send({ error: 'bad_starts_at', message: 'Начало окна: неверная дата и время.' });
+    if (!Number.isInteger(dur) || dur! < 1 || dur! > 10080) return reply.code(400).send({ error: 'bad_duration', message: 'Длительность окна: целое число минут от 1 до 10080.' });
+    if (!['none', 'daily', 'weekly'].includes(repeat)) return reply.code(400).send({ error: 'bad_repeat', message: 'Повтор окна: нет, ежедневно или еженедельно.' });
+    if (!Array.isArray(scope) || scope.some((x) => typeof x !== 'string' || !x)) return reply.code(400).send({ error: 'bad_scope', message: 'Объекты окна: список непустых строк.' });
+    const known = scopeObjects(db, registry);
+    const unknown = scope.find((x) => !known.has(x));
+    if (unknown) return reply.code(400).send({ error: 'unknown_scope', message: `Неизвестный объект окна: ${unknown}. Допустимы server:<id>, link:<id>, service:<сервер>:<модуль>.<роль> из применённой топологии.` });
     const startsAt = new Date(b.starts_at).toISOString();
     const r = db.prepare('INSERT INTO maintenance_windows (title, starts_at, duration_minutes, repeat, scope, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(String(b.title ?? ''), startsAt, dur!, repeat, JSON.stringify(scope), now().toISOString());
