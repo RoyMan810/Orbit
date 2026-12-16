@@ -63,7 +63,7 @@ export interface PanelUser {
   subscriptionUrl?: string;
   expireAt?: string | null;
   trafficLimitBytes?: number | null;
-  /** Использованный трафик в 3.x лежит здесь; приходит ли userTraffic в ответе by-username, не подтверждено. */
+  /** Использованный трафик в 3.x лежит здесь (стенд M5, R4: приходит в ответе by-username). */
   userTraffic?: { usedTrafficBytes?: number | null } | null;
   vlessUuid?: string;
 }
@@ -203,7 +203,7 @@ export class PanelClient {
     const r = await this.call<{ configProfiles: { uuid: string; name: string; config: unknown }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name, config: p.config }));
   }
-  /** Имена всех пользователей панели (для options). TODO(не проверено на стенде): GET /api/users?start&size и форма ответа {users:[{username}], total}. */
+  /** Имена всех пользователей панели (для options). Форма ответа {users, total} подтверждена на стенде (M5, R4). */
   async listUsernames(token: string): Promise<string[]> {
     const out: string[] = [];
     const size = 500;
