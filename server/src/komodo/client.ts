@@ -321,6 +321,27 @@ export class KomodoClient {
     return this.call('write', 'UpdateVariableValue', p);
   }
 
+  // Alerters (T6a). Формы запросов из исходников Komodo 2.3.4 (docs/m5/research-gatus-komodo-telegram.md, 2.1), на стенде не проверялись.
+  // TODO(не проверено на стенде): ListAlerters без параметров отвечает [{id, name, ...}].
+  listAlerters() {
+    return this.call<{ id: string; name: string }[]>('read', 'ListAlerters');
+  }
+
+  // TODO(не проверено на стенде): GetAlerter {alerter: имя или id} отвечает {name, config: {enabled, endpoint: {type, params: {url}}, alert_types}}.
+  getAlerter(alerter: string) {
+    return this.call<{ name: string; config?: AlerterConfig }>('read', 'GetAlerter', { alerter });
+  }
+
+  // TODO(не проверено на стенде): CreateAlerter {name, config}; PartialAlerterConfig с теми же полями, что AlerterConfig. Создавать может только администратор.
+  createAlerter(name: string, config: AlerterConfig) {
+    return this.call('write', 'CreateAlerter', { name, config });
+  }
+
+  // TODO(не проверено на стенде): UpdateAlerter {id, config} принимает имя вместо id (как DeleteAlerter).
+  updateAlerter(id: string, config: AlerterConfig) {
+    return this.call('write', 'UpdateAlerter', { id, config });
+  }
+
   /** Команда на сервере. Нужны Server Read + специальное право Terminal. */
   async executeTerminal(server: string, command: string, terminal = 'orbit', timeoutMs = TERMINAL_TIMEOUT_MS) {
     const res = await this.post('/terminal/execute', {
@@ -342,8 +363,14 @@ export async function getUser(baseUrl: string, jwt: string): Promise<KomodoUser 
   return (await res.json()) as KomodoUser;
 }
 
-/** Часть клиента, нужная плану и применению; подменяется в тестах. */
-export type StackApi = Pick<
+export interface AlerterConfig {
+  enabled?: boolean;
+  endpoint?: { type: 'Custom'; params: { url: string } };
+  alert_types?: string[];
+}
+
+/** Часть клиента, нужная плану и применению; подменяется в тестах. Методы alerter необязательны: нужны только мониторингу. */
+export type StackApi = Partial<Pick<KomodoClient, 'listAlerters' | 'getAlerter' | 'createAlerter' | 'updateAlerter'>> & Pick<
   KomodoClient,
   | 'listStacks' | 'getStack' | 'createStack' | 'updateStack' | 'deleteStack' | 'writeStackFileContents'
   | 'deployStack' | 'deployStackIfChanged' | 'destroyStack' | 'waitUpdate'
