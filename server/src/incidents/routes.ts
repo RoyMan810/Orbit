@@ -6,6 +6,7 @@ import { addRevision } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { effectiveRoles, placedRoles } from '../render/context.ts';
 import { parseStoredTopology } from '../topology/types.ts';
+import { linksState } from '../monitoring/state.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
 const sha = (v: string) => createHash('sha256').update(v).digest();
@@ -119,7 +120,10 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
     return { incident: inc, signals, absorbed };
   });
 
-  app.get('/api/monitoring/state', async () => monitoringState(db, ctxFromDb(db, registry, now())));
+  app.get('/api/monitoring/state', async () => {
+    const ctx = ctxFromDb(db, registry, now());
+    return { ...monitoringState(db, ctx), links: linksState(db, ctx) };
+  });
 
   app.get('/api/maintenance/windows', async () =>
     (db.prepare('SELECT * FROM maintenance_windows ORDER BY id').all() as { scope: string }[]).map((w) => ({ ...w, scope: JSON.parse(w.scope) as string[] })));
