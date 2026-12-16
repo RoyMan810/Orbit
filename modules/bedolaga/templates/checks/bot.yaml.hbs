@@ -1,0 +1,13 @@
+{{!-- Проверки бота: только в режиме webhook (в polling публичной службы нет). /health без ключа (B6), сертификат публичного УЦ нужен Telegram. --}}
+{{#if (eq module.config.run_mode "webhook")}}
+- id: https.{{server.id}}.bot
+  object: service:{{server.id}}:bedolaga.bot
+  depends: [server:{{server.id}}]
+  title: HTTPS бота {{domains.bot}}
+  endpoint:
+    url: "https://{{domains.bot}}/health"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"
+      - "[CERTIFICATE_EXPIRATION] > 168h"
+{{/if}}

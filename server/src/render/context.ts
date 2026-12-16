@@ -56,6 +56,8 @@ export interface RenderContext {
   /** Только у роли ingress: сайты всех ролей этого сервера. */
   ingress?: { type: string; sites: IngressSite[] };
   admin_allow_from: string[];
+  /** Адреса всех серверов топологии (id -> адрес или null): хукам нужен адрес сервера-источника и выхода связи. */
+  server_addresses: Record<string, string | null>;
   /** Связи топологии как есть (хук firewall читает каскады, ТЗ 8.5). */
   links: TopologyLink[];
 }
@@ -178,6 +180,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
     admin_secrets: me.role.stack?.admin_secrets ? adminSecretRefs(topology, manifest.id, registry) : {},
     endpoints,
     admin_allow_from: topology.firewall.admin_allow_from,
+    server_addresses: Object.fromEntries(topology.servers.map((x) => [x.id, x.address ?? null])),
     links: topology.links,
   };
 

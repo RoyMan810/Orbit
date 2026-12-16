@@ -1,0 +1,12 @@
+{{!-- Проверки панели: HTTPS домена панели и срок сертификата (Gatus: [CERTIFICATE_EXPIRATION] в запасе больше 7 суток). --}}
+{{!-- TODO(не проверено на стенде): код ответа корня панели через nginx, взят допуск < 500 --}}
+- id: https.{{server.id}}.panel
+  object: service:{{server.id}}:remnawave.panel
+  depends: [server:{{server.id}}]
+  title: HTTPS панели {{domains.panel}}
+  endpoint:
+    url: "https://{{domains.panel}}/"
+    interval: 1m
+    conditions:
+      - "[STATUS] < 500"
+      - "[CERTIFICATE_EXPIRATION] > 168h"
