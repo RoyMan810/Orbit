@@ -91,3 +91,36 @@ describe('секреты от администратора (writeOnly)', () => {
     expect(created).not.toContain('TEST_SECRET_CERTS_PANEL_EXAMPLE_COM_KEY');
   });
 });
+
+describe('D1: параметры роли, которые читает только хук', () => {
+  const topo = (profile: string) => {
+    const t = singleServer();
+    t.servers[0].roles.push('dummy-web');
+    t.servers[0].role_config = { 'dummy-web': { config_profile: profile } };
+    t.modules['test-dummy'] = { config: { title: 't', region: 'eu' } };
+    t.domains.dummy = 'dummy.example.com';
+    return t;
+  };
+  const make = (draft: ReturnType<typeof topo>, applied: ReturnType<typeof topo>) => {
+    const registry = fixtureRegistry();
+    const first = buildPlan({ topology: draft, applied: null, registry, komodo: { stacks: {}, variables: [] } });
+    const create = first.steps.find((s) => s.id === 'main-dummy-web:stack.create')!;
+    const info = { remote_contents: [] as { path: string; contents: string }[], deployed_contents: [] as { path: string; contents: string }[] };
+    for (const f of first.steps.filter((s) => s.id.startsWith('main-dummy-web:file.write:'))) {
+      const c = { path: f.id.split('file.write:')[1], contents: f.data!.contents as string };
+      info.remote_contents.push(c);
+      info.deployed_contents.push(c);
+    }
+    const stack = { config: create.data!.config as never, info, running: true };
+    return buildPlan({ topology: draft, applied, registry, komodo: { stacks: { 'main-dummy-web': stack }, variables: ['TEST_DUMMY_DUMMY_TOKEN'] } }).steps.map((s) => s.id);
+  };
+  it('смена role_config даёт wire и health без перезапуска стека', () => {
+    const ids = make(topo('b'), topo('a'));
+    expect(ids).toContain('main-dummy-web:hook:wire');
+    expect(ids).toContain('main-dummy-web:hook:health');
+    expect(ids.filter((id) => id.startsWith('main-dummy-web:') && !id.includes(':hook:'))).toEqual([]);
+  });
+  it('без изменений план роли пуст', () => {
+    expect(make(topo('a'), topo('a')).filter((id) => id.startsWith('main-dummy-web:'))).toEqual([]);
+  });
+});

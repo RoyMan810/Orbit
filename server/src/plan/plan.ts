@@ -2,6 +2,7 @@
 // План нигде не хранится: считается по запросу, подтверждение передаёт его хеш (ADR 0003).
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
@@ -248,6 +249,13 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // модуль ещё ни разу не применён успешно: это первый деплой, а не смена секрета
   const rotated = input.applied?.modules?.[st.module] ? (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotated.length) force = restartAll = changed = true;
+  // D1: параметры роли и модуля, которые читает только хук (например, config_profile ноды), меняют роль без правки стека: шаги wire и health без перезапуска
+  const wasServer = input.applied?.servers.find((x) => x.id === st.server);
+  if (exists && wasServer) {
+    const nowServer = input.topology.servers.find((x) => x.id === st.server);
+    const same = isDeepStrictEqual(nowServer?.role_config?.[st.role] ?? {}, wasServer.role_config?.[st.role] ?? {}) && isDeepStrictEqual(input.topology.modules[st.module]?.config ?? {}, input.applied!.modules[st.module]?.config ?? {});
+    if (!same) changed = true;
+  }
   // секреты формы в pre_deploy (stack.admin_secrets): команда перезапишет файлы, контейнер не пересоздаётся (K6): деплой и reload
   const rotatedForm = spec.admin_secrets ? [...adminSecrets].filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotatedForm.length) {
