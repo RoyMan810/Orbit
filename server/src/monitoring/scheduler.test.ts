@@ -1,0 +1,216 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openDb, type Db } from '../db/index.ts';
+import { readChecks, runCheck } from '../firewall/check.ts';
+import type { FirewallInfo } from '../firewall/observe.ts';
+import { loadModules } from '../modules/registry.ts';
+import { emptyTopology } from '../topology/types.ts';
+import { twoServers } from '../../test/topology-fixtures.ts';
+import { monitorOnce, startMonitoring, type MonitorClient } from './scheduler.ts';
+import { linksState } from './state.ts';
+import { clearStatusCache, parseStatuses, probeMessage, setPointStatuses, statusesScript } from './statuses.ts';
+
+const root = resolve(import.meta.dirname, '../../..');
+const log = { warn: vi.fn(), error: vi.fn() };
+let dir: string;
+let db: Db;
+
+const T = '2026-12-16T10:00:00Z';
+const res = (success: boolean, n = 3, extra: object = {}) => Array.from({ length: n }, (_, i) => ({ success, timestamp: new Date(Date.parse(T) + i * 1000).toISOString(), ...extra }));
+/** Вывод терминала: ESC-мусор вокруг, маркеры и JSON в одной строке. */
+const out = (statuses: unknown) => ['\x1b[?2004h\x1b]0;root@p1: ~\x07ORBIT_STATUSES_BEGIN', `\x1b[32m${JSON.stringify(statuses)}\x1b[0m`, 'ORBIT_STATUSES_END', '__KOMODO_EXIT_CODE:0'].join('\r\n');
+const stream = (statuses: unknown) => ({ lines: out(statuses).split('\r\n').slice(0, -1), exitCode: 0 as number | null });
+
+const setApplied = (extra: object = {}) =>
+  db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify({
+    ...emptyTopology(['198.51.100.7']),
+    servers: [{ id: 'p1', roles: ['monitoring'], address: '203.0.113.1' }, { id: 'p2', roles: ['monitoring'], address: '203.0.113.2' }],
+    modules: {}, monitoring: { points: ['p1', 'p2'] }, ...extra,
+  }));
+const addCheck = (id: string, key: string, object = 'service:p1:x.y') =>
+  db.prepare("INSERT INTO checks (id, source, object, depends, title, location, updated_at, gatus_key) VALUES (?, 'gatus', ?, '[]', 't', '', 'x', ?)").run(id, object, key);
+const sig = (id: string, point: string) => (db.prepare('SELECT state FROM signals WHERE check_id = ? AND point = ?').get(id, point) as { state: string } | undefined)?.state;
+
+const exec = vi.fn();
+const listAlerts = vi.fn();
+const listStacks = vi.fn();
+const client = () => ({ executeTerminal: exec, listAlerts, listStacks, getVariable: vi.fn() }) as unknown as MonitorClient;
+const opts = (over = {}) => ({ db, config: { secretsDir: dir, komodoUrl: 'https://komodo.test' }, registry: loadModules(join(root, 'modules')), log, makeClient: client, ...over });
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'orbit-mon-'));
+  writeFileSync(join(dir, 'komodo-service.json'), JSON.stringify({ key: 'K', secret: 'S' }));
+  db = openDb(':memory:');
+  clearStatusCache();
+  for (const m of [exec, listAlerts, listStacks, log.warn, log.error]) m.mockReset();
+  listAlerts.mockResolvedValue({ alerts: [], next_page: null });
+  listStacks.mockResolvedValue([]);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+describe('разбор statuses', () => {
+  it('ESC-последовательности и \\r не мешают, JSON берётся между маркерами', () => {
+    const st = [{ key: 'g_a', results: res(true, 1) }];
+    expect(parseStatuses(stream(st).lines)).toEqual(st);
+  });
+  it('нет маркеров, битый JSON или не массив: null', () => {
+    expect(parseStatuses(['мусор'])).toBeNull();
+    expect(parseStatuses(['ORBIT_STATUSES_BEGIN', '{oops', 'ORBIT_STATUSES_END'])).toBeNull();
+    expect(parseStatuses(['ORBIT_STATUSES_BEGIN', '{}', 'ORBIT_STATUSES_END'])).toBeNull();
+  });
+  it('скрипт читает loopback порта Gatus; сообщение пробы из errors и условий', () => {
+    expect(statusesScript(8081)).toContain("curl -fs --max-time 10 'http://127.0.0.1:8081/api/v1/endpoints/statuses?pageSize=20'");
+    expect(probeMessage({ key: 'k', results: [{ success: false, errors: ['timeout'], conditionResults: [{ condition: '[STATUS] == 200', success: false }, { condition: 'x', success: true }] }] })).toBe('timeout; условие не выполнено: [STATUS] == 200');
+    expect(probeMessage({ key: 'k', results: res(true, 1) })).toBe('');
+  });
+});
+
+describe('цикл мониторинга', () => {
+  it('недоступная точка даёт unknown и не останавливает другую; команда идёт в свой терминал', async () => {
+    setApplied();
+    addCheck('svc.a', 'g_a');
+    exec.mockImplementation(async (server: string) => {
+      if (server === 'p2') throw new Error('periphery недоступен');
+      return stream([{ key: 'g_a', results: res(false) }]);
+    });
+    await monitorOnce(opts());
+    expect(sig('svc.a', 'p1')).toBe('fail');
+    expect(sig('svc.a', 'p2')).toBe('unknown');
+    expect(exec.mock.calls.map((c) => c[2])).toEqual(['orbit-monitor', 'orbit-monitor']);
+    expect(log.error).toHaveBeenCalledWith(expect.objectContaining({ point: 'p2' }), expect.any(String));
+  });
+  it('код выхода не получен или не-ноль: точка unknown', async () => {
+    setApplied();
+    addCheck('svc.a', 'g_a');
+    exec.mockResolvedValue({ lines: [], exitCode: null });
+    await monitorOnce(opts());
+    expect(sig('svc.a', 'p1')).toBe('unknown');
+  });
+  it('ListAlerts читается постранично, ListStacks сверяется', async () => {
+    setApplied();
+    exec.mockResolvedValue(stream([]));
+    listAlerts.mockResolvedValueOnce({ alerts: [{ resolved: false, ts: Date.parse(T), data: { type: 'ServerUnreachable', data: { name: 'p1' } } }], next_page: 1 }).mockResolvedValueOnce({ alerts: [], next_page: null });
+    await monitorOnce(opts());
+    expect(listAlerts.mock.calls).toEqual([[{ resolved: false }, 0], [{ resolved: false }, 1]]);
+    expect(sig('komodo.server.p1', '')).toBe('fail');
+    expect(listStacks).toHaveBeenCalledOnce();
+  });
+  it('Komodo недоступен: сигналы server/resource становятся unknown', async () => {
+    setApplied();
+    exec.mockResolvedValue(stream([]));
+    db.prepare("INSERT INTO checks (id, source, object, depends, title, location, updated_at) VALUES ('komodo.server.p1', 'komodo', 'server:p1', '[]', 't', '', 'x')").run();
+    listAlerts.mockRejectedValue(new Error('500'));
+    listStacks.mockRejectedValue(new Error('500'));
+    await monitorOnce(opts());
+    expect(sig('komodo.server.p1', '')).toBe('unknown');
+  });
+  it('без applied-топологии или без ключа цикл ничего не делает', async () => {
+    await monitorOnce(opts());
+    setApplied();
+    rmSync(join(dir, 'komodo-service.json'));
+    await monitorOnce(opts());
+    expect(exec).not.toHaveBeenCalled();
+    expect(log.warn).toHaveBeenCalledOnce();
+  });
+  it('следующий цикл не начинается, пока идёт предыдущий', async () => {
+    vi.useFakeTimers();
+    setApplied();
+    const pending: ((v: unknown) => void)[] = [];
+    exec.mockImplementation(() => new Promise((r) => pending.push(r)));
+    const m = startMonitoring(opts({ firstRunMs: 0, intervalMs: 1000 }));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(exec).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(exec).toHaveBeenCalledTimes(2); // p1 и p2 первого цикла; второй цикл не стартовал
+    pending.forEach((r) => r(stream([])));
+    await vi.advanceTimersByTimeAsync(0);
+    exec.mockResolvedValue(stream([]));
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.waitFor(() => expect(exec.mock.calls.length).toBeGreaterThan(2));
+    m.stop();
+  });
+});
+
+describe('хук checks', () => {
+  let mods: string;
+  beforeEach(() => {
+    mods = mkdtempSync(join(tmpdir(), 'orbit-mon-mods-'));
+    cpSync(join(root, 'server/test/fixtures/modules/test-dummy'), join(mods, 'test-dummy'), { recursive: true });
+    cpSync(join(root, 'server/test/fixtures/hooks/checks-ok.ts'), join(mods, 'test-dummy/hooks/checks.ts'));
+    writeFileSync(join(mods, 'package.json'), '{"type":"module"}');
+    const f = join(mods, 'test-dummy/module.yaml');
+    writeFileSync(f, readFileSync(f, 'utf8').replace('  health: hooks/health.ts', '  health: hooks/health.ts\n  checks: hooks/checks.ts'));
+    setApplied({ servers: [{ id: 'p1', roles: ['monitoring', 'dummy-web'], address: '203.0.113.1' }], modules: { 'test-dummy': {} }, domains: { dummy: 'd.example.com' }, monitoring: { points: ['p1'] } });
+    exec.mockResolvedValue(stream([]));
+  });
+  afterEach(() => rmSync(mods, { recursive: true, force: true }));
+
+  it('сигналы хука записываются как сигналы Orbit', async () => {
+    await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: 'x' }) }));
+    expect(db.prepare("SELECT source, object FROM checks WHERE id = 'c3.l1'").get()).toMatchObject({ source: 'orbit', object: 'link:l1' });
+    expect(sig('c3.l1', '')).toBe('unknown'); // порог 2 успехов ещё не набран
+    await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: 'x' }) }));
+    expect(sig('c3.l1', '')).toBe('ok');
+  });
+  it('секрет роли маской (служебный пользователь): хук пропускается, ложного отказа нет', async () => {
+    await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: '#########' }) }));
+    expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.l1'").get()).toEqual({ n: 0 });
+    expect(log.warn).toHaveBeenCalledWith(expect.anything(), expect.stringContaining('маска'));
+  });
+});
+
+describe('состояние связей', () => {
+  it('c1/c2 по точкам с сообщением пробы; родитель с инцидентом даёт skipped', () => {
+    const ctx = { now: new Date(T), points: ['p1', 'p2'], defaults: { interval_s: 60, failure: 3, success: 2 } };
+    addCheck('cascade.l1.c2', 'cascade_l1-c2', 'link:l1');
+    setPointStatuses('p1', [{ key: 'cascade_l1-c2', results: [{ success: false, errors: ['x'] }] }], ctx.now.getTime());
+    const s = (p: string, st: string) => db.prepare("INSERT INTO signals (check_id, point, state, changed_at) VALUES ('cascade.l1.c2', ?, ?, 'z')").run(p, st);
+    s('p1', 'fail');
+    expect(linksState(db, ctx)).toEqual([{ link: 'l1', checks: [{ kind: 'c2', check_id: 'cascade.l1.c2', title: 't', points: [
+      { point: 'p1', state: 'fail', message: 'x', at: 'z' }, { point: 'p2', state: 'unknown', message: '', at: null }] }] }]);
+    db.prepare("UPDATE checks SET depends = '[\"server:n1\"]'").run();
+    db.prepare("INSERT INTO incidents (object, state, cause_check, title, started_at, opened_at) VALUES ('server:n1', 'open', 'c', 't', 'x', 'x')").run();
+    expect(linksState(db, ctx)[0].checks[0].points[0].state).toBe('skipped');
+  });
+});
+
+describe('проверка снаружи для экрана Файрвол', () => {
+  const info = (): FirewallInfo => ({ state: { enabled: true, rules: [], default_incoming: 'deny', default_outgoing: 'allow', ipv6: true } as never, error: null, desired: [{ port: 22, proto: 'tcp', from: '198.51.100.7', tag: 'ssh' }], warnings: [], drift: [], skip: null });
+  const deps = (t = twoServers()) => ({ db, client: { executeTerminal: exec } as never, registry: loadModules(join(root, 'modules')), topology: t });
+
+  it('порт из statuses точки: успех [CONNECTED] == false = закрыт, check.sh не запускается', async () => {
+    const t = twoServers();
+    t.servers[0].roles.push('monitoring');
+    addCheck('outside.sub.22-tcp', 'outside_sub-22-tcp', 'server:sub');
+    setPointStatuses('main', [{ key: 'outside_sub-22-tcp', results: res(true) }]);
+    await runCheck(deps(t), { sub: info() });
+    expect(exec).not.toHaveBeenCalled();
+    expect(readChecks(db).sub).toMatchObject({ status: 'done', from_server: 'main', results: [{ port: 22, expect: 'closed', result: 'closed' }] });
+    setPointStatuses('main', [{ key: 'outside_sub-22-tcp', results: res(false) }]);
+    await runCheck(deps(t), { sub: info() });
+    expect(readChecks(db).sub.results[0].result).toBe('open');
+  });
+  it('нет statuses (или устарели): запасной путь check.sh', async () => {
+    const t = twoServers();
+    t.servers[0].roles.push('monitoring');
+    addCheck('outside.sub.22-tcp', 'outside_sub-22-tcp', 'server:sub');
+    exec.mockResolvedValue({ lines: ['203.0.113.12 22 tcp closed'], exitCode: 0 });
+    await runCheck(deps(t), { sub: info() });
+    expect(exec).toHaveBeenCalledOnce();
+    expect(readChecks(db).sub.results[0]).toMatchObject({ port: 22, result: 'closed' });
+  });
+  it('точка на самом проверяемом сервере не считается «снаружи»', async () => {
+    const t = twoServers();
+    t.servers[0].roles.push('monitoring');
+    addCheck('outside.sub.22-tcp', 'outside_sub-22-tcp', 'server:sub');
+    setPointStatuses('sub', [{ key: 'outside_sub-22-tcp', results: res(true) }]);
+    exec.mockResolvedValue({ lines: ['203.0.113.12 22 tcp open'], exitCode: 0 });
+    await runCheck(deps(t), { sub: info() });
+    expect(readChecks(db).sub.results[0].result).toBe('open');
+  });
+});
