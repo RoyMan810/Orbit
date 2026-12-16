@@ -13,6 +13,7 @@ import { registerFirewall } from './firewall/routes.ts';
 import { maskHookUrl, registerIncidents } from './incidents/routes.ts';
 import { isPathTraversal } from './incidents/path-guard.ts';
 import { startIngressReload } from './scheduler/ingress-reload.ts';
+import { startMonitoring } from './monitoring/scheduler.ts';
 import { startNotifier } from './notifier/queue.ts';
 import { startDeadman } from './notifier/deadman.ts';
 import { registerNotifierRoutes } from './notifier/routes.ts';
@@ -39,6 +40,8 @@ export async function buildApp(
   markInterruptedProcedures(db);
   const reload = startIngressReload({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => reload.stop());
+  const monitoring = startMonitoring({ db, config, registry, log: app.log });
+  app.addHook('onClose', async () => monitoring.stop());
   const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
   const deadman = startDeadman({ db, log: app.log });
   app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });

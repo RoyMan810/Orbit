@@ -1,0 +1,170 @@
+// Планировщик мониторинга (ADR 0006, «Сверка»): раз в monitoring.interval_seconds и при старте
+// (а) statuses Gatus каждой точки -> reconcileGatus, (б) ListAlerts + ListStacks -> reconcileKomodo,
+// (в) хук checks модулей -> сигналы Orbit, (г) tick (окна, уведомления). Недоступный источник даёт «неизвестно», а не «ок».
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { loadRoleSecrets } from '../apply/apply.ts';
+import type { Config } from '../config.ts';
+import type { Db } from '../db/index.ts';
+import { hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
+import { ctxFromDb } from '../incidents/routes.ts';
+import { reconcileGatus, reconcileKomodo, recordOrbit, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
+import { KomodoClient, type StackApi } from '../komodo/client.ts';
+import type { ModuleRegistry } from '../modules/registry.ts';
+import { buildContext, placedRoles } from '../render/context.ts';
+import { parseStoredTopology, type Topology } from '../topology/types.ts';
+import { fetchStatuses, setPointStatuses } from './statuses.ts';
+
+const FIRST_RUN_MS = 5_000;
+const MAX_ALERT_PAGES = 50;
+/** Значение секретной Variable для служебного пользователя Komodo (стенд M2): настоящего секрета в нём нет. */
+const MASKED = '#########';
+
+export type MonitorClient = Pick<KomodoClient, 'executeTerminal' | 'listStacks' | 'listAlerts'> & Pick<StackApi, 'getVariable'>;
+interface Logger {
+  warn(o: object, m: string): void;
+  error(o: object, m: string): void;
+}
+export interface MonitoringOptions {
+  db: Db;
+  config: Pick<Config, 'secretsDir' | 'komodoUrl'>;
+  registry: ModuleRegistry;
+  log: Logger;
+  /** По умолчанию клиент Komodo с ключом из secrets/komodo-service.json. */
+  makeClient?: (key: { key: string; secret: string }) => MonitorClient;
+  /** Секреты роли для хука checks; по умолчанию Variables Komodo. */
+  loadSecrets?: (client: MonitorClient, moduleId: string, role: string) => Promise<Record<string, string>>;
+  hook?: RunOptions;
+  now?: () => Date;
+  firstRunMs?: number;
+  /** Интервал вместо monitoring.interval_seconds (тесты). */
+  intervalMs?: number;
+}
+
+const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+async function readKey(dir: string): Promise<{ key: string; secret: string } | null> {
+  const k = await readFile(join(dir, 'komodo-service.json'), 'utf8').then((t) => JSON.parse(t) as { key?: string; secret?: string }, () => null);
+  return k?.key && k.secret ? { key: k.key, secret: k.secret } : null;
+}
+
+/** Открытые тревоги Komodo (resolved:false), постранично. null: источник недоступен. */
+async function openAlerts(c: MonitorClient, o: MonitoringOptions): Promise<KomodoAlert[] | null> {
+  try {
+    const out: KomodoAlert[] = [];
+    for (let page: number | null = 0, n = 0; page !== null && page !== undefined; n++) {
+      if (n >= MAX_ALERT_PAGES) throw new Error('слишком много страниц ListAlerts');
+      const r = await c.listAlerts({ resolved: false }, page);
+      out.push(...(r.alerts as KomodoAlert[]));
+      page = r.next_page ?? null;
+    }
+    return out;
+  } catch (e) {
+    o.log.error({ err: msg(e) }, 'мониторинг: ListAlerts недоступен');
+    return null;
+  }
+}
+
+/**
+ * Состояния стеков; null: недоступны. Стек без проекта compose (project_missing) пропускается: его могли ещё не деплоить,
+ * и «нет проекта» не отказ службы; сигнал такого стека остаётся прежним.
+ */
+async function stackStates(c: MonitorClient, o: MonitoringOptions): Promise<StackInfo[] | null> {
+  try {
+    return (await c.listStacks()).flatMap((s) =>
+      s.info?.state && s.info.server_name && !s.info.project_missing ? [{ server: s.info.server_name, stack: s.name, state: s.info.state }] : []);
+  } catch (e) {
+    o.log.error({ err: msg(e) }, 'мониторинг: ListStacks недоступен');
+    return null;
+  }
+}
+
+/** Сигналы хука checks размещённых ролей (remnawave: один результат с роли panel, остальные роли отдают пустой). */
+async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) {
+  const out: NonNullable<NonNullable<HookOutput['checks']>['signals']> = [];
+  const load = o.loadSecrets ?? ((cl, m, r) => loadRoleSecrets(cl as unknown as StackApi, o.registry, m, r));
+  for (const p of placedRoles(t, o.registry)) {
+    const m = p.moduleId ? o.registry.get(p.moduleId) : undefined;
+    if (!m?.hooks?.checks || !p.role.stack) continue;
+    try {
+      const secrets = await load(c, m.id, p.name);
+      // служебный пользователь видит секреты маской: хук с ней получил бы 401 и выдал ложный отказ
+      if (Object.values(secrets).includes(MASKED)) {
+        o.log.warn({ module: m.id, role: p.name }, 'мониторинг: хук checks пропущен, секрет роли недоступен служебному пользователю (маска)');
+        continue;
+      }
+      const res = await runHook(
+        join(o.registry.dirOf(m.id), m.hooks.checks),
+        { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, o.registry, p.server.id, p.name), secrets },
+        hookRunOptions(m, o.hook),
+      );
+      if (res.status === 'fail') o.log.warn({ module: m.id, role: p.name }, `мониторинг: хук checks отказал: ${res.message ?? ''}`);
+      out.push(...(res.checks?.signals ?? []));
+    } catch (e) {
+      o.log.warn({ module: m.id, role: p.name, err: msg(e) }, 'мониторинг: хук checks не выполнен');
+    }
+  }
+  return out;
+}
+
+/** Один цикл. Исключения наружу не выходят: сбой источника отражается в сигналах, остальное продолжается. */
+export async function monitorOnce(o: MonitoringOptions): Promise<void> {
+  try {
+    const row = o.db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
+    if (!row) return;
+    const applied = parseStoredTopology(row.body);
+    const key = await readKey(o.config.secretsDir);
+    if (!key) {
+      o.log.warn({}, 'мониторинг: нет ключа служебного пользователя (komodo-service.json)');
+      return;
+    }
+    const client = (o.makeClient ?? ((k) => new KomodoClient({ baseUrl: o.config.komodoUrl, auth: { type: 'apiKey', apiKey: k.key, apiSecret: k.secret } })))(key);
+    const now = o.now ?? (() => new Date());
+    const points = ctxFromDb(o.db, o.registry, now()).points;
+
+    // (а) точки параллельно: недоступная не останавливает остальных
+    const fetched = await Promise.all(points.map(async (point) => {
+      try {
+        return { point, statuses: await fetchStatuses(client, applied, point) };
+      } catch (e) {
+        o.log.error({ point, err: msg(e) }, 'мониторинг: точка недоступна');
+        return { point, statuses: null };
+      }
+    }));
+    for (const f of fetched) {
+      setPointStatuses(f.point, f.statuses, now().getTime());
+      reconcileGatus(o.db, ctxFromDb(o.db, o.registry, now()), f.point, f.statuses);
+    }
+    // (б) Komodo
+    const [alerts, stacks] = [await openAlerts(client, o), await stackStates(client, o)];
+    reconcileKomodo(o.db, ctxFromDb(o.db, o.registry, now()), alerts, stacks);
+    // (в) хуки checks
+    for (const s of await hookSignals(client, o, applied)) {
+      try {
+        recordOrbit(o.db, ctxFromDb(o.db, o.registry, now()), s);
+      } catch (e) {
+        o.log.warn({ check: s.id, err: msg(e) }, 'мониторинг: сигнал хука не записан');
+      }
+    }
+    // (г)
+    tick(o.db, ctxFromDb(o.db, o.registry, now()));
+  } catch (e) {
+    o.log.error({ err: msg(e) }, 'мониторинг: сбой цикла');
+  }
+}
+
+/** Цепочка таймеров: следующий цикл ставится после завершения предыдущего, наложения нет. Первый запуск через несколько секунд после старта. */
+export function startMonitoring(o: MonitoringOptions): { stop(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const intervalMs = () => o.intervalMs ?? ctxFromDb(o.db, o.registry).defaults.interval_s * 1000;
+  const run = async () => {
+    await monitorOnce(o);
+    if (stopped) return;
+    timer = setTimeout(() => void run(), intervalMs());
+    timer.unref();
+  };
+  timer = setTimeout(() => void run(), o.firstRunMs ?? FIRST_RUN_MS);
+  timer.unref();
+  return { stop() { stopped = true; clearTimeout(timer); } };
+}
