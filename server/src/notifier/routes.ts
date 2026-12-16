@@ -1,0 +1,62 @@
+// API настроек уведомлений (ТЗ 12.2, 16.1). Токен наружу не отдаётся.
+import type { FastifyInstance } from 'fastify';
+import type { Config } from '../config.ts';
+import type { Db } from '../db/index.ts';
+import { addRevision } from '../journal.ts';
+import { KomodoError, type KomodoClient } from '../komodo/client.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
+import { createTelegram, TelegramError, type TelegramFetch } from './telegram.ts';
+import { formatMessage } from './texts.ts';
+import { readToken, writeToken } from './token.ts';
+
+type VarClient = Pick<KomodoClient, 'createVariable' | 'getVariable' | 'updateVariableValue'>;
+
+export function registerNotifierRoutes(app: FastifyInstance, config: Pick<Config, 'secretsDir' | 'komodoUrl'>, db: Db, deps: { fetch: TelegramFetch; client(baseUrl: string, jwt: string): VarClient }) {
+  app.get('/api/settings/notifications', async () => ({
+    chat_id: getSetting(db, 'telegram.chat_id'),
+    topic_id: Number(getSetting(db, 'telegram.topic_id')) || null,
+    token_set: !!(await readToken(config.secretsDir)),
+  }));
+
+  app.put<{ Body: { token?: string; chat_id: string; topic_id?: number | null } }>(
+    '/api/settings/telegram',
+    { schema: { body: { type: 'object', required: ['chat_id'], additionalProperties: false, properties: {
+      token: { type: 'string', pattern: '^[0-9]{3,20}:[A-Za-z0-9_-]{20,128}$' },
+      chat_id: { type: 'string', pattern: '^(-?[0-9]{1,20}|@[A-Za-z0-9_]{3,64})$' },
+      topic_id: { type: ['integer', 'null'], minimum: 1 },
+    } } } },
+    async (request, reply) => {
+      const { chat_id, topic_id } = request.body;
+      const token = request.body.token ?? (await readToken(config.secretsDir));
+      if (!token) return reply.code(400).send({ error: 'no_token', message: 'Токен бота не задан.' });
+      try {
+        await createTelegram(token, deps.fetch).sendMessage({ chatId: chat_id, topicId: topic_id, text: formatMessage('test', {}) });
+      } catch (e) {
+        if (e instanceof TelegramError && e.kind === 'api') return reply.code(400).send({ error: 'telegram_failed', message: e.message });
+        return reply.code(502).send({ error: 'telegram_unreachable', message: 'Не удалось связаться с Telegram.' });
+      }
+      if (request.body.token) await writeToken(config.secretsDir, token);
+      setSetting(db, 'telegram.chat_id', chat_id);
+      setSetting(db, 'telegram.topic_id', topic_id ? String(topic_id) : '');
+      addRevision(db, request.session!.username, 'Настройки: Telegram', { chat_id, topic_id: topic_id ?? null, token_changed: !!request.body.token });
+      if (request.body.token) {
+        const name = 'ORBIT_TELEGRAM_BOT_TOKEN';
+        const c = deps.client(config.komodoUrl, request.session!.jwt);
+        try {
+          try {
+            await c.createVariable({ name, value: token, is_secret: true });
+          } catch (e) {
+            const v = await c.getVariable(name).catch(() => null);
+            if (!v) throw e;
+            if (!v.is_secret) return reply.code(409).send({ error: 'variable_not_secret', message: `Переменная ${name} в Komodo уже есть и не секретная: токен сохранён в Orbit, секрет Komodo не обновлён.` });
+            await c.updateVariableValue({ name, value: token });
+          }
+        } catch (e) {
+          request.log.error({ status: e instanceof KomodoError ? e.status : undefined }, 'настройки: секрет Telegram');
+          return reply.code(502).send({ error: 'komodo_failed', message: 'Токен сохранён в Orbit, но секрет Komodo не обновлён.' });
+        }
+      }
+      return { ok: true };
+    },
+  );
+}

@@ -349,6 +349,7 @@ describe('шаг 3 и завершение', () => {
     expect(JSON.parse(String(init.body))).toMatchObject({ chat_id: '-1001', message_thread_id: 7 });
     expect((await post('/api/setup/telegram/confirm')).statusCode).toBe(200);
     expect(client.createVariable).toHaveBeenCalledWith({ name: 'ORBIT_TELEGRAM_BOT_TOKEN', value: TOKEN, is_secret: true });
+    expect(readFileSync(join(dir, 'telegram-bot-token'), 'utf8')).toBe(TOKEN);
     const dump = JSON.stringify([db.prepare('SELECT * FROM settings').all(), db.prepare('SELECT * FROM revisions').all()]);
     expect(dump).not.toContain(TOKEN);
     expect(dump).toContain('-1001');

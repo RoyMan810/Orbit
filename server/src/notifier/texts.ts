@@ -1,0 +1,89 @@
+// Тексты сообщений Notifier (ТЗ 12.2): русский, HTML; каждое подставляемое значение экранируется.
+export const MAX_LEN = 4096;
+
+export const esc = (s: unknown) => String(s ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+
+const p2 = (n: number) => String(n).padStart(2, '0');
+/** UTC, дд.мм.гггг чч:мм. */
+export function formatTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${p2(d.getUTCDate())}.${p2(d.getUTCMonth() + 1)}.${d.getUTCFullYear()} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
+}
+
+/** «1 ч 5 мин», «3 мин», «45 с». */
+export function formatDuration(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  if (s < 60) return `${s} с`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} мин`;
+  const h = Math.floor(m / 60);
+  return m % 60 ? `${h} ч ${m % 60} мин` : `${h} ч`;
+}
+
+export interface IncidentPayload {
+  incident_id: number;
+  object?: string;
+  title: string;
+  check_title?: string;
+  location?: string;
+  started_at: string;
+  closed_at?: string;
+  duration_s?: number;
+  cause?: { incident_id: number; object?: string; title: string };
+  skipped?: { check_title: string; location?: string }[];
+}
+
+/** controllerDomain: домен Orbit из применённой топологии; без него ссылки нет. */
+export function formatMessage(kind: string, payload: unknown, controllerDomain?: string): string {
+  const p = payload as IncidentPayload & { summary?: string; revision_id?: number };
+  const link = controllerDomain ? `\n<a href="${esc(`https://${controllerDomain}/incidents/${p.incident_id}`).replaceAll('"', '&quot;')}">Открыть в Orbit</a>` : '';
+  const body = () =>
+    [
+      p.location ? `Где: ${esc(p.location)}` : '',
+      p.check_title ? `Проверка: ${esc(p.check_title)}` : '',
+    ].filter(Boolean);
+  const skipped = p.skipped?.length ? [`Не проверялись из-за этой причины: ${p.skipped.map((s) => esc(s.location ? `${s.check_title} (${s.location})` : s.check_title)).join(', ')}`] : [];
+  switch (kind) {
+    case 'incident.open':
+      return [`🔴 <b>Инцидент: ${esc(p.title)}</b>`, ...body(), `Начало: ${formatTime(p.started_at)} UTC`, ...skipped].join('\n') + link;
+    case 'incident.close':
+      return [
+        `🟢 <b>Закрыт: ${esc(p.title)}</b>`, ...body(), `Начало: ${formatTime(p.started_at)} UTC`,
+        ...(p.duration_s !== undefined ? [`Длительность: ${formatDuration(p.duration_s)}`] : []),
+      ].join('\n') + link;
+    case 'incident.reopen':
+      return [`🔴 <b>Снова открыт: ${esc(p.title)}</b>`, ...body(), `Начало первой неудачи: ${formatTime(p.started_at)} UTC`].join('\n') + link;
+    case 'incident.absorbed':
+      return `ℹ️ Причина найдена: ${esc(p.title)} входит в инцидент ${esc(p.cause?.title)}` + link;
+    case 'config.applied':
+      return `⚙️ Применены изменения конфигурации: ${esc(p.summary)}${p.revision_id ? ` (ревизия ${esc(p.revision_id)})` : ''}`;
+    case 'test':
+      return '🧪 Orbit: тестовое сообщение. Если вы его видите, уведомления работают.';
+    default:
+      return `Orbit: ${esc(kind)}`;
+  }
+}
+
+/** Режет по строкам на части не длиннее MAX_LEN; слишком длинную строку режет, не разрывая сущность &...;. */
+export function splitMessage(text: string, max = MAX_LEN): string[] {
+  if (text.length <= max) return [text];
+  const parts: string[] = [];
+  let cur = '';
+  const push = () => { if (cur) parts.push(cur); cur = ''; };
+  for (let line of text.split('\n')) {
+    while (line.length > max) {
+      let cut = max;
+      const amp = line.lastIndexOf('&', cut - 1);
+      if (amp >= 0 && line.indexOf(';', amp) < 0 || amp >= 0 && line.indexOf(';', amp) >= cut) cut = amp;
+      if (cut === 0) cut = max;
+      push();
+      parts.push(line.slice(0, cut));
+      line = line.slice(cut);
+    }
+    if (cur && cur.length + 1 + line.length > max) push();
+    cur = cur ? `${cur}\n${line}` : line;
+  }
+  push();
+  return parts;
+}

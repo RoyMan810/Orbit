@@ -11,6 +11,9 @@ import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
 import { startIngressReload } from './scheduler/ingress-reload.ts';
+import { startNotifier } from './notifier/queue.ts';
+import { startDeadman } from './notifier/deadman.ts';
+import { registerNotifierRoutes } from './notifier/routes.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -33,6 +36,9 @@ export async function buildApp(
   markInterruptedProcedures(db);
   const reload = startIngressReload({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => reload.stop());
+  const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
+  const deadman = startDeadman({ db, log: app.log });
+  app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
   app.addHook('onClose', async () => db.close());
 
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
@@ -42,6 +48,7 @@ export async function buildApp(
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
+  registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient);
