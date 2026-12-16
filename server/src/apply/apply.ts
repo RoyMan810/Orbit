@@ -7,6 +7,7 @@ import { runCheck } from '../firewall/check.ts';
 import { collectFirewall } from '../firewall/observe.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
+import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
@@ -438,6 +439,11 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   if (softFail && status === 'succeeded') status = 'failed';
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
+  if (status === 'succeeded' && plan.steps.length) {
+    const shown = plan.steps.slice(0, 8).map((s) => s.summary);
+    if (plan.steps.length > 8) shown.push(`и ещё ${plan.steps.length - 8}`);
+    enqueue(db, 'config.applied', { summary: shown.join('; ') });
+  }
   emit({ type: 'done', status, ...(error ? { error } : {}) });
   return status;
 }
