@@ -355,6 +355,13 @@ describe('M5: link-from, мониторинг, схема', () => {
     t.monitoring = { points: ['zz'] };
     expect(check(t).some((i) => i.severity === 'error' && i.path === 'monitoring.points[0]')).toBe(true);
   });
+  it('R8: пустые points: проверяются серверы с ролью monitoring', () => {
+    const t = twoServers();
+    t.servers[2].roles = ['test-node', 'monitoring'];
+    reg.roleOwner('test-node')!.role.avoid_monitoring_point = true;
+    t.monitoring = { points: [] };
+    expect(validateTopology(t, reg).filter((i) => i.rule === 'R8').map((i) => i.path)).toEqual(['monitoring.points[1]']);
+  });
   it('схема: границы мониторинга, service_user, deadman_url, windows убрано', () => {
     const t = twoServers();
     const bad = (m: (t: Topology) => void) => { const x = twoServers(); m(x); return check(x).some((i) => i.rule === 'schema'); };

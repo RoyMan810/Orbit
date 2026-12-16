@@ -362,14 +362,16 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   }
 
   // ---- R8: точки наблюдения (ТЗ 6)
-  const points = t.monitoring?.points ?? [];
+  // пустой список: точки по умолчанию, серверы с ролью monitoring (как в движке инцидентов)
+  const explicit = t.monitoring?.points ?? [];
+  const points = explicit.length ? explicit : t.servers.filter((_, si) => bySi[si].some((p) => p.name === 'monitoring')).map((s) => s.id);
   points.forEach((id, i) => {
     const si = t.servers.findIndex((s) => s.id === id);
     if (si < 0) add('R6', `monitoring.points[${i}]`, `Точка наблюдения "${id}" не найдена среди серверов.`, 'Выберите сервер из списка серверов топологии.');
     else if (!bySi[si].some((p) => p.name === 'monitoring')) add('R6', `monitoring.points[${i}]`, `На сервере "${id}" нет роли monitoring, а он указан точкой наблюдения.`, 'Добавьте серверу роль monitoring или уберите его из точек.');
   });
   const warn = (path: string, message: string, hint: string) => issues.push({ rule: 'R8', severity: 'warning', path, message, hint });
-  if (points.length === 1) warn('monitoring.points', 'Точка наблюдения одна: если она недоступна, сбои не будут замечены.', 'Добавьте вторую точку на независимом сервере.');
+  if (explicit.length === 1) warn('monitoring.points', 'Точка наблюдения одна: если она недоступна, сбои не будут замечены.', 'Добавьте вторую точку на независимом сервере.');
   points.forEach((id, i) => {
     const si = t.servers.findIndex((s) => s.id === id);
     const bad = si >= 0 && bySi[si].find((p) => p.role.avoid_monitoring_point);
