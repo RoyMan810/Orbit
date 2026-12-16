@@ -53,6 +53,9 @@ services:
     volumes:
       - keys:/config/keys
       - ${COMPOSE_KOMODO_BACKUPS_PATH}:/backups
+      # Orbit: Core проверяет сертификат приёмника Orbit по системному хранилищу своего контейнера (стенд M5, K1); корни хоста,
+      # в том числе частного УЦ контроллера, должны быть видны Core, иначе alerter не доставит события (ADR 0006)
+      - /etc/ssl/certs:/etc/ssl/certs:ro
 
   periphery:
     # Orbit: образ закреплён по digest

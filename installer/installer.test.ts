@@ -60,6 +60,29 @@ describe('installer', () => {
     expect(read('orbit.compose.yaml')).toContain('ORBIT_IPV6');
   });
 
+  it('Gatus не в compose Orbit: его рендерит образ Orbit по модулю monitoring-gatus в /opt/orbit/gatus', () => {
+    expect(read('orbit.compose.yaml')).not.toMatch(/^\s+gatus:/m);
+    expect(readdirSync(templates)).not.toContain('gatus.config.yaml');
+    const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
+    expect(sh).toContain('render-controller-gatus.ts');
+    expect(sh).toContain('docker compose -p orbit-gatus up -d');
+    expect(sh).not.toContain('$ROOT/orbit/gatus');
+    // секрет приёмника только окружением (-e без значения): аргументы видны в списке процессов
+    expect(sh).toMatch(/ORBIT_HOOK_GATUS="\$HOOK_GATUS" docker run [^\n]*-e ORBIT_HOOK_GATUS /);
+    expect(sh).not.toMatch(/--hook-secret|-e ORBIT_HOOK_GATUS=/);
+    // повторный запуск не перерендеривает стек под управлением Orbit; секрет создаётся до chown каталога секретов
+    const gatus = sh.slice(sh.indexOf('GATUS="$ROOT/gatus"'));
+    expect(gatus.indexOf('[ -e "$GATUS/.orbit-installed" ]')).toBeLessThan(gatus.indexOf('render-controller-gatus.ts'));
+    expect(sh).toContain('touch "$GATUS/.orbit-installed"');
+    expect(sh.indexOf('HOOK_GATUS=$(secret')).toBeLessThan(sh.indexOf('chown -R 10001:10001'));
+  });
+
+  it('Komodo Core видит корни хоста: /etc/ssl/certs только для чтения (отклонение, K1 стенда M5)', () => {
+    const yaml = read('komodo.compose.yaml');
+    const core = yaml.slice(yaml.indexOf('  core:'), yaml.indexOf('  periphery:'));
+    expect(core).toMatch(/^\s+- \/etc\/ssl\/certs:\/etc\/ssl\/certs:ro$/m);
+  });
+
   it('Periphery контроллера видит /opt по тому же пути', () => {
     const yaml = read('komodo.compose.yaml');
     expect(yaml.slice(yaml.indexOf('  periphery:'))).toMatch(/^\s+- \/opt:\/opt$/m);
