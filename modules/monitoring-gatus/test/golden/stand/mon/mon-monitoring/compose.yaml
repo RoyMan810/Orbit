@@ -21,12 +21,12 @@ services:
   probe:
     # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов пробы.
     # image + pull_policy: build: без них Komodo падает на compose pull (стенд M5, B2)
-    image: orbit-probe:a775d23670b2
+    image: orbit-probe:8a9fe22d102e
     pull_policy: build
     build:
       context: ./probe
       labels:
-        orbit.probe.sha256: a775d23670b22cf6cbb034d8627800c5666f5fc2205b7276f395496af9e1f6ad
+        orbit.probe.sha256: 8a9fe22d102e5789bf369d0bbcb4c3d64a28d6153cbb48312cf05f57ce0443ed
     container_name: orbit-gatus-probe
     restart: unless-stopped
     network_mode: host
