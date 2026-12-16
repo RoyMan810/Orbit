@@ -13,11 +13,11 @@ describe('ingress-nginx: хук firewall', () => {
     expect(rules([panel, controller], 'acme_http01').sort()).toEqual(['443/tcp any', '80/tcp any']);
     expect(rules([panel], 'custom').sort()).toEqual(['443/tcp any', '80/tcp any']);
   });
-  it('только контроллер с ACME -> 80 any, 443 admin и managed', () => {
-    expect(rules([controller], 'acme_http01').sort()).toEqual(['443/tcp admin', '443/tcp managed', '80/tcp any']);
+  it('только контроллер с ACME -> 80 и 443 для всех (CR-27)', () => {
+    expect(rules([controller], 'acme_http01').sort()).toEqual(['443/tcp any', '80/tcp any']);
   });
-  it('только контроллер со своим сертификатом -> без 80', () => {
-    expect(rules([controller], 'custom')).toEqual(['443/tcp admin', '443/tcp managed']);
+  it('только контроллер со своим сертификатом -> 443 для всех, без 80', () => {
+    expect(rules([controller], 'custom')).toEqual(['443/tcp any']);
   });
   it('без сайтов -> пусто', () => {
     expect(rules([], 'acme_http01')).toEqual([]);
