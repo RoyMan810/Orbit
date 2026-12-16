@@ -65,7 +65,8 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
     throw new PlanError(`порт SSH сервера ${server} в топологии ${ssh_port}, а sshd ${s.sshd_port === null ? 'не прочитан (порт sshd не определён)' : `слушает ${s.sshd_port}`}; исправьте топологию`);
   }
   if (t.servers.find((x) => x.id === server)?.roles.includes('controller')) {
-    for (const o of t.servers) {
+    // агент самого контроллера ходит к core внутри сети Docker (ws://core:9120), его адрес не нужен
+    for (const o of t.servers.filter((x) => x.id !== server)) {
       if (!o.address || !isIP(o.address)) throw new PlanError(`агент сервера ${o.id} не сможет подключиться к контроллеру после включения UFW: в топологии нет IP-адреса сервера ${o.id}`);
     }
   }

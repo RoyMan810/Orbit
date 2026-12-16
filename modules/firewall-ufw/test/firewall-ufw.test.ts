@@ -123,3 +123,12 @@ describe('шаблоны', () => {
     expect(out).not.toContain('eval');
   });
 });
+
+describe('read.sh', () => {
+  // терминал Komodo — TTY: без --no-pager systemctl запускает less, и его ESC-последовательности ломают заголовки секций (стенд M4)
+  it('systemctl в stdout вызывается без пейджера', () => {
+    const lines = readFileSync(join(modDir, 'templates/read.sh'), 'utf8').split('\n').filter((l) => /systemctl\s/.test(l) && !l.startsWith('#'));
+    expect(lines.length).toBeGreaterThan(0);
+    for (const l of lines) expect(l).toContain('--no-pager');
+  });
+});

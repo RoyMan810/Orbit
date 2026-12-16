@@ -119,6 +119,9 @@ describe('шаг firewall.apply в плане', () => {
     t.firewall.per_server = { main: { manage: true } };
     t.servers[1].address = 'host.example';
     expect(() => plan({ main: info({ state: parseObserved(fixture('ubuntu-24.04-inactive')) }) }, t)).toThrow(/агент сервера sub не сможет подключиться к контроллеру после включения UFW/);
+    t.servers[1].address = '192.0.2.5';
+    delete t.servers[0].address;
+    expect(() => plan({ main: info({ state: parseObserved(fixture('ubuntu-24.04-inactive')) }) }, t)).not.toThrow();
   });
   it('хеш учитывает data шага', () => {
     const a = plan({ main: info({ desired: [{ ...ssh, from: '198.51.100.8' }] }) }).hash;
