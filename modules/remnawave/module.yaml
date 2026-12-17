@@ -15,7 +15,7 @@ roles:
     # Официальной инструкции бэкапа нет: pg_dump -Fc БД панели + .env (APP_SECRET подписывает токены API). Valkey не бэкапится (README)
     backup:
       postgres:
-        - {name: remnawave.panel, container: remnawave-db, database: postgres, user: postgres, verify_tables: [users, nodes], migrations_table: _prisma_migrations}
+        - {name: db, container: remnawave-db, database: postgres, user: postgres, verify_tables: [users, nodes], migrations_table: _prisma_migrations}
       files: [.env]
       stop: [remnawave]
     # хук checks читает только токен Orbit (hooks/lib/checks.ts); пароль администратора в фоновый файл не попадает
