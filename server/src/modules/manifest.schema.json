@@ -206,7 +206,21 @@
         "network_mode": { "type": "string", "description": "Например host" },
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
         "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
-        "placement": { "enum": ["link-from"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; вручную не назначается" },
+        "placement": { "enum": ["link-from", "has-backup"], "description": "has-backup: ядро ставит роль на серверы с ролью, у которой непустой backup, и на контроллер, если модуль включён (вручную не назначается). link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; вручную не назначается" },
+        "migrates_on_start": { "type": "boolean", "description": "Роль мигрирует БД при старте: откат образа без восстановления БД невозможен (ADR 0007)" },
+        "backup": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Что бэкапить у роли (ADR 0007, modules/backup/job.schema.json)",
+          "properties": {
+            "postgres": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["name", "container", "database", "user"], "properties": {
+              "name": { "type": "string" }, "container": { "type": "string" }, "database": { "type": "string" }, "user": { "type": "string" },
+              "verify_tables": { "type": "array", "items": { "type": "string" } }, "migrations_table": { "type": "string" } } } },
+            "volumes": { "type": "array", "items": { "type": "string" } },
+            "files": { "type": "array", "items": { "type": "string" } },
+            "stop": { "type": "array", "items": { "type": "string" } }
+          }
+        },
         "checks_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хуку checks в фоне: только они попадают в файл секретов контроллера (CR-28 п. 1)" },
         "link_options": { "type": "boolean", "description": "Хук options этой роли отдаёт options.service_user (имена пользователей для links[].service_user, экран Каскады)" },
         "avoid_monitoring_point": { "type": "boolean", "description": "R8: сервер с этой ролью не стоит делать точкой наблюдения (предупреждение)" },
