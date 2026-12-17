@@ -8,6 +8,8 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { placedRoles, variableName } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
 
+/** Значение секретной Variable для служебного пользователя Komodo: хуку его отдавать нельзя. */
+export const MASKED = '#########';
 const SAFE = /^[A-Za-z0-9-]+$/;
 
 const nameOf = (server: string, module: string, role: string) => {
@@ -18,12 +20,14 @@ const nameOf = (server: string, module: string, role: string) => {
 const dirOf = (secretsDir: string) => join(secretsDir, 'roles');
 
 /** Секреты роли из файла; null: файла нет или он не разобран. */
-export async function readRoleSecrets(secretsDir: string, server: string, module: string, role: string): Promise<Record<string, string> | null> {
+export async function readRoleSecrets(secretsDir: string, server: string, module: string, role: string, only?: string[]): Promise<Record<string, string> | null> {
   const text = await readFile(join(dirOf(secretsDir), nameOf(server, module, role)), 'utf8').catch(() => null);
   if (text === null) return null;
   try {
     const v = JSON.parse(text) as unknown;
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, string>) : null;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+    // файл роли общий для checks и обновления (CR-30): каждый хук видит только свои объявленные ключи
+    return only ? (Object.fromEntries(Object.entries(v).filter(([k]) => only.includes(k))) as Record<string, string>) : (v as Record<string, string>);
   } catch {
     return null;
   }
@@ -40,11 +44,11 @@ async function write(secretsDir: string, file: string, secrets: Record<string, s
   await rename(tmp, path);
 }
 
-/** Роли топологии, которым нужен файл: с хуком checks и стеком. */
+/** Роли топологии, которым нужен файл: со стеком и хуком checks или с update_secrets (CR-30). В файл идёт объединение checks_secrets и update_secrets. */
 function wanted(registry: ModuleRegistry, topology: Topology) {
   return placedRoles(topology, registry)
-    .filter((p) => p.moduleId && p.role.stack && registry.get(p.moduleId)?.hooks?.checks)
-    .map((p) => ({ file: nameOf(p.server.id, p.moduleId!, p.name), module: p.moduleId!, declared: p.role.checks_secrets ?? [] }));
+    .filter((p) => p.moduleId && p.role.stack && (registry.get(p.moduleId)?.hooks?.checks || p.role.update_secrets?.length))
+    .map((p) => ({ file: nameOf(p.server.id, p.moduleId!, p.name), module: p.moduleId!, declared: [...new Set([...(p.role.checks_secrets ?? []), ...(p.role.update_secrets ?? [])])] }));
 }
 
 /**

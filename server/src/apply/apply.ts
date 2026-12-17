@@ -10,7 +10,7 @@ import { addRevision, finishProcedure } from '../journal.ts';
 import { applyBackupToken } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
-import { syncRoleSecrets } from '../monitoring/role-secrets.ts';
+import { MASKED, readRoleSecrets, syncRoleSecrets } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
@@ -47,6 +47,8 @@ export interface ApplyDeps {
   monitoring?: MonitoringInfo | null;
   /** Каталог секретов контроллера: сюда пишутся секреты ролей для хука checks в фоне (CR-28 п. 1). */
   secretsDir?: string;
+  /** Фон (автообновление, CR-30): секреты хуков берутся из файла роли в этом каталоге, а не из Variables Komodo (служебному пользователю они приходят маской). */
+  roleSecretsDir?: string;
 }
 
 /**
@@ -82,18 +84,26 @@ export function reloadCommand(d: { run_directory: string; project_name: string; 
   return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service!)} sh -c ${q(d.command!)}`;
 }
 
-/** Секреты роли для хука: только объявленные в stack.secrets; значения по getVariable от имени администратора. */
-export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string): Promise<Record<string, string>> {
+/**
+ * Секреты роли для хука: только объявленные в stack.secrets и hook_secrets; значения по getVariable от имени администратора.
+ * background (CR-30): значения из файла роли, только update_secrets. Значение-маска Komodo хуку не отдаётся никогда.
+ */
+export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string, background?: { secretsDir: string; server: string }): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  const stack = registry.get(moduleId)?.roles[role]?.stack;
-  for (const s of [...(stack?.secrets ?? []), ...(stack?.hook_secrets ?? [])]) {
-    try {
-      out[s] = (await client.getVariable(variableName(moduleId, s))).value;
-    } catch (e) {
-      // Variable ещё нет (до install): хук получает только существующие секреты
-      if (!(e instanceof KomodoError)) throw e;
+  const r = registry.get(moduleId)?.roles[role];
+  if (background) {
+    Object.assign(out, await readRoleSecrets(background.secretsDir, background.server, moduleId, role, r?.update_secrets ?? []));
+  } else {
+    for (const s of [...(r?.stack?.secrets ?? []), ...(r?.stack?.hook_secrets ?? [])]) {
+      try {
+        out[s] = (await client.getVariable(variableName(moduleId, s))).value;
+      } catch (e) {
+        // Variable ещё нет (до install): хук получает только существующие секреты
+        if (!(e instanceof KomodoError)) throw e;
+      }
     }
   }
+  for (const [k, v] of Object.entries(out)) if (v === MASKED) delete out[k];
   return out;
 }
 
@@ -317,7 +327,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         // хук remove работает с ролью, которой уже нет в черновике: контекст из применённой топологии
         const topo = data.applied ? d.applied! : d.topology;
         const server = (data.server as string | undefined) ?? s.server;
-        const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role);
+        const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role, d.roleSecretsDir ? { secretsDir: d.roleSecretsDir, server } : undefined);
         Object.values(roleSecrets).forEach((v) => known.add(v));
         const out: HookOutput = await runHook(
           file,
