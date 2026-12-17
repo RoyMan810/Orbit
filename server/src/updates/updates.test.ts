@@ -220,7 +220,7 @@ describe('процедура обновления', () => {
     expect(windows()).toBe(0);
     expect(notified('update.result')[0]).toMatchObject({ result: 'rolled_back' });
   });
-  it('роль с migrates_on_start: сбой health = needs_restore, откат не выполняется, окно закрыто', async () => {
+  it('роль с migrates_on_start: сбой health = needs_restore, откат не выполняется, окно остаётся до решения (ADR 0007)', async () => {
     terminal((cmd) => cmd.includes("'core'"));
     const backup = vi.fn(async () => ({ ok: true, backupId: 42 }) as BackupOutcome);
     const { id, result } = await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 }, { backup });
@@ -231,7 +231,8 @@ describe('процедура обновления', () => {
     expect(JSON.parse(proc(id).details)).toMatchObject({ needs_restore: true, backup_id: 42, result: 'needs_restore' });
     expect(proc(id).status).toBe('failed');
     expect(readPins(db)).toHaveLength(1);
-    expect(windows()).toBe(0);
+    expect(windows()).toBe(1);
+    expect(JSON.parse(proc(id).details).window_id).toBeTypeOf('number');
     expect(notified('update.result')[0]).toMatchObject({ result: 'needs_restore', backup_id: 42 });
     expect(formatMessage('update.result', notified('update.result')[0], 'orbit.example.com')).toContain('#42');
   });
@@ -382,6 +383,7 @@ describe('API', () => {
       expect(r.statusCode).toBe(202);
       expect(restore).toHaveBeenCalledWith(7, 'admin');
       expect(readPins(db)).toEqual([]);
+      expect(windows()).toBe(0); // окно, оставленное сбоем, закрыто решением администратора
     });
     it('у обычной процедуры отката нет', async () => {
       const { id } = await update();

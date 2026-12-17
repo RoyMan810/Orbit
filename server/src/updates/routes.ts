@@ -96,7 +96,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
     async (request, reply) => {
       const row = d.db.prepare("SELECT details FROM procedures WHERE id = ? AND kind = 'module.update'").get(Number(request.params.id)) as { details: string } | undefined;
       if (!row) return reply.code(404).send({ error: 'not_found', message: 'Процедура обновления не найдена.' });
-      const det = JSON.parse(row.details) as { module: string; image: string; needs_restore?: boolean; backup_id?: number | null; before_pin?: { role: string; tag: string; digest: string; prev_tag: string | null; prev_digest: string | null; verified: number } | null };
+      const det = JSON.parse(row.details) as { module: string; image: string; needs_restore?: boolean; backup_id?: number | null; window_id?: number; before_pin?: { role: string; tag: string; digest: string; prev_tag: string | null; prev_digest: string | null; verified: number } | null };
       if (!det.needs_restore || !det.backup_id) return reply.code(409).send({ error: 'no_restore_needed', message: 'У этой процедуры нет сбоя с миграцией и копии pre_update.' });
       if (!d.restore) return reply.code(501).send({ error: 'restore_unavailable', message: 'Восстановление из копии в этой сборке Orbit не подключено.' });
       if (!request.body?.confirm_restore) return reply.code(400).send({ error: 'confirm_restore', message: `Будет возвращён прежний образ и восстановлена копия #${det.backup_id}: данные, записанные после копии, пропадут. Нужно отдельное подтверждение.`, backup_id: det.backup_id });
@@ -107,6 +107,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       else removePin(d.db, det.module, det.image);
       addRevision(d.db, author, `Обновления: откат ${det.module} с восстановлением копии #${det.backup_id}`, { procedure: Number(request.params.id) });
       const r = await d.restore(det.backup_id, author);
+      if (det.window_id) d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(det.window_id);
       return reply.code(202).send({ backup_id: det.backup_id, ...(r ?? {}) });
     },
   );

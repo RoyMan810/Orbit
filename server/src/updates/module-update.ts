@@ -243,9 +243,12 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
     error = `исход неизвестен: ${msg(e)}`;
     d.log.error({ module: p.module, err: msg(e) }, 'обновление: непредвиденный сбой');
   } finally {
-    // окно закрывается при любом исходе
-    closeWindow(d.db, windowId);
   }
+  // ADR 0007: при сбое с миграцией окно остаётся до решения администратора (откат через /rollback или удаление окна на экране окон)
+  if (result === 'needs_restore' && windowId !== null) {
+    d.db.prepare('UPDATE maintenance_windows SET duration_minutes = 10080 WHERE id = ?').run(windowId);
+    details.window_id = windowId;
+  } else closeWindow(d.db, windowId);
   details.result = result;
   details.warnings = warnings;
   if (result === 'needs_restore') Object.assign(details, { needs_restore: true, backup_id: backupId ?? null });
