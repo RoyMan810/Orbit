@@ -94,12 +94,13 @@ function Decision({ m, onDone }: { m: UpdateModule; onDone: () => void }) {
   const backup = m.last_update!.details.backup_id ?? null;
   const [ask, setAsk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [started, setStarted] = useState(false);
+  const rb = m.last_update!.rollback ?? null;
+  // ход отката: свежезапущенный или уже идущий (после перезагрузки страницы); карточка остаётся, пока откат не завершился успехом
+  const [procId, setProcId] = useState<number | null>(rb?.status === 'running' ? rb.procedure_id : null);
   const go = async () => {
     setErr(null);
     try {
-      await api(`/api/updates/${id}/rollback`, 'POST', { confirm_restore: true });
-      setStarted(true);
+      setProcId((await api<{ procedure_id: number }>(`/api/updates/${id}/rollback`, 'POST', { confirm_restore: true })).procedure_id);
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -109,7 +110,8 @@ function Decision({ m, onDone }: { m: UpdateModule; onDone: () => void }) {
       <strong>{t.decision}: {m.module}</strong>
       <p>{backup ? t.decisionText(backup) : t.noBackupId}</p>
       {err && <p role="alert">{err}</p>}
-      {started ? <p role="status">{text.proc.running(id)} <Link href="/journal">{text.proc.journal}</Link> <button onClick={onDone}>{text.backups.close}</button></p> : backup && (ask ? (
+      {rb && rb.status !== 'running' && rb.status !== 'succeeded' && procId === null && <p role="alert">{t.rollbackFailed(rb.status === 'unknown', rb.error)} <Link href="/journal">{text.proc.journal}</Link></p>}
+      {procId !== null ? <><Procedure id={procId} onDone={onDone} /> <Link href="/journal">{text.proc.journal}</Link></> : backup && (ask ? (
         <div role="alertdialog" style={{ border: '2px solid #b00020', padding: 12 }}>
           <strong>{t.rollbackDanger}</strong>{' '}
           <button onClick={() => void go()}>{t.rollbackOk}</button> <button onClick={() => setAsk(false)}>{t.cancel}</button>

@@ -331,7 +331,7 @@ export interface UpdateImage {
 export interface UpdateModule {
   module: string; auto_update: boolean; updating: boolean;
   roles: { role: string; migrates_on_start: boolean; auto_update_risk: boolean; images: UpdateImage[] }[];
-  last_update: { id: number; status: string; error: string | null; details: { result?: string; needs_restore?: boolean; backup_id?: number | null } } | null;
+  last_update: { id: number; status: string; error: string | null; details: { result?: string; needs_restore?: boolean; backup_id?: number | null }; rollback?: { procedure_id: number; status: string; error: string | null } | null } | null;
 }
 
 /** Размер файла для человека: двоичные единицы, неизвестный размер показывается как «—», а не «0». */

@@ -93,8 +93,15 @@ export async function buildApp(
   registerTransfer(app, ops);
   registerVerify(app, ops);
   registerRestore(app, ops);
-  // откат обновления: восстановление копии pre_update на том же сервере (confirm_dangerous уже получен маршрутом rollback); сбой pre_restore не блокирует откат
-  registerUpdates(app, { db, config, registry, log: app.log, clientFor: makeClient, restore: async (backupId, author) => ({ procedure_id: (await startRestore(ops, { kind: 'backup', id: backupId }, { preRestore: 'try' }, author)).id }) });
+  // откат обновления: восстановление копии pre_update на том же сервере только для ролей модуля, приложение не стартует до выкатки прежнего образа
+  // (confirm_dangerous уже получен маршрутом rollback); сбой pre_restore не блокирует откат
+  registerUpdates(app, {
+    db, config, registry, log: app.log, clientFor: makeClient,
+    restore: async (a) => {
+      const { id, done } = await startRestore(ops, { kind: 'backup', id: a.backupId }, { preRestore: 'try', roles: a.roles, noStart: true, finish: a.finish }, a.author);
+      return { procedure_id: id, done };
+    },
+  });
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.
