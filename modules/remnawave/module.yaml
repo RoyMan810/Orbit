@@ -85,3 +85,10 @@ hooks:
   options: hooks/options.ts
   firewall: hooks/firewall.ts
   checks: hooks/checks.ts
+# Источники новых версий (ТЗ 13). Теги релизов remnawave/backend без v (3.4.11) совпадают с тегом образа;
+# для node и subscription-page форма тега релиза не проверена на стенде (TODO: сверить при первой проверке версий)
+updates:
+  sources:
+    - {image: remnawave/backend, github: remnawave/backend}
+    - {image: remnawave/node, github: remnawave/node}
+    - {image: remnawave/subscription-page, github: remnawave/subscription-page}

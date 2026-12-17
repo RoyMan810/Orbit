@@ -291,6 +291,27 @@
     },
     "hooks_timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Таймаут одного запуска хука модуля, секунды (по умолчанию 60)" },
     "images": { "$ref": "#/definitions/relPath", "description": "Файл образов, закреплённых по digest" },
-    "compatibility": { "$ref": "#/definitions/relPath", "description": "Проверенные версии зависимостей" }
+    "compatibility": { "$ref": "#/definitions/relPath", "description": "Проверенные версии зависимостей" },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources"],
+      "description": "Где искать новые версии образов из images.lock; образа без источника проверка не касается",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["image", "github"],
+            "properties": {
+              "image": { "type": "string", "description": "Образ как в images.lock (без тега)" },
+              "github": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "Репозиторий GitHub owner/repo: Releases задают последнюю версию" },
+              "tag_prefix": { "type": "string", "description": "Префикс тега образа относительно тега релиза без ведущего v (например v)" }
+            }
+          }
+        }
+      }
+    }
   }
 }
