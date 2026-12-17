@@ -9,6 +9,8 @@ import { Firewall } from './Firewall.tsx';
 import { Incidents } from './Incidents.tsx';
 import { Cascades } from './Cascades.tsx';
 import { Settings } from './Settings.tsx';
+import { Backups } from './Backups.tsx';
+import { Updates } from './Updates.tsx';
 import { Overview } from './Overview.tsx';
 import { text } from './text.ts';
 import { Setup } from './Setup.tsx';
@@ -34,7 +36,7 @@ function App() {
       <header>
         <h1>Orbit</h1>
         <nav>
-          {([['/', text.nav.overview], ['/incidents', text.nav.incidents], ['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/cascades', text.nav.cascades], ['/firewall', text.nav.firewall], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/settings', text.nav.settings], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
+          {([['/', text.nav.overview], ['/incidents', text.nav.incidents], ['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/cascades', text.nav.cascades], ['/firewall', text.nav.firewall], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/backups', text.nav.backups], ['/updates', text.nav.updates], ['/settings', text.nav.settings], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
             <Link key={href} href={href} style={{ marginRight: 12, fontWeight: path === href ? 'bold' : 'normal' }}>{label}</Link>
           ))}
         </nav>
@@ -49,7 +51,9 @@ function App() {
         {path === '/topology' && <Topology />}
         {path === '/modules' && <Modules />}
         {path === '/firewall' && <Firewall />}
-        {path === '/plan' && <Plan />}</main>
+        {path === '/plan' && <Plan />}
+        {path === '/backups' && <Backups />}
+        {path === '/updates' && <Updates />}</main>
     </>
   );
 }

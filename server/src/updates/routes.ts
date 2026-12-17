@@ -114,6 +114,8 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
         if (!(e instanceof BackupError)) throw e;
         return reply.code(409).send({ error: 'restore_refused', message: e.message });
       }
+      // решение принято: карточка «нужно решение» на экране больше не показывается
+      d.db.prepare("UPDATE procedures SET details = json_set(details, '$.needs_restore', json('false')) WHERE id = ?").run(Number(request.params.id));
       if (det.window_id) d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(det.window_id);
       return reply.code(202).send({ backup_id: det.backup_id, ...(r ?? {}) });
     },
