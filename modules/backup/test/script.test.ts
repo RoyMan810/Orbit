@@ -120,4 +120,46 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(r.status).toBe(1);
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('pg_dump') });
   });
+
+  describe('ключ по ссылке и перенос копий', () => {
+    const TOKEN = 'A'.repeat(43);
+    const base = 'https://ctl.example.com/api/backup';
+    const file = 'main-svc-daily-20261217T030000Z.tar.gz.age';
+    const runMode = (mode: string, job: object, codes: string[] = []) => {
+      writeFileSync(join(dir, 'curl.codes'), codes.map((c) => `${c}\n`).join(''));
+      const r = spawnSync('sh', [script, mode, Buffer.from(JSON.stringify({ version: 1, mode, server: 'main', level: 'manual', postgres: [], volumes: [], files: [], ...job })).toString('base64')], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, ORBIT_ARCHIVE_DIR: archive, ORBIT_BACKUP_DIR: bdir, STUB_DIR: dir },
+      });
+      return { r, result: JSON.parse(r.stdout.trim().split('\n').pop()!) };
+    };
+
+    it('verify: ссылка ключа недействительна (404): ok=false, токен не в выводе', () => {
+      const { r, result } = runMode('verify', { file, key_url: `${base}/key/${TOKEN}` }, ['404|{}']);
+      expect(r.status).toBe(1);
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('ключ') });
+      expect(r.stdout + r.stderr).not.toContain(TOKEN);
+    });
+
+    it('verify без key_url: отказ', () => {
+      expect(runMode('verify', { file }).result.error).toContain('key_url');
+    });
+
+    it('get: файл появляется в /archive под итоговым именем, итог с sha256', () => {
+      const { r, result } = runMode('get', { file, transfer_url: `${base}/transfer/${TOKEN}` }, ['200|ENC']);
+      expect(r.status).toBe(0);
+      expect(result).toMatchObject({ ok: true, mode: 'get', file, bytes: 4 });
+      expect(result.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(readdirSync(archive)).toEqual([file]);
+      expect(r.stdout + r.stderr).not.toContain(TOKEN);
+    });
+
+    it('put: отправка curl -T; копии нет: ok=false', () => {
+      writeFileSync(join(archive, file), 'x');
+      const ok = runMode('put', { file, transfer_url: `${base}/upload/${TOKEN}` }, ['200|{}']);
+      expect(ok.result).toMatchObject({ ok: true, mode: 'put', file });
+      expect(curlLog()[0]).toContain('-T');
+      expect(runMode('put', { file: 'main-svc-daily-20200101T000000Z.tar.gz.age', transfer_url: `${base}/upload/${TOKEN}` }).result.ok).toBe(false);
+    });
+  });
 });
