@@ -38,7 +38,7 @@ export function Overview() {
       <h3>{t.split}</h3>
       {failed.split ? <p role="alert">{t.notLoaded}</p> : split.length ? <ul>{split.map((c) => <li key={c.id}>{t.splitItem(c.title, c.signals.filter((x) => x.state === 'fail').map((x) => x.point))}</li>)}</ul> : <p>{t.noSplit}</p>}
       <h3>{w.backups}</h3>
-      {failed.warns ? <p role="alert">{t.notLoaded}</p> : warns.length ? <ul>{warns.map((x, n) => <li key={n}>{x.message}</li>)}</ul> : <p>{w.none}</p>} <Link href="/backups">{w.toBackups}</Link>
+      {failed.warns ? <p role="alert">{t.notLoaded}</p> : warns.length ? <ul>{warns.map((x, n) => <li key={n}>{x.message}{x.code === 'no_key' && <> <Link href="/settings">{w.toSettings}</Link></>}</li>)}</ul> : <p>{w.none}</p>} <Link href="/backups">{w.toBackups}</Link>
       <h3>{w.updates}</h3>
       {mods.filter(needsDecision).map((m) => <p key={m.module} role="alert"><strong>{m.module}: {w.needsDecision}</strong></p>)}
       <p>{failed.mods ? t.notLoaded : avail ? w.updatesAvail(avail) : w.noUpdates} <Link href="/updates">{w.toUpdates}</Link></p>

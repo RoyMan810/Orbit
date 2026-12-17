@@ -301,6 +301,11 @@ describe('ежемесячная проверка', () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
     expect(codes()).toContain('no_key');
   });
+  it('ключа нет и серверов с backup нет: предупреждение о ключе остаётся', () => {
+    db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
+    db.prepare("DELETE FROM drafts WHERE id = 'applied'").run();
+    expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key']);
+  });
 });
 
 describe('восстановление', () => {
