@@ -118,7 +118,11 @@ do_run() {
   # команда pre многострочная: каждая целиком в одном sh -c (построчный read разрывал её, стенд M6)
   npre=$(jget '.pre // [] | length'); i=0
   while [ "$i" -lt "$npre" ]; do
-    sh -c "$(printf %s "$job" | jq -r ".pre[$i]")" >>$BDIR/pre.log 2>&1 </dev/null || die "команда pre завершилась с ошибкой: $(tail -n 3 $BDIR/pre.log | tr '\n' ' ' | cut -c1-300)"
+    sh -c "$(printf %s "$job" | jq -r ".pre[$i]")" >>$BDIR/pre.log 2>&1 </dev/null || {
+      # хвост лога без значений вида password=…, token: … (в логе km и docker бывают секреты)
+      tailtxt=$(tail -n 3 $BDIR/pre.log | sed -E 's/((PASSWORD|password|Password|TOKEN|token|Token|SECRET|secret|Secret|KEY|key|Key)[A-Za-z_]*[=:] *)[^ ]+/\1***/g' | tr '\n' ' ' | cut -c1-300)
+      die "команда pre завершилась с ошибкой${tailtxt:+: $tailtxt}"
+    }
     i=$((i + 1))
   done
   printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' | {
@@ -132,14 +136,20 @@ do_run() {
   while IFS= read -r pg; do
     ct=$(printf %s "$pg" | jq -r .container); user=$(printf %s "$pg" | jq -r .user); db=$(printf %s "$pg" | jq -r .database); name=$(printf %s "$pg" | jq -r .name)
     for t in $(printf %s "$pg" | jq -r '.verify_tables[]'); do
-      c=$(docker exec "$ct" psql -U "$user" -d "$db" -Atc "select count(*) from $t" </dev/null 2>/dev/null) || die "не удалось посчитать строки $name.$t"
-      rowsat=$(printf %s "$rowsat" | jq -c --arg n "$name" --arg t "$t" --argjson c "$c" '.[$n][$t] = $c')
+      ex=$(docker exec "$ct" psql -U "$user" -d "$db" -Atc "select to_regclass('$t') is not null" </dev/null 2>/dev/null) || die "не удалось проверить наличие таблицы $name.$t"
+      if [ "$ex" = t ]; then
+        c=$(docker exec "$ct" psql -U "$user" -d "$db" -Atc "select count(*) from $t" </dev/null 2>/dev/null) || die "не удалось посчитать строки $name.$t"
+        case $c in ''|*[!0-9]*) die "счётчик строк $name.$t не число" ;; esac
+      else
+        c=null # таблицы нет (например, бот ещё не мигрировал): копия делается, verify сообщит «таблицы нет»
+      fi
+      rowsat=$(printf %s "$rowsat" | jq -c --arg n "$name" --arg t "$t" --argjson c "$c" '.[$n][$t] = $c') || die "не удалось записать число строк $name.$t"
     done
   done <"$tmp/vt.list"
   # счётчики km («Backed up N items» по коллекциям): km restore возвращает 0 и при испорченной коллекции, сверка по ним (T8)
   esc=$(printf '\033')
-  counts=$(sed "s/$esc\[[0-9;]*m//g" $BDIR/pre.log | jq -Rn '[inputs | select(test("Backed up [0-9]+"))]')
-  printf %s "$job" | jq --argjson c "${counts:-[]}" --argjson r "$rowsat" 'del(.pre, .telegram) + {pg_rows: $r} + (if ($c | length) > 0 then {km_backed_up: $c} else {} end)' >$BDIR/manifest.json
+  counts=$(sed "s/$esc\[[0-9;]*m//g" $BDIR/pre.log | jq -Rn '[inputs | select(test("Backed up [0-9]+"))]') || die "не разобран лог pre"
+  printf %s "$job" | jq --argjson c "${counts:-[]}" --argjson r "$rowsat" 'del(.pre, .telegram) + {pg_rows: $r} + (if ($c | length) > 0 then {km_backed_up: $c} else {} end)' >$BDIR/manifest.json || die "не записан manifest.json"
   fn="$server-$scope-$level-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
   BACKUP_FILENAME=$fn AGE_PUBLIC_KEYS=$rcp BACKUP_RETENTION_DAYS=-1 backup >"$tmp/offen.log" 2>&1 || { tail -n 5 "$tmp/offen.log" >&2; die "backup (offen) завершился с ошибкой"; }
   out=$ARCHIVE/$fn.age
@@ -172,14 +182,21 @@ verify_one() { # $1 JSON одного postgres; печатает JSON прове
   fi
   [ -z "$err" ] && { docker cp "$root/dumps/$name.dump" "$verify_ct:/tmp/d.dump" >/dev/null 2>&1 &&
     docker exec "$verify_ct" pg_restore -U postgres -d postgres --no-owner --no-acl /tmp/d.dump >/dev/null 2>&1 || err="pg_restore завершился с ошибкой"; }
-  rows='{}'; mig=
+  rows='{}'; mig=; miss='[]'
   if [ -z "$err" ]; then
     for t in $(printf %s "$1" | jq -r '.verify_tables[]?'); do
-      c=$(pg_query "select count(*) from $t" 2>/dev/null) || c=0
-      rows=$(printf %s "$rows" | jq -c --arg t "$t" --argjson c "${c:-0}" '. + {($t):$c}')
-      want=$(jq -r --arg n "$name" --arg t "$t" '.pg_rows[$n][$t] // empty' "$root/manifest.json" 2>/dev/null)
+      ex=$(pg_query "select to_regclass('$t') is not null" 2>/dev/null) || { err=${err:-"не удалось проверить таблицу $t"}; continue; }
+      # "" = в manifest нет записи (старая копия), none = таблицы не было на момент копии, иначе число строк
+      want=$(jq -r --arg n "$name" --arg t "$t" '(.pg_rows[$n] // {}) as $p | if $p | has($t) then ($p[$t] // "none" | tostring) else "" end' "$root/manifest.json" 2>/dev/null) || want=
+      if [ "$ex" != t ]; then
+        if [ "$want" = none ]; then miss=$(printf %s "$miss" | jq -c --arg t "$t" '. + [$t]'); else err=${err:-"таблицы $t нет"}; fi
+        continue
+      fi
+      c=$(pg_query "select count(*) from $t" 2>/dev/null) || c=
+      case $c in ''|*[!0-9]*) err=${err:-"не удалось посчитать строки $t"}; continue ;; esac
+      rows=$(printf %s "$rows" | jq -c --arg t "$t" --argjson c "$c" '. + {($t):$c}')
       # пустая на момент копии таблица допустима; равенство не требуется: строки меняются между pg_dump и подсчётом
-      [ "${c:-0}" -gt 0 ] || [ "$want" = 0 ] || err="таблица $t пуста"
+      [ "$c" -gt 0 ] || [ "$want" = 0 ] || err=${err:-"таблица $t пуста"}
     done
     mt=$(printf %s "$1" | jq -r '.migrations_table // empty')
     case $mt in
@@ -190,8 +207,8 @@ verify_one() { # $1 JSON одного postgres; печатает JSON прове
     [ -z "$mt" ] || [ -n "$mig" ] || err=${err:-"таблица миграций пуста"}
   fi
   docker rm -f "$verify_ct" >/dev/null 2>&1; verify_ct=
-  jq -nc --arg n "$name" --arg e "$err" --argjson r "$rows" --arg m "$mig" \
-    '{name:$n,ok:($e==""),rows:$r} + (if $m!="" then {migration:$m} else {} end) + (if $e!="" then {error:$e} else {} end)'
+  jq -nc --arg n "$name" --arg e "$err" --argjson r "$rows" --arg m "$mig" --argjson ms "$miss" \
+    '{name:$n,ok:($e==""),rows:$r} + (if ($ms | length) > 0 then {missing_tables:$ms} else {} end) + (if $m!="" then {migration:$m} else {} end) + (if $e!="" then {error:$e} else {} end)'
 }
 
 do_verify() {
