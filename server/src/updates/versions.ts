@@ -1,0 +1,150 @@
+// Проверка новых версий образов модулей (ТЗ 13): GitHub Releases задают последний тег, HEAD манифеста в реестре даёт его digest.
+// Формы запросов по документации GitHub REST (releases/latest) и Docker Registry HTTP API v2; живым реестрам и GitHub из Orbit
+// ещё не предъявлялись (TODO: сверить на стенде при первой проверке). Источники объявляет манифест модуля (updates.sources).
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import type { Db } from '../db/index.ts';
+import type { ModuleRegistry } from '../modules/registry.ts';
+import { enqueue } from '../notifier/queue.ts';
+import { appliedTopology } from '../backup/run.ts';
+import { currentOf, readLock } from './pins.ts';
+
+type Fetch = typeof fetch;
+export interface VersionDeps {
+  db: Db;
+  registry: ModuleRegistry;
+  log: { warn(o: object, m: string): void };
+  fetch?: Fetch;
+  now?: () => Date;
+}
+
+/** Ошибка источника: проверка не удалась, это «неизвестно», а не «обновлений нет». */
+export class VersionCheckError extends Error {}
+/** Лимит GitHub (403/429 или X-RateLimit-Remaining: 0): остальные запросы этого прогона не делаются. */
+export class RateLimitError extends VersionCheckError {}
+
+const TIMEOUT_MS = 15_000;
+const UA = 'orbit-version-check';
+const MANIFEST_ACCEPT = [
+  'application/vnd.oci.image.index.v1+json',
+  'application/vnd.docker.distribution.manifest.list.v2+json',
+  'application/vnd.oci.image.manifest.v1+json',
+  'application/vnd.docker.distribution.manifest.v2+json',
+].join(', ');
+
+const get = (f: Fetch, url: string, init: RequestInit = {}) =>
+  f(url, { ...init, headers: { 'user-agent': UA, ...init.headers }, signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((e: unknown) => {
+    throw new VersionCheckError(`${new URL(url).host}: ${e instanceof Error ? e.message : String(e)}`);
+  });
+
+/** Последний релиз GitHub (без prerelease и черновиков): tag_name. */
+export async function latestRelease(f: Fetch, repo: string): Promise<string> {
+  const res = await get(f, `https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
+  if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))) {
+    throw new RateLimitError(`GitHub: лимит запросов исчерпан (${res.status})`);
+  }
+  if (res.status === 404) throw new VersionCheckError(`GitHub ${repo}: нет опубликованных релизов`);
+  if (!res.ok) throw new VersionCheckError(`GitHub ${repo}: ответ ${res.status}`);
+  const tag = ((await res.json().catch(() => ({}))) as { tag_name?: unknown }).tag_name;
+  if (typeof tag !== 'string' || !tag) throw new VersionCheckError(`GitHub ${repo}: в ответе нет tag_name`);
+  return tag;
+}
+
+/** `ghcr.io/o/r` и `postgres` (Docker Hub, library/) в реестр и репозиторий. */
+export function parseImage(image: string): { registry: 'ghcr.io' | 'docker.io'; repo: string } {
+  if (image.startsWith('ghcr.io/')) return { registry: 'ghcr.io', repo: image.slice('ghcr.io/'.length) };
+  const hub = image.replace(/^docker\.io\//, '');
+  if (/^[^/]*[.:][^/]*\//.test(hub)) throw new VersionCheckError(`реестр образа ${image} не поддерживается (только Docker Hub и ghcr.io)`);
+  return { registry: 'docker.io', repo: hub.includes('/') ? hub : `library/${hub}` };
+}
+
+/** Digest тега по HEAD манифеста (анонимный токен); индекс multi-arch отдаёт digest индекса, как в images.lock. */
+export async function fetchDigest(f: Fetch, image: string, tag: string): Promise<string> {
+  const { registry, repo } = parseImage(image);
+  const tokenUrl = registry === 'ghcr.io' ? `https://ghcr.io/token?scope=repository:${repo}:pull` : `https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull`;
+  const tr = await get(f, tokenUrl);
+  if (!tr.ok) throw new VersionCheckError(`${registry}: токен не выдан (${tr.status})`);
+  const tj = (await tr.json().catch(() => ({}))) as { token?: string; access_token?: string };
+  const token = tj.token ?? tj.access_token;
+  if (!token) throw new VersionCheckError(`${registry}: в ответе токена нет token`);
+  const base = registry === 'ghcr.io' ? 'https://ghcr.io' : 'https://registry-1.docker.io';
+  const res = await get(f, `${base}/v2/${repo}/manifests/${encodeURIComponent(tag)}`, { method: 'HEAD', headers: { accept: MANIFEST_ACCEPT, authorization: `Bearer ${token}` } });
+  if (res.status === 404) throw new VersionCheckError(`${image}:${tag}: тега нет в реестре`);
+  if (res.status === 429) throw new VersionCheckError(`${registry}: лимит запросов (429)`);
+  if (!res.ok) throw new VersionCheckError(`${image}:${tag}: реестр ответил ${res.status}`);
+  const digest = res.headers.get('docker-content-digest');
+  if (!digest || !/^sha256:[0-9a-f]{64}$/.test(digest)) throw new VersionCheckError(`${image}:${tag}: в ответе нет Docker-Content-Digest`);
+  return digest;
+}
+
+const stripV = (t: string) => t.replace(/^v/, '');
+
+/** Проверенная версия: тег есть в images.lock модуля или среди значений `verified` его compat.yaml. */
+export function isVerified(registry: ModuleRegistry, moduleId: string, image: string, tag: string): boolean {
+  if (readLock(registry, moduleId).some((i) => i.image === image && i.tag === tag)) return true;
+  const rel = registry.get(moduleId)?.compatibility;
+  if (!rel) return false;
+  const doc = parse(readFileSync(join(registry.dirOf(moduleId), rel), 'utf8')) as { verified?: Record<string, unknown>[] } | null;
+  return (doc?.verified ?? []).some((e) => Object.values(e).some((v) => typeof v !== 'object' && stripV(String(v)) === stripV(tag)));
+}
+
+/** Модули применённой топологии (включённые) с объявленными источниками. */
+export function updatableModules(db: Db, registry: ModuleRegistry): string[] {
+  const t = appliedTopology(db);
+  return Object.keys(t?.modules ?? {}).filter((m) => registry.get(m)?.updates?.sources.length);
+}
+
+export interface CheckSummary { checked: number; errors: number; rate_limited: boolean }
+
+/** Проверка всех образов с источником. Ошибка одного образа не мешает остальным; лимит GitHub прекращает обращения к GitHub. */
+export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
+  const f = d.fetch ?? fetch;
+  const at = (d.now ?? (() => new Date()))().toISOString();
+  const releases = new Map<string, Promise<string>>(); // один запрос на репозиторий за прогон
+  const sum: CheckSummary = { checked: 0, errors: 0, rate_limited: false };
+  for (const moduleId of updatableModules(d.db, d.registry)) {
+    for (const src of d.registry.get(moduleId)!.updates!.sources) {
+      const cur = currentOf(d.db, d.registry, moduleId, src.image);
+      if (!cur) {
+        d.log.warn({ module: moduleId, image: src.image }, 'версии: образ источника не найден в images.lock');
+        continue;
+      }
+      sum.checked++;
+      let tag: string | null;
+      let digest: string | null;
+      let error: string | null = null;
+      try {
+        if (sum.rate_limited) throw new RateLimitError('GitHub: лимит запросов исчерпан раньше в этом прогоне');
+        if (!releases.has(src.github)) releases.set(src.github, latestRelease(f, src.github));
+        tag = `${src.tag_prefix ?? ''}${stripV(await releases.get(src.github)!)}`;
+        // тег не новее текущего (тот же или откат): digest не запрашиваем
+        digest = tag === cur.tag ? cur.digest : await fetchDigest(f, src.image, tag);
+      } catch (e) {
+        if (e instanceof RateLimitError) sum.rate_limited = true;
+        error = e instanceof Error ? e.message : String(e);
+        sum.errors++;
+        tag = digest = null;
+        d.log.warn({ module: moduleId, image: src.image, err: error }, 'версии: проверка не удалась');
+      }
+      const verified = tag ? isVerified(d.registry, moduleId, src.image, tag) : false;
+      // при ошибке прежние доступная версия и «уведомлено» остаются, статус показывает error и checked_at
+      d.db.prepare(
+        `INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (module, image) DO UPDATE SET role = excluded.role, current_tag = excluded.current_tag, current_digest = excluded.current_digest,
+           available_tag = COALESCE(excluded.available_tag, available_tag), available_digest = COALESCE(excluded.available_digest, available_digest),
+           verified = CASE WHEN excluded.available_tag IS NULL THEN verified ELSE excluded.verified END, checked_at = excluded.checked_at, error = excluded.error`,
+      ).run(moduleId, cur.role ?? '', src.image, cur.tag, cur.digest, tag, digest, verified ? 1 : 0, at, error);
+      notifyAvailable(d.db, moduleId, src.image);
+    }
+  }
+  return sum;
+}
+
+/** «Доступно обновление»: один раз на новый тег (проверка идёт раз в сутки, повтор не шлётся). */
+function notifyAvailable(db: Db, module: string, image: string): void {
+  const v = db.prepare('SELECT * FROM versions WHERE module = ? AND image = ?').get(module, image) as { current_tag: string; available_tag: string | null; verified: number; notified_tag: string | null; error: string | null };
+  if (v.error || !v.available_tag || v.available_tag === v.current_tag || v.available_tag === v.notified_tag) return;
+  enqueue(db, 'update.available', { module, image, current: v.current_tag, tag: v.available_tag, verified: !!v.verified });
+  db.prepare('UPDATE versions SET notified_tag = ? WHERE module = ? AND image = ?').run(v.available_tag, module, image);
+}
