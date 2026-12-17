@@ -20,7 +20,8 @@ const DOCKER = `#!/bin/bash
 echo "$*" >>"$STUB_LOG"
 if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then exit 1; fi
 case "$*" in
-  *"km database backup"*) echo x >"$STUB_DUMP/t1.gz" ;;
+  *"km database backup"*) echo x >"$STUB_DUMP/t1.gz"; [ "\${STUB_NO_COUNTS:-0}" = 1 ] || { echo "2026-12-18T10:00:00Z  INFO [Server]: Backed up 6 items"; echo "2026-12-18T10:00:00Z  INFO [Stack]: Backed up 3 items"; } ;;
+  *"km database restore"*) echo "2026-12-18T10:00:01Z  INFO [Server]: Restored 6 items"; echo "2026-12-18T10:00:01Z  INFO [Stack]: Restored \${STUB_RESTORE_STACK:-3} items" ;;
   *"ps -q"*) echo cid1; echo cid2 ;;
   "inspect"*) echo "running 0" ;;
   "image inspect"*) echo "$STUB_IMG_ID" ;;
@@ -88,9 +89,27 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(readFileSync(`${KC()}.prev`, 'utf8')).toContain(CORE_OLD);
     expect(readFileSync(OC(), 'utf8')).toContain('image: orbit:new');
     expect(existsSync(join(work, 'km-dump'))).toBe(false);
+    expect(existsSync(join(work, 'orbit-db-pre'))).toBe(false);
     const order = ['km database backup', 'pull core periphery', 'up -d core periphery', 'stop orbit', 'up -d orbit'].map((s) => log.indexOf(s));
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(order.every((i) => i >= 0)).toBe(true);
+  });
+
+  it('cp снимка базы Orbit упал: отказ до смены образа, живая база и compose на месте', () => {
+    rmSync(join(root, 'orbit/data/orbit.db'));
+    const { result, log } = run();
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false });
+    expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
+    expect(log).toContain('up -d orbit'); // прежний Orbit снова запущен
+    expect(existsSync(join(work, 'orbit-db-pre'))).toBe(false);
+  });
+
+  it('обрыв между заменой compose и up: повтор выполняет up -d и проверку', () => {
+    writeFileSync(KC(), readFileSync(KC(), 'utf8').replace(CORE_OLD, CORE_NEW).replace(PERI_OLD, PERI_NEW));
+    const { result, log } = run();
+    expect(result.state).toBe('ok');
+    expect(log).toContain('up -d core periphery');
+    expect(log).not.toContain('pull');
   });
 
   it('Core отвечает неожиданной версией: новая версия не прошла проверку, откат', () => {
@@ -130,6 +149,7 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(names(result)).not.toContain('orbit');
     expect(readFileSync(KC(), 'utf8')).toContain(CORE_OLD);
     expect(log).not.toContain('database restore');
+    expect(log).not.toContain('volume rm'); // прежний Core здоров: тома БД не трогаются
     expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
   });
 
@@ -141,6 +161,20 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(log).toContain('volume rm komodo_postgres-data komodo_ferretdb-state');
     expect(log).not.toContain('keys');
     expect(log).toContain('km database restore');
+  });
+
+  it('прежний Core не здоров, а дампа со счётчиками нет: ничего не удаляется, итог «ручное восстановление»', () => {
+    const { result, log } = run({ STUB_CORE_BAD: '1', STUB_CORE_BAD_ALWAYS: '1', STUB_NO_COUNTS: '1' });
+    expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', ok: false, rolled_back: false });
+    expect(result.error).toContain('ручное восстановление');
+    expect(log).not.toContain('volume rm');
+    expect(log).not.toContain('database restore');
+  });
+
+  it('restore: Restored не совпал с Backed up: провал, rolled_back=false', () => {
+    const { result } = run({ STUB_CORE_BAD: '1', STUB_CORE_BAD_ALWAYS: '1', STUB_RESTORE_STACK: '2' });
+    expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', ok: false, rolled_back: false });
+    expect(result.error).toContain('откат не удался');
   });
 
   it('сбой Orbit откатывает только Orbit: Komodo остаётся новым, база и compose Orbit возвращены', () => {

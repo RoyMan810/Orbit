@@ -9,11 +9,12 @@ const t = text.updates.ctl;
 interface CtlImage { id: string; tag: string; image_id: string; version: string; bytes: number; loaded_at: string }
 interface CtlStep { step: string; ok: boolean; error?: string; rolled_back?: boolean; note?: string }
 interface CtlState {
-  komodo: { current: string | null; current_error: string | null; available: string | null; verified: boolean; checked_at: string | null; error: string | null; status: 'current' | 'update_available' | 'unknown' };
+  komodo: { current: string | null; current_error: string | null; available: string | null; verified: boolean; compatible: boolean; checked_at: string | null; error: string | null; status: 'current' | 'update_available' | 'unknown' };
   orbit: { image: string | null };
   images: CtlImage[]; running: boolean; procedure_id: number | null;
   last: { at: string; state: 'ok' | 'failed' | 'unknown'; error: string | null; steps: CtlStep[]; komodo: string | null; orbit: string | null; procedure_id: number } | null;
   servers: { name: string; state: string | null; version: string | null; behind: boolean }[];
+  servers_error: string | null;
 }
 interface CtlPlan { komodo: { from: string; to: { tag: string }; verified: boolean } | null; orbit: { to: { tag: string; version: string } } | null; window_minutes: number; steps: { id: string; summary: string; dangerous: boolean }[]; hash: string }
 
@@ -143,7 +144,8 @@ export function ControllerUpdates() {
       <Upload onDone={() => void load()} />
       {!busy && !plan && (
         <p>
-          {k.status === 'update_available' && k.available && <label><input type="checkbox" checked={komodo} onChange={(e) => { setKomodo(e.target.checked); setUnverifiedOk(false); }} /> {t.selectKomodo(k.available)}</label>}{' '}
+          {k.status === 'update_available' && k.available && !k.compatible && <strong role="alert" style={{ color: '#b00020' }}>{t.incompatible(k.available)}</strong>}
+          {k.status === 'update_available' && k.available && k.compatible && <label><input type="checkbox" checked={komodo} onChange={(e) => { setKomodo(e.target.checked); setUnverifiedOk(false); }} /> {t.selectKomodo(k.available)}</label>}{' '}
           {s.images.length > 0 && (
             <label>{t.selectOrbit}{' '}
               <select value={orbit} onChange={(e) => setOrbit(e.target.value)}><option value="">{t.none}</option>{s.images.map((i) => <option key={i.id} value={i.id}>{i.tag}</option>)}</select>
@@ -178,8 +180,9 @@ export function ControllerUpdates() {
       )}
       <h4>{t.servers}</h4>
       <p><small>{t.serversHint}</small></p>
+      {s.servers_error && <p role="alert">{t.serversUnknown(s.servers_error)}</p>}
       {s.servers.length > 0 && <ul>{s.servers.map((x) => <li key={x.name}>{x.name}: {x.version ?? '—'} ({x.state ?? '—'}) {x.behind ? <strong style={{ color: '#8a6d00' }}>{t.behind}</strong> : t.actual}</li>)}</ul>}
-      <p><button disabled={busy || serversProc !== null || !s.servers.some((x) => x.behind)} onClick={() => void updateServers()}>{t.updateServers}</button></p>
+      <p><button disabled={busy || serversProc !== null || !!s.servers_error || !s.servers.some((x) => x.behind)} onClick={() => void updateServers()}>{t.updateServers}</button></p>
       {serversProc !== null && <Procedure id={serversProc} onDone={() => { setServersProc(null); void load(); }} />}
     </section>
   );

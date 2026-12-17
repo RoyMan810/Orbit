@@ -1,8 +1,8 @@
 // Обновление контроллера (ТЗ 13, A13, A18; ADR 0007): Komodo Core и periphery контроллера, затем Orbit; periphery серверов отдельным шагом.
 // Orbit не переживает собственный перезапуск, поэтому работу делает скрипт controller-upgrade.sh отдельным юнитом systemd на хосте
 // (механизм controller-restore.ts: systemd-run через терминал Komodo и nsenter, итог result.json, чтение итога Orbit при старте).
-// Gatus и ingress контроллера сюда не входят: их образы закреплены images.lock модулей и меняются релизом Orbit обычным планом
-// (модули monitoring-gatus и ingress-* не объявляют updates.sources). Образ бэкапа собирается из Dockerfile модуля backup: обычный план по метке хеша.
+// Gatus и ingress контроллера сюда не входят: они обновляются процедурой модуля (updates.sources, module-update.ts) с копией контроллера
+// перед обновлением. Образ бэкапа собирается из Dockerfile модуля backup: обычный план по метке хеша.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';
@@ -21,7 +21,7 @@ import type { KomodoClient } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
+import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
 import { fetchDigest } from './versions.ts';
@@ -33,6 +33,8 @@ export const UPGRADE_UNIT = 'orbit-upgrade';
 export const IMAGES_SUBDIR = 'orbit-images';
 export const HOST_IMAGES_DIR = '/opt/orbit/orbit/data/orbit-images';
 export const MAX_IMAGE_BYTES = 3 * 1024 ** 3;
+/** Тег и ID образа работающего контейнера Orbit (compose-проект orbit, служба orbit). */
+const RUNNING_PROBE = `C=$(docker ps -q --filter label=com.docker.compose.project=orbit --filter label=com.docker.compose.service=orbit | head -n1); docker inspect -f 'ORBIT_RUNNING={{.Config.Image}} {{.Image}}' "$C"`;
 const SCRIPT = resolve(import.meta.dirname, 'controller-upgrade.sh');
 const DEFAULT_WINDOW_MIN = 30;
 const STALE_RUNNING_MS = 60 * 60_000;
@@ -117,11 +119,14 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     if (!/^[A-Za-z0-9./_-]+:[A-Za-z0-9._-]+$/.test(tag)) throw new BackupError(`Некорректный тег образа: ${tag}`);
     if (isFloating(tag.split(':').pop()!)) throw new BackupError(`Тег ${tag} плавающий: нужен уникальный тег версии, иначе откат на прежний образ невозможен`);
     // тот же тег, что у работающего образа: docker load перетёр бы его, прежний образ остался бы без тега и откат стал бы невозможен
-    const running = d.config.orbitImage ?? null;
+    // работающий образ читается из контейнера orbit (старая установка без ORBIT_IMAGE в окружении тоже защищена); не проверено на стенде: метки compose
+    const probe = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(RUNNING_PROBE, true), 'orbit-image-load', 60_000).catch(() => null);
+    const seen = probe?.exitCode === 0 ? /ORBIT_RUNNING=(\S+) (sha256:[0-9a-f]{64})/.exec(probe.lines.join('\n')) : null;
+    const running = seen?.[1] ?? d.config.orbitImage ?? null;
     const same = 'Этот образ уже работает: откат был бы невозможен. Загрузите образ с другим тегом версии.';
     if (running && (tag === running || tag === running.replace(/@sha256:[0-9a-f]{64}$/, ''))) throw new BackupError(`Тег ${tag} совпадает с тегом работающего образа Orbit. ${same}`);
     // ID работающего образа берётся до загрузки (после неё тег мог бы указывать уже на новый)
-    const pre = running ? `R=$(docker image inspect -f '{{.Id}}' '${running}' 2>/dev/null); ` : 'R=; ';
+    const pre = seen ? `R=${seen[2]}; ` : running ? `R=$(docker image inspect -f '{{.Id}}' '${running}' 2>/dev/null); ` : 'R=; ';
     const script = `${pre}docker load -i ${HOST_IMAGES_DIR}/${name}.tar && docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}} ORBIT_VERSION={{index .Config.Labels "org.opencontainers.image.version"}}' '${tag}' && echo "ORBIT_RUNNING_ID=$R"`;
     const r = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(script, true), 'orbit-image-load', 15 * 60_000);
     if (r.exitCode === null) throw new BackupError('Исход docker load неизвестен: проверьте образы на хосте контроллера');
@@ -209,6 +214,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('compat_unknown', msg(e));
     }
     const verified = isKomodoVerified(tag);
+    // другая minor (например 2.4: меняет шифрование БД и ключей, ADR 0007) не подтверждается флагом: только после проверки на стенде и записи в compat.yaml
+    if (!verified && !isKomodoSameMinor(tag)) throw new ControllerRefusal('incompatible', `Версия Komodo ${tag} несовместима: её minor отличается от проверенных в installer/compat.yaml, подтвердить установку нельзя.`);
     if (!verified && !req.confirm_unverified) throw new ControllerRefusal('unverified', `Версия Komodo ${tag} не проверена Orbit (нет в installer/compat.yaml). Для установки нужен confirm_unverified.`);
     const c = loadControllerCompat().sources.komodo.images;
     let core: string, periphery: string;
@@ -249,6 +256,8 @@ export function startControllerUpdate(d: ControllerDeps, plan: ControllerPlan, a
   const abort = (error: string, status: 'failed' | 'unknown' = 'failed') => {
     d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(windowId);
     finishProcedure(d.db, id, status, error);
+    // итог для экрана: без controller.upgrade_last опрос интерфейса не узнал бы, что процедура закончилась до запуска юнита
+    setSetting(d.db, 'controller.upgrade_last', JSON.stringify({ at: new Date().toISOString(), state: status, error, steps: [], komodo: plan.komodo?.to.tag ?? null, orbit: plan.orbit?.to.tag ?? null, procedure_id: id } satisfies LastUpgrade));
     enqueue(d.db, 'controller.update', { result: status, error, steps: [], komodo: plan.komodo?.to.tag ?? null, orbit: plan.orbit?.to.tag ?? null, procedure_id: id });
   };
   const done = (async () => {
@@ -277,6 +286,10 @@ export function startControllerUpdate(d: ControllerDeps, plan: ControllerPlan, a
 /** Кладёт скрипт и параметры в каталог обновления и запускает юнит. Повторный запуск при активном юните ничего не запускает. */
 export async function launchUpgrade(d: Pick<ControllerDeps, 'config' | 'client'>, plan: ControllerPlan): Promise<void> {
   const dir = upgradeDir(d.config);
+  // каталог удаляется только когда юнит не работает: иначе у живого скрипта пропали бы файлы
+  const active = await d.client.executeTerminal(d.config.controller!.serverName, hostCommand(`systemctl is-active --quiet ${UPGRADE_UNIT}`, true), 'orbit-upgrade', 60_000).catch(() => null);
+  if (!active || active.exitCode === null) throw new ControllerRefusal('launch_failed', 'Состояние юнита обновления не определено: ничего не менялось.');
+  if (active.exitCode === 0) throw new ControllerRefusal('busy', `Юнит ${UPGRADE_UNIT} уже работает: дождитесь его завершения.`);
   await rm(dir, { recursive: true, force: true });
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await copyFile(SCRIPT, join(dir, 'controller-upgrade.sh'));
@@ -318,7 +331,18 @@ export interface LastUpgrade { at: string; state: 'ok' | 'failed' | 'unknown'; e
  * закрытие окна, удаление каталога. state running оставляет всё как есть; running дольше часа без записей скрипта = «исход неизвестен».
  * Возвращает true, пока обновление ещё идёт.
  */
+let finalizing = false;
 export async function finalizeUpgrade(db: Db, config: Pick<Config, 'dataDir'>, getVersion?: () => Promise<string>): Promise<boolean> {
+  // флаг до первого await: два параллельных вызова (таймер и старт) не завершат процедуру и не отправят сообщение дважды
+  if (finalizing) return true;
+  finalizing = true;
+  try {
+    return await finalizeOnce(db, config, getVersion);
+  } finally {
+    finalizing = false;
+  }
+}
+async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion?: () => Promise<string>): Promise<boolean> {
   const p = pending(db);
   if (!p) {
     if (existsSync(upgradeDir(config)) && !starting) await rm(upgradeDir(config), { recursive: true, force: true });
@@ -449,7 +473,9 @@ export function registerControllerUpdates(app: FastifyInstance, d: ControllerRou
     const client = clientOf(request);
     const core = await client.getVersion().then((v) => stripV(v.version), (e: unknown) => ({ error: msg(e) }));
     const target = typeof core === 'string' ? core : null;
-    const servers = await client.listServers().then((l) => l.map((s) => ({ name: s.name, state: s.info?.state ?? null, version: s.info?.version ? stripV(s.info.version) : null })), () => []);
+    // ошибка listServers не «всё хорошо»: серверы в статусе «неизвестно»
+    let serversError = null as string | null;
+    const servers = await client.listServers().then((l) => l.map((s) => ({ name: s.name, state: s.info?.state ?? null, version: s.info?.version ? stripV(s.info.version) : null })), (e: unknown) => { serversError = msg(e); return []; });
     const ctl = d.config.controller?.serverName;
     const v = d.db.prepare('SELECT * FROM versions WHERE module = ?').get(CONTROLLER_MODULE) as { available_tag: string | null; available_digest: string | null; verified: number; checked_at: string; error: string | null } | undefined;
     const available = v?.available_tag ?? null;
@@ -458,7 +484,7 @@ export function registerControllerUpdates(app: FastifyInstance, d: ControllerRou
     return {
       komodo: {
         current: typeof core === 'string' ? core : null, current_error: typeof core === 'string' ? null : core.error, recorded: controllerKomodoTag(d.db),
-        available, verified: !!v?.verified, checked_at: v?.checked_at ?? null, error: v?.error ?? null,
+        available, verified: !!v?.verified, compatible: !available || !!v?.verified || isKomodoSameMinor(available), checked_at: v?.checked_at ?? null, error: v?.error ?? null,
         status: !v || v.error || !target ? 'unknown' : available && available !== target ? 'update_available' : 'current',
       },
       images: readImages(d.db),
@@ -466,6 +492,7 @@ export function registerControllerUpdates(app: FastifyInstance, d: ControllerRou
       running: isUpgrading(d.db), procedure_id: p?.procedure_id ?? null,
       last: last ? (JSON.parse(last) as LastUpgrade) : null,
       // серверы с periphery не той версии, что Core (после обновления контроллера: «устарело»)
+      servers_error: serversError,
       servers: servers.filter((s) => s.name !== ctl).map((s) => ({ ...s, behind: !!target && s.version !== target })),
     };
   });

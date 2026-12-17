@@ -83,10 +83,11 @@ export interface BackupWarning { code: 'no_key' | 'single_external' | 'no_extern
 /** Предупреждения для Обзора (ТЗ 14.1, 14.2, 16): ключ, единственная внешняя копия, давняя проверка. */
 export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?: () => Date }): BackupWarning[] {
   const servers = backupServers(d);
-  if (!servers.length) return [];
   const now = nowOf(d);
   const w: BackupWarning[] = [];
-  if (!hasKey(d.db)) w.push({ code: 'no_key', message: 'Ключ бэкапов не создан: копии не делаются, восстановление невозможно.' });
+  // без ключа бэкапы не запускаются: «предупреждений нет» было бы нечестным статусом даже до включения модуля backup
+  if (!hasKey(d.db)) w.push({ code: 'no_key', message: 'Ключ не создан: бэкапы не запускаются.' });
+  if (!servers.length) return w;
   const tg = appliedTopology(d.db)?.backups?.telegram ?? true;
   if (tg) w.push({ code: 'single_external', message: 'Внешняя копия только одна (Telegram), а он хранение не гарантирует. SFTP и S3 появятся в следующей версии.' });
   for (const server of servers) {

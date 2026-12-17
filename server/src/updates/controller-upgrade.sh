@@ -22,7 +22,9 @@ umask 077
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 STEPS=""
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+# дамп БД Komodo (открытым текстом, ТЗ 14.1) и снимок базы Orbit не остаются на диске после итога на любом выходе; Orbit (uid 10001) потом
+# удаляет каталог обновления целиком и не упирается в чужие права. При сбое откат опирается на копию контроллера pre_update.
+trap 'rm -rf "$TMP" "$DIR/km-dump" "$DIR/orbit-db-pre"' EXIT
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 clean() { printf %s "$1" | tr -d '"\\\000-\037' | cut -c1-300; }
@@ -47,13 +49,13 @@ OC=$O/compose.yaml
 dc() { docker compose -p komodo -f "$KC" --env-file "$KOMODO/compose.env" "$@"; }
 oc() { docker compose -p orbit -f "$OC" "$@"; }
 
-# Core: неавторизованный GET /version на 127.0.0.1:9120 отдаёт версию (исходники Komodo v2.3.4, bin/core/src/api/mod.rs; на стенде не проверено)
-# и она равна ожидаемой, контейнеры core и periphery running и не перезапускаются STABLE секунд. Связь periphery и GetVersion проверяет Orbit после старта.
+# Core: неавторизованный GET /version на 127.0.0.1:9120 (стенд, Komodo 2.3.4: 200, text/plain, тело ровно «2.3.4» без v) отдаёт версию,
+# равную ожидаемой (без v), контейнеры core и periphery running и не перезапускаются STABLE секунд. Связь periphery и GetVersion проверяет Orbit после старта.
 containers_state() { docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$@" 2>/dev/null; }
 wait_komodo() { # wait_komodo ожидаемая_версия
   local i=0 code ids a b want=$1
   while [ "$i" -lt "$WAIT" ]; do
-    code=$(curl -fsS -m 5 http://127.0.0.1:9120/version 2>/dev/null | tr -d '[:space:]v' || true)
+    code=$(curl -fsS -m 5 http://127.0.0.1:9120/version 2>/dev/null | tr -d '[:space:]' || true)
     if [ -n "$code" ] && [ "$code" = "$want" ]; then
       ids=$(dc ps -q core periphery 2>/dev/null | tr '\n' ' ')
       if [ -n "$ids" ]; then
@@ -89,7 +91,19 @@ km() { # km backup|restore
   fi
   rc=$?
   rm -f "$envf"
-  [ "$rc" -eq 0 ] && ! sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -q 'ERROR'
+  [ "$rc" -eq 0 ] && ! sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -q 'ERROR' || return 1
+  # restore возвращает rc 0 и при испорченной коллекции (стенд): успех только когда Restored N совпадает с Backed up N по каждой коллекции
+  [ "$1" = backup ] || { local b; b=$(kmcounts "$TMP/km-backup.log" 'Backed up'); [ -n "$b" ] && [ "$b" = "$(kmcounts "$log" Restored)" ]; }
+}
+# Счётчики km: «INFO [Коллекция]: Backed up N items» / «Restored N items» -> «Коллекция<TAB>N», только N > 0 (коллекции с 0 в выводе может не быть)
+kmcounts() { # kmcounts файл "Backed up"|Restored
+  sed 's/\x1b\[[0-9;]*m//g' "$1" 2>/dev/null | awk -v k="$2" '
+    match($0, k "[ \t]+[0-9]+[ \t]+items?") {
+      pre = substr($0, 1, RSTART - 1); tok = substr($0, RSTART, RLENGTH); match(tok, /[0-9]+/); n = substr(tok, RSTART, RLENGTH) + 0
+      nm = ""; while (match(pre, /\[[^]]+\]/)) { nm = substr(pre, RSTART + 1, RLENGTH - 2); pre = substr(pre, RSTART + RLENGTH) }
+      if (nm == "") nm = "?"
+      if (n > 0) print nm "\t" n
+    }' | sort
 }
 write_result running
 
@@ -113,19 +127,24 @@ if [ "$DO_KOMODO" = 1 ]; then
     dc pull core periphery >/dev/null 2>&1 || { undo; fail komodo "docker compose pull не удался, прежний compose возвращён" true; }
     dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$CORE_VERSION"
     if [ $? -ne 0 ]; then
-      # откат шага: прежний compose, затем при необходимости дамп (Core мог мигрировать БД)
+      # откат шага: прежний compose и прежний Core. Если он здоров, БД не трогалась (или миграция обратима): тома не удаляются.
       undo
-      if dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then fail komodo "новая версия не прошла проверку, возвращён прежний compose" true; fi
-      dc down >/dev/null 2>&1
-      docker volume rm komodo_postgres-data komodo_ferretdb-state >/dev/null 2>&1
-      if dc up -d --wait postgres ferretdb >/dev/null 2>&1 && km restore && dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then
-        fail komodo "новая версия не прошла проверку; прежний compose возвращён, БД Komodo восстановлена из дампа" true
+      if dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then fail komodo "новая версия не прошла проверку, возвращён прежний compose; БД Komodo не трогалась" true; fi
+      # прежний Core нездоров (новый мог мигрировать БД): тома БД удаляются только при наличии дампа с прочитанными счётчиками Backed up
+      if [ -z "$(kmcounts "$TMP/km-backup.log" 'Backed up')" ] || [ -z "$(ls -A "$DIR/km-dump" 2>/dev/null)" ]; then
+        fail komodo "нужно ручное восстановление: прежний Core не поднялся, а дампа БД со счётчиками нет; ничего не удалялось, восстановите контроллер из копии pre_update" false
       fi
-      fail komodo "новая версия не прошла проверку, откат не удался: дамп БД оставлен в $DIR/km-dump, восстановите из копии контроллера" false
+      dc down >/dev/null 2>&1
+      docker volume rm komodo_postgres-data komodo_ferretdb-state >/dev/null 2>&1 # том keys не трогается никогда
+      if dc up -d --wait postgres ferretdb >/dev/null 2>&1 && km restore && dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then
+        fail komodo "новая версия не прошла проверку; прежний compose возвращён, БД Komodo восстановлена из дампа (счётчики сошлись)" true
+      fi
+      fail komodo "новая версия не прошла проверку, откат не удался (восстановление дампа не прошло сверку счётчиков или Core не поднялся): восстановите контроллер из копии pre_update" false
     fi
   fi
   if [ "$komodo_done" = 1 ]; then
-    # compose уже новый (повтор или прерванный запуск): только проверка, откат без дампа не делается
+    # compose уже новый (повтор или обрыв между заменой compose и up): up идемпотентен, затем только проверка; откат без дампа не делается
+    dc up -d core periphery >/dev/null 2>&1
     wait_komodo "$CORE_VERSION" || fail komodo "compose уже содержит новые образы, но Core не прошёл проверку: откат не выполнялся" false
   fi
   rm -rf "$DIR/km-dump"
@@ -135,6 +154,7 @@ fi
 # ---------------------------------------------------------------- Orbit
 if [ "$DO_ORBIT" = 1 ]; then
   : "${ORBIT_IMAGE:?}" "${ORBIT_IMAGE_ID:?}"
+  # старая установка без ORBIT_IMAGE в compose: тег работающего контейнера Orbit берётся из compose (docker inspect) при загрузке образа (controller.ts)
   if grep -qF "image: $ORBIT_IMAGE" "$OC" && wait_orbit; then
     ok_step orbit "уже обновлено"
   else
@@ -149,15 +169,24 @@ if [ "$DO_ORBIT" = 1 ]; then
     # остановка до снимка: SQLite копируется без записи; новая версия может мигрировать схему
     oc stop orbit >/dev/null 2>&1 || fail orbit "не удалось остановить Orbit"
     rm -rf "$DIR/orbit-db-pre"; install -d -m 700 "$DIR/orbit-db-pre"
-    cp -a "$O"/data/orbit.db* "$DIR/orbit-db-pre/" 2>/dev/null
+    # без снимка базы образ не меняется: после смены новая версия может мигрировать схему, а вернуть было бы нечего
+    if ! { cp -a "$O"/data/orbit.db* "$DIR/orbit-db-pre/" 2>/dev/null && [ -s "$DIR/orbit-db-pre/orbit.db" ]; }; then
+      rm -f "$OC.next" "$OC.prev"
+      if oc up -d orbit >/dev/null 2>&1 && wait_orbit; then fail orbit "не удалось снять снимок базы Orbit: образ не менялся, прежний Orbit запущен" true; fi
+      fail orbit "не удалось снять снимок базы Orbit, образ не менялся, но прежний Orbit не запустился: проверьте контейнер orbit" false
+    fi
     mv -f "$OC.next" "$OC"
     if ! { oc up -d orbit >/dev/null 2>&1 && wait_orbit; }; then
       oc stop orbit >/dev/null 2>&1
-      rm -f "$O"/data/orbit.db "$O"/data/orbit.db-wal "$O"/data/orbit.db-shm
-      cp -a "$DIR"/orbit-db-pre/orbit.db* "$O/data/" 2>/dev/null
       [ ! -e "$OC.prev" ] || mv -f "$OC.prev" "$OC"
-      if oc up -d orbit >/dev/null 2>&1 && wait_orbit; then fail orbit "новый Orbit не прошёл проверку, возвращены прежний compose и база" true; fi
-      fail orbit "новый Orbit не прошёл проверку, откат не удался: прежний compose возвращён, проверьте контейнер orbit" false
+      # живая база удаляется только при непустом снимке и заменяется им
+      db_back=0
+      if [ -s "$DIR/orbit-db-pre/orbit.db" ]; then
+        rm -f "$O"/data/orbit.db "$O"/data/orbit.db-wal "$O"/data/orbit.db-shm
+        cp -a "$DIR"/orbit-db-pre/orbit.db* "$O/data/" 2>/dev/null && db_back=1
+      fi
+      if [ "$db_back" = 1 ] && oc up -d orbit >/dev/null 2>&1 && wait_orbit; then fail orbit "новый Orbit не прошёл проверку, возвращены прежний compose и база" true; fi
+      fail orbit "новый Orbit не прошёл проверку, откат не удался (снимок базы $([ "$db_back" = 1 ] && echo 'возвращён' || echo 'не возвращён, живая база не удалялась без снимка') или прежний Orbit не запустился): восстановите контроллер из копии pre_update" false
     fi
     rm -rf "$DIR/orbit-db-pre"
     ok_step orbit

@@ -20,6 +20,12 @@ export const loadControllerCompat = (file = COMPAT_FILE): ControllerCompat => pa
 /** Версия Komodo проверена (стенд): есть в verified. Непроверенная ставится только явным флагом. */
 export const isKomodoVerified = (tag: string, c = loadControllerCompat()): boolean => c.verified.some((v) => v.komodo !== undefined && stripV(String(v.komodo)) === stripV(tag));
 
+/** Та же major.minor, что у какой-либо проверенной версии: только такую непроверенную версию можно поставить с подтверждением. */
+export const isKomodoSameMinor = (tag: string, c = loadControllerCompat()): boolean => {
+  const mm = (v: string) => stripV(String(v)).split('.').slice(0, 2).join('.');
+  return c.verified.some((v) => v.komodo !== undefined && mm(String(v.komodo)) === mm(tag));
+};
+
 /** Версия Komodo, которую ставит установщик. */
 export const installerKomodoTag = (c = loadControllerCompat()): string => stripV(String(c.installer_komodo));
 

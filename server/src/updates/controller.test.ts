@@ -1,6 +1,6 @@
 // Обновление контроллера: план и отказы, запуск (копия, юнит), итог, загрузка образа Orbit, periphery серверов, версии.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -45,7 +45,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'orbit-ctl-'));
   version = '2.3.4';
   servers = [{ name: 'main', info: { state: 'Ok', version: '2.3.4' } }];
-  terminal = vi.fn(async () => ({ lines: [], exitCode: 0 }));
+  // проверка «юнит активен» (systemctl is-active) по умолчанию отвечает «не активен» (код 3)
+  terminal = vi.fn(async (_s: string, cmd: string) => ({ lines: [] as string[], exitCode: decode(cmd) === 'systemctl is-active --quiet orbit-upgrade' ? 3 : 0 }));
   const t = { ...emptyTopology(['198.51.100.7']), servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller'] }, { id: 'n2', address: '203.0.113.12', roles: [] }, { id: 'n3', address: '203.0.113.13', roles: [] }, { id: 'n4', address: '203.0.113.14', roles: [] }] };
   db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
 });
@@ -59,6 +60,11 @@ describe('план', () => {
     expect(await code(planController(deps(), { komodo_tag: '2.3.4' }))).toBe('same_version');
     expect(await code(planController(deps(), { komodo_tag: '2.3.5' }))).toBe('unverified');
     expect(await code(planController(deps(), { orbit_image: 'x' }))).toBe('no_image');
+  });
+  it('другая minor (2.4.0) несовместима даже с confirm_unverified; та же minor требует подтверждения', async () => {
+    expect(await code(planController(deps(), { komodo_tag: '2.4.0', confirm_unverified: true }))).toBe('incompatible');
+    expect(await code(planController(deps(), { komodo_tag: '2.4.0' }))).toBe('incompatible');
+    expect(await code(planController(deps(), { komodo_tag: '2.3.9' }))).toBe('unverified');
   });
   it('непроверенная версия с флагом: digest обоих образов в плане, шаги опасные, hash стабилен', async () => {
     const p = await planController(deps(), { komodo_tag: 'v2.3.5', confirm_unverified: true });
@@ -96,6 +102,8 @@ describe('запуск', () => {
     await done;
     expect(proc(id)).toMatchObject({ status: 'failed' });
     expect(proc(id).error).toContain('нет места');
+    // итог для экрана: без него опрос интерфейса не узнал бы, что процедура закончилась
+    expect(JSON.parse(getSetting(db, 'controller.upgrade_last')!)).toMatchObject({ state: 'failed', procedure_id: id, error: expect.stringContaining('нет места') });
     expect(terminal).not.toHaveBeenCalled();
     expect(windows()).toBe(0);
     expect(getSetting(db, 'controller.upgrade_pending')).toBeNull();
@@ -113,7 +121,7 @@ describe('запуск', () => {
     expect(env).toContain(`CORE_IMAGE='ghcr.io/moghtech/komodo-core:2.3.5@${D('a')}'`);
     expect(env).toContain(`PERIPHERY_IMAGE='ghcr.io/moghtech/komodo-periphery:2.3.5@${D('b')}'`);
     expect(env).toContain('DO_ORBIT=0');
-    const [server, cmd] = terminal.mock.calls[0] as [string, string];
+    const [server, cmd] = terminal.mock.calls[1] as [string, string]; // [0] — проверка юнита
     expect(server).toBe('main');
     expect(decode(cmd)).toContain('systemd-run --unit orbit-upgrade --collect /bin/bash /opt/orbit/orbit/data/upgrade/controller-upgrade.sh');
     expect(JSON.parse(readFileSync(join(dir, 'upgrade/result.json'), 'utf8')).state).toBe('running');
@@ -128,6 +136,19 @@ describe('запуск', () => {
     expect(proc(id).status).toBe('failed');
     expect(windows()).toBe(0);
     expect(getSetting(db, 'controller.upgrade_pending')).toBeNull();
+    expect(JSON.parse(getSetting(db, 'controller.upgrade_last')!)).toMatchObject({ state: 'failed', procedure_id: id });
+  });
+  it('юнит обновления уже активен: каталог не удаляется, отказ', async () => {
+    terminal.mockResolvedValue({ lines: [], exitCode: 0 }); // is-active: 0 = активен
+    const d = deps();
+    const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    mkdirSync(join(dir, 'upgrade'));
+    writeFileSync(join(dir, 'upgrade/marker'), 'x');
+    const { id, done } = startControllerUpdate(d, plan, 'admin');
+    await done;
+    expect(existsSync(join(dir, 'upgrade/marker'))).toBe(true);
+    expect(proc(id).status).toBe('failed');
+    expect(terminal).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -151,6 +172,14 @@ describe('итог после перезапуска Orbit', () => {
     expect(notified()[0]).toMatchObject({ result: 'ok', komodo: '2.3.5' });
     expect(existsSync(join(dir, 'upgrade'))).toBe(false);
     expect(JSON.parse(getSetting(db, 'controller.upgrade_last')!)).toMatchObject({ state: 'ok' });
+  });
+  it('два параллельных finalize: процедура завершается и сообщение уходит один раз', async () => {
+    const { d, id } = await start();
+    writeResult(d, { state: 'ok', steps: [{ step: 'komodo', ok: true, at: 'x' }] });
+    const [a, b] = await Promise.all([finalizeUpgrade(db, d.config, async () => '2.3.5'), finalizeUpgrade(db, d.config, async () => '2.3.5')]);
+    expect([a, b]).toEqual([false, true]);
+    expect(proc(id).status).toBe('succeeded');
+    expect(notified()).toHaveLength(1);
   });
   it('версия Core после обновления: подтверждена или не подтверждена записывается в итог', async () => {
     for (const [got, ok] of [['2.3.5', true], ['2.3.4', false]] as const) {
@@ -218,21 +247,27 @@ describe('итог после перезапуска Orbit', () => {
     terminal.mockResolvedValue({ lines: ['Loaded image: orbit:0.6.0', load('0.6.0')], exitCode: 0 });
     const row = await uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:0.6.0'])]), 'admin');
     expect(row).toMatchObject({ tag: 'orbit:0.6.0', image_id: D('c'), version: '0.6.0' });
-    expect(decode((terminal.mock.calls[0] as [string, string])[1])).toContain('docker load -i /opt/orbit/orbit/data/orbit-images/');
+    expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain('docker load -i /opt/orbit/orbit/data/orbit-images/');
     expect(readImages(db)).toHaveLength(1);
     expect(readdirSyncSafe(join(dir, 'orbit-images'))).toEqual([]);
   });
   it('тот же тег, что у работающего образа: отказ до docker load', async () => {
     const d = deps(); d.config.orbitImage = 'orbit:0.6.0';
     await expect(uploadOrbitImage(d, Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/уже работает/);
-    expect(terminal).not.toHaveBeenCalled();
+    expect(terminal.mock.calls.map((c) => decode((c as [string, string])[1])).join('\n')).not.toContain('docker load');
+  });
+  it('старая установка без ORBIT_IMAGE: тег работающего контейнера берётся из docker inspect, отказ до docker load', async () => {
+    terminal.mockResolvedValue({ lines: [`ORBIT_RUNNING=orbit:0.6.0 ${D('d')}`], exitCode: 0 });
+    await expect(uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/уже работает/);
+    expect(decode((terminal.mock.calls[0] as [string, string])[1])).toContain('docker inspect');
+    expect(terminal).toHaveBeenCalledTimes(1);
   });
   it('другой тег, но тот же ID, что у работающего: отказ, лишний тег снимается, записи нет', async () => {
     const d = deps(); d.config.orbitImage = 'orbit:0.5.0';
     terminal.mockResolvedValue({ lines: [load('0.6.0'), `ORBIT_RUNNING_ID=${D('c')}`], exitCode: 0 });
     await expect(uploadOrbitImage(d, Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/тот же образ/);
-    expect(decode((terminal.mock.calls[0] as [string, string])[1])).toContain("docker image inspect -f '{{.Id}}' 'orbit:0.5.0'");
-    expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain("docker rmi 'orbit:0.6.0'");
+    expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain("docker image inspect -f '{{.Id}}' 'orbit:0.5.0'");
+    expect(decode((terminal.mock.calls[2] as [string, string])[1])).toContain("docker rmi 'orbit:0.6.0'");
     expect(readImages(db)).toEqual([]);
   });
   it('исход docker load неизвестен (обрыв): запись не создаётся', async () => {
