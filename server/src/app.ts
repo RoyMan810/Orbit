@@ -23,6 +23,7 @@ import { startBackupScheduler } from './backup/scheduler.ts';
 import { registerUpdates } from './updates/routes.ts';
 import { startUpdateChecker } from './updates/scheduler.ts';
 import { reconcileInterrupted } from './backup/run.ts';
+import { reconcileKey } from './backup/key.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -44,6 +45,8 @@ export async function buildApp(
   const registry = loadModules(config.modulesDir);
 
   markInterruptedProcedures(db);
+  // прерванная замена ключа бэкапов: файл и публичный ключ в настройках не должны расходиться
+  await reconcileKey(db, config.secretsDir);
   // сверка каталогов копий серверов, где бэкап прервал рестарт (фоном: Komodo может быть ещё недоступен)
   void reconcileInterrupted({ db, config, registry, log: app.log }).catch((e: unknown) => app.log.warn({ err: String(e) }, 'сверка прерванных бэкапов'));
   const reload = startIngressReload({ db, config, registry, log: app.log });

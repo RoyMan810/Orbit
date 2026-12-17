@@ -215,7 +215,7 @@ describe('выполнение и планировщик', () => {
     expect(procs().map((p) => p.status).sort()).toEqual(['failed', 'succeeded']);
     expect(procs().find((p) => p.status === 'failed')!.error).toMatch(/^Сервер недоступен/);
     expect(db.prepare("SELECT payload FROM notify_queue WHERE kind = 'backup.failed'").get()).toMatchObject({ payload: expect.stringContaining('server_unreachable') });
-    expect(exec.mock.calls.every((c) => (c as unknown[])[2] === 'orbit-backup')).toBe(true);
+    expect(exec.mock.calls.every((c) => (c as unknown[])[2] === 'orbit-backup')).toBe(true); // сверка и удаление идут в orbit-backup-check
     expect(queued()).toEqual(['backup.failed']); // успех без notify_success молчит
   });
 
@@ -268,7 +268,8 @@ describe('выполнение и планировщик', () => {
     db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('main', 'service', 'daily', 'main-svc-daily-20261216T030000Z.tar.gz.age', 'x')").run();
     const exec = vi.fn(async (_s: string, command: string) => {
       if (command.includes('docker inspect')) return ok([label]);
-      if (command.includes('stat -c %s')) return ok(['main-svc-daily-20261216T030000Z.tar.gz.age 10', 'main-svc-manual-20261217T030000Z.tar.gz.age 4096', 'main-ctl-daily-20261217T030000Z.tar.gz.age 77', 'main-evil.tar.gz.age 5', 'other-svc-daily-20261217T030000Z.tar.gz.age 1']);
+      // поля: файл, размер, mtime, время сервера; последний файл ещё пишется (моложе 120 с) и не записывается
+      if (command.includes('stat -c')) return ok(['main-svc-daily-20261216T030000Z.tar.gz.age 10 1000 9000', 'main-svc-manual-20261217T030000Z.tar.gz.age 4096 1000 9000', 'main-ctl-daily-20261217T030000Z.tar.gz.age 77 1000 9000', 'main-evil.tar.gz.age 5 1000 9000', 'other-svc-daily-20261217T030000Z.tar.gz.age 1 1000 9000', 'main-svc-weekly-20261217T040000Z.tar.gz.age 50 8950 9000']);
       return ok([result()], null); // маркера кода нет
     });
     await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
@@ -284,7 +285,7 @@ describe('выполнение и планировщик', () => {
   it('рестарт Orbit: прерванный backup.run сверяется один раз', async () => {
     setApplied(topo());
     const id = Number(db.prepare("INSERT INTO procedures (kind, status, started_at, author, details) VALUES ('backup.run', 'unknown', 'x', 'a', ?)").run(JSON.stringify({ server: 'main', level: 'daily' })).lastInsertRowid);
-    const exec = vi.fn(async () => ok(['main-svc-daily-20261217T030000Z.tar.gz.age 99']));
+    const exec = vi.fn(async () => ok(['main-svc-daily-20261217T030000Z.tar.gz.age 99 1000 9000']));
     await reconcileInterrupted(deps(exec));
     expect(db.prepare('SELECT file, bytes FROM backups').all()).toEqual([{ file: 'main-svc-daily-20261217T030000Z.tar.gz.age', bytes: 99 }]);
     expect(JSON.parse((db.prepare('SELECT details FROM procedures WHERE id = ?').get(id) as { details: string }).details)).toMatchObject({ reconciled: 1 });
@@ -349,7 +350,7 @@ describe('выполнение и планировщик', () => {
       db.prepare('UPDATE backups SET dir = ? WHERE id = ?').run('/srv/old-dir', id); // local_dir топологии позже сменили
       const exec = vi.fn(async () => ok([]));
       expect((await app(exec).inject({ method: 'DELETE', url: `/api/backups/${id}` })).statusCode).toBe(200);
-      expect(exec).toHaveBeenCalledWith('main', "[ -f '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age' ] || exit 3; rm -f -- '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age'", 'orbit-backup');
+      expect(exec).toHaveBeenCalledWith('main', "[ -f '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age' ] || exit 3; rm -f -- '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age'", 'orbit-backup-check');
       expect(db.prepare('SELECT deleted_at FROM backups WHERE id = ?').get(id)).not.toEqual({ deleted_at: null });
     });
     it('DELETE: идёт бэкап сервера: 409, терминал не трогается', async () => {
