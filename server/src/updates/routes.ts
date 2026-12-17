@@ -6,7 +6,7 @@ import { appliedTopology } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
 import { currentOf, readPins, type PinRow } from './pins.ts';
 import { DEFAULT_WINDOW_MIN, isUpdating, planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type StackOutcomeRow, type UpdateDeps, type UpdateRequest } from './module-update.ts';
-import { checkVersions, updatableModules } from './versions.ts';
+import { checkVersions, sameDigest, updatableModules } from './versions.ts';
 
 export type UpdateRouteDeps = Omit<UpdateDeps, 'client'> & {
   clientFor: ClientFactory;
@@ -37,7 +37,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
             available_tag: available, available_digest: (v?.available_digest as string | null | undefined) ?? null,
             verified: !!v?.verified, checked_at: (v?.checked_at as string | undefined) ?? null, error: (v?.error as string | null | undefined) ?? null,
             // ошибка или отсутствие проверки: «неизвестно», а не «обновлений нет»
-            status: !v || v.error ? 'unknown' : available && available !== cur?.tag ? 'update_available' : 'current',
+            status: !v || v.error ? 'unknown' : available && available !== cur?.tag && !sameDigest(cur?.digest, v.available_digest as string | null) ? 'update_available' : 'current',
           };
         });
         const last = d.db.prepare("SELECT id, status, error, started_at, finished_at, details FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? ORDER BY id DESC LIMIT 1").get(module) as { details: string } | undefined;

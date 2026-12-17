@@ -91,4 +91,4 @@ updates:
   sources:
     - {image: remnawave/backend, github: remnawave/backend, compat_key: panel}
     - {image: remnawave/node, github: remnawave/node, compat_key: node}
-    - {image: remnawave/subscription-page, github: remnawave/subscription-page, compat_key: subscription-page}
+    - {image: remnawave/subscription-page, github: remnawave/subscription-page, version_from: tags, compat_key: subscription-page}

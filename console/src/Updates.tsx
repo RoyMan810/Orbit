@@ -215,7 +215,7 @@ export function Updates() {
         <section key={m.module}>
           <h3>{m.module}{m.updating && <small> ({text.backups.running})</small>}</h3>
           {needsDecision(m) && <Decision m={m} onDone={() => void load()} />}
-          <p>{t.auto}: {m.auto_update ? t.autoOn : t.autoOff}. <small>{t.autoHint} <Link href="/topology">{text.backups.toTopology}</Link></small></p>
+          <p>{t.auto}: {m.auto_update ? t.autoOn : t.autoOff}. <small>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></small></p>
           {m.roles.map((r) => (
             <div key={r.role}>
               <h4>{r.role}{r.migrates_on_start && <small> ({t.migrates})</small>}</h4>

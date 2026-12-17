@@ -16,7 +16,7 @@ import { planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type BackupOutc
 import { currentOf, readLock, readPins, setPin } from './pins.ts';
 import { registerUpdates } from './routes.ts';
 import { runAutoUpdates } from './scheduler.ts';
-import { checkVersions, fetchDigest, isVerified, latestRelease, RateLimitError, VersionCheckError } from './versions.ts';
+import { checkVersions, fetchDigest, isVerified, latestRelease, latestTag, sameDigest, RateLimitError, VersionCheckError } from './versions.ts';
 
 const fixtures = resolve(import.meta.dirname, '../../test/fixtures/update-modules');
 const D1 = `sha256:${'c'.repeat(64)}`;
@@ -348,6 +348,12 @@ describe('API', () => {
     return a;
   }
   const body = { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 };
+  it('GET: тот же digest под другим тегом (stable = v1.1.0) это «актуально», а не обновление', async () => {
+    setApplied(topo());
+    db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'core', 'ghcr.io/example/core', 'v1.0.0', '', 'v1.1.0', ?, 1, 'x')").run('sha256:' + 'b'.repeat(64));
+    const r = (await (await app()).inject('/api/updates')).json() as { modules: { roles: { role: string; images: { status: string }[] }[] }[] };
+    expect(r.modules[0].roles.find((x) => x.role === 'core')!.images[0].status).toBe('current');
+  });
   it('GET: роли, проверена ли версия, признак миграций и риска автообновления', async () => {
     setApplied(topo({ auto_update: true }));
     db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'core', 'ghcr.io/example/core', 'v1.0.0', ?, 'v1.1.0', ?, 1, 'x')").run(D2, D2);
@@ -551,5 +557,23 @@ describe('модули контроллера в процедуре обновл
     }) as never;
     await checkVersions({ db, registry: real, log, fetch: f });
     expect(db.prepare("SELECT available_tag FROM versions WHERE module = 'ingress-nginx' AND image = 'nginx'").get()).toEqual({ available_tag: '1.31.0' });
+  });
+});
+
+describe('источник по тегам и совпадение digest', () => {
+  it('latestTag: старший семвер-тег, пре-релизы и нечисловые пропускаются; нет тегов = ошибка', async () => {
+    const tags = (names: string[]) => (async () => new Response(JSON.stringify(names.map((name) => ({ name }))))) as never;
+    expect(await latestTag(tags(['dev', '7.2.6', '8.0.1', '8.0.0', 'v8.0.1-rc1', '10.0.0']), 'o/r')).toBe('10.0.0');
+    await expect(latestTag(tags(['dev']), 'o/r')).rejects.toThrow(/нет семвер-тегов/);
+    await expect(latestTag((async () => new Response('', { status: 429 })) as never, 'o/r')).rejects.toBeInstanceOf(RateLimitError);
+  });
+  it('sameDigest: пустой digest не считается совпадением', () => {
+    expect(sameDigest('sha256:a', 'sha256:a')).toBe(true);
+    expect(sameDigest('', '')).toBe(false);
+    expect(sameDigest('sha256:a', null)).toBe(false);
+  });
+  it('subscription-page берёт версии из тегов', () => {
+    const real = loadModules(resolve(import.meta.dirname, '../../../modules'));
+    expect(real.get('remnawave')!.updates!.sources.find((s) => s.image === 'remnawave/subscription-page')!.version_from).toBe('tags');
   });
 });
