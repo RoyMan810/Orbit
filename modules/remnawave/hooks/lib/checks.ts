@@ -129,13 +129,14 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
     const up = userProblem(user, l.service_user, now);
     signals.push(sig(`c3.${slug(l.id)}.service-user`, `C3 связь ${l.id}: служебный пользователь ${l.service_user}`, up, `Служебный пользователь ${l.service_user} активен${limitNote(user)}`));
 
-    if (!user) continue;
     const entryNode = findNode(nodes, l.from, entry ?? null) as PanelNode | undefined;
     const profileUuid = entryNode?.configProfile?.activeConfigProfileUuid;
     const profile = profiles.find((p) => p.uuid === profileUuid);
     let problem: string | null;
     let okMessage = 'Учётные данные outbound совпадают с пользователем';
-    if (!entryNode || !profile) problem = `Не удалось найти профиль ноды-входа ${l.from} в панели: сверка учётных данных невозможна`;
+    // пользователя нет: сигнал credentials остаётся (в отказе), иначе чистка сочла бы проверку снятой и закрыла инцидент
+    if (!user) problem = `Пользователя ${l.service_user} нет в панели: сверка учётных данных невозможна`;
+    else if (!entryNode || !profile) problem = `Не удалось найти профиль ноды-входа ${l.from} в панели: сверка учётных данных невозможна`;
     else {
       const found = findOutboundId(profile.config, { address: ctx.server_addresses[l.to] ?? null, port: l.bridge_port }, l.outbound);
       if (found.id === null && found.undecided) {

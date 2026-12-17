@@ -102,7 +102,8 @@ describe('remnawave: хук checks', () => {
     p.state.users.pop();
     const c = (await run()).out.checks;
     expect(sig(c, 'c3.ru-de.service-user')).toMatchObject({ ok: false, message: 'Пользователя cascade нет в панели' });
-    expect(c.signals!.some((s) => s.id.endsWith('.credentials'))).toBe(false);
+    // сигнал сверки остаётся в отказе: иначе чистка закрыла бы его инцидент как «проверка снята»
+    expect(sig(c, 'c3.ru-de.credentials')).toMatchObject({ ok: false, message: 'Пользователя cascade нет в панели: сверка учётных данных невозможна' });
   });
 
   it('hysteria2: auth outbound сверяется с vlessUuid (стенд M5: панель кладёт vlessUuid в auth)', async () => {
