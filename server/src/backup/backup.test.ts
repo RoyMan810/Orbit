@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
@@ -239,6 +239,7 @@ describe('выполнение и планировщик', () => {
     expect(queued()).toContain('backup.ok');
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
+    t.servers[0].roles = ['bpanel']; // не контроллер: одна копия сервисов
     setApplied(t);
     db.exec('DELETE FROM notify_queue');
     await runScheduledBackups(deps(terminal(label, ok([result({ telegram: { status: 'failed', error: 'x' } })]))), new Date(2026, 11, 17, 3, 0));
@@ -259,6 +260,7 @@ describe('выполнение и планировщик', () => {
     const label = expectedLabel(topo(), registry, 'main')!;
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
+    t.servers[0].roles = ['bpanel']; // не контроллер: одна копия сервисов
     setApplied(t);
     await runScheduledBackups(deps(terminal(label, ok([result()], null))), new Date(2026, 11, 17, 3, 0));
     expect(procs().map((p) => p.status)).toEqual(['unknown']);
@@ -269,6 +271,7 @@ describe('выполнение и планировщик', () => {
     const label = expectedLabel(topo(), registry, 'main')!;
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
+    t.servers[0].roles = ['bpanel']; // не контроллер: одна копия сервисов
     setApplied(t);
     db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('main', 'service', 'daily', 'main-svc-daily-20261216T030000Z.tar.gz.age', 'x')").run();
     const exec = vi.fn(async (_s: string, command: string) => {

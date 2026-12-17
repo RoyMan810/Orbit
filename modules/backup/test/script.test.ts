@@ -65,6 +65,13 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8'))).toMatchObject({ scope: 'ctl', km_backed_up: ['Backed up 12 items [Server]'] });
     expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')).pre).toBeUndefined();
   });
+  it('ротация ctl не трогает svc того же уровня', () => {
+    for (const n of ['20200101', '20200102', '20200103']) writeFileSync(join(archive, `main-ctl-daily-${n}T000000Z.tar.gz.age`), 'x');
+    writeFileSync(join(archive, 'main-svc-daily-20200101T000000Z.tar.gz.age'), 'x');
+    const { result } = run({ scope: 'ctl', keep: 2, postgres: [] });
+    expect(result.pruned).toHaveLength(2);
+    expect(readdirSync(archive)).toContain('main-svc-daily-20200101T000000Z.tar.gz.age');
+  });
   it('pre завершился с ошибкой: копии нет', () => {
     const { result, r } = run({ scope: 'ctl', postgres: [], pre: ['exit 1'] });
     expect(r.status).toBe(1);
