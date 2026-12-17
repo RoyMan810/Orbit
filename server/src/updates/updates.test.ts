@@ -468,6 +468,19 @@ describe('API', () => {
       expect((await rollbackDeploy(deps(), args)).ok).toBe(true); // файлы уже прежние, план без изменений
       expect(k.calls).toContain('deployStack:main-core');
     });
+    it('решено вручную: нужно подтверждение, снимает needs_restore и окно, пишет ревизию; повтор 409', async () => {
+      const id = await failed();
+      const a = await app();
+      const res = (payload: object) => a.inject({ method: 'POST', url: `/api/updates/${id}/resolve`, payload });
+      expect(windows()).toBe(1);
+      expect((await res({})).statusCode).toBe(400);
+      expect(details(id).needs_restore).toBe(true);
+      expect((await res({ confirm_resolved: true })).statusCode).toBe(200);
+      expect(details(id).needs_restore).toBe(false);
+      expect(windows()).toBe(0);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE '%решённое вручную%'").get()).toEqual({ n: 1 });
+      expect((await res({ confirm_resolved: true })).statusCode).toBe(409);
+    });
     it('у обычной процедуры отката нет', async () => {
       const { id } = await update();
       expect((await post(await app({ restore: restoreMock() }), id)).statusCode).toBe(409);

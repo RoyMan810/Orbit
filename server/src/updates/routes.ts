@@ -144,4 +144,26 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       return reply.code(202).send({ backup_id: backupId, procedure_id: r.procedure_id });
     },
   );
+
+  // «Решено вручную»: копии pre_update нет или администратор сам восстановил данные и вернул образ. Откат Orbit не выполняется:
+  // снимается только метка needs_restore и закрывается окно обслуживания. Закрепление образа не меняется (снимается отдельно на экране).
+  app.post<{ Params: { id: string }; Body: { confirm_resolved?: boolean } }>(
+    '/api/updates/:id/resolve',
+    { schema: { body: { type: 'object', additionalProperties: false, properties: { confirm_resolved: { type: 'boolean' } } } } },
+    async (request, reply) => {
+      const pid = Number(request.params.id);
+      const row = d.db.prepare("SELECT details FROM procedures WHERE id = ? AND kind = 'module.update'").get(pid) as { details: string } | undefined;
+      if (!row) return reply.code(404).send({ error: 'not_found', message: 'Процедура обновления не найдена.' });
+      const det = JSON.parse(row.details) as { module: string; needs_restore?: boolean; window_id?: number; rollback?: { procedure_id: number } };
+      if (!det.needs_restore) return reply.code(409).send({ error: 'nothing_to_resolve', message: 'У этой процедуры нет ожидающего решения.' });
+      const prev = det.rollback ? (d.db.prepare('SELECT status FROM procedures WHERE id = ?').get(det.rollback.procedure_id) as { status: string } | undefined) : undefined;
+      if (prev?.status === 'running') return reply.code(409).send({ error: 'rollback_running', message: 'Откат ещё выполняется.', procedure_id: det.rollback!.procedure_id });
+      if (!request.body?.confirm_resolved) return reply.code(400).send({ error: 'confirm_resolved', message: 'Orbit не проверяет данные и образ: подтвердите, что состояние приложения восстановлено вручную.' });
+      const author = request.session!.username;
+      d.db.prepare("UPDATE procedures SET details = json_set(details, '$.needs_restore', json('false'), '$.resolved_manually', json('true')) WHERE id = ?").run(pid);
+      if (det.window_id) d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(det.window_id);
+      addRevision(d.db, author, `Обновления: ${det.module} отмечено как решённое вручную`, { procedure: pid });
+      return reply.send({ ok: true });
+    },
+  );
 }
