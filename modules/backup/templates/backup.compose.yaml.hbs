@@ -12,6 +12,8 @@ x-backup: &backup
     - BACKUP_STOP_DURING_BACKUP_LABEL=orbit-backup-never-{{server.id}}
   volumes:
     - /var/run/docker.sock:/var/run/docker.sock
+    # корни хоста (в том числе частного УЦ контроллера): curl забирает ключ и переносит копии по HTTPS контроллера (как у Komodo Core в installer, K1 стенда M5); только bundle файлом
+    - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
 services:
   backup:
