@@ -100,8 +100,13 @@ export interface RoleSpec {
   requires_role?: string;
   /** Правила файрвола роли (CR-25); сервер с manage получает их автоматически. */
   firewall?: FirewallDecl[];
-  /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается. */
-  placement?: 'link-from';
+  /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается.
+   *  has-backup (ADR 0007): на серверы, где есть роль с непустым backup, и на контроллер. */
+  placement?: 'link-from' | 'has-backup';
+  /** Что бэкапить у роли (ADR 0007, modules/backup/job.schema.json). Имена контейнеров и томов из шаблонов модуля. */
+  backup?: RoleBackup;
+  /** Роль мигрирует БД при старте: откат образа без восстановления БД невозможен (ADR 0007, этап 0 S5). */
+  migrates_on_start?: boolean;
   /** Роль, чей сбой должен быть видимым: сервер с ней не стоит делать точкой наблюдения (R8, предупреждение). */
   avoid_monitoring_point?: boolean;
   /** Хук options роли отдаёт options.service_user для экрана Каскады (CR-28 п. 5). */
@@ -111,6 +116,15 @@ export interface RoleSpec {
   /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
   checks?: string;
 }
+export interface RoleBackup {
+  postgres?: { name: string; container: string; database: string; user: string; verify_tables?: string[]; migrations_table?: string }[];
+  /** Имена томов Docker (как в шаблоне стека). */
+  volumes?: string[];
+  /** Пути файлов относительно run_directory стека роли (например .env). */
+  files?: string[];
+  /** Контейнеры приложения, которые останавливаются на время восстановления. */
+  stop?: string[];
+}
 export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options' | 'checks';
 export interface ModuleManifest {
   id: string;
@@ -119,7 +133,6 @@ export interface ModuleManifest {
   requires?: Requirement[];
   provides?: Provision[];
   config_schema?: string;
-  backup?: Record<string, unknown>;
   checks?: string;
   detect?: Record<string, unknown>;
   hooks?: Partial<Record<HookName, string>>;
