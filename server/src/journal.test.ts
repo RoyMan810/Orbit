@@ -98,6 +98,9 @@ describe('journal', () => {
     expect(res.json().revisions[0].summary).toBe('first');
     // процедура была running до buildApp, теперь исход неизвестен
     expect(res.json().procedures[0].status).toBe('unknown');
+    const one = await app.inject({ url: `/api/procedures/${res.json().procedures[0].id}`, cookies });
+    expect(one.json()).toMatchObject({ status: 'unknown' });
+    expect((await app.inject({ url: '/api/procedures/99999', cookies })).statusCode).toBe(404);
     await app.close();
   });
 });

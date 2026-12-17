@@ -175,6 +175,7 @@ export const text = {
     verify: { ok: 'ок', failed: 'сбой', stale: 'давно', never: 'никогда' },
     runSvc: 'Сделать копию сейчас', runCtl: 'Копия контроллера', verifyNow: 'Проверить', restore: 'Восстановить', fetch: 'Забрать в Orbit', remove: 'Удалить',
     removeConfirm: (file: string) => `Удалить копию ${file} с сервера? Файл будет стёрт.`,
+    removeTransferConfirm: (file: string) => `Удалить файл передачи ${file} с контроллера? Файл будет стёрт.`,
     forceConfirm: 'Файл не найден на сервере. Убрать только запись о копии?',
     orphans: 'Копии серверов без роли backup', orphansHint: 'Сервера или роли backup больше нет: убрать можно только запись, файл на сервере (если он есть) останется.',
     removeRecord: 'Убрать запись',

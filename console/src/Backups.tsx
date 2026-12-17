@@ -207,7 +207,7 @@ export function Backups() {
                 <td>
                   {!x.file.includes('-ctl-') && <button onClick={() => setRestore({ kind: 'transfers', id: x.id, file: x.file, server: serverIds.includes(x.source) ? x.source : '' })}>{t.restore}</button>}{' '}
                   <button onClick={() => void download(x.id)}>{t.download}</button>{' '}
-                  <button onClick={() => void act(async () => { await api(`/api/transfers/${x.id}`, 'DELETE'); })}>{t.remove}</button>
+                  <button onClick={() => { if (window.confirm(t.removeTransferConfirm(x.file))) void act(async () => { await api(`/api/transfers/${x.id}`, 'DELETE'); }); }}>{t.remove}</button>
                 </td>
               </tr>
             ))}

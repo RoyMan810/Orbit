@@ -90,6 +90,10 @@ export async function buildApp(
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
+  app.get<{ Params: { id: string } }>('/api/procedures/:id', async (request, reply) => {
+    const row = db.prepare('SELECT * FROM procedures WHERE id = ?').get(Number(request.params.id));
+    return row ?? reply.code(404).send({ error: 'not_found', message: 'Процедура не найдена.' });
+  });
   registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
   registerBackupSettings(app, config, db);
   registerServers(app, config, db, makeClient, auth);
