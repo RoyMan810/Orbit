@@ -1,0 +1,250 @@
+// Обновление контроллера: план и отказы, запуск (копия, юнит), итог, загрузка образа Orbit, periphery серверов, версии.
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openDb, type Db } from '../db/index.ts';
+import { loadModules } from '../modules/registry.ts';
+import { getSetting } from '../setup/index.ts';
+import { emptyTopology } from '../topology/types.ts';
+import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, updateServers, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
+import { checkVersions } from './versions.ts';
+
+const D = (c: string) => `sha256:${c.repeat(64)}`;
+const registry = loadModules(join(import.meta.dirname, '../../../modules'));
+const log = { warn: vi.fn(), error: vi.fn() };
+const hasTar = spawnSync('tar', ['--version']).status === 0;
+
+let db: Db, dir: string;
+let servers: { name: string; info: { state?: string; version?: string } }[];
+let terminal: ReturnType<typeof vi.fn>;
+let version: string;
+
+const fetchStub = (async (url: string) => {
+  if (url.includes('api.github.com')) return new Response(JSON.stringify({ tag_name: 'v2.3.5' }));
+  if (url.includes('/token')) return new Response(JSON.stringify({ token: 'T' }));
+  return new Response('', { headers: { 'docker-content-digest': url.includes('periphery') ? D('b') : D('a') } });
+}) as unknown as typeof fetch;
+
+const deps = (over: Partial<ControllerDeps> = {}): ControllerDeps => ({
+  db, registry, log, fetch: fetchStub, poll: { intervalMs: 1, timeoutMs: 200 },
+  config: { secretsDir: '/nonexistent', dataDir: dir, komodoUrl: 'https://k', controller: { serverName: 'main', certMode: 'acme_http01' } },
+  client: { executeTerminal: terminal, listServers: async () => servers, getVersion: async () => ({ version }) } as never,
+  backup: async () => ({ ok: true, backupId: 5 }), ...over,
+});
+const proc = (id: number) => db.prepare('SELECT * FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null; details: string };
+const windows = () => (db.prepare('SELECT COUNT(*) AS n FROM maintenance_windows').get() as { n: number }).n;
+const notified = () => (db.prepare("SELECT payload FROM notify_queue WHERE kind = 'controller.update'").all() as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
+const decode = (cmd: string) => Buffer.from(/echo ([A-Za-z0-9+/=]+) \|/.exec(cmd)?.[1] ?? '', 'base64').toString();
+
+beforeEach(() => {
+  db = openDb(':memory:');
+  dir = mkdtempSync(join(tmpdir(), 'orbit-ctl-'));
+  version = '2.3.4';
+  servers = [{ name: 'main', info: { state: 'Ok', version: '2.3.4' } }];
+  terminal = vi.fn(async () => ({ lines: [], exitCode: 0 }));
+  const t = { ...emptyTopology(['198.51.100.7']), servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller'] }, { id: 'n2', address: '203.0.113.12', roles: [] }, { id: 'n3', address: '203.0.113.13', roles: [] }, { id: 'n4', address: '203.0.113.14', roles: [] }] };
+  db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const code = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => (e as ControllerRefusal).code);
+
+describe('план', () => {
+  it('отказы: ничего не выбрано, та же версия, непроверенная, нет образа', async () => {
+    expect(await code(planController(deps(), {}))).toBe('nothing');
+    expect(await code(planController(deps(), { komodo_tag: '2.3.4' }))).toBe('same_version');
+    expect(await code(planController(deps(), { komodo_tag: '2.3.5' }))).toBe('unverified');
+    expect(await code(planController(deps(), { orbit_image: 'x' }))).toBe('no_image');
+  });
+  it('непроверенная версия с флагом: digest обоих образов в плане, шаги опасные, hash стабилен', async () => {
+    const p = await planController(deps(), { komodo_tag: 'v2.3.5', confirm_unverified: true });
+    expect(p.komodo).toMatchObject({ from: '2.3.4', verified: false, to: { tag: '2.3.5', core: D('a'), periphery: D('b') } });
+    expect(p.steps.map((s) => s.id)).toEqual(['backup', 'komodo', 'after']);
+    expect(p.steps.find((s) => s.id === 'komodo')!.dangerous).toBe(true);
+    expect((await planController(deps(), { komodo_tag: '2.3.5', confirm_unverified: true })).hash).toBe(p.hash);
+  });
+  it('Komodo недоступен: версия Core неизвестна, план не строится', async () => {
+    const d = deps({ client: { ...deps().client, getVersion: async () => { throw new Error('down'); } } as never });
+    expect(await code(planController(d, { komodo_tag: '2.3.5', confirm_unverified: true }))).toBe('komodo_unavailable');
+  });
+});
+
+describe('запуск', () => {
+  it('без копии контроллера юнит не запускается, окно закрыто, процедура failed, уведомление ушло', async () => {
+    const d = deps({ backup: async () => ({ ok: false, error: 'нет места' }) });
+    const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    const { id, done } = startControllerUpdate(d, plan, 'admin');
+    await done;
+    expect(proc(id)).toMatchObject({ status: 'failed' });
+    expect(proc(id).error).toContain('нет места');
+    expect(terminal).not.toHaveBeenCalled();
+    expect(windows()).toBe(0);
+    expect(getSetting(db, 'controller.upgrade_pending')).toBeNull();
+    expect(notified()[0]).toMatchObject({ result: 'failed' });
+  });
+  it('с копией: файлы скрипта, юнит systemd-run, окно открыто, процедура идёт; повторный запуск отказан', async () => {
+    const d = deps();
+    const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    const { id, done } = startControllerUpdate(d, plan, 'admin');
+    expect(await code((async () => startControllerUpdate(d, plan, 'admin'))())).toBe('busy');
+    await done;
+    expect(proc(id).status).toBe('running');
+    expect(windows()).toBe(1);
+    const env = readFileSync(join(dir, 'upgrade/upgrade.env'), 'utf8');
+    expect(env).toContain(`CORE_IMAGE='ghcr.io/moghtech/komodo-core:2.3.5@${D('a')}'`);
+    expect(env).toContain(`PERIPHERY_IMAGE='ghcr.io/moghtech/komodo-periphery:2.3.5@${D('b')}'`);
+    expect(env).toContain('DO_ORBIT=0');
+    const [server, cmd] = terminal.mock.calls[0] as [string, string];
+    expect(server).toBe('main');
+    expect(decode(cmd)).toContain('systemd-run --unit orbit-upgrade --collect /bin/bash /opt/orbit/orbit/data/upgrade/controller-upgrade.sh');
+    expect(JSON.parse(readFileSync(join(dir, 'upgrade/result.json'), 'utf8')).state).toBe('running');
+    expect(await finalizeUpgrade(db, d.config)).toBe(true); // скрипт ещё работает
+  });
+  it('отказ запуска юнита (код 1): ничего не менялось, окно закрыто, pending снят', async () => {
+    terminal.mockResolvedValue({ lines: [], exitCode: 1 });
+    const d = deps();
+    const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    const { id, done } = startControllerUpdate(d, plan, 'admin');
+    await done;
+    expect(proc(id).status).toBe('failed');
+    expect(windows()).toBe(0);
+    expect(getSetting(db, 'controller.upgrade_pending')).toBeNull();
+  });
+});
+
+describe('итог после перезапуска Orbit', () => {
+  const start = async () => {
+    const d = deps();
+    const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    const s = startControllerUpdate(d, plan, 'admin');
+    await s.done;
+    db.prepare("UPDATE procedures SET status = 'unknown', finished_at = NULL WHERE id = ?").run(s.id); // markInterruptedProcedures при старте
+    return { d, id: s.id };
+  };
+  const writeResult = (d: ControllerDeps, r: Partial<UpgradeResult>) => writeFileSync(join(d.config.dataDir, 'upgrade/result.json'), JSON.stringify({ started: 'x', updated: new Date().toISOString(), steps: [], error: null, ...r }));
+  it('ok: процедура succeeded, окно закрыто, версия записана, Telegram, каталог убран', async () => {
+    const { d, id } = await start();
+    writeResult(d, { state: 'ok', steps: [{ step: 'komodo', ok: true, at: 'x' }] });
+    expect(await finalizeUpgrade(db, d.config)).toBe(false);
+    expect(proc(id).status).toBe('succeeded');
+    expect(windows()).toBe(0);
+    expect(getSetting(db, 'controller.komodo_tag')).toBe('2.3.5');
+    expect(notified()[0]).toMatchObject({ result: 'ok', komodo: '2.3.5' });
+    expect(existsSync(join(dir, 'upgrade'))).toBe(false);
+    expect(JSON.parse(getSetting(db, 'controller.upgrade_last')!)).toMatchObject({ state: 'ok' });
+  });
+  it('failed с откатом: процедура failed, версия Komodo не меняется', async () => {
+    const { d, id } = await start();
+    writeResult(d, { state: 'failed', error: 'komodo: откат', steps: [{ step: 'komodo', ok: false, at: 'x', rolled_back: true }] });
+    await finalizeUpgrade(db, d.config);
+    expect(proc(id)).toMatchObject({ status: 'failed', error: 'komodo: откат' });
+    expect(getSetting(db, 'controller.komodo_tag')).toBeNull();
+    expect(windows()).toBe(0);
+  });
+  it('Komodo обновлён, Orbit откатился: версия Komodo записывается по успешному шагу', async () => {
+    const { d } = await start();
+    writeResult(d, { state: 'failed', error: 'orbit', steps: [{ step: 'komodo', ok: true, at: 'x' }, { step: 'orbit', ok: false, at: 'x', rolled_back: true }] });
+    await finalizeUpgrade(db, d.config);
+    expect(getSetting(db, 'controller.komodo_tag')).toBe('2.3.5');
+  });
+  it('running свежий: ждём; running давно: исход неизвестен, не успех', async () => {
+    const { d, id } = await start();
+    writeResult(d, { state: 'running' });
+    expect(await finalizeUpgrade(db, d.config)).toBe(true);
+    writeResult(d, { state: 'running', updated: '2020-01-01T00:00:00.000Z' });
+    expect(await finalizeUpgrade(db, d.config)).toBe(false);
+    expect(proc(id).status).toBe('unknown');
+  });
+});
+
+(hasTar ? describe : describe.skip)('загрузка образа Orbit', { timeout: 30_000 }, () => {
+  const makeTar = (tags: string[] | null) => {
+    const src = mkdtempSync(join(tmpdir(), 'orbit-img-'));
+    writeFileSync(join(src, 'manifest.json'), JSON.stringify([{ Config: 'c.json', RepoTags: tags, Layers: [] }]));
+    const out = join(src, 'image.tar');
+    spawnSync('tar', ['-cf', 'image.tar', 'manifest.json'], { cwd: src });
+    const buf = readFileSync(out);
+    rmSync(src, { recursive: true, force: true });
+    return buf;
+  };
+  const load = (name: string) => `ORBIT_IMAGE_ID=${D('c')} ORBIT_VERSION=${name}`;
+  it('не tar отвергается, файл не остаётся', async () => {
+    await expect(uploadOrbitImage(deps(), Readable.from([Buffer.alloc(2048, 1)]), 'admin')).rejects.toThrow(/не tar/);
+    expect(terminal).not.toHaveBeenCalled();
+    expect(existsSync(join(dir, 'orbit-images')) ? readdirSyncSafe(join(dir, 'orbit-images')) : []).toEqual([]);
+  });
+  it('tar без тега и с latest отвергаются', async () => {
+    await expect(uploadOrbitImage(deps(), Readable.from([makeTar(null)]), 'admin')).rejects.toThrow(/нет тега/);
+    await expect(uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:latest'])]), 'admin')).rejects.toThrow(/плавающий/);
+  });
+  it('tar с тегом: docker load на хосте, ID и версия в записи, файл удалён', async () => {
+    terminal.mockResolvedValue({ lines: ['Loaded image: orbit:0.6.0', load('0.6.0')], exitCode: 0 });
+    const row = await uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:0.6.0'])]), 'admin');
+    expect(row).toMatchObject({ tag: 'orbit:0.6.0', image_id: D('c'), version: '0.6.0' });
+    expect(decode((terminal.mock.calls[0] as [string, string])[1])).toContain('docker load -i /opt/orbit/orbit/data/orbit-images/');
+    expect(readImages(db)).toHaveLength(1);
+    expect(readdirSyncSafe(join(dir, 'orbit-images'))).toEqual([]);
+  });
+  it('исход docker load неизвестен (обрыв): запись не создаётся', async () => {
+    terminal.mockResolvedValue({ lines: [], exitCode: null });
+    await expect(uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/неизвестен/);
+    expect(readImages(db)).toEqual([]);
+  });
+});
+const readdirSyncSafe = (p: string): string[] => (spawnSync('ls', ['-A', p.replaceAll('\\', '/')], { encoding: 'utf8' }).stdout ?? '').split('\n').filter(Boolean);
+
+describe('periphery серверов', () => {
+  it('по одному: недоступный пропущен, текущий не трогается, обрыв терминала не сбой, успех по версии; итог честный', async () => {
+    servers = [
+      { name: 'main', info: { state: 'Ok', version: '2.3.4' } },
+      { name: 'n2', info: { state: 'Ok', version: '2.3.3' } },
+      { name: 'n3', info: { state: 'NotOk', version: '2.3.3' } },
+      { name: 'n4', info: { state: 'Ok', version: '2.3.4' } },
+    ];
+    terminal.mockImplementation(async (name: string) => {
+      servers.find((s) => s.name === name)!.info.version = '2.3.4'; // агент перезапущен и переподключился
+      throw new Error('terminal closed'); // терминал закрылся вместе с periphery
+    });
+    const { id, done } = await updateServers(deps(), 'admin');
+    const out = await done;
+    expect(out).toEqual([{ server: 'n2', state: 'updated' }, { server: 'n3', state: 'skipped', detail: expect.stringContaining('недоступен') }, { server: 'n4', state: 'current' }]);
+    expect(terminal).toHaveBeenCalledTimes(1);
+    const cmd = (terminal.mock.calls[0] as [string, string])[1];
+    expect(cmd).toContain('/v2.3.4/scripts/setup-periphery.py');
+    expect(cmd).toContain('python3 - --version v2.3.4');
+    // пропуск = не полный успех
+    expect(proc(id).status).toBe('failed');
+    expect(proc(id).error).toContain('n3');
+  });
+  it('версия не подтвердилась: unknown, а не успех; ненулевой код скрипта: failed', async () => {
+    servers = [{ name: 'main', info: { state: 'Ok', version: '2.3.4' } }, { name: 'n2', info: { state: 'Ok', version: '2.3.3' } }, { name: 'n3', info: { state: 'Ok', version: '2.3.3' } }];
+    terminal.mockImplementation(async (name: string) => (name === 'n3' ? { lines: [], exitCode: 1 } : { lines: [], exitCode: null }));
+    const { id, done } = await updateServers(deps(), 'admin');
+    expect((await done).map((o) => o.state)).toEqual(['unknown', 'failed', 'skipped']);
+    expect(proc(id).status).toBe('unknown');
+  });
+  it('во время обновления контроллера серверы не обновляются', async () => {
+    const d = deps();
+    const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    await startControllerUpdate(d, plan, 'admin').done;
+    expect(await code(updateServers(d, 'admin'))).toBe('busy');
+  });
+});
+
+describe('версии контроллера', () => {
+  it('checkVersions: строка controller с доступной версией, проверенность по compat.yaml, одно уведомление', async () => {
+    await checkVersions({ db, registry, log, fetch: fetchStub });
+    const row = db.prepare("SELECT * FROM versions WHERE module = 'controller'").get() as Record<string, unknown>;
+    expect(row).toMatchObject({ image: 'ghcr.io/moghtech/komodo-core', current_tag: '2.3.4', available_tag: '2.3.5', available_digest: D('a'), verified: 0, error: null });
+    await checkVersions({ db, registry, log, fetch: fetchStub });
+    expect((db.prepare("SELECT payload FROM notify_queue WHERE kind = 'update.available'").all() as { payload: string }[]).filter((r) => r.payload.includes('"controller"'))).toHaveLength(1);
+  });
+  it('сбой GitHub: «неизвестно» с ошибкой, прежняя доступная версия остаётся', async () => {
+    await checkVersions({ db, registry, log, fetch: fetchStub });
+    await checkVersions({ db, registry, log, fetch: (async () => new Response('', { status: 500 })) as never });
+    expect(db.prepare("SELECT available_tag, error FROM versions WHERE module = 'controller'").get()).toMatchObject({ available_tag: '2.3.5', error: expect.stringContaining('500') });
+  });
+});

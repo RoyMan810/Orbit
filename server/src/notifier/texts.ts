@@ -97,6 +97,14 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       const link = controllerDomain && b.procedure_id ? `\n<a href="${esc(`https://${controllerDomain}/updates`).replaceAll('"', '&quot;')}">Открыть в Orbit</a>` : '';
       return [`<b>${head[b.result] ?? esc(b.result)}</b>: ${esc(b.module)}`, `${esc(b.image)}: ${esc(b.from)} → ${esc(b.to)}`, ...(b.error ? [esc(b.error)] : []), ...(b.result === 'needs_restore' && b.backup_id ? [`Копия pre_update: #${esc(b.backup_id)}`] : []), ...(b.warnings ?? []).map((w) => esc(w))].join('\n') + link;
     }
+    case 'controller.update': {
+      const b = payload as { result: string; error?: string | null; komodo?: string | null; orbit?: string | null; steps?: { step: string; ok: boolean; rolled_back?: boolean }[]; procedure_id?: number };
+      const head: Record<string, string> = { ok: '🟢 Контроллер обновлён', failed: '🔴 Обновление контроллера не удалось', unknown: '🔴 Исход обновления контроллера неизвестен' };
+      const what = [b.komodo ? `Komodo ${b.komodo}` : '', b.orbit ? `Orbit ${b.orbit}` : ''].filter(Boolean).join(', ');
+      const steps = (b.steps ?? []).map((s) => `${s.step}: ${s.ok ? 'ок' : s.rolled_back ? 'сбой, откат выполнен' : 'сбой'}`);
+      const link = controllerDomain ? `\n<a href="${esc(`https://${controllerDomain}/updates`).replaceAll('"', '&quot;')}">Открыть в Orbit</a>` : '';
+      return [`<b>${head[b.result] ?? esc(b.result)}</b>`, ...(what ? [esc(what)] : []), ...steps.map((s) => esc(s)), ...(b.error ? [esc(b.error)] : [])].join('\n') + link;
+    }
     case 'test':
       return '🧪 Orbit: тестовое сообщение. Если вы его видите, уведомления работают.';
     default:

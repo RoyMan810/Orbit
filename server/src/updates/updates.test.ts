@@ -156,7 +156,7 @@ describe('источники версий', () => {
     expect(row).toMatchObject({ current_tag: '1.0.0', available_tag: '1.1.0', available_digest: D1, verified: 1, error: null });
     expect(db.prepare("SELECT available_tag FROM versions WHERE image = 'ghcr.io/example/core'").get()).toMatchObject({ available_tag: 'v1.1.0' });
     await checkVersions(base);
-    expect(notified('update.available')).toHaveLength(2); // повторная проверка не шлёт
+    expect(notified('update.available')).toHaveLength(3); // два модуля и контроллер; повторная проверка не шлёт
     fail = true;
     calls = 0;
     expect(await checkVersions(base)).toMatchObject({ errors: 2, rate_limited: true });
