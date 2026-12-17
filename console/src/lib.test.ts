@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, shortDigest, pct, needsDecision, countUpdates, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
+import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, shortDigest, pct, needsDecision, countUpdates, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -182,6 +182,18 @@ describe('связи и настройки в черновике', () => {
     expect(t.monitoring).toEqual({ points: ['m'], interval_seconds: 60, thresholds: { failure: 3 } });
     const t2 = patchMonitoring(patchMonitoring(t, { points: [], interval_seconds: undefined }), { thresholds: { failure: undefined } });
     expect('monitoring' in t2).toBe(false);
+  });
+  it('patchBackups: пустое убирает ключ, пустые retention и раздел исчезают', () => {
+    const t = patchBackups(base, { schedule: '0 4 * * *', retention: { daily: 5 }, telegram: false });
+    expect(t.backups).toEqual({ schedule: '0 4 * * *', retention: { daily: 5 }, telegram: false });
+    const t2 = patchBackups(patchBackups(t, { schedule: ' ', telegram: undefined }), { retention: { daily: undefined } });
+    expect('backups' in t2).toBe(false);
+    expect(patchBackups(base, { local_dir: '/srv/b', retention: { daily: 0 } }).backups).toEqual({ local_dir: '/srv/b', retention: { daily: 0 } });
+  });
+  it('patchMaintenance задаёт и убирает окно', () => {
+    expect(patchMaintenance(base, 45).maintenance).toEqual({ update_window_minutes: 45 });
+    expect(patchMaintenance(base, 0).maintenance).toEqual({ update_window_minutes: 0 });
+    expect('maintenance' in patchMaintenance(patchMaintenance(base, 45), undefined)).toBe(false);
   });
   it('setDeadman задаёт и очищает, пустой notifications уходит', () => {
     const t = setDeadman(base, ' https://hc.example/p ');

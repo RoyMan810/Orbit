@@ -52,6 +52,23 @@ export async function latestRelease(f: Fetch, repo: string): Promise<string> {
   return tag;
 }
 
+/**
+ * Старший семвер-тег репозитория (X.Y.Z, с ведущим v или без; пре-релизы пропускаются). Для репозиториев без Releases
+ * (remnawave/subscription-page публикует только теги, проверено по api.github.com). Смотрятся первые 100 тегов (GitHub отдаёт их от новых к старым).
+ */
+export async function latestTag(f: Fetch, repo: string): Promise<string> {
+  const res = await get(f, `https://api.github.com/repos/${repo}/tags?per_page=100`, { headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
+  if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))) {
+    throw new RateLimitError(`GitHub: лимит запросов исчерпан (${res.status})`);
+  }
+  if (!res.ok) throw new VersionCheckError(`GitHub ${repo}: ответ ${res.status}`);
+  const names = ((await res.json().catch(() => [])) as { name?: unknown }[]).map((x) => x.name).filter((n): n is string => typeof n === 'string' && /^v?\d+\.\d+\.\d+$/.test(n));
+  const key = (n: string) => n.replace(/^v/, '').split('.').map(Number);
+  const best = names.sort((a, b) => { const [x, y] = [key(a), key(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); })[0];
+  if (!best) throw new VersionCheckError(`GitHub ${repo}: нет семвер-тегов`);
+  return best;
+}
+
 /** `ghcr.io/o/r` и `postgres` (Docker Hub, library/) в реестр и репозиторий. */
 export function parseImage(image: string): { registry: 'ghcr.io' | 'docker.io'; repo: string } {
   if (image.startsWith('ghcr.io/')) return { registry: 'ghcr.io', repo: image.slice('ghcr.io/'.length) };
@@ -106,7 +123,7 @@ export interface CheckSummary { checked: number; errors: number; rate_limited: b
 export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
   const f = d.fetch ?? fetch;
   const at = (d.now ?? (() => new Date()))().toISOString();
-  const releases = new Map<string, Promise<string>>(); // один запрос на репозиторий за прогон
+  const releases = new Map<string, Promise<string>>(); // один запрос на репозиторий и способ за прогон
   const sum: CheckSummary = { checked: 0, errors: 0, rate_limited: false };
   for (const moduleId of updatableModules(d.db, d.registry)) {
     for (const src of d.registry.get(moduleId)!.updates!.sources) {
@@ -121,8 +138,10 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
       let error: string | null = null;
       try {
         if (sum.rate_limited) throw new RateLimitError('GitHub: лимит запросов исчерпан раньше в этом прогоне');
-        if (!releases.has(src.github)) releases.set(src.github, latestRelease(f, src.github));
-        const rel = await releases.get(src.github)!;
+        const mode = src.version_from ?? 'releases';
+        const k = `${mode}:${src.github}`;
+        if (!releases.has(k)) releases.set(k, mode === 'tags' ? latestTag(f, src.github) : latestRelease(f, src.github));
+        const rel = await releases.get(k)!;
         tag = `${src.tag_prefix ?? ''}${stripV(src.release_prefix && rel.startsWith(src.release_prefix) ? rel.slice(src.release_prefix.length) : rel)}`;
         // тег не новее текущего (тот же или откат): digest не запрашиваем
         digest = tag === cur.tag ? cur.digest : await fetchDigest(f, src.image, tag);
@@ -150,10 +169,13 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
   return sum;
 }
 
+/** Один и тот же образ под разными тегами (stable = v5.38.0): обновления нет. Пустой digest = неизвестен. */
+export const sameDigest = (a: string | null | undefined, b: string | null | undefined): boolean => !!a && !!b && a === b;
+
 /** «Доступно обновление»: один раз на новый тег (проверка идёт раз в сутки, повтор не шлётся). */
 function notifyAvailable(db: Db, module: string, image: string): void {
-  const v = db.prepare('SELECT * FROM versions WHERE module = ? AND image = ?').get(module, image) as { current_tag: string; available_tag: string | null; verified: number; notified_tag: string | null; error: string | null };
-  if (v.error || !v.available_tag || v.available_tag === v.current_tag || v.available_tag === v.notified_tag) return;
+  const v = db.prepare('SELECT * FROM versions WHERE module = ? AND image = ?').get(module, image) as { current_tag: string; current_digest: string | null; available_digest: string | null; available_tag: string | null; verified: number; notified_tag: string | null; error: string | null };
+  if (v.error || !v.available_tag || v.available_tag === v.current_tag || v.available_tag === v.notified_tag || sameDigest(v.current_digest, v.available_digest)) return;
   enqueue(db, 'update.available', { module, image, current: v.current_tag, tag: v.available_tag, verified: !!v.verified });
   db.prepare('UPDATE versions SET notified_tag = ? WHERE module = ? AND image = ?').run(v.available_tag, module, image);
 }

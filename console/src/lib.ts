@@ -22,6 +22,8 @@ export interface Topology {
   links: TLink[];
   firewall: { admin_allow_from: string[]; [k: string]: unknown };
   monitoring?: TMonitoring;
+  backups?: TBackups;
+  maintenance?: { update_window_minutes?: number };
   notifications?: { panel_notifications?: boolean; deadman_url?: string | null };
   [k: string]: unknown;
 }
@@ -318,9 +320,11 @@ export interface BackupCopy {
   id: number; server: string; scope: 'service' | 'controller'; level: string; file: string; created_at: string; bytes: number | null;
   telegram_status: string | null; verify: 'ok' | 'failed' | 'stale' | 'never'; unverified: boolean;
 }
+export interface BackupsDefaults { schedule: string; local_dir: string; telegram: boolean; retention: Required<NonNullable<TBackups["retention"]>> }
 export interface BackupsData {
+  defaults: BackupsDefaults;
   schedule: string; next_run: string | null; key_set: boolean; local_dir: string; telegram: boolean;
-  servers: { server: string; running: boolean; backups: BackupCopy[] }[]; orphans: BackupCopy[];
+  servers: { server: string; running: boolean; controller: boolean; backups: BackupCopy[] }[]; orphans: BackupCopy[];
 }
 export interface TransferItem { id: number; file: string; source: string; bytes: number; created_at: string }
 export interface UpdateImage {
@@ -354,3 +358,21 @@ export const countUpdates = (mods: UpdateModule[]): number => mods.reduce((n, m)
 
 /** Процент загрузки 0..100; неизвестный total даёт 0. */
 export const pct = (loaded: number, total: number): number => (total > 0 ? Math.min(100, Math.floor((loaded / total) * 100)) : 0);
+
+export interface TBackups { schedule?: string; retention?: { daily?: number; weekly?: number; monthly?: number; pre_update?: number }; local_dir?: string; telegram?: boolean }
+
+/** Копия топологии с правкой backups; пустое (undefined, пустая строка) убирает ключ = значение по умолчанию сервера, пустой раздел исчезает. */
+export function patchBackups(t: Topology, p: Partial<TBackups>): Topology {
+  const b: Record<string, unknown> = { ...(t.backups as TBackups | undefined), ...p };
+  for (const k of Object.keys(b)) if (b[k] === undefined || (typeof b[k] === 'string' && !(b[k] as string).trim())) delete b[k];
+  const r = b.retention as TBackups['retention'];
+  if (r && !Object.values(r).some((v) => v !== undefined)) delete b.retention;
+  const rest = omit(t, 'backups') as unknown as Topology;
+  return Object.keys(b).length ? { ...rest, backups: b as TBackups } : rest;
+}
+
+/** Копия топологии с maintenance.update_window_minutes; undefined убирает ключ и пустой раздел. */
+export function patchMaintenance(t: Topology, minutes: number | undefined): Topology {
+  const rest = omit(t, 'maintenance') as unknown as Topology;
+  return minutes === undefined ? rest : { ...rest, maintenance: { update_window_minutes: minutes } };
+}

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api, ApiError } from './api.ts';
+import { api, ApiError, useDraft } from './api.ts';
+import { FieldIssues, IssueList } from './Issues.tsx';
 import { Diff } from './Plan.tsx';
-import { needsDecision, shortDigest, type UpdateImage, type UpdateModule } from './lib.ts';
+import { needsDecision, numOrUndef, patchMaintenance, shortDigest, type UpdateImage, type UpdateModule } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
-import { Link } from './nav.tsx';
+import { Link, navigate } from './nav.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 
@@ -138,12 +139,37 @@ function Decision({ m, onDone }: { m: UpdateModule; onDone: () => void }) {
   );
 }
 
+/** Окно обновления (maintenance.update_window_minutes) в черновике; пусто = умолчание сервера. */
+function WindowEditor({ def }: { def: number }) {
+  const d = useDraft();
+  const top = d.topology;
+  if (d.error) return <p role="alert">{d.error}</p>;
+  if (!top) return <p>{text.loading}</p>;
+  return (
+    <>
+      <h3>{t.windowTitle}</h3>
+      <IssueList issues={d.issues} />
+      <div>
+        <label>{t.windowLabel} <input type="number" min={0} style={{ width: 80 }} value={top.maintenance?.update_window_minutes ?? ''} placeholder={String(def)} onChange={(e) => d.setTopology(patchMaintenance(top, numOrUndef(e.target.value)))} /></label>{' '}
+        <small>{t.windowHint(def)}</small>
+        <FieldIssues issues={d.issues} path="maintenance" deep />
+      </div>
+      <p>
+        <button onClick={() => void d.validate(top)}>{text.validate}</button>{' '}
+        <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{text.settings.saveDraft}</button>{' '}
+        <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button> {d.status}
+      </p>
+    </>
+  );
+}
+
 export function Updates() {
   const [mods, setMods] = useState<UpdateModule[] | null>(null);
+  const [winDef, setWinDef] = useState(30); // перезаписывается значением сервера
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
-  const load = useCallback(() => api<{ modules: UpdateModule[] }>('/api/updates').then((r) => setMods(r.modules), (e: Error) => setErr(e.message)), []);
+  const load = useCallback(() => api<{ modules: UpdateModule[]; window_default: number }>('/api/updates').then((r) => { setMods(r.modules); setWinDef(r.window_default); }, (e: Error) => setErr(e.message)), []);
   useEffect(() => void load(), [load]);
   const check = async () => {
     setBusy(true);
@@ -181,6 +207,7 @@ export function Updates() {
       {err && <p role="alert">{err}</p>}
       <p><button disabled={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</button></p>
       <ControllerUpdates />
+      <WindowEditor def={winDef} />
       <h3>{text.nav.modules}</h3>
       {job && <Flow key={`${job.kind}${job.module}${job.image}`} job={job} onClose={close} />}
       {mods.length === 0 && <p>{t.none}</p>}
@@ -188,7 +215,7 @@ export function Updates() {
         <section key={m.module}>
           <h3>{m.module}{m.updating && <small> ({text.backups.running})</small>}</h3>
           {needsDecision(m) && <Decision m={m} onDone={() => void load()} />}
-          <p>{t.auto}: {m.auto_update ? t.autoOn : t.autoOff}. <small>{t.autoHint} <Link href="/topology">{text.backups.toTopology}</Link></small></p>
+          <p>{t.auto}: {m.auto_update ? t.autoOn : t.autoOff}. <small>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></small></p>
           {m.roles.map((r) => (
             <div key={r.role}>
               <h4>{r.role}{r.migrates_on_start && <small> ({t.migrates})</small>}</h4>

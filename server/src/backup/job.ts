@@ -17,7 +17,7 @@ export const DEFAULT_LOCAL_DIR = '/var/backups/orbit';
 /** Имя копии: <сервер>-<scope>-<уровень>-<UTC>.tar.gz.age (scope svc|ctl); шаблон берётся из схемы задания. */
 export const FILE_PATTERN = new RegExp((jobSchema.definitions.job.properties.file as { pattern: string }).pattern);
 
-const DEFAULT_KEEP = { daily: 7, weekly: 4, monthly: 3, pre_update: 3 };
+export const DEFAULT_KEEP = { daily: 7, weekly: 4, monthly: 3, pre_update: 3 };
 const ajv = createAjv();
 ajv.addSchema(jobSchema);
 export const validateJob = ajv.getSchema('orbit-backup-job') as ValidateFunction;
