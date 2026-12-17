@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
+import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, shortDigest, pct, needsDecision, countUpdates, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -192,5 +192,27 @@ describe('связи и настройки в черновике', () => {
   it('r8Issues отбирает только R8', () => {
     const mk = (rule: string) => ({ rule, severity: 'warning', path: 'p', message: 'm', hint: '' }) as Issue;
     expect(r8Issues([mk('R1'), mk('R8')])).toHaveLength(1);
+  });
+});
+
+describe('бэкапы и обновления', () => {
+  it('fmtBytes', () => {
+    expect(fmtBytes(null)).toBe('—');
+    expect(fmtBytes(512)).toBe('512 Б');
+    expect(fmtBytes(1536)).toBe('1.5 КБ');
+    expect(fmtBytes(5 * 1024 ** 3)).toBe('5.0 ГБ');
+  });
+  it('shortDigest, pct', () => {
+    expect(shortDigest(`sha256:${'a'.repeat(64)}`)).toBe('a'.repeat(12));
+    expect(shortDigest(null)).toBe('—');
+    expect(pct(50, 200)).toBe(25);
+    expect(pct(5, 0)).toBe(0);
+  });
+  it('needsDecision и countUpdates', () => {
+    const img = (status: UpdateImage['status']): UpdateImage => ({ image: 'i', role: 'r', current_tag: '1', current_digest: null, pin_id: null, available_tag: '2', available_digest: null, verified: true, checked_at: null, error: null, status });
+    const m = { module: 'm', auto_update: false, updating: false, roles: [{ role: 'r', migrates_on_start: true, auto_update_risk: false, images: [img('update_available'), img('unknown'), img('current')] }], last_update: { id: 1, status: 'failed', error: null, details: { needs_restore: true, backup_id: 4 } } } satisfies UpdateModule;
+    expect(needsDecision(m)).toBe(true);
+    expect(needsDecision({ ...m, last_update: null })).toBe(false);
+    expect(countUpdates([m])).toBe(1);
   });
 });

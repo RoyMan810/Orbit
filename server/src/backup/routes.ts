@@ -33,6 +33,7 @@ export function registerBackups(app: FastifyInstance, d: BackupDeps) {
       next_run: next,
       key_set: !!getSetting(d.db, 'backup.age_public'),
       local_dir: t?.backups?.local_dir ?? DEFAULT_LOCAL_DIR,
+      telegram: t?.backups?.telegram ?? true,
       servers: servers.map((server) => ({ server, running: isBusy(server), backups: rows.filter((r) => r.server === server) })),
     };
   });

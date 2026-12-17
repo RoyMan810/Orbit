@@ -312,3 +312,45 @@ export function setDeadman(t: Topology, url: string): Topology {
 
 /** Предупреждения R8 из валидации для блока на Обзоре. */
 export const r8Issues = (issues: Issue[]): Issue[] => issues.filter((i) => i.rule === 'R8');
+
+// --- Бэкапы и обновления (M6) ---
+export interface BackupCopy {
+  id: number; server: string; scope: 'service' | 'controller'; level: string; file: string; created_at: string; bytes: number | null;
+  telegram_status: string | null; verify: 'ok' | 'failed' | 'stale' | 'never'; unverified: boolean;
+}
+export interface BackupsData {
+  schedule: string; next_run: string | null; key_set: boolean; local_dir: string; telegram: boolean;
+  servers: { server: string; running: boolean; backups: BackupCopy[] }[]; orphans: BackupCopy[];
+}
+export interface TransferItem { id: number; file: string; source: string; bytes: number; created_at: string }
+export interface UpdateImage {
+  image: string; role: string; current_tag: string | null; current_digest: string | null; pin_id: number | null;
+  available_tag: string | null; available_digest: string | null; verified: boolean; checked_at: string | null; error: string | null;
+  status: 'current' | 'update_available' | 'unknown';
+}
+export interface UpdateModule {
+  module: string; auto_update: boolean; updating: boolean;
+  roles: { role: string; migrates_on_start: boolean; auto_update_risk: boolean; images: UpdateImage[] }[];
+  last_update: { id: number; status: string; error: string | null; details: { result?: string; needs_restore?: boolean; backup_id?: number | null } } | null;
+}
+
+/** Размер файла для человека: двоичные единицы, неизвестный размер показывается как «—», а не «0». */
+export function fmtBytes(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n) || n < 0) return '—';
+  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${i === 0 ? v : v.toFixed(1)} ${u[i]}`;
+}
+
+export const shortDigest = (d: string | null | undefined): string => (d ? d.replace(/^sha256:/, '').slice(0, 12) : '—');
+
+/** Процедура ждёт решения администратора: сбой обновления с миграцией и записанная копия pre_update (backup_id может быть null). */
+export const needsDecision = (m: UpdateModule): boolean => !!m.last_update?.details.needs_restore;
+
+/** Число образов, для которых известно, что есть обновление (ошибка проверки сюда не входит). */
+export const countUpdates = (mods: UpdateModule[]): number => mods.reduce((n, m) => n + m.roles.reduce((k, r) => k + r.images.filter((i) => i.status === 'update_available').length, 0), 0);
+
+/** Процент загрузки 0..100; неизвестный total даёт 0. */
+export const pct = (loaded: number, total: number): number => (total > 0 ? Math.min(100, Math.floor((loaded / total) * 100)) : 0);
