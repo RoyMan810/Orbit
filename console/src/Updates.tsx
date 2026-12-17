@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError } from './api.ts';
 import { Diff } from './Plan.tsx';
 import { needsDecision, shortDigest, type UpdateImage, type UpdateModule } from './lib.ts';
+import { ControllerUpdates } from './ControllerUpdates.tsx';
 import { Link } from './nav.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
@@ -163,6 +164,8 @@ export function Updates() {
       <p>{t.intro}</p>
       {err && <p role="alert">{err}</p>}
       <p><button disabled={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</button></p>
+      <ControllerUpdates />
+      <h3>{text.nav.modules}</h3>
       {job && <Flow key={`${job.kind}${job.module}${job.image}`} job={job} onClose={close} />}
       {mods.length === 0 && <p>{t.none}</p>}
       {mods.map((m) => (
