@@ -8,7 +8,6 @@
 - `verify`: расшифровка копии потоком `age -d | tar -xz`, временный postgres без сети (`--network none`) того же образа, `pg_restore`, счётчики строк и последняя ревизия миграций. Приватный ключ только через stdin, файл ключа удаляется в trap.
 - `restore`: остановка контейнеров `stop`, `pg_restore --clean --if-exists --no-owner`, замена содержимого томов и файлов (подключены на запись), запуск контейнеров (в том числе при сбое).
 
-Файлы копий в `local_dir` (`/archive`) имеют права 600 (`umask 077`).
 
 ## Отклонения от документации offen
 | Отклонение | Причина |
@@ -17,7 +16,6 @@
 | Отправка в Telegram своим кодом (`split`, `sendDocument` через curl) | у offen нет нужного: части 45 МиБ (лимит загрузки 50 МБ), повтор при 429 по `retry_after` |
 | Дампы `docker exec <контейнер> pg_dump` вместо меток `docker-volume-backup.archive-pre` | exec-метки читаются только с целевых контейнеров, у Orbit контейнеры чужих стеков |
 | Постоянный контейнер `sleep infinity` | Komodo не выкатывает стек, где все сервисы под `profiles` (S1 стенда M6); бэкап запускается разово: `docker compose run --rm --entrypoint /usr/local/bin/orbit-backup backup <режим> <задание>` |
-| Каталог копий `local_dir` задан параметром модуля (по умолчанию `/var/backups/orbit`) | контекст шаблона пока не содержит `topology.backups`; значение должно совпадать с `topology.backups.local_dir` (TODO ядра: подставлять автоматически) |
 | Токен бота `TELEGRAM_BOT_TOKEN` как секрет модуля | модулю недоступна чужая Variable `ORBIT_TELEGRAM_BOT_TOKEN`; ядро пишет её копию в Variable модуля (`core_secrets`) |
 
 ## Ручная сборка частей из Telegram
