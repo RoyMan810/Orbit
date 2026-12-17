@@ -20,3 +20,6 @@ CABINET_ENABLED=true
 CABINET_URL=https://cabinet.example.com
 CABINET_JWT_SECRET=[[BEDOLAGA_CABINET_JWT_SECRET]]
 CABINET_ALLOWED_ORIGINS=https://cabinet.example.com
+# Встроенный бэкап бота шлёт в Telegram архив с платёжными данными без шифрования: по умолчанию выключен (ADR 0007)
+BACKUP_AUTO_ENABLED=false
+BACKUP_SEND_ENABLED=false

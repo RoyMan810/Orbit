@@ -121,3 +121,12 @@ Scopes токена Orbit: `nodes:*`, `keygen:read`, `config-profiles:read`, `us
 6. **Повторная сверка на стенде:** запуск 3.4.11 с `.env` из шаблона (в том числе без `JWT_*`, `[[…]]` внутри `DATABASE_URL`), проверка `PATCH /api/nodes` по `name`/`address`/`configProfile`, переход страницы на `remnawave-network` (`external: true`), `NET_ADMIN` на ноде, digest-ссылка по индексу multi-arch на ВМ без AVX.
 7. **ingress-nginx:** специфичных для Remnawave заголовков помимо общего набора не потребовалось; `http2 on`, OCSP stapling и таймауты 60 с страницы из docs.rw перенести в ingress, когда они будут проверены (его модуль не менялся).
 8. **Защита панели** (TinyAuth, Caddy security, `CADDY_AUTH_API_TOKEN`) не входит в M2.
+
+## Бэкап и восстановление (ADR 0007)
+
+Официальной инструкции бэкапа у Remnawave нет, это решение Orbit (манифест, роль `panel`, раздел `backup`):
+- БД: `pg_dump -Fc` из контейнера `remnawave-db` (БД и пользователь `postgres`), восстановление `pg_restore --clean --if-exists --no-owner`. Проверка копии: таблицы `users` и `nodes` непусты, последняя ревизия из `_prisma_migrations`.
+- Файл `.env` (в нём `APP_SECRET`, которым подписываются токены API; без него токены и подписки после переноса недействительны).
+- Valkey (`remnawave-redis`) не бэкапится: данные на диск не сохраняются.
+- `migrates_on_start: true`: Prisma мигрирует БД при старте панели, пути отката нет; откат образа возможен только с восстановлением БД из копии `pre_update`.
+- `node` и `subscription-page` состояния не хранят.

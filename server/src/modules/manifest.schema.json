@@ -206,19 +206,32 @@
         "network_mode": { "type": "string", "description": "Например host" },
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
         "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
-        "placement": { "enum": ["link-from", "has-backup"], "description": "has-backup: ядро ставит роль на серверы с ролью, у которой непустой backup, и на контроллер, если модуль включён (вручную не назначается). link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; вручную не назначается" },
+        "placement": { "enum": ["link-from", "has-backup"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; has-backup (ADR 0007): на серверы, где у роли есть backup, и на контроллер; вручную не назначается" },
         "migrates_on_start": { "type": "boolean", "description": "Роль мигрирует БД при старте: откат образа без восстановления БД невозможен (ADR 0007)" },
         "backup": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Что бэкапить у роли (ADR 0007, modules/backup/job.schema.json)",
+          "description": "Что бэкапить у роли (ADR 0007; контракт задания modules/backup/job.schema.json)",
           "properties": {
-            "postgres": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["name", "container", "database", "user"], "properties": {
-              "name": { "type": "string" }, "container": { "type": "string" }, "database": { "type": "string" }, "user": { "type": "string" },
-              "verify_tables": { "type": "array", "items": { "type": "string" } }, "migrations_table": { "type": "string" } } } },
-            "volumes": { "type": "array", "items": { "type": "string" } },
-            "files": { "type": "array", "items": { "type": "string" } },
-            "stop": { "type": "array", "items": { "type": "string" } }
+            "postgres": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "container", "database", "user"],
+                "properties": {
+                  "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+                  "container": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" },
+                  "database": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
+                  "user": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
+                  "verify_tables": { "type": "array", "items": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$" } },
+                  "migrations_table": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$" }
+                }
+              }
+            },
+            "volumes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Имена томов Docker (как в шаблоне стека)" },
+            "files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Пути файлов и каталогов относительно run_directory стека роли" },
+            "stop": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Контейнеры приложения, которые останавливаются на время восстановления" }
           }
         },
         "checks_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хуку checks в фоне: только они попадают в файл секретов контроллера (CR-28 п. 1)" },
@@ -244,7 +257,6 @@
     "requires": { "$ref": "#/definitions/requires" },
     "provides": { "$ref": "#/definitions/provides" },
     "config_schema": { "$ref": "#/definitions/relPath", "description": "JSON Schema параметров; из неё строятся формы" },
-    "backup": { "type": "object", "description": "Что бэкапить (форма уточняется в задаче о бэкапах)" },
     "checks": { "$ref": "#/definitions/relPath", "description": "Файл проверок Gatus (только endpoints)" },
     "detect": { "type": "object", "description": "Признаки для принятия существующей установки" },
     "hooks": {

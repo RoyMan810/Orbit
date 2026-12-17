@@ -1,0 +1,196 @@
+#!/bin/sh
+# Обёртка бэкапа Orbit (ADR 0007): orbit-backup <run|verify|restore> <задание base64 JSON>.
+# Контракт задания и итога: job.schema.json. Последняя строка stdout: JSON итога. Код выхода 0, если ok.
+# Приватный ключ age (verify, restore) приходит только через stdin.
+set -u
+umask 077
+
+mode=${1:-}
+job=$(printf %s "${2:-}" | base64 -d 2>/dev/null) || job=
+[ -n "$job" ] && printf %s "$job" | jq -e . >/dev/null 2>&1 || { printf '{"ok":false,"mode":"%s","error":"задание не разобрано"}\n' "$mode"; exit 1; }
+
+jget() { printf %s "$job" | jq -r "$1"; }
+# каталоги переопределяются только в тестах
+ARCHIVE=${ORBIT_ARCHIVE_DIR:-/archive}
+BDIR=${ORBIT_BACKUP_DIR:-/backup}
+start=$(date +%s)
+tmp=$(mktemp -d)
+verify_ct=
+stopped=
+key_dir=$tmp
+
+cleanup() {
+  [ -n "$verify_ct" ] && docker rm -f "$verify_ct" >/dev/null 2>&1
+  for c in $stopped; do docker start "$c" >/dev/null 2>&1; done
+  rm -rf "$tmp" "$key_dir"
+}
+trap cleanup EXIT
+
+# итог: $1 ok, $2 JSON-объект с остальными полями; к ним добавляются ok, mode, seconds
+emit() { # $1 ok(true|false) $2 JSON-объект с остальными полями
+  printf %s "$2" | jq -c --argjson ok "$1" --arg mode "$mode" --argjson s "$(( $(date +%s) - start ))" '{ok:$ok,mode:$mode,seconds:$s} + .'
+  [ "$1" = true ]
+}
+die() { emit false "$(jq -nc --arg e "$1" '{error:$e}')"; exit 1; }
+
+# Ключ age из stdin во временный файл (600); каталог в tmpfs, если он есть; удаляется в trap
+read_key() {
+  key_dir=$(mktemp -d -p /dev/shm 2>/dev/null) || key_dir=$tmp
+  key=$key_dir/key.txt
+  cat >"$key"
+  [ -s "$key" ] || die "приватный ключ не передан через stdin"
+}
+
+# Расшифровать и распаковать копию в $tmp/x; $root = каталог с manifest.json
+unpack() {
+  file=$(jget '.file // empty')
+  [ -n "$file" ] && [ -f "$ARCHIVE/$file" ] || die "копия не найдена в /archive"
+  mkdir -p "$tmp/x"
+  age -d -i "$key" "$ARCHIVE/$file" 2>/dev/null | tar -xz -C "$tmp/x" 2>/dev/null || die "не удалось расшифровать или распаковать копию"
+  m=$(find "$tmp/x" -name manifest.json | head -n 1)
+  [ -n "$m" ] || die "в копии нет manifest.json"
+  root=$(dirname "$m")
+}
+
+# --- Telegram ---------------------------------------------------------------
+# sendDocument одной части; токен только через конфиг curl со stdin (не в argv и не в сообщениях об ошибках)
+tg_part() { # $1 файл части $2 подпись; возврат 0 ok, 1 сбой (текст в tg_err)
+  attempts=$(jget '.telegram.attempts // 5'); chat=$(jget '.telegram.chat_id // empty'); thread=$(jget '.telegram.thread_id // empty')
+  k=0
+  while [ "$k" -lt "$attempts" ]; do
+    code=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$TELEGRAM_BOT_TOKEN" |
+      curl -sS -m 600 -K - -o "$tmp/tg.json" -w '%{http_code}' --form-string "chat_id=$chat" --form-string "caption=$2" \
+        ${thread:+--form-string "message_thread_id=$thread"} -F "document=@$1" 2>/dev/null) || code=000
+    case $code in
+      200) return 0 ;;
+      429) sleep "$(jq -r '.parameters.retry_after // 5' "$tmp/tg.json" 2>/dev/null || echo 5)" ;;
+      5??|000) sleep "$((5 * (1 << k)))" ;;
+      *) tg_err="HTTP $code (чат $chat)"; return 1 ;;
+    esac
+    k=$((k + 1))
+  done
+  tg_err="HTTP ${code} после $attempts попыток (чат $chat)"; return 1
+}
+
+tg_send() { # $1 файл копии; печатает JSON telegram
+  if [ "$(jget '.telegram.enabled // false')" != true ]; then echo '{"status":"disabled"}'; return; fi
+  [ -n "${TELEGRAM_BOT_TOKEN:-}" ] || { echo '{"status":"failed","error":"токен бота не задан"}'; return; }
+  mib=$(jget '.telegram.part_mib // 45'); base=$(basename "$1")
+  mkdir -p "$tmp/parts"
+  split -b "${mib}M" -d -a 3 "$1" "$tmp/parts/$base.part."
+  n=$(ls "$tmp/parts" | wc -l); i=0; tg_err=
+  for p in "$tmp/parts"/*; do
+    i=$((i + 1))
+    sum=$(sha256sum "$p" | cut -c1-16)
+    tg_part "$p" "$base часть $i/$n sha256 $sum" || { jq -nc --arg e "$tg_err" --argjson n "$n" '{status:"failed",parts:$n,error:$e}'; return; }
+  done
+  jq -nc --argjson n "$n" '{status:"sent",parts:$n}'
+}
+
+# --- run ----------------------------------------------------------------------
+do_run() {
+  server=$(jget .server); level=$(jget .level); keep=$(jget '.keep // 7'); rcp=$(jget '.age_recipient // empty')
+  [ -n "$rcp" ] || die "не задан age_recipient"
+  rm -rf $BDIR/dumps $BDIR/pre.log $BDIR/manifest.json; mkdir -p $BDIR/dumps
+  : >$BDIR/pre.log
+  printf %s "$job" | jq -r '.pre[]?' | while IFS= read -r cmd; do sh -c "$cmd" >>$BDIR/pre.log 2>&1 || exit 1; done || die "команда pre завершилась с ошибкой"
+  printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' | {
+    while IFS="$(printf '\t')" read -r name ct user db; do
+      docker exec "$ct" pg_dump -U "$user" -d "$db" -Fc >"$BDIR/dumps/$name.dump" || exit 1
+    done
+  } || die "pg_dump завершился с ошибкой"
+  printf %s "$job" | jq 'del(.pre, .telegram)' >$BDIR/manifest.json
+  fn="$server-$level-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+  BACKUP_FILENAME=$fn AGE_PUBLIC_KEYS=$rcp BACKUP_RETENTION_DAYS=-1 backup >"$tmp/offen.log" 2>&1 || { tail -n 5 "$tmp/offen.log" >&2; die "backup (offen) завершился с ошибкой"; }
+  out=$ARCHIVE/$fn.age
+  [ -s "$out" ] || die "файл копии не появился в /archive"
+  chmod 600 "$out"
+  bytes=$(wc -c <"$out" | tr -d ' '); sum=$(sha256sum "$out" | cut -d' ' -f1)
+  # ротация по числу копий уровня; только что созданная не удаляется
+  pruned='[]'; n=0
+  for f in $(ls -1 "$ARCHIVE" | grep -F "$server-$level-" | grep -E "^$server-$level-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age$" | sort -r); do
+    n=$((n + 1))
+    [ "$n" -gt "$keep" ] && [ "$f" != "$fn.age" ] && rm -f "$ARCHIVE/$f" && pruned=$(printf %s "$pruned" | jq -c --arg f "$f" '. + [$f]')
+  done
+  tg=$(tg_send "$out")
+  emit true "$(jq -nc --arg f "$fn.age" --argjson b "$bytes" --arg s "$sum" --argjson p "$pruned" --argjson t "$tg" '{file:$f,bytes:$b,sha256:$s,pruned:$p,telegram:$t}')"
+}
+
+# --- verify ---------------------------------------------------------------------
+pg_query() { docker exec "$verify_ct" psql -U postgres -d postgres -Atc "$1"; }
+
+verify_one() { # $1 JSON одного postgres; печатает JSON проверки
+  name=$(printf %s "$1" | jq -r .name); img=$(printf %s "$1" | jq -r '.verify_image // empty')
+  verify_ct=orbit-verify-$(head -c 6 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  pw=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')
+  err=
+  docker run -d --rm --network none --name "$verify_ct" -e "POSTGRES_PASSWORD=$pw" "$img" >/dev/null 2>&1 || err="не удалось запустить временный postgres"
+  if [ -z "$err" ]; then
+    i=0; until docker exec "$verify_ct" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do # TCP: сокет отвечает уже у временного сервера инициализации
+      i=$((i + 1)); [ "$i" -gt 60 ] && { err="postgres не запустился"; break; }; sleep 2
+    done
+  fi
+  [ -z "$err" ] && { docker cp "$root/dumps/$name.dump" "$verify_ct:/tmp/d.dump" >/dev/null 2>&1 &&
+    docker exec "$verify_ct" pg_restore -U postgres -d postgres --no-owner /tmp/d.dump >/dev/null 2>&1 || err="pg_restore завершился с ошибкой"; }
+  rows='{}'; mig=
+  if [ -z "$err" ]; then
+    for t in $(printf %s "$1" | jq -r '.verify_tables[]?'); do
+      c=$(pg_query "select count(*) from $t" 2>/dev/null) || c=0
+      rows=$(printf %s "$rows" | jq -c --arg t "$t" --argjson c "${c:-0}" '. + {($t):$c}')
+      [ "${c:-0}" -gt 0 ] || err="таблица $t пуста"
+    done
+    mt=$(printf %s "$1" | jq -r '.migrations_table // empty')
+    case $mt in
+      '') ;;
+      alembic_version) mig=$(pg_query "select version_num from alembic_version" 2>/dev/null | head -n 1) ;;
+      *) mig=$(pg_query "select max(migration_name) from $mt" 2>/dev/null) ;;
+    esac
+    [ -z "$mt" ] || [ -n "$mig" ] || err=${err:-"таблица миграций пуста"}
+  fi
+  docker rm -f "$verify_ct" >/dev/null 2>&1; verify_ct=
+  jq -nc --arg n "$name" --arg e "$err" --argjson r "$rows" --arg m "$mig" \
+    '{name:$n,ok:($e==""),rows:$r} + (if $m!="" then {migration:$m} else {} end) + (if $e!="" then {error:$e} else {} end)'
+}
+
+do_verify() {
+  read_key; unpack
+  checks='[]'
+  printf %s "$job" | jq -c '.postgres[] | select(.verify_image)' >"$tmp/pg.list"
+  while IFS= read -r pg; do
+    verify_one "$pg" >"$tmp/c.json"; c=$(cat "$tmp/c.json")
+    checks=$(printf %s "$checks" | jq -c --argjson c "$c" '. + [$c]')
+  done <"$tmp/pg.list"
+  ok=$(printf %s "$checks" | jq 'all(.[]; .ok)')
+  emit "$ok" "$(jq -nc --argjson c "$checks" '{checks:$c}')"
+}
+
+# --- restore --------------------------------------------------------------------
+restore_dir() { # $1 источник (каталог или файл в копии) $2 приёмник (смонтированный каталог или файл)
+  if [ -d "$1" ]; then
+    find "$2" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && cp -a "$1/." "$2/"
+  else
+    cp "$1" "$2"
+  fi
+}
+
+do_restore() {
+  read_key; unpack
+  stopped=$(jget '.stop[]?' | tr '\n' ' ')
+  for c in $stopped; do docker stop "$c" >/dev/null 2>&1 || true; done
+  printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' >"$tmp/pg.tsv"
+  while IFS="$(printf '\t')" read -r name ct user db; do
+    docker exec -i "$ct" pg_restore -U "$user" -d "$db" --clean --if-exists --no-owner <"$root/dumps/$name.dump" >/dev/null 2>&1 || die "pg_restore $name завершился с ошибкой"
+  done <"$tmp/pg.tsv"
+  for v in $(jget '.volumes[]?'); do restore_dir "$root/volumes/$v" "$BDIR/volumes/$v" || die "не удалось восстановить том $v"; done
+  for f in $(jget '.files[]?'); do restore_dir "$root/files/$f" "$BDIR/files/$f" || die "не удалось восстановить файл $f"; done
+  for c in $stopped; do docker start "$c" >/dev/null 2>&1 || die "не удалось запустить $c"; done
+  stopped=
+  emit true '{}'
+}
+
+case $mode in
+  run) do_run ;;
+  verify) do_verify ;;
+  restore) do_restore ;;
+  *) die "неизвестный режим" ;;
+esac

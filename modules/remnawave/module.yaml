@@ -10,6 +10,14 @@ roles:
     restart_dangerous: true
     avoid_monitoring_point: true
     link_options: true
+    # Панель мигрирует БД (Prisma) при старте, пути отката нет (ADR 0007)
+    migrates_on_start: true
+    # Официальной инструкции бэкапа нет: pg_dump -Fc БД панели + .env (APP_SECRET подписывает токены API). Valkey не бэкапится (README)
+    backup:
+      postgres:
+        - {name: remnawave.panel, container: remnawave-db, database: postgres, user: postgres, verify_tables: [users, nodes], migrations_table: _prisma_migrations}
+      files: [.env]
+      stop: [remnawave]
     # хук checks читает только токен Orbit (hooks/lib/checks.ts); пароль администратора в фоновый файл не попадает
     checks_secrets: [API_TOKEN]
     expose: {port: 3000, kind: http, domain_key: panel}
