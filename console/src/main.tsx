@@ -6,6 +6,10 @@ import { Topology } from './Topology.tsx';
 import { Modules } from './Modules.tsx';
 import { Plan } from './Plan.tsx';
 import { Firewall } from './Firewall.tsx';
+import { Incidents } from './Incidents.tsx';
+import { Cascades } from './Cascades.tsx';
+import { Settings } from './Settings.tsx';
+import { Overview } from './Overview.tsx';
 import { text } from './text.ts';
 import { Setup } from './Setup.tsx';
 import { Login } from './Login.tsx';
@@ -30,13 +34,17 @@ function App() {
       <header>
         <h1>Orbit</h1>
         <nav>
-          {([['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/firewall', text.nav.firewall], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
+          {([['/', text.nav.overview], ['/incidents', text.nav.incidents], ['/servers', text.nav.servers], ['/topology', text.nav.topology], ['/cascades', text.nav.cascades], ['/firewall', text.nav.firewall], ['/modules', text.nav.modules], ['/plan', text.nav.plan], ['/settings', text.nav.settings], ['/journal', text.nav.journal]] as const).map(([href, label]) => (
             <Link key={href} href={href} style={{ marginRight: 12, fontWeight: path === href ? 'bold' : 'normal' }}>{label}</Link>
           ))}
         </nav>
         <span>{user} <button onClick={() => void logout()}>Выйти</button></span>
       </header>
-      <main>{path === '/journal' && <Journal />}
+      <main>{path === '/' && <Overview />}
+        {path === '/incidents' && <Incidents />}
+        {path === '/cascades' && <Cascades />}
+        {path === '/settings' && <Settings />}
+        {path === '/journal' && <Journal />}
         {path === '/servers' && <Servers />}
         {path === '/topology' && <Topology />}
         {path === '/modules' && <Modules />}

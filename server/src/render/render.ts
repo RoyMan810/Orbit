@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Handlebars from 'handlebars';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
-import { buildContext, placedRoles, variableName } from './context.ts';
+import { buildContext, effectiveRoles, placedRoles, variableName } from './context.ts';
 
 export interface RenderedFile {
   path: string;
@@ -54,6 +55,14 @@ const hbs = Handlebars.create();
 // base64 для многострочных значений в pre_deploy: команда сворачивается в одну строку
 hbs.registerHelper('b64', (v: unknown) => Buffer.from(String(v), 'utf8').toString('base64'));
 hbs.registerHelper('sh', (v: unknown) => `'${String(v).replaceAll("'", `'\\''`)}'`);
+// sha256 содержимого файлов модуля (пути от каталога модуля, между файлами байт 0): метка и тег образа, собираемого на сервере
+hbs.registerHelper('file_sha256', (...args: unknown[]) => {
+  const opts = args.pop() as { data: { root: { module: { dir: string } } } };
+  const h = createHash('sha256');
+  for (const rel of args) h.update(readFileSync(join(opts.data.root.module.dir, String(rel)))).update('\0');
+  return h.digest('hex');
+});
+hbs.registerHelper('slice', (v: unknown, from: number, to: number) => String(v).slice(from, to));
 hbs.registerHelper('eq', (a: unknown, b: unknown) => a === b);
 
 /** null: у роли нет стека (встроенные роли и роли без stack). */
@@ -118,7 +127,7 @@ export function renderTopology(topology: Topology, registry: ModuleRegistry): De
   const servers: DesiredState['servers'] = {};
   for (const s of topology.servers) {
     const stacks: RenderedStack[] = [];
-    for (const r of s.roles) {
+    for (const r of effectiveRoles(topology, registry, s)) {
       const st = renderRole(topology, registry, s.id, r);
       if (st) stacks.push(st);
     }

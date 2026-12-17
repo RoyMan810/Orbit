@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Установщик контроллера Orbit: Docker, Komodo 2.3.4 (FerretDB), Orbit, Gatus, ingress (nginx модуля ingress-nginx), сертификат.
+# Установщик контроллера Orbit: Docker, Komodo 2.3.4 (FerretDB), Orbit, Gatus и проба (модуль monitoring-gatus), ingress (nginx модуля ingress-nginx), сертификат.
 # Повторный запуск безопасен: секреты и выпущенный сертификат сохраняются. Описание: installer/README.md.
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true
@@ -228,7 +228,7 @@ fi
 
 # ---------------------------------------------------------------- каталоги и секреты
 log "Подготовка каталогов и секретов в $ROOT"
-mkdir -p "$ROOT/komodo/secrets" "$ROOT/orbit/secrets" "$ROOT/orbit/data" "$ROOT/orbit/gatus" /etc/komodo/backups
+mkdir -p "$ROOT/komodo/secrets" "$ROOT/orbit/secrets" "$ROOT/orbit/data" /etc/komodo/backups
 chmod 700 "$ROOT/komodo/secrets" "$ROOT/orbit/secrets"
 
 DB_PASSWORD=$(secret "$ROOT/komodo/secrets/db-password")
@@ -236,6 +236,8 @@ WEBHOOK_SECRET=$(secret "$ROOT/komodo/secrets/webhook-secret")
 JWT_SECRET=$(secret "$ROOT/komodo/secrets/jwt-secret")
 BOOTSTRAP_PASSWORD=$(secret "$ROOT/orbit/secrets/bootstrap-admin")
 WIZARD_CODE=$(secret "$ROOT/orbit/secrets/wizard-code")
+# Секрет приёмника событий Gatus (/hooks/gatus/<точка>/<секрет>): в .env стека Gatus; Orbit читает его из каталога секретов
+HOOK_GATUS=$(secret "$ROOT/orbit/secrets/hook-gatus")
 # Orbit в контейнере работает от выделенного uid 10001: читает секреты, пишет данные
 chown -R 10001:10001 "$ROOT/orbit/secrets" "$ROOT/orbit/data"
 
@@ -264,7 +266,6 @@ fi
 (umask 077; render "$TPL/komodo.compose.env" > "$ROOT/komodo/compose.env")
 render "$TPL/komodo.compose.yaml" > "$ROOT/komodo/ferretdb.compose.yaml"
 render "$TPL/orbit.compose.yaml" > "$ROOT/orbit/compose.yaml"
-render "$TPL/gatus.config.yaml" > "$ROOT/orbit/gatus/config.yaml"
 # ---------------------------------------------------------------- Komodo
 log "Запуск Komodo 2.3.4"
 docker compose -p komodo -f "$ROOT/komodo/ferretdb.compose.yaml" --env-file "$ROOT/komodo/compose.env" up -d
@@ -316,9 +317,34 @@ if [ "$OWN_INGRESS" = 1 ]; then
   fi
 fi
 
-# ---------------------------------------------------------------- Orbit и Gatus
-log "Запуск Orbit и Gatus"
-dc up -d orbit gatus
+# ---------------------------------------------------------------- Orbit
+log "Запуск Orbit"
+dc up -d orbit
+
+# ---------------------------------------------------------------- Gatus и проба каскада
+# Миграция с M1: Gatus жил в проекте orbit с файлом orbit/gatus/config.yaml
+rm -f "$ROOT/orbit/gatus/config.yaml"
+rmdir "$ROOT/orbit/gatus" 2>/dev/null || true
+# Gatus контроллера: экземпляр модуля monitoring-gatus в /opt/orbit/gatus (проект orbit-gatus), роль monitoring (CR-28 п. 8).
+# Файлы рендерит образ Orbit по шаблонам модуля; Orbit берёт стек под управление так же, как ingress. Метка .orbit-installed: после
+# успешной установки стек принадлежит Orbit, повторный запуск файлы не перерендеривает (иначе пропали бы файлы, которые пишет Orbit).
+GATUS="$ROOT/gatus"
+if [ -e "$GATUS/.orbit-installed" ]; then
+  log "Gatus контроллера уже установлен ($GATUS/.orbit-installed): файлы не перерендериваются, только запуск"
+  (cd "$GATUS" && docker compose -p orbit-gatus up -d) || die "gatus: не удалось запустить стек"
+else
+  log "Рендер Gatus контроллера (модуль monitoring-gatus) в $GATUS"
+  mkdir -p "$GATUS"
+  # M1 ставил Gatus проектом orbit (контейнер orbit-gatus-1): убираем, иначе занят порт веб-интерфейса
+  if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' orbit-gatus-1 2>/dev/null || true)" = orbit ]; then docker rm -f orbit-gatus-1 >/dev/null; fi
+  # секрет передаётся окружением (-e без значения), а не аргументом: аргументы видны в списке процессов
+  ORBIT_HOOK_GATUS="$HOOK_GATUS" docker run --rm --user 0:0 -e ORBIT_HOOK_GATUS -v "$GATUS:/out" "$ORBIT_IMAGE" node server/src/cli/render-controller-gatus.ts \
+    --out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" || die "не удалось отрендерить Gatus контроллера"
+  # образ пробы собирается на сервере (до публикации образов в реестре, M8): нужен выход к Docker Hub и ghcr.io
+  log "Запуск Gatus и сборка образа пробы"
+  (cd "$GATUS" && docker compose -p orbit-gatus up -d) || die "gatus: не удалось собрать пробу или запустить стек (нужен доступ к Docker Hub и ghcr.io)"
+  touch "$GATUS/.orbit-installed"
+fi
 
 if [ "$OWN_INGRESS" = 0 ]; then print_snippet; fi
 

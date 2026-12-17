@@ -27,11 +27,13 @@
       "properties": {
         "failure": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 10
         },
         "success": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "maximum": 10
         }
       }
     },
@@ -212,6 +214,12 @@
           },
           "thresholds": {
             "$ref": "#/definitions/thresholds"
+          },
+          "service_user": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[^\\s\\u0000-\\u001f\\u007f]+$"
           }
         }
       },
@@ -306,9 +314,6 @@
         "update_window_minutes": {
           "type": "integer",
           "minimum": 0
-        },
-        "windows": {
-          "type": "array"
         }
       }
     },
@@ -324,7 +329,9 @@
         },
         "interval_seconds": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 30,
+          "maximum": 3600,
+          "default": 60
         },
         "thresholds": {
           "$ref": "#/definitions/thresholds"
@@ -335,25 +342,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "telegram": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "chat_id": {
-              "type": [
-                "integer",
-                "string",
-                "null"
-              ]
-            },
-            "topic_id": {
-              "type": [
-                "integer",
-                "null"
-              ]
-            }
-          }
-        },
         "panel_notifications": {
           "type": "boolean"
         },
@@ -361,7 +349,8 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "pattern": "^https://[^\\s]+$"
         }
       }
     }

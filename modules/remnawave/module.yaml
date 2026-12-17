@@ -8,7 +8,12 @@ roles:
   panel:
     description: Панель Remnawave (backend, PostgreSQL, Valkey) по docs.rw; порты только на 127.0.0.1
     restart_dangerous: true
+    avoid_monitoring_point: true
+    link_options: true
+    # хук checks читает только токен Orbit (hooks/lib/checks.ts); пароль администратора в фоновый файл не попадает
+    checks_secrets: [API_TOKEN]
     expose: {port: 3000, kind: http, domain_key: panel}
+    checks: templates/checks/panel.yaml.hbs
     provides:
       - {capability: remnawave.api}
     stack:
@@ -24,6 +29,8 @@ roles:
   node:
     description: Нода remnawave/node в host-сети; порт управления и профиль задаются для каждого сервера отдельно
     network_mode: host
+    checks: templates/checks/node.yaml.hbs
+    avoid_monitoring_point: true
     # Панель подключается к ноде по адресу сервера, без него нода не зарегистрируется (хук wire)
     requires_address: true
     config_schema: node.config_schema.json
@@ -47,6 +54,7 @@ roles:
     optional: true
     config_schema: subscription-page.config_schema.json
     expose: {port: 3010, kind: http, domain_key: subscription}
+    checks: templates/checks/subscription-page.yaml.hbs
     requires:
       - {capability: remnawave.api}
     stack:
@@ -68,3 +76,4 @@ hooks:
   remove: hooks/remove.ts
   options: hooks/options.ts
   firewall: hooks/firewall.ts
+  checks: hooks/checks.ts

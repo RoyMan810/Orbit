@@ -14,6 +14,7 @@ interface FakeStack {
 export function fakeKomodo() {
   const stacks = new Map<string, FakeStack>();
   const variables = new Map<string, string>();
+  const alerters = new Map<string, Record<string, unknown>>();
   const calls: string[] = [];
   const update = { _id: { $oid: 'u1' }, status: 'Complete', success: true };
   const rec = <A extends unknown[], R>(name: string, fn: (...a: A) => R) =>
@@ -64,8 +65,12 @@ export function fakeKomodo() {
     }),
     createVariable: rec('createVariable', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
     updateVariableValue: rec('updateVariableValue', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
+    listAlerters: rec('listAlerters', () => [...alerters.keys()].map((name) => ({ id: `id-${name}`, name }))),
+    getAlerter: rec('getAlerter', (n: string) => ({ name: n, config: structuredClone(alerters.get(n)) })),
+    createAlerter: rec('createAlerter', (n: string, config: Record<string, unknown>) => void alerters.set(n, structuredClone(config))),
+    updateAlerter: rec('updateAlerter', (n: string, config: Record<string, unknown>) => void alerters.set(n, structuredClone(config))),
     listServers: rec<[], { id: string; name: string; info: { state?: string } }[]>('listServers', () => []),
     executeTerminal: rec<[server?: string, command?: string], { lines: string[]; exitCode: number | null }>('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
   };
-  return { api, stacks, variables, calls };
+  return { api, stacks, variables, alerters, calls };
 }

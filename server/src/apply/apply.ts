@@ -7,6 +7,10 @@ import { runCheck } from '../firewall/check.ts';
 import { collectFirewall } from '../firewall/observe.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
+import type { MonitoringInfo } from '../monitoring/collect.ts';
+import { syncRoleSecrets } from '../monitoring/role-secrets.ts';
+import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
+import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
@@ -37,6 +41,10 @@ export interface ApplyDeps {
   probeSite?: (address: string, domain: string) => Promise<boolean>;
   /** Ожидание подтверждения связи после применения UFW; подменяется в тестах. */
   firewallConfirm?: FirewallApplyDeps['confirm'];
+  /** Мониторинг (T6a): значения секретов целей пробы (только в памяти) и каталог проверок для записи после успеха. */
+  monitoring?: MonitoringInfo | null;
+  /** Каталог секретов контроллера: сюда пишутся секреты ролей для хука checks в фоне (CR-28 п. 1). */
+  secretsDir?: string;
 }
 
 /**
@@ -58,7 +66,7 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
-const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create']);
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets']);
 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -203,6 +211,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   };
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
+  let roleSecretsDone = false;
   const exec = async (s: Step): Promise<string | undefined> => {
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
@@ -247,6 +256,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       }
       case 'stack.deploy':
         await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
+        db.prepare('DELETE FROM pending_redeploy WHERE stack = ?').run(s.stack); // передеплой после смены Variables выполнен
         if (switched.has(s.stack)) {
           deployedNew.add(s.stack);
           await verifySwitch(s);
@@ -265,12 +275,27 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       }
       case 'firewall.apply':
         await applyFirewall({ client, registry, topology: d.topology, confirm: d.firewallConfirm, note: (message) => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message }) }, s);
+        // Момент после фактического применения правил: результаты Gatus старше него (при прежних правилах) для проверки снаружи не годятся.
+        // +30 с запаса: часы точки (время результата Gatus) и контроллера могут расходиться, а результат прежних правил не должен пройти как новый.
+        db.prepare('INSERT INTO firewall_apply (server, started_at) VALUES (?, ?) ON CONFLICT (server) DO UPDATE SET started_at = excluded.started_at').run(s.server, new Date(Date.now() + 30_000).toISOString());
         // проверка снаружи исход шага не меняет
         try {
           await runCheck({ db, client, registry, topology: d.topology }, await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions }, [s.server]));
         } catch {
           // результат прошлой проверки остаётся, экран покажет его время
         }
+        return;
+      case 'monitoring.secrets':
+        if (!d.monitoring) throw new PlanError('Данные мониторинга не переданы в применение');
+        (await applyMonitoringSecrets(s, { db, client, info: d.monitoring, save: (n, v) => saveVariable(client, n, v) })).forEach((v) => known.add(v));
+        return;
+      case 'monitoring.role-secrets':
+        if (!d.secretsDir) throw new PlanError('Каталог секретов контроллера не задан');
+        (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
+        roleSecretsDone = true;
+        return;
+      case 'monitoring.alerter':
+        await applyAlerter(s, client);
         return;
       case 'stack.remove':
         await wait(await client.destroyStack(s.stack));
@@ -435,9 +460,26 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
     addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
   }
+  // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
+  // monitoring === null: мониторинга в топологии нет (точек нет), строки gatus убираются; undefined: применение без мониторинга (тесты)
+  if (status === 'succeeded' && d.monitoring !== undefined) syncChecks(db, d.monitoring?.catalog.checks ?? []);
+  if (status === 'succeeded' && d.secretsDir && !roleSecretsDone) {
+    try {
+      (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
+    } catch (e) {
+      // применение выполнено, но фоновые проверки без секретов будут пропускаться: статус failed с понятной причиной
+      softFail = true;
+      error = scrub(`Секреты ролей для фоновых проверок не записаны: ${msg(e)}`);
+    }
+  }
   if (softFail && status === 'succeeded') status = 'failed';
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
+  if (status === 'succeeded' && plan.steps.length) {
+    const shown = plan.steps.slice(0, 8).map((s) => s.summary);
+    if (plan.steps.length > 8) shown.push(`и ещё ${plan.steps.length - 8}`);
+    enqueue(db, 'config.applied', { summary: shown.join('; ') });
+  }
   emit({ type: 'done', status, ...(error ? { error } : {}) });
   return status;
 }

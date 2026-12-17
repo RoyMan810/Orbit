@@ -26,6 +26,8 @@ export interface FirewallInfo {
   drift: string[];
   /** Причина, по которой шаг файрвола сервера не строится (хук роли не ok). */
   skip: string | null;
+  /** Правила хуков firewall по `${модуль}.${роль}`: нужны мониторингу (firewall_ports в checks). */
+  hook_rules?: Record<string, HookFirewallRule[]>;
 }
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -50,7 +52,7 @@ export async function observe(d: FirewallDeps, server: string): Promise<{ state:
 }
 
 /** Правила хуков firewall всех размещённых ролей сервера. Первая роль, чей хук не ok, останавливает сбор: правила были бы неполными. */
-async function hookRulesOf(d: FirewallDeps, server: string) {
+export async function hookRulesOf(d: FirewallDeps, server: string) {
   const rules: Record<string, HookFirewallRule[]> = {};
   const drift: string[] = [];
   for (const p of placedRoles(d.topology, d.registry).filter((x) => x.server.id === server && x.moduleId)) {
@@ -82,5 +84,5 @@ export async function collectFirewall(d: FirewallDeps, only?: string[]): Promise
   } catch (e) {
     throw new PlanError(`не удалось вычислить правила файрвола: ${msg(e)}`);
   }
-  return Object.fromEntries(parts.map((p) => [p.id, { state: p.obs.state, error: p.obs.error, desired: desired[p.id].rules, warnings: desired[p.id].warnings, drift: p.hooks.drift, skip: p.hooks.skip }]));
+  return Object.fromEntries(parts.map((p) => [p.id, { state: p.obs.state, error: p.obs.error, desired: desired[p.id].rules, warnings: desired[p.id].warnings, drift: p.hooks.drift, skip: p.hooks.skip, hook_rules: p.hooks.rules }]));
 }

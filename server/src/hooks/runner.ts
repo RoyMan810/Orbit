@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import type { RenderContext } from '../render/context.ts';
 
 /** Источник правила файрвола (CR-25): any, admin, managed (все серверы), role:<роль>, server:<id>. */
-export type FirewallFrom = 'any' | 'admin' | 'managed' | `role:${string}` | `server:${string}`;
+export type FirewallFrom = 'any' | 'admin' | 'managed' | 'link-exit' | `role:${string}` | `server:${string}`;
 export type PortOrRange = number | [number, number];
 export interface HookFirewallRule {
   port: PortOrRange;
@@ -60,7 +60,22 @@ export interface HookOutput {
   firewall?: { rules: HookFirewallRule[]; drift?: string[] };
   /** Только хук discover поставщика firewall. */
   firewall_state?: FirewallState;
+  /** Только хук checks: цели пробы и сигналы проверок Orbit. */
+  checks?: HookChecks;
 }
+
+export interface HookChecks {
+  probe_targets?: { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string; depends?: string[] }[];
+  signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; message: string }[];
+}
+const SIGNAL_ID = /^[a-z0-9.-]+$/;
+const str = (x: unknown) => typeof x === 'string';
+const validChecks = (c: HookChecks): boolean =>
+  !!c && typeof c === 'object' &&
+  (c.probe_targets === undefined || (Array.isArray(c.probe_targets) && c.probe_targets.every((t) => t && [t.link, t.subscription_url, t.entry_address, t.expected_exit_ip].every(str) && (t.depends === undefined || (Array.isArray(t.depends) && t.depends.every(str)))))) &&
+  (c.signals === undefined || (Array.isArray(c.signals) && c.signals.every((s) =>
+    s && str(s.id) && SIGNAL_ID.test(s.id) && str(s.object) && str(s.title) && str(s.message) && typeof s.ok === 'boolean' &&
+    (s.location === undefined || str(s.location)) && (s.depends === undefined || (Array.isArray(s.depends) && s.depends.every(str))))));
 
 /** Хук отказал определённо (ненулевой код, не JSON, status fail, вывод больше лимита); таймаут и код 10 сюда не относятся: исход известен, это ошибка. */
 export class HookError extends Error {
@@ -86,7 +101,7 @@ export interface RunOptions {
 const validPort = (p: unknown) => Number.isInteger(p) && (p as number) >= 1 && (p as number) <= 65535;
 const validFwRule = (r: HookFirewallRule): boolean =>
   !!r && (validPort(r.port) || (Array.isArray(r.port) && r.port.length === 2 && validPort(r.port[0]) && validPort(r.port[1]) && r.port[0] <= r.port[1])) &&
-  (r.proto === 'tcp' || r.proto === 'udp') && typeof r.from === 'string' && /^(any|admin|managed|role:.+|server:.+)$/.test(r.from);
+  (r.proto === 'tcp' || r.proto === 'udp') && typeof r.from === 'string' && /^(any|admin|managed|link-exit|role:.+|server:.+)$/.test(r.from);
 
 const STATUSES = ['ok', 'degraded', 'fail'];
 
@@ -159,6 +174,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         if (fw !== undefined && (!fw || !Array.isArray(fw.rules) || !fw.rules.every(validFwRule) || (fw.drift !== undefined && !(Array.isArray(fw.drift) && fw.drift.every((d) => typeof d === 'string'))))) {
           return reject(new HookError(`${label}: поле firewall неверной формы`));
         }
+        if (parsed.checks !== undefined && !validChecks(parsed.checks)) return reject(new HookError(`${label}: поле checks неверной формы`));
         if (parsed.firewall_state !== undefined && !(parsed.firewall_state && typeof parsed.firewall_state === 'object' && Array.isArray(parsed.firewall_state.rules) && parsed.firewall_state.rules.every((r) => r && (r.delete_argv === null || (Array.isArray(r.delete_argv) && r.delete_argv.every((x) => typeof x === 'string')))))) {
           return reject(new HookError(`${label}: поле firewall_state неверной формы`));
         }

@@ -10,7 +10,13 @@ import { loadModules } from './modules/registry.ts';
 import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
+import { maskHookUrl, registerIncidents } from './incidents/routes.ts';
+import { isPathTraversal } from './incidents/path-guard.ts';
 import { startIngressReload } from './scheduler/ingress-reload.ts';
+import { startMonitoring } from './monitoring/scheduler.ts';
+import { startNotifier } from './notifier/queue.ts';
+import { startDeadman } from './notifier/deadman.ts';
+import { registerNotifierRoutes } from './notifier/routes.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -24,7 +30,8 @@ export async function buildApp(
   const app = Fastify({
     trustProxy: '127.0.0.1',
     // тела запросов и cookie не логируются: в них пароли, токены и сессии
-    logger: { level: config.logLevel, redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
+    logger: { level: config.logLevel, serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: maskHookUrl(r.url), host: r.hostname, remoteAddress: r.ip }) },
+     redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
   });
 
   // битый модуль роняет запуск с понятной ошибкой
@@ -33,7 +40,17 @@ export async function buildApp(
   markInterruptedProcedures(db);
   const reload = startIngressReload({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => reload.stop());
+  const monitoring = startMonitoring({ db, config, registry, log: app.log });
+  app.addHook('onClose', async () => monitoring.stop());
+  const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
+  const deadman = startDeadman({ db, log: app.log });
+  app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
   app.addHook('onClose', async () => db.close());
+
+  // защита в глубину: сырой путь с .., %2e, %2f, %5c отклоняется до любой маршрутизации и проверок
+  app.addHook('onRequest', async (request, reply) => {
+    if (isPathTraversal(request.raw.url ?? '')) return reply.code(400).send({ error: 'bad_path' });
+  });
 
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
   const auth = await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain);
@@ -42,10 +59,12 @@ export async function buildApp(
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
+  registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
-  registerPlan(app, db, registry, makeClient);
+  registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerFirewall(app, db, registry, makeClient);
+  registerIncidents(app, db, registry);
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

@@ -7,10 +7,11 @@ import { finishProcedure, startProcedure } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { RenderError } from '../render/render.ts';
-import { emptyTopology, type Topology } from '../topology/types.ts';
+import { emptyTopology, parseStoredTopology, type Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { join } from 'node:path';
 import { collectFirewall } from '../firewall/observe.ts';
+import { collectMonitoring, type MonitoringInfo } from '../monitoring/collect.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
 
 interface Run {
@@ -20,6 +21,8 @@ interface Run {
 }
 
 export interface PlanOptions {
+  /** Каталог секретов контроллера (файлы секретов ролей для фоновых проверок). */
+  secretsDir?: string;
   hook?: RunOptions;
   poll?: { intervalMs?: number; timeoutMs?: number };
 }
@@ -32,7 +35,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
 
   const readTopology = (id: string): Topology | null => {
     const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string } | undefined;
-    return row ? (JSON.parse(row.body) as Topology) : null;
+    return row ? parseStoredTopology(row.body) : null;
   };
 
   /** Ошибка плана для ответа, либо план. */
@@ -43,12 +46,15 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     const applied = readTopology('applied');
     const client = makeClient(jwt);
     try {
+      let monitoring: MonitoringInfo | null | undefined = null;
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
         const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook });
-        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+        monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
+        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, monitoring, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
-      return { fail: undefined, topology, applied, client, plan, current: await plan() };
+      const current = await plan();
+      return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
     } catch (e) {
       if (e instanceof RenderError || e instanceof PlanError) return { fail: { code: 422, body: { error: 'plan_failed', message: e.message } } };
       app.log.warn({ err: msg(e) }, 'построение плана не удалось');
@@ -123,6 +129,8 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
           emit,
           hookOptions: opts.hook,
           poll: opts.poll,
+          monitoring: r.monitoring,
+          secretsDir: opts.secretsDir,
         })
           .catch((e) => {
             finishProcedure(db, procedure, 'unknown', msg(e));
@@ -206,6 +214,21 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     }
     return { errors, warnings };
   }
+
+  // Экран Каскады (CR-28 п. 5): имена пользователей панели для links[].service_user; хук options роли с link_options (по манифесту)
+  app.get('/api/links/service-user-options', async (request, reply) => {
+    const topology = readTopology('topology');
+    const panel = topology ? placedRoles(topology, registry).find((p) => p.role.link_options && p.moduleId && registry.get(p.moduleId)?.hooks?.options) : undefined;
+    if (!panel) return { service_user: [] };
+    try {
+      const out = await callOptions(registry.get(panel.moduleId!)!, registry.get(panel.moduleId!)!.hooks!.options!, panel.name, panel.server.id, request.session!.jwt);
+      if (out.status === 'fail') return reply.code(502).send({ error: 'hook_failed', message: out.message ?? 'хук options отказал' });
+      return { service_user: Array.isArray(out.options?.service_user) ? out.options.service_user : [], ...(out.message ? { message: out.message } : {}) };
+    } catch (e) {
+      if (e instanceof HookError || e instanceof HookUnknownError) return reply.code(502).send({ error: 'hook_failed', message: e.message });
+      throw e;
+    }
+  });
 
   app.get<{ Params: { id: string }; Querystring: { role?: string; server?: string } }>('/api/modules/:id/options', async (request, reply) => {
     const manifest = registry.get(request.params.id);

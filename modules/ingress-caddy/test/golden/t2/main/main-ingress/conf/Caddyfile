@@ -30,7 +30,7 @@ komodo.example.com {
         }
     }
     handle {
-        @denied not remote_ip 198.51.100.7 127.0.0.1 ::1
+        @denied not remote_ip 198.51.100.7 203.0.113.11 203.0.113.12 127.0.0.1 ::1
         respond @denied 403
         reverse_proxy http://127.0.0.1:9120 {
             header_up X-Real-IP {remote_host}
@@ -44,8 +44,23 @@ komodo.example.com {
 
 # core/controller (http)
 orbit.example.com {
+    log {
+        format filter {
+            wrap console
+            fields {
+                request>uri regexp ^(/hooks/).* ${1}***
+            }
+        }
+    }
+    handle /hooks/* {
+        reverse_proxy http://127.0.0.1:8080 {
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Host {host}
+            header_up X-Forwarded-Port 443
+        }
+    }
     handle {
-        @denied not remote_ip 198.51.100.7
+        @denied not remote_ip 198.51.100.7 203.0.113.11 203.0.113.12
         respond @denied 403
         reverse_proxy http://127.0.0.1:8080 {
             header_up X-Real-IP {remote_host}

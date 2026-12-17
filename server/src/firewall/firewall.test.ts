@@ -174,6 +174,13 @@ describe('применение firewall.apply', () => {
     expect(r.events).toContainEqual(expect.objectContaining({ state: 'start', message: 'UFW включён, подтверждаю связь…' }));
     expect(readChecks(r.db).main).toMatchObject({ status: 'not-checked', reason: 'в топологии нет роли monitoring' });
   });
+  it('начало действия правил для проверки снаружи пишется после применения с запасом 30 с', async () => {
+    const before = Date.now();
+    const r = await run();
+    const at = Date.parse((r.db.prepare("SELECT started_at FROM firewall_apply WHERE server = 'main'").get() as { started_at: string }).started_at);
+    expect(at).toBeGreaterThanOrEqual(before + 30_000);
+    expect(at).toBeLessThan(Date.now() + 30_000 + 1);
+  });
   it('apply код 3: ошибка шага, подтверждения нет', async () => {
     const r = await run({ apply: () => ({ lines: ['таймер не взведён'], exitCode: 3 }) });
     expect(r.status).toBe('failed');

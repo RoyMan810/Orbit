@@ -300,6 +300,13 @@ describe('GET /api/modules/:id/options', () => {
   });
 });
 
+describe('GET /api/links/service-user-options', () => {
+  it('роли panel с хуком options нет: пустой список', async () => {
+    await setDraft(singleServer());
+    expect((await send('GET', '/api/links/service-user-options')).json()).toEqual({ service_user: [] });
+  });
+});
+
 describe('ревью пакета B', () => {
   const sitesPath = 'conf.d/sites.conf';
   const changeDomain = () => {

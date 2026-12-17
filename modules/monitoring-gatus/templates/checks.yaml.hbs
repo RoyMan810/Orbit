@@ -1,0 +1,37 @@
+{{#unless links.length}}
+[]
+{{/unless}}
+{{#each links}}
+{{!-- C2 идёт с адреса точки (сервис IP): без адреса точки проверка не рендерится, иначе она всегда skipped и портит кворум --}}
+{{#if ../server.address}}
+- id: cascade.{{id}}.c2
+  object: link:{{id}}
+  depends: ["server:{{from}}", "server:{{to}}"]
+  title: "C2: выходной IP каскада {{id}}"
+  endpoint:
+    url: "http://127.0.0.1:{{../module.config.probe_port}}/status"
+    # подставленное значение в conditionResults и для успешного условия: так Orbit отличает skipped от ok (исходники Gatus v5.38.0, ui.go)
+    ui:
+      resolve-successful-conditions: true
+    conditions:
+      - "[STATUS] == 200"
+      # позитивная форма: нет ключа связи в ответе даёт (INVALID), а не «ок» (исходники Gatus v5.38.0); skipped инцидента не открывает
+      - "[BODY].{{id}}.c2.status == any(ok, skipped)"
+{{/if}}
+{{!-- C1 тоже только на точке с адресом (как C2); зависит от стека пробы ноды-входа: остановка пробы даёт один инцидент стека, а не два --}}
+{{#if (lookup ../server_addresses from)}}
+{{#if ../server.address}}
+- id: cascade.{{id}}.c1
+  object: link:{{id}}
+  depends: ["server:{{from}}", "server:{{to}}", "service:{{from}}:{{../module.id}}.cascade-probe"]
+  title: "C1: TCP до bridge-порта каскада {{id}}"
+  endpoint:
+    url: "http://{{lookup ../server_addresses from}}:{{../module.config.probe_port}}/status"
+    ui:
+      resolve-successful-conditions: true
+    conditions:
+      - "[STATUS] == 200"
+      - "[BODY].{{id}}.c1.status == any(ok, skipped)"
+{{/if}}
+{{/if}}
+{{/each}}

@@ -27,6 +27,8 @@ export interface TopologyLink {
   bridge_port: number;
   expected_exit_ip: string;
   thresholds?: { failure?: number; success?: number };
+  /** Служебный пользователь панели, под которым проверяется каскад (C3). */
+  service_user?: string;
 }
 
 export interface SshFirewall {
@@ -59,16 +61,15 @@ export interface Topology {
     local_dir?: string;
     telegram?: boolean;
   };
-  maintenance?: { update_window_minutes?: number; windows?: unknown[] };
+  maintenance?: { update_window_minutes?: number };
   monitoring?: { points?: string[]; interval_seconds?: number; thresholds?: { failure?: number; success?: number } };
   notifications?: {
-    telegram?: { chat_id?: number | string | null; topic_id?: number | null };
     panel_notifications?: boolean;
     deadman_url?: string | null;
   };
 }
 
-export type IssueRule = 'schema' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7';
+export type IssueRule = 'schema' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R6' | 'R7' | 'R8';
 
 export interface Issue {
   rule: IssueRule;
@@ -78,6 +79,14 @@ export interface Issue {
   path: string;
   message: string;
   hint: string;
+}
+
+/** Разбор сохранённой топологии: убирает устаревшие maintenance.windows (окна в таблице maintenance_windows) и notifications.telegram (чат в настройках Orbit, CR-28 п. 11), иначе схема отвергла бы старый черновик. */
+export function parseStoredTopology(body: string): Topology {
+  const t = JSON.parse(body) as Topology;
+  if (t.maintenance) delete (t.maintenance as { windows?: unknown }).windows;
+  if (t.notifications) delete (t.notifications as { telegram?: unknown }).telegram;
+  return t;
 }
 
 export function emptyTopology(adminAllowFrom: string[] = []): Topology {

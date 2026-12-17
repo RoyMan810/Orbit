@@ -1,0 +1,27 @@
+# Базовая конфигурация Gatus точки {{server.id}}. Создаётся Orbit, правки вручную будут перезаписаны.
+# Остальные файлы каталога (по файлу на модуль, только endpoints) пишет Orbit.
+storage:
+  type: sqlite
+  path: /data/data.db
+# Невалидный файл останавливает проверки и веб до следующего валидного изменения (стенд M5, G5): Orbit проверяет конфигурацию до записи
+skip-invalid-config-update: true
+web:
+  address: 127.0.0.1
+  port: {{module.config.gatus_port}}
+alerting:
+  custom:
+    # Секрет приёмника подставляет Gatus из env (${ORBIT_HOOK_GATUS}, стенд M5, G1); в конфигурации его нет
+    url: "https://{{domains.controller}}/hooks/gatus/{{server.id}}/${ORBIT_HOOK_GATUS}"
+    method: POST
+    headers:
+      Content-Type: application/json
+    # Только безопасные плейсхолдеры: Gatus их не экранирует (G2). В description лежит id проверки Orbit из алфавита a-z0-9.-
+    body: '{"state":"[ALERT_TRIGGERED_OR_RESOLVED]","group":"[ENDPOINT_GROUP]","name":"[ENDPOINT_NAME]","id":"[ALERT_DESCRIPTION]"}'
+# Gatus без единого endpoint не стартует; проверка пробы этой точки нужна всегда и без алертов
+endpoints:
+  - name: probe-local
+    group: orbit-core
+    url: "http://127.0.0.1:{{module.config.probe_port}}/status"
+    interval: 1m
+    conditions:
+      - "[STATUS] == 200"

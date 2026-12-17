@@ -1,0 +1,13 @@
+{{!-- Проверки ноды: TCP на публичные порты inbound (from: any из хука firewall), только tcp: UDP через Gatus не проверить. --}}
+{{#each firewall_ports}}
+{{#if (eq proto "tcp")}}
+- id: tcp.{{../server.id}}.{{port}}
+  object: service:{{../server.id}}:remnawave.node
+  depends: [server:{{../server.id}}]
+  title: TCP {{port}} ноды {{../server.id}}
+  endpoint:
+    url: "tcp://{{../server.address}}:{{port}}"
+    conditions:
+      - "[CONNECTED] == true"
+{{/if}}
+{{/each}}

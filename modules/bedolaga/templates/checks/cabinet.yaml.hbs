@@ -1,0 +1,10 @@
+{{!-- Проверки кабинета: роль размещена, значит кабинет включён. --}}
+- id: https.{{server.id}}.cabinet
+  object: service:{{server.id}}:bedolaga.cabinet
+  depends: [server:{{server.id}}]
+  title: HTTPS кабинета {{domains.cabinet}}
+  endpoint:
+    url: "https://{{domains.cabinet}}/"
+    conditions:
+      - "[STATUS] == 200"
+      - "[CERTIFICATE_EXPIRATION] > 168h"

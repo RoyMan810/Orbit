@@ -11,6 +11,7 @@ import { addRevision } from '../journal.ts';
 import { KomodoClient, KomodoError } from '../komodo/client.ts';
 import * as komodoAuth from '../komodo/auth.ts';
 import { routeOf } from '../auth/index.ts';
+import { writeToken } from '../notifier/token.ts';
 import { controllerOptions, ensureControllerDraft } from '../topology/controller.ts';
 
 type WizardClient = Pick<
@@ -403,6 +404,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     if (!s.telegram) return err(reply, 409, 'no_test', 'Сначала отправьте тестовое сообщение.');
     if (!s.adminJwt) return err(reply, 409, 'admin_session_lost', 'Нужен повторный вход администратора.');
     const { token, chat_id, topic_id } = s.telegram;
+    await writeToken(config.secretsDir, token); // файл токена для Notifier (CR-28 п. 1)
     const c = deps.client(url, s.adminJwt);
     const name = 'ORBIT_TELEGRAM_BOT_TOKEN';
     try {

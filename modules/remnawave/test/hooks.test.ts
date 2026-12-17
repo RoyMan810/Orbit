@@ -468,6 +468,24 @@ describe('firewall', () => {
       { port: 8445, proto: 'udp', from: 'server:edge2' },
     ]);
   });
+  it('bridge-inbound в профиле ноды-выхода всем не открывается, только ноде-входу (стенд M5)', async () => {
+    const t = t1();
+    t.links = [{ kind: 'cascade' as const, to: 'main', expected_exit_ip: '203.0.113.9', id: 'a', from: 'edge1', outbound: 'vless', bridge_port: 10444 }];
+    const r = await rulesOf([{ protocol: 'vless', port: 443 }, { protocol: 'vless', port: 10444 }], t);
+    expect(r.firewall!.rules).toEqual([
+      { port: 443, proto: 'tcp', from: 'any' },
+      { port: 10444, proto: 'tcp', from: 'server:edge1' },
+    ]);
+  });
+  it('bridge hysteria2 на порту tcp-inbound клиентов: правило 443/tcp для всех остаётся', async () => {
+    const t = t1();
+    t.links = [{ kind: 'cascade' as const, to: 'main', expected_exit_ip: '203.0.113.9', id: 'a', from: 'edge1', outbound: 'hysteria2', bridge_port: 443 }];
+    const r = await rulesOf([{ protocol: 'vless', port: 443 }, { protocol: 'hysteria', port: 443, streamSettings: { network: 'hysteria' } }], t);
+    expect(r.firewall!.rules).toEqual([
+      { port: 443, proto: 'tcp', from: 'any' },
+      { port: 443, proto: 'udp', from: 'server:edge1' },
+    ]);
+  });
   it('нет inbound или профиля у ноды: fail без секретов, не ok с пустым списком', async () => {
     const none = await withInbounds([]);
     const r1 = fw(await run(firewall, none.panel, none.i));

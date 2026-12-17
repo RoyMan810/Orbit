@@ -1,0 +1,54 @@
+# Gatus и проба точки наблюдения mon. Создаётся Orbit, правки вручную будут перезаписаны.
+# Файл .env пишет Komodo из environment стека (секреты не попадают в этот файл).
+services:
+  gatus:
+    # Orbit: закреплён по digest (v5.38.0; в README Gatus только плавающий тег stable)
+    image: ghcr.io/twin/gatus:stable@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415
+    container_name: orbit-gatus
+    restart: unless-stopped
+    # Orbit: host-сеть и web.address 127.0.0.1 (R3); проверки идут с адреса сервера
+    network_mode: host
+    environment:
+      - GATUS_CONFIG_PATH=/config
+      - ORBIT_HOOK_GATUS=${ORBIT_HOOK_GATUS}
+    volumes:
+      # Orbit: каталог целиком, однофайловый bind-mount теряет обновления
+      - ./config:/config:ro
+      - gatus-data:/data
+      # Orbit: только bundle хоста файлом (в Ubuntu .pem в /etc/ssl/certs это ссылки в /usr/share/ca-certificates, в контейнере битые):
+      # приёмник Orbit со своим сертификатом частного УЦ. Go читает этот путь первым; не проверено на стенде
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+  probe:
+    # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов пробы.
+    # image + pull_policy: build: без них Komodo падает на compose pull (стенд M5, B2)
+    image: orbit-probe:8a9fe22d102e
+    pull_policy: build
+    build:
+      context: ./probe
+      labels:
+        orbit.probe.sha256: 8a9fe22d102e5789bf369d0bbcb4c3d64a28d6153cbb48312cf05f57ce0443ed
+    container_name: orbit-gatus-probe
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - PROBE_MODE=point
+      - PROBE_TARGETS=${PROBE_TARGETS}
+      - PROBE_INTERVAL_S=60
+      - PROBE_STATUS_HOST=127.0.0.1
+      - PROBE_STATUS_PORT=8082
+      - PROBE_IP_PORT=8083
+      - PROBE_IP_HOST=203.0.113.40
+      # Orbit: подписка по HTTPS; корни хоста (в том числе частного УЦ) читает Node
+      - NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+    volumes:
+      # Orbit: только bundle хоста файлом (ссылки на .pem в контейнере битые)
+      - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+volumes:
+  gatus-data:

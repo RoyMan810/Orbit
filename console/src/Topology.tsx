@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { domainKeys, removeServer, setRole, type TLink, type Topology as T } from './lib.ts';
+import { domainKeys, linksOfServer, removeServer, setRole, type Topology as T } from './lib.ts';
 import { navigate, Link } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
@@ -9,7 +9,6 @@ import { text } from './text.ts';
 interface KServer { id: string; name: string; status: string }
 
 const BUILTIN = ['controller', 'monitoring'];
-const emptyLink = (n: number): TLink => ({ id: `link-${n}`, kind: 'cascade', from: '', to: '', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '' });
 
 export function Topology() {
   const d = useDraft();
@@ -82,7 +81,7 @@ export function Topology() {
               </details>
             );
           })}
-          <p><button onClick={() => edit(removeServer(t, s.id))}>{text.topology.removeServer}</button></p>
+          <p><button onClick={() => edit(removeServer(t, s.id))}>{text.topology.removeServer}</button>{linksOfServer(t, s.id).length > 0 && <em role="alert"> {text.topology.removeServerLinks(linksOfServer(t, s.id))}</em>}</p>
         </fieldset>
       ))}
       <p>
@@ -103,26 +102,7 @@ export function Topology() {
       ))}
 
       <h3>{text.topology.links}</h3>
-      {t.links.map((l, i) => {
-        const set = (p: Partial<TLink>) => edit({ ...t, links: t.links.map((x, n) => (n === i ? { ...x, ...p } : x)) });
-        const srv = (v: string, k: 'from' | 'to') => (
-          <select value={v} onChange={(e) => set({ [k]: e.target.value })}>
-            <option value="">—</option>
-            {t.servers.map((s) => <option key={s.id}>{s.id}</option>)}
-          </select>
-        );
-        return (
-          <div key={i}>
-            <input value={l.id} onChange={(e) => set({ id: e.target.value })} size={10} /> {srv(l.from, 'from')} → {srv(l.to, 'to')}{' '}
-            <select value={l.outbound} onChange={(e) => set({ outbound: e.target.value as TLink['outbound'] })}><option>vless</option><option>hysteria2</option></select>{' '}
-            <input type="number" value={l.bridge_port} onChange={(e) => set({ bridge_port: Number(e.target.value) })} style={{ width: 80 }} />{' '}
-            <input value={l.expected_exit_ip} placeholder="ожидаемый выходной IP" onChange={(e) => set({ expected_exit_ip: e.target.value })} />{' '}
-            <button onClick={() => edit({ ...t, links: t.links.filter((_, n) => n !== i) })}>{text.topology.removeRole}</button>
-            <FieldIssues issues={d.issues} path={`links[${i}]`} deep />
-          </div>
-        );
-      })}
-      <button onClick={() => edit({ ...t, links: [...t.links, emptyLink(t.links.length + 1)] })}>{text.topology.addLink}</button>
+      <p><Link href="/cascades">{text.topology.linksMoved}</Link></p>
 
       <h3>{text.topology.admin}</h3>
       <textarea rows={3} value={t.firewall.admin_allow_from.join('\n')}

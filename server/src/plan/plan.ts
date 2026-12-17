@@ -2,6 +2,7 @@
 // План нигде не хранится: считается по запросу, подтверждение передаёт его хеш (ADR 0003).
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
@@ -10,9 +11,11 @@ import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
+import type { MonitoringInfo } from '../monitoring/collect.ts';
+import { monitoringSteps } from '../monitoring/step.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets';
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -55,6 +58,8 @@ export interface PlanInput {
   health?: Record<string, { status: string; message?: string | null }>;
   /** Файрвол серверов с manage (собирается до buildPlan: чтение серверов и хуки асинхронны). */
   firewall?: Record<string, FirewallInfo>;
+  /** Мониторинг (T6a): каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
+  monitoring?: MonitoringInfo | null;
 }
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
@@ -117,7 +122,8 @@ function orderStacks(stacks: RenderedStack[], registry: ModuleRegistry): Rendere
   return out;
 }
 
-function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>): StackConfig {
+/** extra: файлы, которые пишет ядро (каталог Gatus); в config_files они нужны, иначе Komodo не вернёт их в remote_contents и план не станет пустым. */
+function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>, extra: { path: string }[] = []): StackConfig {
   return {
     server_id: st.server,
     files_on_host: true,
@@ -126,12 +132,14 @@ function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>):
     project_name: st.project_name,
     config_files: spec.files
       .filter((f) => f.path !== st.compose_path)
-      .map((f) => ({
+      .map<StackConfig['config_files'][number]>((f) => ({
         path: f.path,
         services: f.on_change === 'restart' ? (f.services ?? []) : [],
         // TODO(не проверено на стенде): "None" для on_change: reload (проверены только Redeploy и Restart)
         requires: f.on_change === 'restart' ? 'Restart' : f.on_change === 'reload' ? 'None' : 'Redeploy',
-      })),
+      }))
+      // TODO(не проверено на стенде): requires "None" у файла без перезапуска (Gatus сам перечитывает каталог)
+      .concat(extra.map((f) => ({ path: f.path, services: [] as string[], requires: 'None' }))),
     environment: st.environment,
     pre_deploy: { path: '', command: st.pre_deploy, shell_mode: true },
     post_deploy: { path: '', command: st.post_deploy, shell_mode: true },
@@ -163,7 +171,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const spec = role.stack!;
   const have = komodo.stacks[st.name];
   const exists = !!have;
-  const want = desiredConfig(st, spec);
+  const extra = input.monitoring?.files[st.name] ?? [];
+  const want = desiredConfig(st, spec, extra);
   const mk = (kind: StepKind, suffix: string, summary: string, extra: Partial<Step> = {}): Step => ({
     id: `${st.name}:${kind}${suffix ? `:${suffix}` : ''}`,
     server: st.server,
@@ -184,7 +193,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const adminSecrets = adminSecretNames(input.topology, st.module, registry);
   const needs = grantNeeds(registry, st.module, role);
   const granted = new Set(needs.map((n) => n.secret));
-  const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !granted.has(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
+  const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !granted.has(s) && !spec.core_secrets?.includes(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
   // grant: Variable потребителя ещё нет; поставщик раньше по orderStacks, его wire уже в плане выше
   const all = placedRoles(input.topology, registry);
   for (const n of needs) {
@@ -248,6 +257,16 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // модуль ещё ни разу не применён успешно: это первый деплой, а не смена секрета
   const rotated = input.applied?.modules?.[st.module] ? (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotated.length) force = restartAll = changed = true;
+  // смена core-секрета (цели пробы, секрет приёмника) шагом мониторинга: Variable DeployStackIfChanged не виден, контейнер читает env только при старте
+  const monRedeploy = exists && !!input.monitoring?.redeploy.includes(st.name);
+  if (monRedeploy) force = restartAll = changed = true;
+  // D1: параметры роли и модуля, которые читает только хук (например, config_profile ноды), меняют роль без правки стека: шаги wire и health без перезапуска
+  const wasServer = input.applied?.servers.find((x) => x.id === st.server);
+  if (exists && wasServer) {
+    const nowServer = input.topology.servers.find((x) => x.id === st.server);
+    const same = isDeepStrictEqual(nowServer?.role_config?.[st.role] ?? {}, wasServer.role_config?.[st.role] ?? {}) && isDeepStrictEqual(input.topology.modules[st.module]?.config ?? {}, input.applied!.modules[st.module]?.config ?? {});
+    if (!same) changed = true;
+  }
   // секреты формы в pre_deploy (stack.admin_secrets): команда перезапишет файлы, контейнер не пересоздаётся (K6): деплой и reload
   const rotatedForm = spec.admin_secrets ? [...adminSecrets].filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotatedForm.length) {
@@ -256,11 +275,12 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   }
 
   const remote = have?.info?.remote_contents ?? [];
-  for (const f of st.files) {
+  for (const f of [...st.files, ...extra]) {
     const cur = remote.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents;
     if (cur === f.contents) continue;
-    const file = spec.files.find((x) => x.path === f.path)!;
-    const mode = f.path === st.compose_path ? 'redeploy' : (file.on_change ?? 'redeploy');
+    const file = spec.files.find((x) => x.path === f.path);
+    // файл ядра (каталог Gatus): перезапуск не нужен, Gatus перечитывает каталог сам
+    const mode = !file ? 'none' : f.path === st.compose_path ? 'redeploy' : (file.on_change ?? 'redeploy');
     steps.push(
       mk('file.write', f.path, `${cur === undefined ? 'Записать новый' : 'Изменить'} файл ${f.path} (стек ${st.name})`, {
         diff: unifiedDiff(cur ?? '', f.contents, `${f.path} (сейчас)`, `${f.path} (будет)`),
@@ -269,8 +289,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     );
     changed = true;
     if (mode === 'reload') needReload = true;
-    else if (mode === 'restart' && file.services?.length) file.services.forEach((s) => restartSvc.add(s));
-    else restartAll = true;
+    else if (mode === 'restart' && file?.services?.length) file.services.forEach((s) => restartSvc.add(s));
+    else if (mode !== 'none') restartAll = true;
   }
 
   // I2: файл записан, а деплой упал: remote совпадает с желаемым, но deployed_contents отстаёт (null: стек не деплоили).
@@ -297,7 +317,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
     const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
         data: { force, ...(afterSwitch ? { verify: true } : {}) },
@@ -373,7 +393,7 @@ export function buildPlan(input: PlanInput): Plan {
     const old = appliedStacks.find((a) => a.name === st.name && a.module !== st.module);
     if (old && komodo.stacks[st.name]) {
       const have = komodo.stacks[st.name];
-      const cfg = desiredConfig(st, roleOf(st, registry).stack!);
+      const cfg = desiredConfig(st, roleOf(st, registry).stack!, input.monitoring?.files[st.name]);
       // смена типа ingress: каталог и проект у модулей разные, стек Komodo один; если конфигурация уже новая, переключение выполнено
       if (st.role === 'ingress') {
         // applied обновляется только после успеха процедуры, поэтому «старый ingress в applied + новая конфигурация в Komodo» значит прерванную смену:
@@ -456,5 +476,9 @@ export function buildPlan(input: PlanInput): Plan {
     const at = steps.findIndex((x) => x.server === server && isLate(x));
     steps.splice(at < 0 ? steps.length : at, 0, r.step);
   }
+  const mon = input.monitoring ? monitoringSteps(input.monitoring) : { head: [], tail: [] };
+  steps.unshift(...mon.head);
+  steps.push(...mon.tail);
+  warnings.push(...(input.monitoring?.warnings ?? []));
   return { steps, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(steps)).digest('hex') };
 }

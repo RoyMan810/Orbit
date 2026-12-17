@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import type { FirewallDecl } from '../modules/registry.ts';
-import type { Topology } from './types.ts';
+import { effectiveRoles } from '../render/context.ts';
+import { parseStoredTopology, type Topology } from './types.ts';
 import { validateTopology } from './validate.ts';
 
 const reg = fixtureRegistry();
@@ -16,7 +17,7 @@ function twoServers(): Topology {
       { id: 'ru1', roles: ['test-node'] },
       { id: 'de1', roles: ['test-node'] },
     ],
-    modules: { 'test-panel': {}, 'test-sub': {}, 'test-node': {} },
+    modules: { 'test-panel': {}, 'test-sub': {}, 'test-node': {}, 'test-monitoring': {} },
     links: [{ id: 'ru1-de1', kind: 'cascade', from: 'ru1', to: 'de1', outbound: 'vless', bridge_port: 9999, expected_exit_ip: '203.0.113.22' }],
   };
 }
@@ -317,5 +318,80 @@ describe('validateTopology: управление файрволом (CR-25)', ()
   it('server: на несуществующий сервер', () => {
     const r = validateTopology(managed(), withFw([{ port: 2222, proto: 'tcp', from: 'server:ghost' }]));
     expect(r).toMatchObject([{ rule: 'R6', severity: 'error', path: 'firewall.per_server.ru1' }]);
+  });
+});
+
+describe('M5: link-from, мониторинг, схема', () => {
+  const regLf = () => {
+    const r = fixtureRegistry();
+    r.roleOwner('test-node')!.role.placement = 'link-from';
+    return r;
+  };
+  it('роль link-from ставится автоматически на from связи; вручную её назначить нельзя', () => {
+    const r = regLf();
+    const t = twoServers();
+    expect(effectiveRoles(t, r, t.servers[2])).toContain('test-node');
+    expect(effectiveRoles(t, r, t.servers[0])).not.toContain('test-node');
+    // ru1 и de1 держат test-node вручную: это ошибка
+    expect(validateTopology(t, r).some((i) => i.path === 'servers[2].roles[0]' && i.message.includes('автоматически'))).toBe(true);
+    t.servers[2].roles = [];
+    t.servers[3].roles = [];
+    expect(validateTopology(t, r).filter((i) => i.severity === 'error')).toEqual([]);
+    expect(effectiveRoles(t, r, t.servers[2])).toEqual(['test-node']);
+    expect(effectiveRoles(t, r, t.servers[3])).toEqual([]);
+  });
+  it('R8: одна точка и точка на сервере с нодой дают предупреждение, неизвестная точка ошибку', () => {
+    const t = twoServers();
+    t.monitoring = { points: ['ctl'] };
+    expect(check(t).filter((i) => i.rule === 'R8').map((i) => i.severity)).toEqual(['warning']);
+    t.monitoring = { points: ['ctl', 'ru1'] };
+    expect(check(t).some((i) => i.severity === 'error' && i.path === 'monitoring.points[1]')).toBe(true);
+    t.servers[2].roles = ['node', 'monitoring'];
+    t.servers[2].roles = ['test-node', 'monitoring'];
+    reg.roleOwner('test-node')!.role.avoid_monitoring_point = true;
+    const w = validateTopology(t, reg).filter((i) => i.rule === 'R8');
+    expect(w).toHaveLength(1);
+    expect(w[0].path).toBe('monitoring.points[1]');
+    t.monitoring = { points: ['zz'] };
+    expect(check(t).some((i) => i.severity === 'error' && i.path === 'monitoring.points[0]')).toBe(true);
+  });
+  it('R8: пустые points: проверяются серверы с ролью monitoring', () => {
+    const t = twoServers();
+    t.servers[2].roles = ['test-node', 'monitoring'];
+    reg.roleOwner('test-node')!.role.avoid_monitoring_point = true;
+    t.monitoring = { points: [] };
+    expect(validateTopology(t, reg).filter((i) => i.rule === 'R8').map((i) => i.path)).toEqual(['monitoring.points[1]']);
+  });
+  it('схема: границы мониторинга, service_user, deadman_url, windows убрано', () => {
+    const t = twoServers();
+    const bad = (m: (t: Topology) => void) => { const x = twoServers(); m(x); return check(x).some((i) => i.rule === 'schema'); };
+    expect(bad((x) => { x.monitoring = { interval_seconds: 29 }; })).toBe(true);
+    expect(bad((x) => { x.monitoring = { interval_seconds: 3601 }; })).toBe(true);
+    expect(bad((x) => { x.monitoring = { thresholds: { failure: 11 } }; })).toBe(true);
+    expect(bad((x) => { x.links[0].thresholds = { success: 0 }; })).toBe(true);
+    expect(bad((x) => { x.links[0].service_user = 'a b'; })).toBe(true);
+    expect(bad((x) => { x.links[0].service_user = 'x'.repeat(65); })).toBe(true);
+    expect(bad((x) => { x.notifications = { deadman_url: 'http://x.example/p' }; })).toBe(true);
+    expect(bad((x) => { (x as unknown as { maintenance: unknown }).maintenance = { windows: [] }; })).toBe(true);
+    t.monitoring = { points: ['ctl', 'main'], interval_seconds: 60, thresholds: { failure: 3, success: 2 } };
+    t.links[0].service_user = 'cascade-probe';
+    t.notifications = { deadman_url: 'https://hc.example/p' };
+    t.domains.monitoring = 'mon.example.com';
+    expect(check(t).filter((i) => i.rule === 'schema')).toEqual([]);
+    t.domains.panel = 'mon.example.com';
+    expect(check(t).some((i) => i.rule === 'R6' && i.message.includes('mon.example.com'))).toBe(true);
+  });
+  it('старый черновик с maintenance.windows читается без ошибки', () => {
+    const t = parseStoredTopology(JSON.stringify({ ...twoServers(), maintenance: { update_window_minutes: 30, windows: [{}] } }));
+    expect(t.maintenance).toEqual({ update_window_minutes: 30 });
+    expect(check(t).filter((i) => i.rule === 'schema')).toEqual([]);
+  });
+  it('старый черновик с notifications.telegram читается без ошибки, поле убирается', () => {
+    const t = parseStoredTopology(JSON.stringify({ ...twoServers(), notifications: { telegram: { chat_id: 1 }, deadman_url: 'https://hc.example/p' } }));
+    expect(t.notifications).toEqual({ deadman_url: 'https://hc.example/p' });
+    expect(check(t).filter((i) => i.rule === 'schema')).toEqual([]);
+    const x = twoServers();
+    x.notifications = { telegram: { chat_id: 1 } } as never;
+    expect(check(x).some((i) => i.rule === 'schema')).toBe(true);
   });
 });

@@ -11,7 +11,9 @@ export interface Issue {
 
 export interface TServer { id: string; address?: string; roles: string[]; ingress?: string; role_config?: Record<string, Record<string, unknown>> }
 export interface TModule { version?: string; auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
-export interface TLink { id: string; kind: 'cascade'; from: string; to: string; outbound: 'vless' | 'hysteria2'; bridge_port: number; expected_exit_ip: string }
+export interface TLink { id: string; kind: 'cascade'; from: string; to: string; outbound: 'vless' | 'hysteria2'; bridge_port: number; expected_exit_ip: string; thresholds?: Thresholds; service_user?: string }
+export interface Thresholds { failure?: number; success?: number }
+export interface TMonitoring { points?: string[]; interval_seconds?: number; thresholds?: Thresholds }
 export interface Topology {
   version: 1;
   servers: TServer[];
@@ -19,6 +21,8 @@ export interface Topology {
   domains: Record<string, string>;
   links: TLink[];
   firewall: { admin_allow_from: string[]; [k: string]: unknown };
+  monitoring?: TMonitoring;
+  notifications?: { panel_notifications?: boolean; deadman_url?: string | null };
   [k: string]: unknown;
 }
 
@@ -207,11 +211,104 @@ export function setFwPerServer(t: Topology, id: string, patch: FwPerServer): Top
   const per = (t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {};
   return { ...t, firewall: { ...t.firewall, per_server: { ...per, [id]: { ...per[id], ...patch } } } };
 }
-/** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик). */
+/** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик) и точка из monitoring.points. Связи не трогаются: их правят на экране Каскады. */
 export function removeServer(t: Topology, id: string): Topology {
   const per = { ...((t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {}) };
   delete per[id];
-  return { ...t, servers: t.servers.filter((s) => s.id !== id), firewall: { ...t.firewall, ...(t.firewall.per_server ? { per_server: per } : {}) } };
+  const next = { ...t, servers: t.servers.filter((s) => s.id !== id), firewall: { ...t.firewall, ...(t.firewall.per_server ? { per_server: per } : {}) } };
+  return t.monitoring?.points?.includes(id) ? patchMonitoring(next, { points: t.monitoring.points.filter((x) => x !== id) }) : next;
+}
+/** Связи, где сервер на одном из концов: после его удаления их нужно поправить. */
+export const linksOfServer = (t: Topology, id: string): string[] => t.links.filter((l) => l.from === id || l.to === id).map((l) => l.id);
+/** Следующий свободный id новой связи: link-1, link-2, ... без повторов с существующими. */
+export function nextLinkId(links: { id: string }[]): string {
+  const used = new Set(links.map((l) => l.id));
+  let n = 1;
+  while (used.has(`link-${n}`)) n++;
+  return `link-${n}`;
+}
+/** Точки наблюдения для флажков: пустой список в топологии означает «все серверы с ролью monitoring». */
+export const effectivePoints = (t: Topology, candidates: string[]): string[] => (t.monitoring?.points?.length ? t.monitoring.points : candidates);
+const TG_TOKEN = /^[0-9]{3,20}:[A-Za-z0-9_-]{20,128}$/;
+const TG_CHAT = /^(-?[0-9]{1,20}|@[A-Za-z0-9_]{3,64})$/;
+/** Проверка полей Telegram до отправки (те же правила, что у сервера): текст ошибки по-русски или null. Пустой токен допустим: остаётся прежний. */
+export function telegramFormError(token: string, chat: string, topic: string): string | null {
+  if (token && !TG_TOKEN.test(token)) return 'Токен бота выглядит неверно: ожидается вид 123456:ABC-DEF…';
+  if (!TG_CHAT.test(chat)) return 'Chat ID: число (для групп с минусом) или @имя канала.';
+  if (topic.trim() && !(Number.isInteger(Number(topic)) && Number(topic) >= 1)) return 'Topic ID: целое число от 1.';
+  return null;
 }
 /** Включает/снимает отметку «удалить» у чужого правила. */
 export const toggleForeign = (list: string[] | undefined, raw: string, on: boolean): string[] => [...(list ?? []).filter((x) => x !== raw), ...(on ? [raw] : [])];
+
+// ---- Инциденты, Каскады, Настройки (M5)
+
+/** Длительность словами: «45 с», «5 мин», «2 ч 5 мин», «3 д 1 ч». Отрицательная и нечисловая даёт «—». */
+export function fmtDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '—';
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return `${s} с`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} мин`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return m % 60 ? `${h} ч ${m % 60} мин` : `${h} ч`;
+  const d = Math.floor(h / 24);
+  return h % 24 ? `${d} д ${h % 24} ч` : `${d} д`;
+}
+
+export interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; message: string; started_at: string; opened_at: string; closed_at: string | null; parent_id: number | null; reopen_count: number }
+/** Длительность инцидента: для открытого и поглощённого до now, для закрытого до closed_at. */
+export function incidentDuration(i: Pick<Incident, 'started_at' | 'closed_at'>, now: number): number {
+  return (i.closed_at ? Date.parse(i.closed_at) : now) - Date.parse(i.started_at);
+}
+
+export interface MaintenanceWindow { id: number; title: string; starts_at: string; duration_minutes: number; repeat: 'none' | 'daily' | 'weekly'; scope: string[] }
+export interface WindowForm { title: string; starts_at: string; duration: string; repeat: string; scope: string }
+/** Форма окна в тело POST: starts_at из datetime-local (локальное время) в ISO; null, если поле не заполнено или значения вне допустимых. */
+export function normalizeWindow(f: WindowForm): { title: string; starts_at: string; duration_minutes: number; repeat: 'none' | 'daily' | 'weekly'; scope: string[] } | null {
+  const at = Date.parse(f.starts_at);
+  const dur = Number(f.duration);
+  if (!f.starts_at || Number.isNaN(at) || !Number.isInteger(dur) || dur < 1 || dur > 10080) return null;
+  if (f.repeat !== 'none' && f.repeat !== 'daily' && f.repeat !== 'weekly') return null;
+  const scope = f.scope.split(/[\s,]+/).filter(Boolean); // пусто = «всё»
+  return { title: f.title.trim(), starts_at: new Date(at).toISOString(), duration_minutes: dur, repeat: f.repeat, scope };
+}
+
+export type LinkState = 'ok' | 'fail' | 'skipped' | 'unknown';
+export interface LinkSummary { link: string; checks: { kind: 'c1' | 'c2' | 'c3'; check_id: string; title: string; points: { point: string; state: LinkState; message: string; at: string | null }[] }[] }
+
+/** Топология без связи. Итоги связи исчезнут после применения плана (сервер, T6a). */
+export const removeLink = (t: Topology, index: number): Topology => ({ ...t, links: t.links.filter((_, n) => n !== index) });
+
+/** Копия связи с правкой; пустые необязательные поля убираются, а не остаются пустой строкой/объектом (иначе схема отвергнет черновик). */
+export function patchLink(l: TLink, p: Partial<TLink>): TLink {
+  const next = { ...l, ...p };
+  if (!next.service_user) delete next.service_user;
+  if (next.thresholds && !Object.values(next.thresholds).some((v) => v !== undefined)) delete next.thresholds;
+  return next;
+}
+
+/** Число из поля ввода: пустое = undefined (ключ уберётся), иначе Number. */
+export const numOrUndef = (v: string): number | undefined => (v.trim() === '' ? undefined : Number(v));
+
+/** Копия топологии с правкой monitoring; пустые значения убирают ключи, пустой раздел исчезает. */
+export function patchMonitoring(t: Topology, p: Partial<TMonitoring>): Topology {
+  const m: Record<string, unknown> = { ...t.monitoring, ...p };
+  for (const k of Object.keys(m)) if (m[k] === undefined || (Array.isArray(m[k]) && !(m[k] as unknown[]).length)) delete m[k];
+  const th = m.thresholds as Thresholds | undefined;
+  if (th && !Object.values(th).some((v) => v !== undefined)) delete m.thresholds;
+  const rest = omit(t, 'monitoring') as unknown as Topology;
+  return Object.keys(m).length ? { ...rest, monitoring: m as TMonitoring } : rest;
+}
+
+/** Копия топологии с deadman_url; пустая строка убирает ключ (и пустой раздел notifications). */
+export function setDeadman(t: Topology, url: string): Topology {
+  const n = { ...t.notifications };
+  if (url.trim()) n.deadman_url = url.trim();
+  else delete n.deadman_url;
+  const rest = omit(t, 'notifications') as unknown as Topology;
+  return Object.keys(n).length ? { ...rest, notifications: n } : rest;
+}
+
+/** Предупреждения R8 из валидации для блока на Обзоре. */
+export const r8Issues = (issues: Issue[]): Issue[] => issues.filter((i) => i.rule === 'R8');

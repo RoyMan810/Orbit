@@ -30,6 +30,8 @@
         },
         "kind": { "enum": ["http", "webhook", "ws"], "description": "Тип публикуемого порта; по нему ingress строит конфигурацию прокси" },
         "domain_key": { "type": "string", "minLength": 1, "description": "Ключ домена в topology.domains" },
+        "open_paths": { "type": "array", "items": { "type": "string", "pattern": "^/[A-Za-z0-9._~/-]*/$" }, "description": "Пути без allow/deny; остаток пути в журнале доступа маскируется" },
+        "admin_only": { "type": "boolean", "description": "Сайт закрыт allow-списком администратора и серверов топологии (ТЗ 17), как интерфейсы контроллера" },
         "routes": {
           "type": "array",
           "description": "Маршруты по путям на домене этой роли: путь → другая роль того же модуля (например, /api/ → бот)",
@@ -90,8 +92,8 @@
     },
     "firewallFrom": {
       "type": "string",
-      "pattern": "^(any|admin|managed|role:[a-z][a-z0-9]*(-[a-z0-9]+)*|server:[a-z0-9][a-z0-9-]{0,62})$",
-      "description": "Источник: any, admin, managed (все серверы топологии), role:<роль>, server:<id>"
+      "pattern": "^(any|admin|managed|link-exit|role:[a-z][a-z0-9]*(-[a-z0-9]+)*|server:[a-z0-9][a-z0-9-]{0,62})$",
+      "description": "Источник: any, admin, managed (все серверы топологии), link-exit (серверы, стоящие to связи), role:<роль>, server:<id>"
     },
     "firewallDecl": {
       "oneOf": [
@@ -99,14 +101,14 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["port", "proto", "from"],
-          "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" } }
+          "properties": { "port": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" }, "skip_without_address": { "type": "boolean", "description": "Для from: role:<роль>: серверы роли без адреса пропускаются без ошибки R6 (роль на них не рендерится без адреса)" } }
         },
         {
           "type": "object",
           "additionalProperties": false,
           "required": ["config_key", "default", "proto", "from"],
           "description": "Номер порта берётся из servers[].role_config.<роль>.<config_key>, затем из modules.<id>.config.<config_key>, иначе default",
-          "properties": { "config_key": { "type": "string", "minLength": 1 }, "default": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" } }
+          "properties": { "config_key": { "type": "string", "minLength": 1 }, "default": { "$ref": "#/definitions/port" }, "proto": { "$ref": "#/definitions/proto" }, "from": { "$ref": "#/definitions/firewallFrom" }, "skip_without_address": { "type": "boolean", "description": "Для from: role:<роль>: серверы роли без адреса пропускаются без ошибки R6 (роль на них не рендерится без адреса)" } }
         }
       ]
     },
@@ -148,6 +150,12 @@
             },
             "admin_secrets": { "type": "boolean", "description": "Роль читает writeOnly-секреты формы модуля в pre_deploy (контекст admin_secrets): смена секрета даёт деплой стека без перезапуска и reload" },
             "pre_deploy": { "type": "string", "minLength": 1, "description": "Шаблон Handlebars команды shell: Komodo выполняет её на хосте в run_directory перед compose up (stack.pre_deploy)" },
+            "core_secrets": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+              "description": "Подмножество secrets, значения которых записывает ядро Orbit (а не хук модуля): секреты приёмников и цели пробы. Проверка «некому выдать» их пропускает"
+            },
             "hook_secrets": {
               "type": "array",
               "uniqueItems": true,
@@ -198,6 +206,12 @@
         "network_mode": { "type": "string", "description": "Например host" },
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
         "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
+        "placement": { "enum": ["link-from"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; вручную не назначается" },
+        "checks_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хуку checks в фоне: только они попадают в файл секретов контроллера (CR-28 п. 1)" },
+        "link_options": { "type": "boolean", "description": "Хук options этой роли отдаёт options.service_user (имена пользователей для links[].service_user, экран Каскады)" },
+        "avoid_monitoring_point": { "type": "boolean", "description": "R8: сервер с этой ролью не стоит делать точкой наблюдения (предупреждение)" },
+        "checks": { "$ref": "#/definitions/relPath", "description": "Шаблон Handlebars проверок мониторинга роли" },
+        "requires_role": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Роль, которая обязана стоять на том же сервере (R1)" },
         "requires_address": { "type": "boolean", "description": "Роли нужен адрес сервера (IPv4, IPv6 или имя хоста); проверяется до применения (R1)" }
       },
       "if": { "type": "object", "properties": { "ports": {} }, "required": ["ports"] },
@@ -234,7 +248,19 @@
         "upgrade_pre": { "$ref": "#/definitions/relPath" },
         "upgrade_post": { "$ref": "#/definitions/relPath" },
         "remove": { "$ref": "#/definitions/relPath" },
+        "checks": { "$ref": "#/definitions/relPath", "description": "Только читает: цели пробы и сигналы проверок (выход: checks)" },
         "options": { "$ref": "#/definitions/relPath", "description": "CR-18: только читает, возвращает допустимые значения полей config_schema" }
+      }
+    },
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Модуль точки наблюдения (Gatus): имена секретов и роль веба, которые ядро не зашивает",
+      "properties": {
+        "hook_secret": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "core_secrets: секрет приёмника событий" },
+        "probe_targets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "core_secrets: цели пробы (у ролей с placement link-from цели ноды-входа без подписки, у остальных цели точки)" },
+        "web_role": { "type": "string", "description": "Роль, чей role_config и config модуля задают порт веба Gatus" },
+        "web_port_key": { "type": "string", "description": "Ключ порта веба Gatus (по умолчанию 8081)" }
       }
     },
     "hooks_timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Таймаут одного запуска хука модуля, секунды (по умолчанию 60)" },

@@ -24,6 +24,10 @@ export interface ExposeSpec {
   domain_key?: string;
   /** Маршруты по путям на домене роли; role: другая роль того же модуля с expose. */
   routes?: { path: string; role: string; strip_prefix?: boolean }[];
+  /** Пути без allow/deny (например, приёмники /hooks/); в журнале доступа остаток пути после префикса маскируется. */
+  open_paths?: string[];
+  /** Сайт только с адресов администратора и серверов топологии (allow-список ТЗ 17), как интерфейсы контроллера. */
+  admin_only?: boolean;
 }
 /** Фактический порт expose по параметрам роли и модуля (те же правила, что у ports[] с config_key). */
 export function exposePort(e: ExposeSpec, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
@@ -37,7 +41,7 @@ export function resolvePort(port: ExposePort, roleConfig?: Record<string, unknow
   return typeof v === 'number' ? v : port.default;
 }
 /** Статическое правило файрвола роли (CR-25): порт, протокол и допустимые источники. */
-export type FirewallDecl = ({ port: number } | { config_key: string; default: number }) & { proto: 'tcp' | 'udp'; from: FirewallFrom };
+export type FirewallDecl = ({ port: number } | { config_key: string; default: number }) & { proto: 'tcp' | 'udp'; from: FirewallFrom; skip_without_address?: boolean };
 export interface PortSpec {
   port: number;
   proto: 'tcp' | 'udp';
@@ -64,6 +68,8 @@ export interface RoleSpec {
     secrets?: string[];
     /** Секреты только для хуков (не в .env): хук может вернуть их в secrets, ядро сохранит Variable сразу. */
     hook_secrets?: string[];
+    /** Секреты из secrets, значения которых записывает ядро Orbit (приёмники, цели пробы), а не хук модуля. */
+    core_secrets?: string[];
     /** Шаблон переменных окружения стека: заменяет строки ИМЯ=[[VARIABLE]] по secrets. */
     env_template?: string;
     /** Перезагрузка без перезапуска контейнера: `docker compose exec <service> sh -c <command>` или `host_command` на хосте в run_directory. Строки только из манифеста. */
@@ -90,10 +96,22 @@ export interface RoleSpec {
   restart_dangerous?: boolean;
   /** Роли нужен адрес сервера: без корректного адреса топология невалидна (R1). По умолчанию false. */
   requires_address?: boolean;
+  /** Роль требует на том же сервере другую роль (R1). */
+  requires_role?: string;
   /** Правила файрвола роли (CR-25); сервер с manage получает их автоматически. */
   firewall?: FirewallDecl[];
+  /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается. */
+  placement?: 'link-from';
+  /** Роль, чей сбой должен быть видимым: сервер с ней не стоит делать точкой наблюдения (R8, предупреждение). */
+  avoid_monitoring_point?: boolean;
+  /** Хук options роли отдаёт options.service_user для экрана Каскады (CR-28 п. 5). */
+  link_options?: boolean;
+  /** Секреты, которые хук checks получает в фоне из файла секретов контроллера. */
+  checks_secrets?: string[];
+  /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
+  checks?: string;
 }
-export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options';
+export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options' | 'checks';
 export interface ModuleManifest {
   id: string;
   version: string;
@@ -107,6 +125,7 @@ export interface ModuleManifest {
   hooks?: Partial<Record<HookName, string>>;
   /** Таймаут хука модуля, секунды (по умолчанию в runHook 60). */
   hooks_timeout_s?: number;
+  monitoring?: { hook_secret?: string; probe_targets?: string[]; web_role?: string; web_port_key?: string };
   images?: string;
   compatibility?: string;
 }
@@ -197,7 +216,7 @@ export function loadModules(dir: string): ModuleRegistry {
       files.forEach((f, i) => checkFile(`roles.${rn}.stack.files[${i}].template`, f.template));
       if (files.some((f) => f.on_change === 'reload') && !role.stack?.reload) err(`roles.${rn}.stack`, 'есть файл с on_change: reload, но нет stack.reload');
       // requires[].secret снимает проверку только со своего секрета
-      const granted = new Set([...(role.requires ?? []), ...(m.requires ?? [])].flatMap((r) => (r.secret ? [r.secret] : [])));
+      const granted = new Set([...(role.requires ?? []), ...(m.requires ?? [])].flatMap((r) => (r.secret ? [r.secret] : [])).concat(role.stack?.core_secrets ?? []));
       if (!m.hooks?.install && !m.hooks?.wire) {
         for (const s of role.stack?.secrets ?? []) {
           if (!granted.has(s)) err(`roles.${rn}.stack.secrets`, `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);
@@ -234,6 +253,7 @@ export function loadModules(dir: string): ModuleRegistry {
       else owners.set(rn, { module: m, role });
     }
     for (const [rn, role] of Object.entries(m.roles)) {
+      if (role.checks) checkFile(`roles.${rn}.checks`, role.checks);
       if (role.stack?.env_template) checkFile(`roles.${rn}.stack.env_template`, role.stack.env_template);
       if (role.config_schema) {
         const abs = checkFile(`roles.${rn}.config_schema`, role.config_schema);

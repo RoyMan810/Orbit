@@ -3,6 +3,7 @@ import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import type { ObservedRule } from '../hooks/runner.ts';
 import type { FirewallDecl } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
+import { validateTopology } from '../topology/validate.ts';
 import { canonAddr, desiredRules, diffRules, type RuleLine } from './desired.ts';
 
 /** Реестр фикстур с правилами файрвола у ролей. */
@@ -75,6 +76,26 @@ describe('desiredRules', () => {
     expect(r.node2.rules.map((x) => x.from)).toContain('2001:db8::21');
   });
 
+  it('link-exit: адреса серверов, стоящих to связи; role: видит автоматические роли', () => {
+    const reg = registryWith({ 'test-panel': [{ port: 9400, proto: 'tcp', from: 'link-exit' }, { port: 9500, proto: 'tcp', from: 'role:test-node' }] });
+    reg.roleOwner('test-node')!.role.placement = 'link-from';
+    const t = manage(t2(), 'main');
+    t.servers[2].roles = [];
+    t.servers[3].roles = [];
+    t.links = [{ id: 'l', kind: 'cascade', from: 'node1', to: 'node2', outbound: 'vless', bridge_port: 9999, expected_exit_ip: '203.0.113.22' }];
+    t.modules['test-node'] = {};
+    const r = desiredRules(t, reg);
+    expect(r.main.rules.filter((x) => x.port === 9400).map((x) => x.from)).toEqual(['203.0.113.22']);
+    expect(r.main.rules.filter((x) => x.port === 9500).map((x) => x.from)).toEqual(['2001:db8::21']);
+  });
+  it('link-exit: expected_exit_ip важнее address сервера, пустой даёт address', () => {
+    const reg = registryWith({ 'test-panel': [{ port: 9400, proto: 'tcp', from: 'link-exit' }] });
+    const t = manage(t2(), 'main');
+    t.links = [{ id: 'l', kind: 'cascade', from: 'node1', to: 'node2', outbound: 'vless', bridge_port: 9999, expected_exit_ip: '192.0.2.99' }];
+    expect(desiredRules(t, reg).main.rules.filter((x) => x.port === 9400).map((x) => x.from)).toEqual(['192.0.2.99']);
+    t.links[0].expected_exit_ip = '';
+    expect(desiredRules(t, reg).main.rules.filter((x) => x.port === 9400).map((x) => x.from)).toEqual(['203.0.113.22']);
+  });
   it('встроенная роль в role:, дубликаты схлопываются, первый tag выигрывает', () => {
     const reg = registryWith({ 'test-panel': [{ port: 8080, proto: 'tcp', from: 'role:monitoring' }], 'test-node': [{ port: 8080, proto: 'tcp', from: 'server:ctl' }] });
     const t = t2();
@@ -141,5 +162,37 @@ describe('canonAddr', () => {
     const r = desiredRules(t, reg).node1;
     expect(r.rules.filter((x) => x.port === 9100).map((x) => x.from)).toEqual(['203.0.113.22']);
     expect(r.warnings).toEqual(['адрес сервера ctl не IP, правило 9100/tcp для него не создано', 'у сервера main нет адреса: он выпал из источников правила 9100/tcp, его агент может потерять доступ']);
+  });
+});
+
+describe('skip_without_address (роль monitoring без адреса у ctl)', () => {
+  const probe: FirewallDecl = { port: 8082, proto: 'tcp', from: 'role:monitoring', skip_without_address: true };
+  const stand = (): Topology => {
+    const t = t2();
+    t.servers = [
+      { id: 'ctl', roles: ['controller', 'ingress', 'monitoring'], ingress: 'test' },
+      { id: 'mon', address: '192.168.56.30', roles: ['monitoring'] },
+      ...t.servers.slice(1),
+    ];
+    return manage(t, 'node1');
+  };
+  const r6 = (t: Topology, reg = registryWith({ 'test-node': [probe] })) =>
+    validateTopology(t, reg).filter((i) => i.rule === 'R6' && i.severity === 'error' && /IP-адрес/.test(i.message));
+
+  it('точка без адреса пропускается: R6 молчит, правило только для mon', () => {
+    const t = stand();
+    expect(r6(t)).toEqual([]);
+    expect(desiredRules(t, registryWith({ 'test-node': [probe] })).node1.rules.filter((r) => r.port === 8082)).toEqual([line(8082, '192.168.56.30', 'test-node.test-node')]);
+  });
+  it('без флага R6 по-прежнему требует адрес', () => {
+    expect(r6(stand(), registryWith({ 'test-node': [{ ...probe, skip_without_address: undefined }] }))).toHaveLength(1);
+  });
+  it('ни у одной точки нет адреса: правила нет и предупреждения нет', () => {
+    const t = stand();
+    delete t.servers[1].address;
+    const res = desiredRules(t, registryWith({ 'test-node': [probe] })).node1;
+    expect(r6(t)).toEqual([]);
+    expect(res.rules.filter((r) => r.port === 8082)).toEqual([]);
+    expect(res.warnings).toEqual([]);
   });
 });
