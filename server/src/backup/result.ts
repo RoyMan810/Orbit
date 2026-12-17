@@ -3,13 +3,14 @@ import { validateResult } from './job.ts';
 
 export interface BackupResult {
   ok: boolean;
-  mode: 'run' | 'verify' | 'restore';
+  mode: 'run' | 'verify' | 'restore' | 'put' | 'get';
   file?: string;
   bytes?: number;
   sha256?: string;
   seconds?: number;
   pruned?: string[];
   telegram?: { status?: 'sent' | 'failed' | 'disabled'; parts?: number; error?: string };
+  files?: { name: string; same: boolean }[];
   checks?: { name: string; ok: boolean; rows?: Record<string, number>; migration?: string; error?: string }[];
   error?: string;
 }

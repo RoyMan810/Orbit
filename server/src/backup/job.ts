@@ -24,7 +24,7 @@ export const validateResult = ajv.getSchema('orbit-backup-job#/definitions/resul
 
 export interface BackupJob {
   version: 1;
-  mode: 'run' | 'verify' | 'restore';
+  mode: 'run' | 'verify' | 'restore' | 'put' | 'get';
   server: string;
   /** svc = данные сервисов, ctl = контроллер: входит в имя файла и в префикс ротации. */
   scope: 'svc' | 'ctl';
@@ -39,6 +39,9 @@ export interface BackupJob {
   /** Только задание контроллера (задача T4): команды до архивации. Модули сюда ничего не кладут. */
   pre?: string[];
   telegram: { enabled: boolean; chat_id?: string; thread_id?: number };
+  /** verify, restore: одноразовая ссылка на ключ age. put, get: ссылка переноса копии. */
+  key_url?: string;
+  transfer_url?: string;
 }
 
 export interface BuiltBackup {
