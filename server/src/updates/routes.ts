@@ -56,6 +56,9 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
             images: images.filter((i) => i.role === role),
           })),
           last_update: last ? { ...last, details, rollback: rollbackOf(details) } : null,
+          // все процедуры, ждущие решения (needs_restore, откат не завершён успехом), а не только последняя: следующая процедура модуля их не скрывает
+          pending: (d.db.prepare("SELECT id, status, error, started_at, finished_at, details FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? AND json_extract(details, '$.needs_restore') = 1 ORDER BY id").all(module) as { details: string }[])
+            .map((r) => { const dt = JSON.parse(r.details) as { rollback?: { procedure_id: number } }; return { ...r, details: dt, rollback: rollbackOf(dt) }; }),
         };
       }),
     };

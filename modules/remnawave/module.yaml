@@ -20,6 +20,8 @@ roles:
       stop: [remnawave]
     # хук checks читает только токен Orbit (hooks/lib/checks.ts); пароль администратора в фоновый файл не попадает
     checks_secrets: [API_TOKEN]
+    # хуки wire и health при автообновлении (CR-30): wire входит в панель паролем администратора, если токен Orbit отклонён
+    update_secrets: [ADMIN_PASSWORD, API_TOKEN]
     expose: {port: 3000, kind: http, domain_key: panel}
     checks: templates/checks/panel.yaml.hbs
     provides:
@@ -38,6 +40,8 @@ roles:
     description: Нода remnawave/node в host-сети; порт управления и профиль задаются для каждого сервера отдельно
     network_mode: host
     checks: templates/checks/node.yaml.hbs
+    # wire и health ноды ходят в панель токеном Orbit (CR-30)
+    update_secrets: [API_TOKEN]
     avoid_monitoring_point: true
     # Панель подключается к ноде по адресу сервера, без него нода не зарегистрируется (хук wire)
     requires_address: true
@@ -63,6 +67,8 @@ roles:
     config_schema: subscription-page.config_schema.json
     expose: {port: 3010, kind: http, domain_key: subscription}
     checks: templates/checks/subscription-page.yaml.hbs
+    # wire и health страницы ходят в панель токеном Orbit (CR-30)
+    update_secrets: [API_TOKEN]
     requires:
       - {capability: remnawave.api}
     stack:

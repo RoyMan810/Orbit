@@ -21,12 +21,14 @@ export async function runAutoUpdates(d: AutoDeps): Promise<void> {
       // тег помечается до запуска: упавшая версия не ставится заново каждые сутки
       d.db.prepare('UPDATE versions SET auto_tried_tag = ? WHERE module = ? AND image = ?').run(v.available_tag, module, v.image);
       try {
-        const deps: UpdateDeps = { ...d, client: await serviceStack(d) };
+        const deps: UpdateDeps = { ...d, client: await serviceStack(d), background: true };
         const plan = await planUpdate(deps, { module, image: v.image, tag: v.available_tag, digest: v.available_digest, auto: true });
         await startUpdate(deps, plan, 'auto-update').done;
       } catch (e) {
         if (!(e instanceof UpdateRefusal)) throw e;
         d.log.warn({ module, image: v.image, reason: e.message }, 'автообновление не запущено');
+        // секреты появятся после применения плана администратором: тег снова доступен для суточной попытки
+        if (e.code === 'role_secrets_missing') d.db.prepare('UPDATE versions SET auto_tried_tag = NULL WHERE module = ? AND image = ?').run(module, v.image);
       }
     }
   }

@@ -40,7 +40,7 @@ export function Overview() {
       <h3>{w.backups}</h3>
       {failed.warns ? <p role="alert">{t.notLoaded}</p> : warns.length ? <ul>{warns.map((x, n) => <li key={n}>{x.message}{x.code === 'no_key' && <> <Link href="/settings">{w.toSettings}</Link></>}</li>)}</ul> : <p>{w.none}</p>} <Link href="/backups">{w.toBackups}</Link>
       <h3>{w.updates}</h3>
-      {mods.filter(needsDecision).map((m) => <p key={m.module} role="alert"><strong>{m.module}: {w.needsDecision}</strong></p>)}
+      {mods.filter(needsDecision).flatMap((m) => m.pending.map((u) => <p key={`${m.module}${u.id}`} role="alert"><strong>{m.module} (#{u.id}): {w.needsDecision}</strong></p>))}
       <p>{failed.mods ? t.notLoaded : avail ? w.updatesAvail(avail) : w.noUpdates} <Link href="/updates">{w.toUpdates}</Link></p>
       <h3>{t.r8}</h3>
       {failed.r8 ? <p role="alert">{t.notLoaded}</p> : r8.length ? <ul>{r8.map((i, n) => <IssueItem key={n} i={i} />)}</ul> : <p>{t.noR8}</p>}

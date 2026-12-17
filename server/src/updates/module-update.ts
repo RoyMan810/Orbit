@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
 import { runApply } from '../apply/apply.ts';
+import { MASKED, readRoleSecrets } from '../monitoring/role-secrets.ts';
 import type { Db } from '../db/index.ts';
 import type { RunOptions } from '../hooks/runner.ts';
 import { finishProcedure, startProcedure } from '../journal.ts';
@@ -29,6 +30,8 @@ export interface UpdateDeps extends BackupDeps {
   /** Клиент Komodo: служебного пользователя (автообновление, права Stack Write и Execute) или администратора (кнопка). */
   client: StackApi;
   hook?: RunOptions;
+  /** Фон (автообновление): хуки берут секреты из файлов ролей каталога секретов, а не из Variables (CR-30). */
+  background?: boolean;
   poll?: { intervalMs?: number; timeoutMs?: number };
   /** Ожидание перед вторым замером RestartCount (по умолчанию 60 с). */
   healthWatchMs?: number;
@@ -135,6 +138,17 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   // затронутые стеки: те, чей отрисованный compose ссылается на образ
   const stacks = stacksUsing(t, d.registry, req.module, req.image);
   if (!stacks.length) throw new UpdateRefusal('no_stacks', `Образ ${req.image} не используется ни одной ролью модуля ${req.module} в применённой топологии.`);
+  // фон: хукам обновления нужны сохранённые секреты ролей; проверка до любых изменений (копия, окно, выкатка)
+  if (req.auto) {
+    for (const s of stacks) {
+      const need = d.registry.get(s.module)?.roles[s.role]?.update_secrets ?? [];
+      if (!need.length) continue;
+      const have = (await readRoleSecrets(d.config.secretsDir, s.server, s.module, s.role)) ?? {};
+      if (need.some((k) => !have[k] || have[k] === MASKED)) {
+        throw new UpdateRefusal('role_secrets_missing', `Секреты роли ${s.module}.${s.role} (сервер ${s.server}) для обновления в фоне не сохранены: примените план от имени администратора.`);
+      }
+    }
+  }
   const names = new Set(stacks.map((s) => s.name));
   let plan: Plan;
   try {
@@ -356,7 +370,7 @@ async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks
     if (!plan.steps.length) return 'succeeded' as const;
     const t = appliedTopology(d.db)!;
     const procedure = startProcedure(d.db, 'update.deploy', author, { stack: st.stack, parent });
-    return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, emit: () => {}, hookOptions: d.hook, poll: d.poll });
+    return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, emit: () => {}, hookOptions: d.hook, poll: d.poll, ...(d.background ? { roleSecretsDir: d.config.secretsDir } : {}) });
   };
   let plan: Plan;
   try {

@@ -19,6 +19,8 @@ roles:
       stop: [remnawave_bot]
     expose: {port: {config_key: web_api_port, default: 8080}, kind: webhook, domain_key: bot}
     checks: templates/checks/bot.yaml.hbs
+    # хук health проверяет webhook через Bot API токеном бота (CR-30)
+    update_secrets: [BOT_TOKEN]
     provides:
       - {capability: bedolaga.bot}
     requires:

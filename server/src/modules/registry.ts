@@ -115,6 +115,8 @@ export interface RoleSpec {
   link_options?: boolean;
   /** Секреты, которые хук checks получает в фоне из файла секретов контроллера. */
   checks_secrets?: string[];
+  /** Секреты, которые хуки обновления получают в фоне из файла секретов контроллера (CR-30); подмножество secrets и hook_secrets. */
+  update_secrets?: string[];
   /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
   checks?: string;
 }
@@ -240,6 +242,10 @@ export function loadModules(dir: string): ModuleRegistry {
         for (const s of role.stack?.secrets ?? []) {
           if (!granted.has(s)) err(`roles.${rn}.stack.secrets`, `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);
         }
+      }
+      const own = new Set([...(role.stack?.secrets ?? []), ...(role.stack?.hook_secrets ?? [])]);
+      for (const f of ['checks_secrets', 'update_secrets'] as const) {
+        for (const s of role[f] ?? []) if (!own.has(s)) err(`roles.${rn}.${f}`, `секрет "${s}" не объявлен в stack.secrets или stack.hook_secrets роли`);
       }
       if (files.filter((f) => f.compose).length > 1) err(`roles.${rn}.stack.files`, 'compose: true указан у нескольких файлов, нужен не более чем один');
       const paths = new Set<string>();

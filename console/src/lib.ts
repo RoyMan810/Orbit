@@ -335,8 +335,11 @@ export interface UpdateImage {
 export interface UpdateModule {
   module: string; auto_update: boolean; updating: boolean;
   roles: { role: string; migrates_on_start: boolean; auto_update_risk: boolean; images: UpdateImage[] }[];
-  last_update: { id: number; status: string; error: string | null; details: { result?: string; needs_restore?: boolean; backup_id?: number | null }; rollback?: { procedure_id: number; status: string; error: string | null } | null } | null;
+  last_update: UpdateRow | null;
+  /** Все процедуры обновления модуля, ждущие решения (needs_restore), не только последняя. */
+  pending: UpdateRow[];
 }
+export interface UpdateRow { id: number; status: string; error: string | null; details: { result?: string; needs_restore?: boolean; backup_id?: number | null }; rollback?: { procedure_id: number; status: string; error: string | null } | null }
 
 /** Размер файла для человека: двоичные единицы, неизвестный размер показывается как «—», а не «0». */
 export function fmtBytes(n: number | null | undefined): string {
@@ -351,7 +354,7 @@ export function fmtBytes(n: number | null | undefined): string {
 export const shortDigest = (d: string | null | undefined): string => (d ? d.replace(/^sha256:/, '').slice(0, 12) : '—');
 
 /** Процедура ждёт решения администратора: сбой обновления с миграцией и записанная копия pre_update (backup_id может быть null). */
-export const needsDecision = (m: UpdateModule): boolean => !!m.last_update?.details.needs_restore;
+export const needsDecision = (m: UpdateModule): boolean => m.pending.length > 0;
 
 /** Число образов, для которых известно, что есть обновление (ошибка проверки сюда не входит). */
 export const countUpdates = (mods: UpdateModule[]): number => mods.reduce((n, m) => n + m.roles.reduce((k, r) => k + r.images.filter((i) => i.status === 'update_available').length, 0), 0);
