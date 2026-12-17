@@ -6,8 +6,6 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { placedRoles } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
 
-/** Образ komodo-cli той же версии, что Core (installer/templates/komodo.compose.yaml; тест сверяет), digest получен с ghcr.io. */
-export const KM_IMAGE = 'ghcr.io/moghtech/komodo-cli:2.3.4@sha256:921c88c4b3cb935459ac700efcb495e477ee619f299740ea1c802b0c2b23677a';
 export const KOMODO_NETWORK = 'komodo_default';
 export const KOMODO_KEYS_VOLUME = 'komodo_keys';
 /** Пути хоста контроллера по раскладке установщика (installer/install.sh): Orbit в контейнере и своего хост-пути не знает. */
@@ -37,19 +35,20 @@ export function assertHostPath(p: string): string {
  * `docker cp` кладёт его в /backup/km внутри контейнера бэкапа; контейнер и файл с паролем удаляются всегда.
  * Каталог /backups создаёт сам km (стенд S3: «каталог создаётся»); запуск без -v не проверен на стенде.
  */
-export const kmBackupCommand = (): string => [
+/** kmImage: komodo-cli той же версии, что работающий Core (compat.yaml, km-image.ts). */
+export const kmBackupCommand = (kmImage: string): string => [
   'set -u; umask 077',
   'f=$(mktemp -p /dev/shm) || exit 1',
   `trap 'rm -f "$f"; docker rm -f orbit-km-dump >/dev/null 2>&1' EXIT`,
   `grep -E '^KOMODO_DATABASE_(USERNAME|PASSWORD)=' ${KM_CONFIG}/compose.env >"$f" || exit 1`,
   'docker rm -f orbit-km-dump >/dev/null 2>&1',
-  `docker run --name orbit-km-dump --network ${KOMODO_NETWORK} --env-file "$f" -e KOMODO_DATABASE_ADDRESS=ferretdb:27017 ${KM_IMAGE} km database backup -y || exit 1`,
+  `docker run --name orbit-km-dump --network ${KOMODO_NETWORK} --env-file "$f" -e KOMODO_DATABASE_ADDRESS=ferretdb:27017 ${kmImage} km database backup -y || exit 1`,
   'mkdir -p /backup/km && docker cp orbit-km-dump:/backups/. /backup/km || exit 1',
   '[ -n "$(ls -A /backup/km)" ]',
 ].join('\n');
 
 /** Состав задания контроллера. ca: у Orbit свой корневой сертификат (установщик с --tls-ca), каталога иначе нет. */
-export function controllerParts(t: Topology, registry: ModuleRegistry, server: string, ca: boolean): ControllerParts {
+export function controllerParts(t: Topology, registry: ModuleRegistry, server: string, ca: boolean, kmImage: string): ControllerParts {
   const files = [
     { name: 'komodo.config', path: KOMODO_DIR }, // compose.env, *.compose.yaml и secrets (db-password, jwt-secret, webhook-secret)
     { name: 'orbit.secrets', path: ORBIT_SECRETS },
@@ -61,7 +60,7 @@ export function controllerParts(t: Topology, registry: ModuleRegistry, server: s
       .map((p) => ({ name: `${p.moduleId}.${p.name}`, path: p.role.stack!.run_directory })),
   ];
   for (const f of files) assertHostPath(f.path);
-  return { volumes: [{ name: 'komodo.keys', volume: KOMODO_KEYS_VOLUME }], files, pre: [kmBackupCommand()] };
+  return { volumes: [{ name: 'komodo.keys', volume: KOMODO_KEYS_VOLUME }], files, pre: [kmBackupCommand(kmImage)] };
 }
 
 /** Снимок SQLite для архива: VACUUM INTO в каталог внутри dataDir (на ходу копировать файл нельзя). Возвращает функцию удаления. */

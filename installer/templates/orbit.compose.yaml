@@ -11,6 +11,8 @@ services:
     user: "10001:10001"
     environment:
 @@ORBIT_CA_ENV@@
+      # Полное имя образа Orbit (то же, что image): Orbit знает свой образ; процедура обновления контроллера меняет обе строки
+      ORBIT_IMAGE: @@ORBIT_IMAGE@@
       ORBIT_LISTEN_HOST: 127.0.0.1
       ORBIT_PORT: "8080"
       ORBIT_DATA_DIR: /data

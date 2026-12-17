@@ -29,8 +29,10 @@ exit 0
 `;
 const CURL = `#!/bin/bash
 case "$*" in
-  *9120*)
-    if { [ "\${STUB_CORE_BAD:-0}" = 1 ] && grep -q 'komodo-core:2.3.5' "$STUB_KC"; } || { [ "\${STUB_CORE_BAD_ALWAYS:-0}" = 1 ] && ! grep -q 'database restore' "$STUB_LOG"; }; then echo 000; else echo 200; fi ;;
+  *9120/version*)
+    if { [ "\${STUB_CORE_BAD:-0}" = 1 ] && grep -q 'komodo-core:2.3.5' "$STUB_KC"; } || { [ "\${STUB_CORE_BAD_ALWAYS:-0}" = 1 ] && ! grep -q 'database restore' "$STUB_LOG"; }; then exit 22; fi
+    # STUB_CORE_WRONG: Core отвечает не той версией, что в compose
+    if [ -n "\${STUB_CORE_WRONG:-}" ]; then echo "$STUB_CORE_WRONG"; elif grep -q 'komodo-core:2.3.5' "$STUB_KC"; then echo 2.3.5; else echo 2.3.4; fi ;;
   *8080*)
     if [ "\${STUB_ORBIT_BAD:-0}" = 1 ] && grep -q 'image: orbit:new' "$STUB_OC"; then exit 22; fi ;;
 esac
@@ -47,9 +49,9 @@ function setup() {
   root = join(dir, 'opt'); work = join(dir, 'work'); stubs = join(dir, 'stubs');
   put(KC(), `services:\n  core:\n    image: ${CORE_OLD}\n  periphery:\n    image: ${PERI_OLD}\n  postgres:\n    image: pg@sha256:1\n`);
   put(join(root, 'komodo/compose.env'), 'KOMODO_DATABASE_USERNAME=a\nKOMODO_DATABASE_PASSWORD=b\n');
-  put(OC(), 'services:\n  orbit:\n    image: orbit:old\n');
+  put(OC(), 'services:\n  orbit:\n    image: orbit:old\n    environment:\n      ORBIT_IMAGE: orbit:old\n      X: "1"\n');
   put(join(root, 'orbit/data/orbit.db'), 'OLDDB');
-  put(join(work, 'upgrade.env'), `DO_KOMODO=1\nCORE_IMAGE='${CORE_NEW}'\nPERIPHERY_IMAGE='${PERI_NEW}'\nKM_IMAGE='km:img'\nDO_ORBIT=1\nORBIT_IMAGE='${ORBIT_NEW}'\nORBIT_IMAGE_ID='sha256:id1'\n`);
+  put(join(work, 'upgrade.env'), `DO_KOMODO=1\nCORE_VERSION='2.3.5'\nFROM_VERSION='2.3.4'\nCORE_IMAGE='${CORE_NEW}'\nPERIPHERY_IMAGE='${PERI_NEW}'\nKM_IMAGE='km:img'\nDO_ORBIT=1\nORBIT_IMAGE='${ORBIT_NEW}'\nORBIT_IMAGE_ID='sha256:id1'\n`);
   put(join(stubs, 'docker'), DOCKER); put(join(stubs, 'curl'), CURL); put(join(stubs, 'sleep'), '#!/bin/bash\nexit 0\n');
   for (const f of ['docker', 'curl', 'sleep']) chmodSync(join(stubs, f), 0o755);
 }
@@ -89,6 +91,24 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     const order = ['km database backup', 'pull core periphery', 'up -d core periphery', 'stop orbit', 'up -d orbit'].map((s) => log.indexOf(s));
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(order.every((i) => i >= 0)).toBe(true);
+  });
+
+  it('Core отвечает неожиданной версией: новая версия не прошла проверку, откат', () => {
+    const { result } = run({ STUB_CORE_WRONG: '2.3.9' });
+    expect(result.state).toBe('failed');
+  });
+
+  it('ORBIT_IMAGE окружения Orbit меняется вместе с image', () => {
+    run();
+    const oc = readFileSync(OC(), 'utf8');
+    expect(oc).toContain('ORBIT_IMAGE: orbit:new');
+    expect(oc).not.toContain('orbit:old');
+  });
+
+  it('в compose старой установки строки ORBIT_IMAGE нет: добавляется под environment', () => {
+    put(OC(), 'services:\n  orbit:\n    image: orbit:old\n    environment:\n      X: "1"\n');
+    run();
+    expect(readFileSync(OC(), 'utf8')).toContain('environment:\n      ORBIT_IMAGE: orbit:new\n      X: "1"');
   });
 
   it('повтор после успеха безопасен: дамп и pull не выполняются, шаги «уже обновлено»', () => {

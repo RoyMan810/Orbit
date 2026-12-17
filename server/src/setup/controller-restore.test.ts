@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { Encrypter, generateIdentity, identityToRecipient } from 'age-encryption';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.ts';
-import { KM_IMAGE } from '../backup/controller.ts';
+import { installerKomodoTag } from '../updates/controller-compat.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import type { KomodoDeps } from '../auth/index.ts';
@@ -18,7 +18,7 @@ const root = resolve(import.meta.dirname, '../../..');
 const registry = loadModules(join(root, 'modules'));
 const FILE = 'main-ctl-daily-20261217T060000Z.tar.gz.age';
 const cfg = { komodoPublicUrl: 'https://komodo.test' };
-const TAG = KM_IMAGE.match(/komodo-cli:([^@]+)@/)![1];
+const TAG = installerKomodoTag();
 
 const topo = (): Topology => ({
   ...emptyTopology(['198.51.100.7']),
@@ -71,7 +71,7 @@ async function inspect(o: Opts = {}) {
   const key = await encrypt(work, file);
   const out = join(dir, 'out');
   await extractArchive(file, key, out);
-  return checkArchive(out, FILE, cfg, registry);
+  return checkArchive(out, FILE, cfg, registry, TAG);
 }
 const refusalOf = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => (e instanceof RestoreRefusal ? e.code : String(e)));
 

@@ -56,6 +56,7 @@ const deps = (extra: Partial<RestoreDeps> = {}): RestoreDeps => ({
   db, registry, log: { warn: vi.fn(), error: vi.fn() }, now: () => NOW,
   config: { secretsDir: dir, komodoUrl: 'https://k.test', orbitDomain: 'orbit.example.com', dataDir: dir },
   makeClient: () => ({
+    getVersion: async () => ({ version: '2.3.4' }),
     executeTerminal: async (server: string, command: string, terminal = 'orbit') => {
       if (/rm -f --/.test(command)) {
         rms.push({ server, command });

@@ -7,7 +7,8 @@ import { openDb, type Db } from '../db/index.ts';
 import { loadModules } from '../modules/registry.ts';
 import { setSetting } from '../setup/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
-import { assertHostPath, KM_IMAGE, SNAPSHOT_SUBDIR, takeSnapshot } from './controller.ts';
+import { installerKomodoTag, loadControllerCompat, requireKomodoCliImage } from '../updates/controller-compat.ts';
+import { assertHostPath, SNAPSHOT_SUBDIR, takeSnapshot } from './controller.ts';
 import { buildJob, BackupError, validateJob } from './job.ts';
 import { registerBackups } from './routes.ts';
 import { expectedLabel, type BackupDeps } from './run.ts';
@@ -35,7 +36,8 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('задание контроллера', () => {
   it('состав: keys, каталоги /opt/orbit только :ro, pre с km, без postgres', () => {
-    const b = buildJob(db, topo(), registry, 'main', 'daily', { scope: 'controller', ca: true });
+    const KM_IMAGE = requireKomodoCliImage('2.3.4');
+    const b = buildJob(db, topo(), registry, 'main', 'daily', { scope: 'controller', ca: true, kmImage: KM_IMAGE });
     expect(b.job).toMatchObject({ scope: 'ctl', postgres: [], volumes: ['komodo.keys'] });
     expect(b.job.files).toEqual(['komodo.config', 'orbit.secrets', 'orbit.ca', 'orbit.data', 'ingress-caddy.ingress', 'monitoring-gatus.monitoring']);
     expect(b.mounts).toEqual([
@@ -55,12 +57,17 @@ describe('задание контроллера', () => {
     expect(validateJob(b.job)).toBe(true);
   });
   it('без своего УЦ каталог ca не монтируется; не контроллер отвергается', () => {
-    expect(buildJob(db, topo(), registry, 'main', 'daily', { scope: 'controller', ca: false }).job.files).not.toContain('orbit.ca');
+    expect(buildJob(db, topo(), registry, 'main', 'daily', { scope: 'controller', ca: false, kmImage: 'km' }).job.files).not.toContain('orbit.ca');
     expect(() => buildJob(db, topo(), registry, 'sub', 'daily', { scope: 'controller' })).toThrow(BackupError);
   });
   it('версия komodo-cli равна версии Core в установщике', () => {
-    const core = /komodo-core:([^@\s]+)/.exec(readFileSync(join(root, 'installer/templates/komodo.compose.yaml'), 'utf8'))![1];
-    expect(KM_IMAGE.split('komodo-cli:')[1].split('@')[0]).toBe(core);
+    const compose = readFileSync(join(root, 'installer/templates/komodo.compose.yaml'), 'utf8');
+    const core = /komodo-core:([^@\s]+)@(sha256:[0-9a-f]{64})/.exec(compose)!;
+    expect(installerKomodoTag()).toBe(core[1]);
+    const v = loadControllerCompat().verified.find((x) => String(x.komodo) === core[1])!;
+    expect(v.images?.core).toBe(core[2]);
+    expect(v.images?.periphery).toBe(/komodo-periphery:[^@\s]+@(sha256:[0-9a-f]{64})/.exec(compose)![1]);
+    expect(requireKomodoCliImage(core[1])).toMatch(/komodo-cli:2\.3\.4@sha256:921c88/);
   });
   it('белый список путей', () => {
     expect(assertHostPath('/opt/orbit/komodo')).toBe('/opt/orbit/komodo');
@@ -92,7 +99,7 @@ describe('снимок SQLite', () => {
 describe('запуск контроллера', () => {
   const log = { warn: vi.fn(), error: vi.fn() };
   const deps = (exec: (s: string, c: string, t?: string) => Promise<{ lines: string[]; exitCode: number | null }>): BackupDeps => ({
-    db, registry, log, config: { secretsDir: dir, dataDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec as never }),
+    db, registry, log, config: { secretsDir: dir, dataDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec as never, getVersion: async () => ({ version: '2.3.4' }) }),
   });
   const result = JSON.stringify({ ok: true, mode: 'run', file: 'main-ctl-manual-20261217T030000Z.tar.gz.age', bytes: 10, sha256: 'a'.repeat(64), telegram: { status: 'sent', parts: 1 } });
   beforeEach(() => {

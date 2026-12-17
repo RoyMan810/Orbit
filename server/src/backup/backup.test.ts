@@ -190,7 +190,7 @@ describe('метка образа', () => {
 describe('выполнение и планировщик', () => {
   const log = { warn: vi.fn(), error: vi.fn() };
   const deps = (exec: TerminalClient['executeTerminal']): BackupDeps => ({
-    db, registry, log, config: { secretsDir: dir, dataDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec }), now: () => new Date('2026-12-17T03:00:00Z'),
+    db, registry, log, config: { secretsDir: dir, dataDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec, getVersion: async () => ({ version: '2.3.4' }) }), now: () => new Date('2026-12-17T03:00:00Z'),
   });
   const queued = () => (db.prepare('SELECT kind FROM notify_queue ORDER BY id').all() as { kind: string }[]).map((r) => r.kind);
   const procs = () => db.prepare("SELECT status, error FROM procedures WHERE kind = 'backup.run' ORDER BY id").all() as { status: string; error: string | null }[];

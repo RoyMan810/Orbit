@@ -8,9 +8,7 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { appliedTopology } from '../backup/run.ts';
-import { getSetting } from '../setup/index.ts';
-import { KM_IMAGE } from '../backup/controller.ts';
-import { CONTROLLER_MODULE, isKomodoVerified, loadControllerCompat } from './controller-compat.ts';
+import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, loadControllerCompat } from './controller-compat.ts';
 import { currentOf, readLock } from './pins.ts';
 
 type Fetch = typeof fetch;
@@ -188,5 +186,3 @@ export async function checkController(d: VersionDeps, current: string, f: Fetch 
   return { error: !!error };
 }
 
-/** Текущая версия Komodo контроллера: после обновления из настройки, иначе версия, закреплённая в Orbit (установщик ставит её же). */
-export const controllerKomodoTag = (db: Db): string => getSetting(db, 'controller.komodo_tag') ?? KM_IMAGE.match(/komodo-cli:([^@]+)@/)![1];

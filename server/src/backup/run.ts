@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { finishProcedure, startProcedure } from '../journal.ts';
+import { resolveKmImage } from '../updates/controller-compat.ts';
 import { KomodoClient } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { enqueue } from '../notifier/queue.ts';
@@ -26,6 +27,8 @@ const LABEL_TIMEOUT_MS = 2 * 60_000;
 
 export interface TerminalClient {
   executeTerminal: KomodoClient['executeTerminal'];
+  /** Фактическая версия Core: образ km копии контроллера берётся по ней. */
+  getVersion: KomodoClient['getVersion'];
 }
 interface Logger {
   warn(o: object, m: string): void;
@@ -106,18 +109,20 @@ export function recordRefusal(db: Db, server: string, level: Level, author: stri
 export function startBackup(d: BackupDeps, server: string, level: Level, author: string, extra: { pre?: string[]; scope?: 'service' | 'controller'; locked?: boolean } = {}): { id: number; done: Promise<void> } {
   const t = appliedTopology(d.db);
   if (!t) throw new BackupError('топология ещё не применена');
-  const built = buildJob(d.db, t, d.registry, server, level, extra);
+  // у контроллера образ km зависит от фактической версии Core (узнаётся асинхронно в execute): здесь только проверка состава
+  const built = buildJob(d.db, t, d.registry, server, level, { ...extra, kmImage: extra.scope === 'controller' ? 'pending' : undefined });
   // locked: замок сервера уже у вызывающей процедуры (восстановление держит его от переноса до health)
   if (!extra.locked) {
     if (busy.has(server)) throw new BackupError(`на сервере "${server}" бэкап уже выполняется`);
     busy.add(server);
   }
   const id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
-  const done = execute(d, t, built, id, server, level, extra.scope ?? 'service').finally(() => void (extra.locked || busy.delete(server)));
+  const done = execute(d, t, built, id, server, level, extra.scope ?? 'service', extra).finally(() => void (extra.locked || busy.delete(server)));
   return { id, done };
 }
 
-async function execute(d: BackupDeps, t: Topology, built: ReturnType<typeof buildJob>, id: number, server: string, level: Level, scope: 'service' | 'controller'): Promise<void> {
+async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof buildJob>, id: number, server: string, level: Level, scope: 'service' | 'controller', extra: { pre?: string[] }): Promise<void> {
+  let built = built0;
   const fail = (error: string, unknown = false, reason?: Reason) => {
     finishProcedure(d.db, id, unknown ? 'unknown' : 'failed', error);
     notifyFailure(d.db, server, level, error, unknown, id, reason);
@@ -128,8 +133,14 @@ async function execute(d: BackupDeps, t: Topology, built: ReturnType<typeof buil
   try {
     client = await serviceClient(d);
     expected = expectedLabel(t, d.registry, server);
+    if (scope === 'controller') {
+      const km = await resolveKmImage(d.db, client);
+      if (km.source === 'recorded') d.log.warn({ version: km.version }, 'бэкап контроллера: GetVersion не ответил, образ km по записанной версии');
+      built = buildJob(d.db, t, d.registry, server, level, { ...extra, scope, kmImage: km.image });
+    }
   } catch (e) {
     if (e instanceof BackupError || e instanceof RenderError) return fail(`Отказ Orbit: ${msg(e)}`, false, 'orbit_refused');
+    if (scope === 'controller') return fail(`Отказ Orbit: ${msg(e)}`, false, 'orbit_refused');
     throw e;
   }
   if (!expected) return fail('Отказ Orbit: у стека backup нет метки образа orbit.backup.sha256 (проверьте шаблон модуля)', false, 'orbit_refused');
