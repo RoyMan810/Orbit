@@ -8,6 +8,9 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { appliedTopology } from '../backup/run.ts';
+import { getSetting } from '../setup/index.ts';
+import { KM_IMAGE } from '../backup/controller.ts';
+import { CONTROLLER_MODULE, isKomodoVerified, loadControllerCompat } from './controller-compat.ts';
 import { currentOf, readLock } from './pins.ts';
 
 type Fetch = typeof fetch;
@@ -142,6 +145,9 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
       notifyAvailable(d.db, moduleId, src.image);
     }
   }
+  if (!sum.rate_limited) {
+    if ((await checkController(d, controllerKomodoTag(d.db), f)).error) sum.errors++;
+  }
   return sum;
 }
 
@@ -152,3 +158,35 @@ function notifyAvailable(db: Db, module: string, image: string): void {
   enqueue(db, 'update.available', { module, image, current: v.current_tag, tag: v.available_tag, verified: !!v.verified });
   db.prepare('UPDATE versions SET notified_tag = ? WHERE module = ? AND image = ?').run(v.available_tag, module, image);
 }
+
+/**
+ * Версии Komodo контроллера (Core и periphery одной версии): та же проверка, что у модулей. Строка versions: module controller, образ Core.
+ * Текущая версия берётся из настройки controller.komodo_tag (её ставит процедура обновления) или из закреплённого образа km, пока обновлений не было.
+ * Digest текущего образа Orbit не знает: пустая строка (интерфейс показывает «—»).
+ */
+export async function checkController(d: VersionDeps, current: string, f: Fetch = d.fetch ?? fetch): Promise<{ error: boolean }> {
+  const c = loadControllerCompat();
+  const image = c.sources.komodo.images.core;
+  const at = (d.now ?? (() => new Date()))().toISOString();
+  let tag: string | null;
+  let digest: string | null;
+  let error: string | null = null;
+  try {
+    tag = stripV(await latestRelease(f, c.sources.komodo.github));
+    digest = tag === current ? '' : await fetchDigest(f, image, tag);
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+    tag = digest = null;
+    d.log.warn({ image, err: error }, 'версии контроллера: проверка не удалась');
+  }
+  d.db.prepare(
+    `INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at, error) VALUES (?, 'komodo', ?, ?, '', ?, ?, ?, ?, ?)
+     ON CONFLICT (module, image) DO UPDATE SET current_tag = excluded.current_tag, available_tag = COALESCE(excluded.available_tag, available_tag), available_digest = COALESCE(excluded.available_digest, available_digest),
+       verified = CASE WHEN excluded.available_tag IS NULL THEN verified ELSE excluded.verified END, checked_at = excluded.checked_at, error = excluded.error`,
+  ).run(CONTROLLER_MODULE, image, current, tag, digest, tag && isKomodoVerified(tag, c) ? 1 : 0, at, error);
+  notifyAvailable(d.db, CONTROLLER_MODULE, image);
+  return { error: !!error };
+}
+
+/** Текущая версия Komodo контроллера: после обновления из настройки, иначе версия, закреплённая в Orbit (установщик ставит её же). */
+export const controllerKomodoTag = (db: Db): string => getSetting(db, 'controller.komodo_tag') ?? KM_IMAGE.match(/komodo-cli:([^@]+)@/)![1];

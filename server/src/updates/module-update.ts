@@ -302,11 +302,12 @@ function openWindow(d: UpdateDeps, p: UpdatePlan): number | null {
 }
 const closeWindow = (db: Db, id: number | null) => void (id !== null && db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(id));
 
-async function defaultBackup(d: UpdateDeps, server: string, author: string): Promise<BackupOutcome> {
+/** Бэкап pre_update сервера и ожидание итога; scope controller: копия контроллера (обновление контроллера). */
+export async function defaultBackup(d: BackupDeps, server: string, author: string, scope: 'service' | 'controller' = 'service'): Promise<BackupOutcome> {
   const last = () => (d.db.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM backups WHERE server = ? AND level = 'pre_update'").get(server) as { id: number }).id;
   const was = last();
   try {
-    const { id, done } = startBackup(d, server, 'pre_update', author);
+    const { id, done } = startBackup(d, server, 'pre_update', author, { scope });
     await done;
     const proc = d.db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null };
     const now = last();

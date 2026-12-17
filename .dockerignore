@@ -6,7 +6,8 @@ node_modules
 coverage
 docs
 prototypes
-installer
+installer/*
+!installer/compat.yaml
 .env
 .env.*
 *.sqlite

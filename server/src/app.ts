@@ -21,6 +21,7 @@ import { registerBackupSettings } from './setup/backup-settings.ts';
 import { registerBackups } from './backup/routes.ts';
 import { startBackupScheduler } from './backup/scheduler.ts';
 import { registerUpdates } from './updates/routes.ts';
+import { registerControllerUpdates, startUpgradeWatcher } from './updates/controller.ts';
 import { maskBackupUrl } from './backup/tokens.ts';
 import { registerTransfer, startTransferCleanup } from './backup/transfer.ts';
 import { registerVerify, startVerifyScheduler } from './backup/verify.ts';
@@ -53,6 +54,9 @@ export async function buildApp(
   // итог восстановления контроллера из бэкапа: журнал, удаление распакованного архива (после перезапуска Orbit уже с восстановленной БД)
   const restoreWatcher = startRestoreWatcher(db, config, app.log);
   app.addHook('onClose', async () => restoreWatcher.stop());
+  // итог обновления контроллера (скрипт на хосте пережил перезапуск Orbit): журнал, Telegram, закрытие окна
+  const upgradeWatcher = startUpgradeWatcher(db, config, app.log);
+  app.addHook('onClose', async () => upgradeWatcher.stop());
   // прерванная замена ключа бэкапов: файл и публичный ключ в настройках не должны расходиться
   await reconcileKey(db, config.secretsDir);
   // сверка каталогов копий серверов, где бэкап прервал рестарт (фоном: Komodo может быть ещё недоступен)
@@ -106,6 +110,8 @@ export async function buildApp(
       return { procedure_id: id, done };
     },
   });
+
+  registerControllerUpdates(app, { db, config, registry, log: app.log, clientFor: makeClient });
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.
