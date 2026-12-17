@@ -181,6 +181,7 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
   };
   let created = false;
   let succeeded = false;
+  const movedKey = `restore.moved:${target}:${copy.file}`;
   try {
     // 1. перенос на цель
     if (plan.transfer) {
@@ -192,6 +193,9 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
       }
       if (!row) return fail('файл копии пропал из каталога передачи контроллера');
       created = (await pushToServer(d, target, row, id, true)).created;
+      // факт переноса переживает сбой: файл от прошлой попытки (created=false при том же sha256) тоже наш и удаляется после успеха
+      if (created) d.db.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(movedKey, row.sha256, new Date().toISOString());
+      else created = (d.db.prepare('SELECT value FROM settings WHERE key = ?').get(movedKey) as { value: string } | undefined)?.value === row.sha256;
     }
     // 2. копия текущего состояния
     if (plan.pre_restore !== 'skip') {
@@ -221,6 +225,7 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
     if (created && succeeded) {
       try {
         await removeFromTarget(d, target, copy.file);
+        d.db.prepare('DELETE FROM settings WHERE key = ?').run(movedKey);
       } catch (e) {
         d.log.warn({ target, err: msg(e) }, 'не удалось убрать перенесённую копию на цели');
       }

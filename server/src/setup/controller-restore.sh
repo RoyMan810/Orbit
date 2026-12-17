@@ -3,8 +3,12 @@
 # Работает на хосте контроллера отдельным юнитом systemd (`systemd-run --unit orbit-restore --collect`, стенд S7): юнит переживает
 # остановку Core, periphery и Orbit. Запускает Orbit: server/src/setup/controller-restore.ts кладёт скрипт и данные в <каталог>.
 # Использование: controller-restore.sh <каталог>. В каталоге: backup/ (распакованный архив), restore.env (KM_IMAGE, HAS_KEYS),
-# km-expect.txt (счётчики km из manifest.json), entries.tsv (роль<TAB>каталог на хосте<TAB>имя в архиве).
-# Итог по шагам пишется в <каталог>/result.json. Повторный запуск безопасен: каждый шаг идемпотентен, выполнение идёт с шага 1.
+# km-expect.txt (счётчики km из manifest.json: имя<TAB>число), entries.tsv (роль<TAB>каталог на хосте<TAB>имя в архиве).
+# Итог по шагам пишется в <каталог>/result.json.
+# Сбой на шагах 1-6 (Orbit не тронут): скрипт возвращает состояние установщика (down -v, прежние compose.env и secrets, up -d):
+# Komodo заново создаёт стартового администратора из KOMODO_INIT_ADMIN_*, как при установке. Итог failed, recovery=installer_restored:
+# восстановление можно повторить из мастера. Вернуть не удалось: recovery=installer_broken, нужен повторный install.sh
+# (installer/README.md). Сбой на шагах 7-9: данные уже заменены, recovery пуст.
 set -uo pipefail
 
 DIR=${1:?каталог восстановления}
@@ -19,24 +23,38 @@ RESULT=$DIR/result.json
 umask 077
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 STEPS=""
+WARNS=""
+RECOVERY=""
+ROLLBACK=0
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-clean() { printf %s "$1" | tr -d '"\\\000-\037' | cut -c1-300; }
+clean() { printf %s "$1" | tr -d '"\\\000-\037' | cut -c1-500; }
 # state: running | ok | failed; error: текст или пусто
 write_result() {
-  local err=null
+  local err=null rec=null
   [ -z "${2:-}" ] || err="\"$(clean "$2")\""
-  printf '{"state":"%s","started":"%s","updated":"%s","steps":[%s],"error":%s}\n' "$1" "$STARTED" "$(now)" "$STEPS" "$err" >"$RESULT.tmp"
+  [ -z "$RECOVERY" ] || rec="\"$RECOVERY\""
+  printf '{"state":"%s","started":"%s","updated":"%s","steps":[%s],"error":%s,"warnings":[%s],"recovery":%s}\n' "$1" "$STARTED" "$(now)" "$STEPS" "$err" "$WARNS" "$rec" >"$RESULT.tmp"
   chmod 644 "$RESULT.tmp"
   mv -f "$RESULT.tmp" "$RESULT"
 }
 ok_step() { STEPS="${STEPS:+$STEPS,}{\"step\":\"$1\",\"ok\":true,\"at\":\"$(now)\"}"; write_result running; }
+warn() { WARNS="${WARNS:+$WARNS,}\"$(clean "$1")\""; }
 fail() { # fail шаг сообщение: итог failed, Orbit поднимается обратно, чтобы мастер показал сбой
   STEPS="${STEPS:+$STEPS,}{\"step\":\"$1\",\"ok\":false,\"at\":\"$(now)\",\"error\":\"$(clean "$2")\"}"
+  local tail=""
+  if [ "$ROLLBACK" = 1 ]; then
+    ROLLBACK=0
+    if rollback_installer; then
+      RECOVERY=installer_restored; tail=" Восстановление не выполнено, контроллер в состоянии после установки: можно повторить."
+    else
+      RECOVERY=installer_broken; tail=" Состояние установщика вернуть не удалось: повторите install.sh (installer/README.md)."
+    fi
+  fi
   docker compose -p orbit -f "$ROOT/orbit/compose.yaml" up -d orbit >/dev/null 2>&1 || true
-  write_result failed "$1: $2"
+  write_result failed "$1: $(clean "$2" | cut -c1-200).$tail"
   exit 1
 }
 own() { [ "$(id -u)" -ne 0 ] || chown -R 10001:10001 "$@"; }
@@ -48,6 +66,20 @@ oc() { docker compose -p orbit -f "$ROOT/orbit/compose.yaml" "$@"; }
 replace_dir() { mkdir -p "$2" && find "$2" -mindepth 1 -delete && cp -a "$1/." "$2/"; }
 
 write_result running
+
+# Состояние установщика (compose.env и secrets Komodo) сохраняется один раз: при сбое шагов 1-6 оно возвращается.
+SAVED=$DIR/installer-state
+if [ ! -e "$SAVED/.saved" ]; then
+  { mkdir -p "$SAVED/secrets" && cp -a "$KOMODO/compose.env" "$SAVED/compose.env" && cp -a "$KOMODO/secrets/." "$SAVED/secrets/" && : >"$SAVED/.saved"; } \
+    || { write_result failed "не удалось сохранить состояние установщика: ничего не изменено"; exit 1; }
+fi
+rollback_installer() {
+  mkdir -p "$KOMODO/secrets" && install -m 600 "$SAVED/compose.env" "$KOMODO/compose.env" \
+    && find "$KOMODO/secrets" -mindepth 1 -delete && cp -a "$SAVED/secrets/." "$KOMODO/secrets/" || return 1
+  dc down -v >/dev/null 2>&1 || return 1
+  dc up -d >/dev/null 2>&1
+}
+ROLLBACK=1
 
 # 1. Тома БД установщика новые и пустые: убираем (ТЗ 14.2: восстановление только в пустую БД)
 dc down -v >/dev/null 2>&1 || fail down "docker compose down -v не удался"
@@ -78,12 +110,29 @@ esc=$(printf '\033')
 sed "s/$esc\[[0-9;]*m//g" "$log" >"$log.plain"
 [ "$rc" -eq 0 ] || fail km "km завершился с кодом $rc"
 if grep -q 'ERROR' "$log.plain"; then fail km "km сообщил об ошибке: $(grep -m1 'ERROR' "$log.plain")"; fi
-# счётчики: «Restored N items [Коллекция]» против «Backed up N items [Коллекция]» из manifest.json (Orbit кладёт их в km-expect.txt в том же виде «N хвост»)
+# Счётчики: «[Коллекция]: Restored N items» против km-expect.txt (имя<TAB>число из manifest.json; стенд: «INFO [Server]: Restored 6 items»).
+# Сопоставление по имени в скобках; коллекции с 0 может не быть в выводе; неразобранная строка даёт предупреждение; сбой только при
+# расхождении чисел. Разбор строки совпадает с parseKmCounts в controller-restore.ts (общая таблица вариантов в тестах).
 if [ -s "$DIR/km-expect.txt" ]; then
-  norm() { sed -n 's/.*\(Restored\|Backed up\) \([0-9][0-9]*\) items\{0,1\}\(.*\)$/\2 \3/p' | sed 's/[[:space:]][[:space:]]*/ /g; s/ $//' | sort; }
-  norm <"$log.plain" >"$TMP/got"
-  sort "$DIR/km-expect.txt" >"$TMP/want"
-  cmp -s "$TMP/got" "$TMP/want" || fail km "счётчики km не сошлись с бэкапом: восстановлено $(wc -l <"$TMP/got") коллекций, в бэкапе $(wc -l <"$TMP/want")"
+  awk -F'\t' '
+    function lastname(t,   r, nm) { nm = ""; r = t; while (match(r, /\[[^]]+\]/)) { nm = substr(r, RSTART + 1, RLENGTH - 2); r = substr(r, RSTART + RLENGTH) } return nm }
+    NR == FNR { want[$1] = $2 + 0; next }
+    /Restored/ {
+      line = $0
+      if (!match(line, /Restored[ \t]+[0-9]+[ \t]+items?/)) { print "W\tне разобрана строка km: " substr(line, 1, 120); next }
+      pre = substr(line, 1, RSTART - 1); post = substr(line, RSTART + RLENGTH)
+      tok = substr(line, RSTART, RLENGTH); match(tok, /[0-9]+/); n = substr(tok, RSTART, RLENGTH) + 0
+      name = lastname(pre); if (name == "") name = lastname(post)
+      if (name == "") { print "W\tв строке km нет имени коллекции: " substr(line, 1, 120); next }
+      got[name] = n
+    }
+    END {
+      for (k in want) { if (k in got) { if (got[k] != want[k]) print "M\t" k ": восстановлено " got[k] ", в бэкапе " want[k] } else if (want[k] > 0) print "M\t" k ": нет в выводе km, в бэкапе " want[k] }
+      for (k in got) if (!(k in want) && got[k] > 0) print "M\t" k ": восстановлено " got[k] ", в бэкапе нет"
+    }' "$DIR/km-expect.txt" "$log.plain" | sort >"$TMP/cmp"
+  while IFS=$'\t' read -r kind text; do [ "$kind" = W ] && warn "$text"; done <"$TMP/cmp"
+  bad=$(awk -F'\t' '$1 == "M" { print $2 }' "$TMP/cmp" | head -n3 | paste -sd';')
+  [ -z "$bad" ] || fail km "счётчики km не сошлись с бэкапом: $bad"
 fi
 ok_step km
 
@@ -99,6 +148,7 @@ ok_step keys
 # 6.
 dc up -d core periphery >/dev/null 2>&1 || fail up "core и periphery не запустились"
 ok_step up
+ROLLBACK=0 # данные Komodo приняты в работу: возврат к состоянию установщика невозможен
 
 # 7. Orbit: остановка, база и секреты из архива, запуск
 oc stop orbit >/dev/null 2>&1 || fail orbit "не удалось остановить Orbit"
@@ -113,8 +163,8 @@ oc up -d orbit >/dev/null 2>&1 || fail orbit "Orbit не запустился"
 ok_step orbit
 
 # 8. ingress. Проект compose: orbit-<имя каталога> (orbit-ingress, orbit-ingress-caddy, orbit-gatus по манифестам модулей).
-# Ingress установщика (nginx) снимается до запуска восстановленного: освобождаются порты 80/443.
-if [ -d "$ROOT/ingress" ]; then (cd "$ROOT/ingress" && docker compose -p orbit-ingress down >/dev/null 2>&1) || fail ingress "не удалось остановить ingress установщика"; fi
+# Ingress установщика (nginx) снимается до запуска восстановленного (порты 80/443) и только если в архиве есть свой ingress.
+if [ -d "$ROOT/ingress" ] && grep -q "^ingress$(printf '\t')" "$DIR/entries.tsv"; then (cd "$ROOT/ingress" && docker compose -p orbit-ingress down >/dev/null 2>&1) || fail ingress "не удалось остановить ingress установщика"; fi
 restore_role() { # restore_role роль шаг
   local r path name
   while IFS=$'\t' read -r r path name; do

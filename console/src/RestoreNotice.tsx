@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.ts';
 
-interface Last { at: string; state: 'ok' | 'failed'; error: string | null; steps: { step: string; ok: boolean }[]; hasKeys: boolean }
+interface Last { at: string; state: 'ok' | 'failed' | 'unknown'; error: string | null; steps: { step: string; ok: boolean; error?: string }[]; hasKeys: boolean; warnings?: string[] }
 
 // Итог восстановления контроллера из бэкапа (ТЗ 14.2): показывается после входа, пока администратор его не закроет.
 // Без ключей Komodo серверы подключаются заново: команда выпускается тем же маршрутом, что на экране «Серверы» (A2).
@@ -22,8 +22,10 @@ export function RestoreNotice() {
   };
   return (
     <section role={last.state === 'ok' ? 'status' : 'alert'}>
-      <h2>Восстановление контроллера из бэкапа: {last.state === 'ok' ? 'выполнено' : 'не удалось'}</h2>
+      <h2>Восстановление контроллера из бэкапа: {last.state === 'ok' ? 'выполнено' : last.state === 'unknown' ? 'исход неизвестен' : 'не удалось'}</h2>
       <p>{last.at}. Шагов выполнено: {last.steps.filter((s) => s.ok).length}.{last.error ? ` Ошибка: ${last.error}` : ''}</p>
+      {last.steps.filter((s) => !s.ok).map((s) => <p key={s.step}>Шаг «{s.step}» не выполнен: {s.error ?? 'ошибка'}</p>)}
+      {last.warnings?.map((w) => <p key={w}>Предупреждение: {w}</p>)}
       {last.state === 'ok' && !last.hasKeys && reconnect.length > 0 && (
         <>
           <p>В копии не было ключей Komodo: подключите серверы заново. Выполните команду на сервере от root.</p>

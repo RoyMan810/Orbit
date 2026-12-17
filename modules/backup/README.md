@@ -33,11 +33,11 @@
 | `files/orbit.data/orbit.db` | снимок SQLite (`VACUUM INTO`), не живая БД | делает Orbit перед запуском, удаляет после |
 | `files/orbit.secrets/`, `files/orbit.ca/` | секреты Orbit; свой корень УЦ (если установка с --tls-ca) | /opt/orbit/orbit/{secrets,ca} |
 | `files/ingress-<nginx\|caddy>.ingress/`, `files/monitoring-gatus.monitoring/` | стеки ingress и Gatus контроллера | /opt/orbit/{ingress,ingress-caddy,gatus} |
-| `pre.log`, `manifest.json` | вывод km и задание; в manifest `km_backed_up`: строки km «Backed up N items» по коллекциям для сверки при восстановлении | |
+| `pre.log`, `manifest.json` | вывод km и задание; в manifest `km_backed_up`: строки km «[Коллекция]: Backed up N items» по коллекциям для сверки при восстановлении | |
 
 Дамп km и пароль БД открытым файлом не лежат: пароль идёт через tmpfs-файл (`/dev/shm`), дамп остаётся в слое одноразового контейнера и копируется в `/backup/km` контейнера бэкапа; на хосте остаётся только архив age (600). Порядок восстановления: docs/m6/stand-results.md, S4. Монтирование хоста только :ro и только под /opt/orbit/ (белый список). Каталог `gatus` в /opt/orbit/orbit (из постановки) установщик не создаёт: берётся /opt/orbit/gatus.
 
-Не проверено на стенде: запуск km без `-v` (дамп в слое контейнера и `docker cp`), точный формат строк «Backed up N items» (сохраняются строки как есть), `--env-file` из двух переменных БД.
+Не проверено на стенде: запуск km без `-v` (дамп в слое контейнера и `docker cp`), формат строк «INFO [Коллекция]: Backed up N items» проверен на стенде (сохраняются строки как есть, разбирает parseKmCounts), `--env-file` из двух переменных БД.
 
 ## Восстановление контроллера
 Делает не скрипт этого модуля, а мастер Orbit: `server/src/setup/controller-restore.ts` (проверка архива) и `server/src/setup/controller-restore.sh` (шаги на хосте юнитом `orbit-restore`). Порядок: installer/README.md, раздел «Восстановление контроллера», стенд S4. Не проверено на стенде: весь путь через мастер (проверен порядок руками и скрипт заглушками), формат строк `Restored N items` у km, `docker cp` в созданный контейнер core, запуск юнита через терминал с временной учётной записью установщика.

@@ -423,6 +423,14 @@ describe('восстановление', () => {
     handler = (s, j) => (j.mode === 'restore' ? { ok: false, error: 'pg_restore' } : (flow({ ok: true, file: FILE, sha256: SHA }))(s, j));
     await go();
     expect(rms).toEqual([]);
+    // повтор: файл остался от прошлой попытки (тот же sha256), после успеха он удаляется как созданный переносом
+    handler = flow({ ok: false, exists: true, file: FILE, sha256: SHA, error: 'файл уже есть' });
+    await go();
+    expect(rms.map((r) => r.server)).toEqual(['sub']);
+    // и больше не считается нашим
+    rms.length = 0;
+    await go();
+    expect(rms).toEqual([]);
   });
   it('битый файл (sha256 не совпал) удаляется с цели', async () => {
     const id = addCopy();

@@ -97,11 +97,21 @@ function Decision({ m, onDone }: { m: UpdateModule; onDone: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const rb = m.last_update!.rollback ?? null;
   // ход отката: свежезапущенный или уже идущий (после перезагрузки страницы); карточка остаётся, пока откат не завершился успехом
+  const [askResolve, setAskResolve] = useState(false);
   const [procId, setProcId] = useState<number | null>(rb?.status === 'running' ? rb.procedure_id : null);
   const go = async () => {
     setErr(null);
     try {
       setProcId((await api<{ procedure_id: number }>(`/api/updates/${id}/rollback`, 'POST', { confirm_restore: true })).procedure_id);
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const resolve = async () => {
+    setErr(null);
+    try {
+      await api(`/api/updates/${id}/resolve`, 'POST', { confirm_resolved: true });
+      onDone();
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -118,6 +128,12 @@ function Decision({ m, onDone }: { m: UpdateModule; onDone: () => void }) {
           <button onClick={() => void go()}>{t.rollbackOk}</button> <button onClick={() => setAsk(false)}>{t.cancel}</button>
         </div>
       ) : <button onClick={() => setAsk(true)}>{t.rollback(backup)}</button>)}
+      {procId === null && (askResolve ? (
+        <div role="alertdialog" style={{ border: '2px solid #b00020', padding: 12 }}>
+          <strong>{t.resolveDanger}</strong>{' '}
+          <button onClick={() => void resolve()}>{t.resolveOk}</button> <button onClick={() => setAskResolve(false)}>{t.cancel}</button>
+        </div>
+      ) : <p><button onClick={() => setAskResolve(true)}>{t.resolve}</button></p>)}
     </div>
   );
 }

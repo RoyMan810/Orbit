@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api } from './api.ts';
+import { api, ApiError } from './api.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 
@@ -7,27 +7,33 @@ const t = text.proc;
 
 /** Ход процедуры бэкапа/обновления/восстановления: опрос журнала (SSE есть только у применения плана). Итог не выдаётся за успех, пока не получен. */
 export function Procedure({ id, onDone }: { id: number; onDone?: (status: string) => void }) {
+  const [fails, setFails] = useState(0);
   const [state, setState] = useState<{ status: string; error: string | null } | 'lost'>({ status: 'running', error: null });
   const done = useRef(onDone);
   done.current = onDone;
   useEffect(() => {
     let stop = false;
+    let net = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // процедура ищется по id (в списке журнала старая могла вытесниться); сетевая ошибка повторяется, сбой сервера (не 404) тоже
     const tick = async () => {
       try {
-        const p = (await api<{ procedures: { id: number; status: string; error: string | null }[] }>('/api/journal')).procedures.find((x) => x.id === id);
+        const p = await api<{ status: string; error: string | null }>(`/api/procedures/${id}`);
         if (stop) return;
-        if (p && p.status !== 'running') { setState(p); done.current?.(p.status); return; }
-      } catch {
-        if (!stop) setState('lost');
-        return;
+        net = 0; setFails(0);
+        if (p.status !== 'running') { setState(p); done.current?.(p.status); return; }
+      } catch (e) {
+        if (stop) return;
+        if ((e instanceof ApiError && e.status === 404) || ++net >= 15) { setState('lost'); return; }
+        setFails(net);
       }
-      setTimeout(() => void tick(), 2000);
+      timer = setTimeout(() => void tick(), 2000);
     };
     void tick();
-    return () => { stop = true; };
+    return () => { stop = true; clearTimeout(timer); };
   }, [id]);
   if (state === 'lost') return <p role="alert">{t.lost} <Link href="/journal">{t.journal}</Link></p>;
-  if (state.status === 'running') return <p role="status">{t.running(id)}</p>;
+  if (state.status === 'running') return <p role="status">{t.running(id)}{fails > 0 ? ' (нет связи с Orbit, повторяю…)' : ''}</p>;
   const label = state.status === 'succeeded' ? t.succeeded : state.status === 'unknown' ? t.unknown : t.failed;
   return <p role={state.status === 'succeeded' ? 'status' : 'alert'}><strong>{label}</strong>{state.error ? `: ${state.error}` : ''} <Link href="/journal">{t.journal}</Link></p>;
 }

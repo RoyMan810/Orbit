@@ -29,7 +29,8 @@ import { registerRestore, startRestore } from './backup/restore.ts';
 import { startUpdateChecker } from './updates/scheduler.ts';
 import { reconcileInterrupted } from './backup/run.ts';
 import { reconcileKey } from './backup/key.ts';
-import { startRestoreWatcher } from './setup/controller-restore.ts';
+import { startRestoreWatcher, unitActive } from './setup/controller-restore.ts';
+import { serviceClient } from './backup/run.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -52,7 +53,10 @@ export async function buildApp(
 
   markInterruptedProcedures(db);
   // итог восстановления контроллера из бэкапа: журнал, удаление распакованного архива (после перезапуска Orbit уже с восстановленной БД)
-  const restoreWatcher = startRestoreWatcher(db, config, app.log);
+  const controllerServer = config.controller?.serverName;
+  const restoreWatcher = startRestoreWatcher(db, config, app.log, controllerServer
+    ? async () => { try { return await unitActive(await serviceClient({ config }), controllerServer); } catch { return null; } }
+    : undefined);
   app.addHook('onClose', async () => restoreWatcher.stop());
   // итог обновления контроллера (скрипт на хосте пережил перезапуск Orbit): журнал, Telegram, закрытие окна
   const upgradeWatcher = startUpgradeWatcher(db, config, app.log);
@@ -90,6 +94,10 @@ export async function buildApp(
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
+  app.get<{ Params: { id: string } }>('/api/procedures/:id', async (request, reply) => {
+    const row = db.prepare('SELECT * FROM procedures WHERE id = ?').get(Number(request.params.id));
+    return row ?? reply.code(404).send({ error: 'not_found', message: 'Процедура не найдена.' });
+  });
   registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
   registerBackupSettings(app, config, db);
   registerServers(app, config, db, makeClient, auth);

@@ -62,9 +62,9 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
   });
 
   it('pre (контроллер): вывод в pre.log, счётчики km в manifest, scope ctl в имени файла', () => {
-    const { result } = run({ scope: 'ctl', postgres: [], pre: ['echo "\x1b[32mBacked up 12 items\x1b[0m [Server]"; echo other'] });
+    const { result } = run({ scope: 'ctl', postgres: [], pre: ['echo "\x1b[32m2026-12-17T16:46:45Z\x1b[0m  INFO [Server]: Backed up 12 items"; echo other'] });
     expect(result.file).toMatch(/^main-ctl-daily-/);
-    expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8'))).toMatchObject({ scope: 'ctl', km_backed_up: ['Backed up 12 items [Server]'] });
+    expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8'))).toMatchObject({ scope: 'ctl', km_backed_up: ["2026-12-17T16:46:45Z  INFO [Server]: Backed up 12 items"] });
     expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')).pre).toBeUndefined();
   });
   it('ротация ctl не трогает svc того же уровня', () => {

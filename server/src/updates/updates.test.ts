@@ -459,6 +459,28 @@ describe('API', () => {
       expect(await rollbackDeploy(deps(), { module: det.module, image: det.image, before: null, st: { stack: 'main-core', server: 'main', role: 'core' }, outcomes: [...det.stacks, { stack: 'n2-core', server: 'n2', state: 'updated' }], parent: id, author: 'admin' })).toEqual({ ok: true, detail: '' });
       expect(readPins(db)).toHaveLength(1);
     });
+    it('повтор отката после сбоя health: deploy принудительный даже при пустом плане', async () => {
+      const id = await failed();
+      const det = JSON.parse(proc(id).details) as { stacks: { stack: string; server: string; state: string }[]; module: string; image: string };
+      const args = { module: det.module, image: det.image, before: null, st: { stack: 'main-core', server: 'main', role: 'core' }, outcomes: det.stacks, parent: id, author: 'admin' };
+      expect((await rollbackDeploy(deps(), args)).ok).toBe(true);
+      k.calls.length = 0;
+      expect((await rollbackDeploy(deps(), args)).ok).toBe(true); // файлы уже прежние, план без изменений
+      expect(k.calls).toContain('deployStack:main-core');
+    });
+    it('решено вручную: нужно подтверждение, снимает needs_restore и окно, пишет ревизию; повтор 409', async () => {
+      const id = await failed();
+      const a = await app();
+      const res = (payload: object) => a.inject({ method: 'POST', url: `/api/updates/${id}/resolve`, payload });
+      expect(windows()).toBe(1);
+      expect((await res({})).statusCode).toBe(400);
+      expect(details(id).needs_restore).toBe(true);
+      expect((await res({ confirm_resolved: true })).statusCode).toBe(200);
+      expect(details(id).needs_restore).toBe(false);
+      expect(windows()).toBe(0);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE '%решённое вручную%'").get()).toEqual({ n: 1 });
+      expect((await res({ confirm_resolved: true })).statusCode).toBe(409);
+    });
     it('у обычной процедуры отката нет', async () => {
       const { id } = await update();
       expect((await post(await app({ restore: restoreMock() }), id)).statusCode).toBe(409);
@@ -471,6 +493,13 @@ describe('закрепление после частичного успеха (�
     const t = topo();
     return buildPlan({ topology: t, applied: t, registry, pins: readPins(db), viaUpdate, komodo: await fetchKomodoState(k.api as never, orbitStackNames(t, t, registry)) });
   };
+  it('новый стек (в Komodo его ещё нет): предупреждения о закреплении нет', async () => {
+    const t = topo();
+    const fresh = fakeKomodo();
+    const plan = buildPlan({ topology: t, applied: null, registry, pins: [{ module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 }], komodo: await fetchKomodoState(fresh.api as never, orbitStackNames(t, null, registry)) });
+    expect(plan.steps.length).toBeGreaterThan(0);
+    expect(plan.warnings ?? []).toEqual([]);
+  });
   it('стек, откатанный/пропущенный при остающемся pin, получает предупреждение; роль с миграциями опасна', async () => {
     await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 });
     await update();
