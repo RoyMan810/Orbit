@@ -17,6 +17,7 @@ import { startMonitoring } from './monitoring/scheduler.ts';
 import { startNotifier } from './notifier/queue.ts';
 import { startDeadman } from './notifier/deadman.ts';
 import { registerNotifierRoutes } from './notifier/routes.ts';
+import { registerBackupSettings } from './setup/backup-settings.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -60,6 +61,7 @@ export async function buildApp(
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
   registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
+  registerBackupSettings(app, config, db);
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });

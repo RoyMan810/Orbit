@@ -41,7 +41,7 @@ declare module 'fastify' {
 const PUBLIC_ROUTES = new Set(['/api/health', '/api/auth/login', '/api/auth/totp', '/api/auth/logout', '/api/auth/me']);
 const SETUP_ROUTES = new Set([
   '/api/setup/start', '/api/setup/state', '/api/setup/addresses', '/api/setup/admin', '/api/setup/admin/totp',
-  '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/complete',
+  '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/backup-key', '/api/setup/backup-key/confirm', '/api/setup/complete',
 ]);
 /** Шаблон маршрута ('' для неизвестных; для SPA/статики это шаблон-подстановка). */
 export const routeOf = (request: FastifyRequest): string => request.routeOptions?.url ?? '';
