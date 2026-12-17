@@ -357,9 +357,11 @@ export const firewall: Handler = async (input, deps) => {
     rules.push(...r.rules);
     drift.push(...r.drift);
   }
-  // каскад: сервер-источник подключается к bridge-порту этого сервера
-  for (const l of ctx.links) {
-    if (l.kind === 'cascade' && l.to === input.server) rules.push({ port: l.bridge_port, proto: l.outbound === 'hysteria2' ? 'udp' : 'tcp', from: `server:${l.from}` });
-  }
-  return ok(undefined, { firewall: { rules, ...(drift.length ? { drift } : {}) } });
+  // каскад: сервер-источник подключается к bridge-порту этого сервера. Bridge-inbound тоже в профиле ноды,
+  // но открыт только ноде-входу (ТЗ 11, 8.5): правило «всем» для его порта не создаётся (стенд M5)
+  const bridges = ctx.links.filter((l) => l.kind === 'cascade' && l.to === input.server);
+  const bridgePorts = new Set(bridges.map((l) => l.bridge_port));
+  const out = rules.filter((r) => !(r.from === 'any' && typeof r.port === 'number' && bridgePorts.has(r.port)));
+  for (const l of bridges) out.push({ port: l.bridge_port, proto: l.outbound === 'hysteria2' ? 'udp' : 'tcp', from: `server:${l.from}` });
+  return ok(undefined, { firewall: { rules: out, ...(drift.length ? { drift } : {}) } });
 };
