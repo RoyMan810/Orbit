@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -10,8 +10,10 @@ const skipReason = !have('sh') ? 'нет sh' : !have('jq') ? 'нет jq (в об
 
 // Заглушки внешних программ образа: docker, backup (offen), curl, sleep
 const stubs: Record<string, string> = {
-  docker: `case "$1" in exec) case "$*" in *pg_dump*) echo "dump-$2";; esac;; esac; exit 0`,
+  docker: `echo "$*" >> "$STUB_DIR/docker.log"; case "$1" in exec) case "$*" in *pg_dump*) echo "dump-$2";; esac;; esac; exit 0`,
   backup: `head -c "\${STUB_BYTES:-100}" /dev/zero > "$ORBIT_ARCHIVE_DIR/$BACKUP_FILENAME.age"`,
+  // age -d -i <ключ> <файл>: «расшифровка» = содержимое файла как есть (в тестах копия лежит как обычный tar.gz)
+  age: `cat "$4"`,
   sleep: `echo "$1" >> "$STUB_DIR/sleep.log"`,
   // ответ из очереди curl.codes ("код|тело"); токен в URL приходит через -K - со stdin
   curl: `cat > "$STUB_DIR/curl.stdin"; echo "$*" >> "$STUB_DIR/curl.log"
@@ -174,6 +176,16 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
       expect(r.stdout + r.stderr).not.toContain(TOKEN);
     });
 
+    it('get: файл с таким именем уже есть: не перезаписывается, итог exists с sha256 имеющегося', () => {
+      writeFileSync(join(archive, file), 'OWN');
+      const { r, result } = runMode('get', { file, transfer_url: `${base}/transfer/${TOKEN}` }, ['200|ENC']);
+      expect(r.status).toBe(1);
+      expect(result).toMatchObject({ ok: false, exists: true, file });
+      expect(result.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(readFileSync(join(archive, file), 'utf8')).toBe('OWN');
+      expect(curlLog()).toHaveLength(0);
+    });
+
     it('put: отправка curl -T; копии нет: ok=false', () => {
       writeFileSync(join(archive, file), 'x');
       const ok = runMode('put', { file, transfer_url: `${base}/upload/${TOKEN}` }, ['200|{}']);
@@ -181,6 +193,84 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
       expect(curlLog()[0]).toContain('-T');
       expect(runMode('put', { file: 'main-svc-daily-20200101T000000Z.tar.gz.age', transfer_url: `${base}/upload/${TOKEN}` }).result.ok).toBe(false);
     });
+  });
+});
+
+const restoreSkip = skipReason || (!have('tar') || !have('awk') || !have('comm') ? 'нет tar/awk/comm' : !existsSync('/dev/shm') ? 'нет /dev/shm' : '');
+describe.skipIf(restoreSkip)(`orbit-backup.sh restore (${restoreSkip || 'заглушки docker, curl, age'})`, () => {
+  const file = 'main-svc-daily-20261217T030000Z.tar.gz.age';
+  const KEY = 'AGE-SECRET-KEY-1TESTTESTTEST';
+  const manifest = { postgres: [{ name: 'a.b.db' }], volumes: ['a.b.vol'], files: ['a.b.data'], compare_files: ['a.b.env'] };
+  // копия: backup/{manifest.json,dumps,volumes,files}; «age» в тестах прозрачен, поэтому файл копии просто tar.gz
+  function pack(m: object = manifest, skip: string[] = []) {
+    const root = join(dir, 'pack/backup');
+    mkdirSync(join(root, 'dumps'), { recursive: true });
+    mkdirSync(join(root, 'volumes/a.b.vol'), { recursive: true });
+    mkdirSync(join(root, 'files/a.b.data/sub'), { recursive: true });
+    writeFileSync(join(root, 'manifest.json'), JSON.stringify(m));
+    writeFileSync(join(root, 'dumps/a.b.db.dump'), 'DUMP');
+    writeFileSync(join(root, 'volumes/a.b.vol/v.txt'), 'vol-new');
+    writeFileSync(join(root, 'files/a.b.data/sub/new.txt'), 'data-new');
+    writeFileSync(join(root, 'files/a.b.env'), 'SECRET=old');
+    for (const s of skip) rmSync(join(root, s), { recursive: true, force: true });
+    spawnSync('tar', ['-czf', join(archive, file), '-C', join(dir, 'pack'), 'backup']);
+  }
+  function target() {
+    mkdirSync(join(bdir, 'volumes/a.b.vol'), { recursive: true });
+    mkdirSync(join(bdir, 'files/a.b.data'), { recursive: true });
+    writeFileSync(join(bdir, 'volumes/a.b.vol/old.txt'), 'x');
+    writeFileSync(join(bdir, 'files/a.b.data/stale.txt'), 'stale');
+    writeFileSync(join(bdir, 'files/a.b.env'), 'SECRET=current');
+  }
+  const restore = (job: object = {}) => {
+    writeFileSync(join(dir, 'curl.codes'), `200|${KEY}\n`);
+    const full = { version: 1, mode: 'restore', server: 'main', level: 'manual', file, key_url: 'https://c.example.com/api/backup/key/' + 'A'.repeat(43), stop: ['app'],
+      postgres: [{ name: 'a.b.db', container: 'db1', database: 'd', user: 'u' }], volumes: ['a.b.vol'], files: ['a.b.data'], compare_files: ['a.b.env'], ...job };
+    const r = spawnSync('sh', [script, 'restore', Buffer.from(JSON.stringify(full)).toString('base64')], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, ORBIT_ARCHIVE_DIR: archive, ORBIT_BACKUP_DIR: bdir, STUB_DIR: dir },
+    });
+    return { r, result: JSON.parse(r.stdout.trim().split('\n').pop()!), docker: existsSync(join(dir, 'docker.log')) ? readFileSync(join(dir, 'docker.log'), 'utf8') : '' };
+  };
+
+  it('каталоги данных заменяются целиком, .env не перезаписывается, итог сравнения; приложение запущено', () => {
+    pack(); target();
+    const { r, result, docker } = restore();
+    expect(r.status).toBe(0);
+    expect(result).toMatchObject({ ok: true, files: [{ name: 'a.b.env', same: false }] });
+    expect(existsSync(join(bdir, 'files/a.b.data/stale.txt'))).toBe(false);
+    expect(readFileSync(join(bdir, 'files/a.b.data/sub/new.txt'), 'utf8')).toBe('data-new');
+    expect(readFileSync(join(bdir, 'volumes/a.b.vol/v.txt'), 'utf8')).toBe('vol-new');
+    expect(readFileSync(join(bdir, 'files/a.b.env'), 'utf8')).toBe('SECRET=current');
+    expect(docker).toContain('stop app');
+    expect(docker).toContain('start app');
+  });
+  it('no_start: приложение остаётся остановленным', () => {
+    pack(); target();
+    const { result, docker } = restore({ no_start: true });
+    expect(result.ok).toBe(true);
+    expect(docker).toContain('stop app');
+    expect(docker).not.toContain('start app');
+  });
+  it('неполная копия (нет дампа, нет каталога данных): отказ до остановки контейнеров, данные не тронуты', () => {
+    for (const skip of ['dumps/a.b.db.dump', 'files/a.b.data']) {
+      rmSync(join(dir, 'pack'), { recursive: true, force: true });
+      pack(manifest, [skip]); target();
+      const { r, result, docker } = restore();
+      expect(r.status).toBe(1);
+      expect(result).toMatchObject({ ok: false, error: expect.stringContaining('не начато') });
+      expect(docker).not.toContain('stop');
+      expect(existsSync(join(bdir, 'files/a.b.data/stale.txt'))).toBe(true);
+    }
+  });
+  it('роль в копии шире задания или задание шире манифеста: отказ до остановки', () => {
+    pack({ ...manifest, volumes: ['a.b.vol', 'a.b.extra'] }); target();
+    expect(restore().result.error).toContain('a.b.extra');
+    rmSync(join(dir, 'pack'), { recursive: true, force: true });
+    pack({ ...manifest, volumes: [] }); target();
+    const wide = restore();
+    expect(wide.result.error).toContain('a.b.vol');
+    expect(wide.docker).not.toContain('stop');
   });
 });
 

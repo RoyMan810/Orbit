@@ -103,14 +103,17 @@ export function recordRefusal(db: Db, server: string, level: Level, author: stri
  * Готовит и запускает бэкап сервера. Синхронно (до запуска) бросает BackupError: нет роли, нет ключа, сервер занят.
  * Возвращает id процедуры и промис завершения (он не отклоняется).
  */
-export function startBackup(d: BackupDeps, server: string, level: Level, author: string, extra: { pre?: string[]; scope?: 'service' | 'controller' } = {}): { id: number; done: Promise<void> } {
+export function startBackup(d: BackupDeps, server: string, level: Level, author: string, extra: { pre?: string[]; scope?: 'service' | 'controller'; locked?: boolean } = {}): { id: number; done: Promise<void> } {
   const t = appliedTopology(d.db);
   if (!t) throw new BackupError('топология ещё не применена');
   const built = buildJob(d.db, t, d.registry, server, level, extra);
-  if (busy.has(server)) throw new BackupError(`на сервере "${server}" бэкап уже выполняется`);
-  busy.add(server);
+  // locked: замок сервера уже у вызывающей процедуры (восстановление держит его от переноса до health)
+  if (!extra.locked) {
+    if (busy.has(server)) throw new BackupError(`на сервере "${server}" бэкап уже выполняется`);
+    busy.add(server);
+  }
   const id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
-  const done = execute(d, t, built, id, server, level, extra.scope ?? 'service').finally(() => busy.delete(server));
+  const done = execute(d, t, built, id, server, level, extra.scope ?? 'service').finally(() => void (extra.locked || busy.delete(server)));
   return { id, done };
 }
 
@@ -229,8 +232,8 @@ export async function reconcileInterrupted(d: BackupDeps): Promise<void> {
 }
 
 /** Роли в копии: первые два сегмента имён "модуль.роль.что" из задания. */
-export const rolesOf = (job: { postgres: { name: string }[]; volumes: string[]; files: string[] }): string[] =>
-  [...new Set([...job.postgres.map((x) => x.name), ...job.volumes, ...job.files].map((n) => n.split('.').slice(0, 2).join('.')))];
+export const rolesOf = (job: { postgres: { name: string }[]; volumes: string[]; files: string[]; compare_files?: string[] }): string[] =>
+  [...new Set([...job.postgres.map((x) => x.name), ...job.volumes, ...job.files, ...(job.compare_files ?? [])].map((n) => n.split('.').slice(0, 2).join('.')))];
 
 function recordCopy(d: BackupDeps, server: string, scope: string, level: string, r: BackupResult, dir: string, roles: string[]) {
   const at = (d.now ?? (() => new Date()))().toISOString();

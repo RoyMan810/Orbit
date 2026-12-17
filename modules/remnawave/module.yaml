@@ -16,7 +16,7 @@ roles:
     backup:
       postgres:
         - {name: db, container: remnawave-db, database: postgres, user: postgres, verify_tables: [users, nodes], migrations_table: _prisma_migrations}
-      files: [.env]
+      compare_files: [.env]
       stop: [remnawave]
     # хук checks читает только токен Orbit (hooks/lib/checks.ts); пароль администратора в фоновый файл не попадает
     checks_secrets: [API_TOKEN]
@@ -89,6 +89,6 @@ hooks:
 # для node и subscription-page форма тега релиза не проверена на стенде (TODO: сверить при первой проверке версий)
 updates:
   sources:
-    - {image: remnawave/backend, github: remnawave/backend}
-    - {image: remnawave/node, github: remnawave/node}
-    - {image: remnawave/subscription-page, github: remnawave/subscription-page}
+    - {image: remnawave/backend, github: remnawave/backend, compat_key: panel}
+    - {image: remnawave/node, github: remnawave/node, compat_key: node}
+    - {image: remnawave/subscription-page, github: remnawave/subscription-page, compat_key: subscription-page}

@@ -191,26 +191,48 @@ do_verify() {
 }
 
 # --- restore --------------------------------------------------------------------
+# каталог заменяется целиком (содержимое приёмника удаляется, копируется с правами и владельцами), файл копируется поверх
 restore_dir() { # $1 источник (каталог или файл в копии) $2 приёмник (смонтированный каталог или файл)
   if [ -d "$1" ]; then
     find "$2" -mindepth 1 -maxdepth 1 -exec rm -rf {} + && cp -a "$1/." "$2/"
   else
-    cp "$1" "$2"
+    cp -p "$1" "$2"
   fi
 }
 
+# До остановки контейнеров: всё, что задание восстанавливает, есть в архиве, а у ролей задания в архиве нет данных сверх задания
+# (роли берутся из manifest.json архива, а не из текущей цели). Неполная копия = отказ до каких-либо изменений.
+names='[(.postgres[]?.name), (.volumes[]?), (.files[]?), (.compare_files[]?)] | .[]'
+check_archive() {
+  for n in $(printf %s "$job" | jq -r '.postgres[]?.name'); do [ -s "$root/dumps/$n.dump" ] || die "в копии нет дампа $n: восстановление не начато"; done
+  for n in $(jget '.volumes[]?'); do [ -e "$root/volumes/$n" ] || die "в копии нет тома $n: восстановление не начато"; done
+  for n in $(jget '.files[]?'); do [ -e "$root/files/$n" ] || die "в копии нет данных $n: восстановление не начато"; done
+  jq -r "$names" "$root/manifest.json" 2>/dev/null | sort -u >"$tmp/m.names" || die "manifest.json копии не разобран"
+  printf %s "$job" | jq -r "$names" | sort -u >"$tmp/j.names"
+  awk -F. '{print $1 "." $2}' "$tmp/j.names" | sort -u >"$tmp/j.roles"
+  # элементы архива ролей задания, которых нет в задании: значит, копия шире, чем восстанавливается
+  extra=$(awk -F. 'NR==FNR { r[$0]=1; next } (($1 "." $2) in r) { print }' "$tmp/j.roles" "$tmp/m.names" | sort -u | comm -23 - "$tmp/j.names" | tr '\n' ' ')
+  [ -z "$extra" ] || die "задание не покрывает данные из копии: $extra"
+  # задание не должно требовать ролей, которых в копии нет вовсе
+  missing=$(comm -23 "$tmp/j.names" "$tmp/m.names" | tr '\n' ' ')
+  [ -z "$missing" ] || die "в manifest копии нет: $missing"
+}
+
 do_restore() {
-  read_key; unpack
+  read_key; unpack; check_archive
   stopped=$(jget '.stop[]?' | tr '\n' ' ')
   for c in $stopped; do docker stop "$c" >/dev/null 2>&1 || true; done
+  # no_start: приложение остаётся остановленным и при сбое, и при успехе; его поднимет выкатка стека с нужным образом (откат обновления)
+  [ "$(jget '.no_start // false')" = true ] && stopped=
   printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' >"$tmp/pg.tsv"
   while IFS="$(printf '\t')" read -r name ct user db; do
     docker exec -i "$ct" pg_restore -U "$user" -d "$db" --clean --if-exists --no-owner --no-acl <"$root/dumps/$name.dump" >/dev/null 2>&1 || die "pg_restore $name завершился с ошибкой"
   done <"$tmp/pg.tsv"
   for v in $(jget '.volumes[]?'); do restore_dir "$root/volumes/$v" "$BDIR/volumes/$v" || die "не удалось восстановить том $v"; done
-  # .env и прочие файлы стека не перезаписываются (секреты живут в Komodo, ТЗ 14.2): сравнение по хешу, значения не выводятся
+  for f in $(jget '.files[]?'); do restore_dir "$root/files/$f" "$BDIR/files/$f" || die "не удалось восстановить $f"; done
+  # .env и прочие compare_files не перезаписываются (секреты живут в Komodo, ТЗ 14.2): сравнение по хешу, значения не выводятся
   diff='[]'
-  for f in $(jget '.files[]?'); do
+  for f in $(jget '.compare_files[]?'); do
     a=$(sha256sum <"$root/files/$f" 2>/dev/null | cut -d' ' -f1); b=$(sha256sum <"$BDIR/files/$f" 2>/dev/null | cut -d' ' -f1)
     if [ -n "$a" ] && [ "$a" = "$b" ]; then same=true; else same=false; fi
     diff=$(printf %s "$diff" | jq -c --arg f "$f" --argjson s "$same" '. + [{name:$f,same:$s}]')
@@ -228,6 +250,11 @@ do_transfer() {
     [ -f "$ARCHIVE/$file" ] || die "копия не найдена в /archive"
     curl -fsS -m 1500 -T "$ARCHIVE/$file" "$url" >/dev/null 2>&1 || die "загрузка копии на контроллер не удалась (ссылка просрочена, использована или контроллер недоступен)"
   else
+    # чужую копию с таким именем не перезаписываем (на цели она может быть собственной): оркестратор восстанавливает из неё и не удаляет
+    if [ -e "$ARCHIVE/$file" ]; then
+      emit false "$(jq -nc --arg f "$file" --arg s "$(sha256sum "$ARCHIVE/$file" | cut -d' ' -f1)" '{error:"файл уже есть в /archive: не перезаписывается",exists:true,file:$f,sha256:$s}')"
+      exit 1
+    fi
     # .part не подпадает под шаблон копий: недокачанный файл ротация и сверка не видят
     curl -fsS -m 1500 -o "$ARCHIVE/$file.part" "$url" 2>/dev/null || { rm -f "$ARCHIVE/$file.part"; die "скачивание копии с контроллера не удалось (ссылка просрочена, использована или контроллер недоступен)"; }
     mv "$ARCHIVE/$file.part" "$ARCHIVE/$file"

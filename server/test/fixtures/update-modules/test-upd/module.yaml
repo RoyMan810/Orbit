@@ -5,8 +5,8 @@ images: images.lock
 compatibility: compat.yaml
 updates:
   sources:
-    - {image: example/web, github: example/web}
-    - {image: ghcr.io/example/core, github: example/core, tag_prefix: v}
+    - {image: example/web, github: example/web, compat_key: web}
+    - {image: ghcr.io/example/core, github: example/core, tag_prefix: v, compat_key: core}
 roles:
   web:
     stack:
@@ -17,7 +17,7 @@ roles:
   core:
     migrates_on_start: true
     backup:
-      files: [.env]
+      compare_files: [.env]
     stack:
       run_directory: /opt/core
       project_name: core

@@ -9,11 +9,11 @@ import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
-import { BackupError, FILE_PATTERN } from './job.ts';
+import { BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN } from './job.ts';
 import { readPrivateKey } from './key.ts';
 import { runOp, type OpsDeps } from './ops.ts';
-import { isBusy } from './run.ts';
-import { issueToken, redeemToken, tokenUrl } from './tokens.ts';
+import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, onHost, serviceClient } from './run.ts';
+import { issueToken, redeemToken, tokenUrl, type TokenInfo } from './tokens.ts';
 
 /** Предел размера копии при передаче (защита диска контроллера); копия сервиса сотни МБ. */
 export const MAX_TRANSFER_BYTES = 4 * 1024 ** 3;
@@ -23,7 +23,8 @@ const AGE_MAGIC = Buffer.from('age-encryption.org/v1\n');
 
 export interface TransferRow { id: number; file: string; scope: 'service' | 'controller'; source: string; sha256: string; bytes: number; created_at: string }
 export const transferDir = (d: Pick<OpsDeps, 'config'>) => join(d.config.dataDir, 'transfer');
-const scopeOf = (file: string): 'service' | 'controller' => (file.includes('-ctl-') ? 'controller' : 'service');
+// scope по шаблону имени, а не по подстроке: сервер может называться хоть my-ctl-1
+const scopeOf = (file: string): 'service' | 'controller' => (/-(svc|ctl)-[a-z_]+-\d{8}T\d{6}Z\.tar\.gz\.age$/.exec(file)?.[1] === 'ctl' ? 'controller' : 'service');
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const getTransfer = (d: Pick<OpsDeps, 'db'>, id: number) => d.db.prepare('SELECT * FROM transfers WHERE id = ?').get(id) as TransferRow | undefined;
 
@@ -80,12 +81,33 @@ export async function pullFromServer(d: OpsDeps, copy: { server: string; file: s
   return row;
 }
 
-/** Контроллер -> сервер: контейнер цели скачивает файл curl по одноразовой ссылке в свой local_dir; sha256 итога сверяется с записью. */
-export async function pushToServer(d: OpsDeps, server: string, row: TransferRow, procedure?: number): Promise<void> {
-  const out = await runOp(d, { server, mode: 'get', file: row.file, token: { kind: 'transfer' }, procedure });
+const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+/** Удаляет файл копии в каталоге копий сервера (на контроллере через пространства имён хоста). Бросает при сбое терминала. */
+export async function removeFromTarget(d: OpsDeps, server: string, file: string): Promise<void> {
+  const dir = (appliedTopology(d.db)?.backups?.local_dir ?? DEFAULT_LOCAL_DIR).replace(/\/+$/, '');
+  const r = await (await serviceClient(d)).executeTerminal(server, onHost(d.db, server, `rm -f -- ${q(`${dir}/${file}`)}`), BACKUP_CHECK_TERMINAL);
+  if (r.exitCode !== 0) throw new Error(`rm: код выхода ${r.exitCode ?? 'неизвестен'}`);
+}
+
+/**
+ * Контроллер -> сервер: контейнер цели скачивает файл curl по одноразовой ссылке в свой local_dir; sha256 итога сверяется с записью.
+ * created=false: файл с таким именем уже был на цели (скрипт его не перезаписывает) и совпал по sha256: использовать, но не удалять.
+ * Битый файл (sha256 не совпал), который создал этот перенос, удаляется с цели.
+ */
+export async function pushToServer(d: OpsDeps, server: string, row: TransferRow, procedure?: number, locked?: boolean): Promise<{ created: boolean }> {
+  const out = await runOp(d, { server, mode: 'get', file: row.file, token: { kind: 'transfer' }, procedure, locked });
   if (out.state === 'unknown') throw new BackupError(`исход неизвестен: ${out.detail}`);
-  if (out.state === 'failed') throw new BackupError(out.result.error ?? 'контейнер не смог скачать копию');
-  if (out.result.sha256 !== row.sha256) throw new BackupError('sha256 файла на сервере не совпал с копией на контроллере: файл повреждён при передаче');
+  if (out.state === 'failed') {
+    if (!out.result.exists) throw new BackupError(out.result.error ?? 'контейнер не смог скачать копию');
+    if (out.result.sha256 === row.sha256) return { created: false };
+    throw new BackupError('на сервере уже есть файл с таким именем и другим содержимым: перенос отменён, файл не тронут');
+  }
+  if (out.result.sha256 !== row.sha256) {
+    await removeFromTarget(d, server, row.file).catch((e: unknown) => d.log.warn({ server, err: msg(e) }, 'не удалось убрать битый файл на цели'));
+    throw new BackupError('sha256 файла на сервере не совпал с копией на контроллере: файл повреждён при передаче');
+  }
+  return { created: true };
 }
 
 /** Удаляет записи и файлы старше 24 часов, а также брошенные .part. Возвращает число удалённых записей. */
@@ -117,8 +139,10 @@ export function startTransferCleanup(d: Pick<OpsDeps, 'db' | 'config' | 'now' | 
 }
 
 export function registerTransfer(app: FastifyInstance, d: OpsDeps) {
-  // отдельный контекст: сырой поток для любых Content-Type действует только на маршрутах загрузки
+  // отдельный контекст: сырой поток для любых Content-Type действует только на маршрутах загрузки.
+  // Парсеры сняты целиком (в том числе JSON): иначе тело application/json читалось бы в память до проверки токена.
   void app.register(async (sub) => {
+    sub.removeAllContentTypeParsers();
     sub.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
 
     const noStore = { 'Cache-Control': 'no-store' };
@@ -131,9 +155,15 @@ export function registerTransfer(app: FastifyInstance, d: OpsDeps) {
       return reply.code(200).headers({ ...noStore, 'Content-Type': 'text/plain; charset=utf-8' }).send(`${key}\n`);
     });
 
-    sub.put<{ Params: { token: string } }>('/api/backup/upload/:token', { bodyLimit: MAX_TRANSFER_BYTES }, async (request, reply) => {
-      const info = redeemToken(request.params.token, 'upload');
-      if (!info?.file || !info.server) return reply.code(404).headers(noStore).send({ error: 'not_found' });
+    // токен гасится в onRequest, до чтения тела: неверный токен получает 404 и закрытие соединения, тело не читается
+    const uploads = new WeakMap<object, TokenInfo>();
+    const checkUpload = async (request: { params: unknown }, reply: FastifyReply) => {
+      const info = redeemToken((request.params as { token: string }).token, 'upload');
+      if (!info?.file || !info.server) return reply.code(404).headers({ ...noStore, Connection: 'close' }).send({ error: 'not_found' });
+      uploads.set(request, info);
+    };
+    sub.put<{ Params: { token: string } }>('/api/backup/upload/:token', { bodyLimit: MAX_TRANSFER_BYTES, onRequest: checkUpload }, async (request, reply) => {
+      const info = uploads.get(request) as TokenInfo & { file: string; server: string };
       try {
         const row = d.db.prepare('SELECT bytes FROM backups WHERE server = ? AND file = ? AND deleted_at IS NULL').get(info.server, info.file) as { bytes: number | null } | undefined;
         await receiveFile(d, request.body as Readable, info.file, info.server, { sha256: info.sha256, bytes: row?.bytes });

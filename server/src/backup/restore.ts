@@ -1,5 +1,6 @@
 // Восстановление сервиса (ТЗ 14.2, A11, ADR 0007): план, затем (confirm + confirm_dangerous) перенос копии на цель,
 // копия pre_restore, режим restore контейнера, health модуля, итог в журнал и Telegram. Обрыв = «исход неизвестен».
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { runApply } from '../apply/apply.ts';
@@ -13,12 +14,13 @@ import { readFile } from 'node:fs/promises';
 import { BackupError, FILE_PATTERN } from './job.ts';
 import { readPrivateKey } from './key.ts';
 import { buildOp, runOp, type OpsDeps } from './ops.ts';
-import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, serviceClient, startBackup } from './run.ts';
+import { appliedTopology, isBusy, startBackup, tryLock } from './run.ts';
 import { backupServers } from './scheduler.ts';
-import { getTransfer, pullFromServer, pushToServer, type TransferRow } from './transfer.ts';
+import { getTransfer, pullFromServer, pushToServer, removeFromTarget, type TransferRow } from './transfer.ts';
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+/** Терминал проверки health после восстановления: свой, чтобы не пересекаться с orbit-update. */
+export const RESTORE_TERMINAL = 'orbit-restore';
 
 export class RestoreRefusal extends BackupError {
   code: string;
@@ -45,9 +47,13 @@ export interface RestorePlan {
   replaced: { postgres: string[]; volumes: string[] };
   /** Файлы стека из копии не перезаписываются: итог покажет, отличаются ли они (по хешу, без значений). */
   files_compared: string[];
+  /** Каталоги данных (data, uploads бота): заменяются целиком. */
+  files_replaced: string[];
   pre_restore: PreRestore;
   warnings: string[];
   steps: string[];
+  /** Хеш плана: подтверждение привязано к показанному плану (как у обновлений). */
+  hash: string;
 }
 
 function loadCopy(d: OpsDeps, src: RestoreSource): Copy {
@@ -62,7 +68,7 @@ function loadCopy(d: OpsDeps, src: RestoreSource): Copy {
 }
 
 /** План восстановления. Бросает RestoreRefusal: контроллер, нет ключа, нет роли backup или ролей копии на цели. */
-export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: string, pre: PreRestore = 'required'): Promise<RestorePlan> {
+export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: string, pre: PreRestore = 'required', only?: string[]): Promise<RestorePlan> {
   const copy = loadCopy(d, src);
   if (copy.scope !== 'service' || !FILE_PATTERN.test(copy.file)) throw new RestoreRefusal('controller_scope', 'Копия контроллера восстанавливается через мастер, а не здесь.');
   const t = appliedTopology(d.db);
@@ -74,28 +80,35 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   const placed = placedRoles(t, d.registry).filter((p) => p.server.id === target && p.moduleId && p.role.backup);
   const have = placed.map((p) => `${p.moduleId}.${p.name}`);
   // роли копии: записаны при бэкапе; у старых копий и загруженных файлов считаем ролями копии то, что стоит на цели (проверка ролей невозможна)
-  const roles = copy.roles ?? (copy.server ? placedRoles(t, d.registry).filter((p) => p.server.id === copy.server && p.moduleId && p.role.backup).map((p) => `${p.moduleId}.${p.name}`) : have);
+  const allRoles = copy.roles ?? (copy.server ? placedRoles(t, d.registry).filter((p) => p.server.id === copy.server && p.moduleId && p.role.backup).map((p) => `${p.moduleId}.${p.name}`) : have);
+  // only: откат обновления восстанавливает роли одного модуля, соседние на сервере не трогаются
+  const roles = only ? allRoles.filter((r) => only.includes(r)) : allRoles;
   const missing = roles.filter((r) => !have.includes(r));
   if (!roles.length) throw new RestoreRefusal('no_roles', 'В копии нет данных ролей: восстанавливать нечего.');
   if (missing.length) throw new RestoreRefusal('roles_missing', `На сервере "${target}" не стоят роли из копии: ${missing.join(', ')}. Перенесите роли в Топологии и примените план, затем повторите.`);
   const built = buildOp(d, { server: target, mode: 'restore', file: copy.file, roles }, { key: 'https://x/api/backup/key/' + 'A'.repeat(43) });
-  const transfer = !copy.server || copy.server !== target;
+  // файл уже лежит на цели, если это копия самой цели: запись backups живая (для файла из каталога передачи проверяем, что копию не удалила ротация)
+  const onTarget = copy.server === target && (src.kind === 'backup' || !!d.db.prepare('SELECT 1 FROM backups WHERE server = ? AND file = ? AND deleted_at IS NULL').get(target, copy.file));
+  const transfer = !onTarget;
   const warnings = ['Данные, записанные после создания копии, пропадут.', 'Файлы стека (.env) из копии не перезаписывают текущие: секреты живут в Komodo; результат сравнения (отличается или совпадает, без значений) будет в итоге.'];
   if (pre === 'skip') warnings.push('Копия текущего состояния pre_restore не делается по вашему запросу.');
   if (copy.server && copy.server !== target) warnings.push(`Копия снята на сервере ${copy.server}, восстановление идёт на ${target}.`);
-  return {
+  if (built.job.files.length) warnings.push(`Каталоги данных из копии заменяются целиком: ${built.job.files.join(', ')}.`);
+  const plan: Omit<RestorePlan, 'hash'> = {
     file: copy.file, source_server: copy.server, target, transfer, roles, stop: built.job.stop ?? [],
     replaced: { postgres: built.job.postgres.map((x) => x.name), volumes: built.job.volumes },
-    files_compared: built.job.files, pre_restore: pre, warnings,
+    files_compared: built.job.compare_files ?? [], files_replaced: built.job.files, pre_restore: pre, warnings,
     steps: [
       ...(transfer ? [copy.server && !(src.kind === 'transfer') ? `перенос копии с ${copy.server} через контроллер на ${target}` : `передача файла из каталога контроллера на ${target}`] : []),
       ...(pre === 'skip' ? [] : [`копия текущего состояния pre_restore на ${target}${pre === 'try' ? ' (сбой не останавливает откат)' : ''}`]),
       `остановка контейнеров: ${built.job.stop?.join(', ') || 'нет'}`,
       `pg_restore --clean --if-exists: ${built.job.postgres.map((x) => x.name).join(', ') || 'нет БД'}`,
       `тома: ${built.job.volumes.join(', ') || 'нет'}`,
+      ...(built.job.files.length ? [`каталоги данных (заменяются целиком): ${built.job.files.join(', ')}`] : []),
       'запуск контейнеров и проверка health (хук health, RestartCount не растёт 60 с)',
     ],
   };
+  return { ...plan, hash: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
 }
 
 export interface RestoreDeps extends OpsDeps {
@@ -103,6 +116,17 @@ export interface RestoreDeps extends OpsDeps {
   health?: (server: string, roles: string[]) => Promise<{ ok: boolean; detail: string }>;
   healthWatchMs?: number;
   sleep?: (ms: number) => Promise<void>;
+}
+/** Дополнения запуска для отката обновления (updates/routes.ts). */
+export interface RestoreOptions {
+  server?: string;
+  preRestore: PreRestore;
+  /** Только эти роли копии ("модуль.роль"). */
+  roles?: string[];
+  /** Приложение после восстановления не запускается: его поднимет finish выкаткой стека с прежним образом. */
+  noStart?: boolean;
+  /** Вместо стандартной проверки health: выкатка стека и своя проверка; успех процедуры = ok. */
+  finish?: () => Promise<{ ok: boolean; detail: string }>;
 }
 
 /** Health модуля: хук health стека (через runApply) и Docker (running, RestartCount не растёт). */
@@ -113,7 +137,7 @@ async function defaultHealth(d: RestoreDeps, server: string, roles: string[]): P
   for (const p of placedRoles(t, d.registry).filter((x) => x.server.id === server && x.moduleId && roles.includes(`${x.moduleId}.${x.name}`))) {
     const project = p.role.stack?.project_name;
     if (project) {
-      const dh = await dockerHealth({ client, healthWatchMs: d.healthWatchMs, sleep: d.sleep }, server, project);
+      const dh = await dockerHealth({ client, healthWatchMs: d.healthWatchMs, sleep: d.sleep, terminal: RESTORE_TERMINAL }, server, project);
       if (!dh.ok) return { ok: false, detail: `${p.moduleId}.${p.name}: ${dh.detail}` };
     }
     if (d.registry.get(p.moduleId!)?.hooks?.health) {
@@ -128,17 +152,26 @@ async function defaultHealth(d: RestoreDeps, server: string, roles: string[]): P
 }
 
 /** Запуск восстановления; синхронно бросает RestoreRefusal (то же, что план) или BackupError (сервер занят). */
-export async function startRestore(d: RestoreDeps, src: RestoreSource, opts: { server?: string; preRestore: PreRestore }, author: string): Promise<{ id: number; done: Promise<void> }> {
-  const plan = await planRestore(d, src, opts.server, opts.preRestore);
+export async function startRestore(d: RestoreDeps, src: RestoreSource, opts: RestoreOptions, author: string): Promise<{ id: number; done: Promise<void> }> {
+  const plan = await planRestore(d, src, opts.server, opts.preRestore, opts.roles);
   const copy = loadCopy(d, src);
-  if (isBusy(plan.target) || (copy.server && isBusy(copy.server))) throw new RestoreRefusal('busy', 'На сервере идёт бэкап или другая операция с копиями.');
-  const id = startProcedure(d.db, 'backup.restore', author, { file: plan.file, source: copy.server, target: plan.target, roles: plan.roles, backup_id: copy.backupId });
-  addRevision(d.db, author, `Бэкапы: восстановление ${plan.file} на ${plan.target}`, { procedure: id, plan });
-  const done = execute(d, copy, plan, id, author).catch((e: unknown) => d.log.error({ err: msg(e) }, 'восстановление: непредвиденный сбой'));
+  if (copy.server && copy.server !== plan.target && isBusy(copy.server)) throw new RestoreRefusal('busy', 'На сервере-источнике идёт бэкап или другая операция с копиями.');
+  // замок цели держится всю процедуру: перенос, pre_restore, restore, health (иначе между шагами мог бы начаться бэкап)
+  const unlock = tryLock(plan.target);
+  if (!unlock) throw new RestoreRefusal('busy', 'На сервере идёт бэкап или другая операция с копиями.');
+  let id: number;
+  try {
+    id = startProcedure(d.db, 'backup.restore', author, { file: plan.file, source: copy.server, target: plan.target, roles: plan.roles, backup_id: copy.backupId });
+    addRevision(d.db, author, `Бэкапы: восстановление ${plan.file} на ${plan.target}`, { procedure: id, plan });
+  } catch (e) {
+    unlock();
+    throw e;
+  }
+  const done = execute(d, copy, plan, id, author, opts).catch((e: unknown) => d.log.error({ err: msg(e) }, 'восстановление: непредвиденный сбой')).finally(unlock);
   return { id, done };
 }
 
-async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number, author: string): Promise<void> {
+async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number, author: string, opts: RestoreOptions): Promise<void> {
   const target = plan.target;
   const notify = (o: { ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[] }) =>
     enqueue(d.db, 'backup.restore', { server: target, file: plan.file, ok: o.ok, unknown: !!o.unknown, error: o.error ?? '', files: o.files ?? [], procedure_id: id });
@@ -146,7 +179,8 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
     finishProcedure(d.db, id, unknown ? 'unknown' : 'failed', error);
     notify({ ok: false, unknown, error });
   };
-  let transferred = false;
+  let created = false;
+  let succeeded = false;
   try {
     // 1. перенос на цель
     if (plan.transfer) {
@@ -157,12 +191,11 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
         row = d.db.prepare('SELECT * FROM transfers WHERE file = ?').get(copy.file) as TransferRow | undefined;
       }
       if (!row) return fail('файл копии пропал из каталога передачи контроллера');
-      await pushToServer(d, target, row, id);
-      transferred = true;
+      created = (await pushToServer(d, target, row, id, true)).created;
     }
     // 2. копия текущего состояния
     if (plan.pre_restore !== 'skip') {
-      const { done, id: pid } = startBackup(d, target, 'pre_restore', author);
+      const { done, id: pid } = startBackup(d, target, 'pre_restore', author, { locked: true });
       await done;
       const st = d.db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(pid) as { status: string; error: string | null };
       if (st.status !== 'succeeded' && plan.pre_restore === 'required') {
@@ -170,23 +203,24 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
       }
     }
     // 3. restore
-    const out = await runOp(d, { server: target, mode: 'restore', file: copy.file, roles: plan.roles, procedure: id });
+    const out = await runOp(d, { server: target, mode: 'restore', file: copy.file, roles: plan.roles, procedure: id, locked: true, noStart: opts.noStart });
     if (out.state === 'unknown') return fail(`исход неизвестен: ${out.detail}. Состояние сервиса на ${target} неизвестно: проверьте контейнеры и данные до повторного запуска`, true);
     if (out.state === 'failed') return fail(out.result.error ?? 'восстановление не удалось');
     // 4. health
-    const h = await (d.health ?? ((s, r) => defaultHealth(d, s, r)))(target, plan.roles);
+    const h = await (opts.finish ?? (() => (d.health ?? ((s, r) => defaultHealth(d, s, r)))(target, plan.roles)))();
     if (!h.ok) return fail(`данные восстановлены, но health не прошёл: ${h.detail}`);
     d.db.prepare('UPDATE procedures SET details = json_set(details, \'$.files\', json(?)) WHERE id = ?').run(JSON.stringify(out.result.files ?? []), id);
     finishProcedure(d.db, id, 'succeeded');
+    succeeded = true;
     notify({ ok: true, files: out.result.files });
   } catch (e) {
     fail(msg(e), /исход неизвестен/.test(msg(e)));
   } finally {
-    // чужая копия на цели больше не нужна; сервер может быть недоступен, сбой не критичен
-    if (transferred) {
+    // убираем только файл, который создал этот перенос, и только после успеха (при сбое он нужен для повтора); собственная копия цели не трогается.
+    // Сервер может быть недоступен, сбой не критичен
+    if (created && succeeded) {
       try {
-        const dir = (appliedTopology(d.db)?.backups?.local_dir ?? '/var/backups/orbit').replace(/\/+$/, '');
-        await (await serviceClient(d)).executeTerminal(target, `rm -f -- ${q(`${dir}/${copy.file}`)}`, BACKUP_CHECK_TERMINAL);
+        await removeFromTarget(d, target, copy.file);
       } catch (e) {
         d.log.warn({ target, err: msg(e) }, 'не удалось убрать перенесённую копию на цели');
       }
@@ -195,15 +229,17 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
 }
 
 export function registerRestore(app: FastifyInstance, d: RestoreDeps) {
-  type Body = { server?: string; confirm?: boolean; confirm_dangerous?: boolean; skip_pre_restore?: boolean };
-  const schema = { body: { type: 'object', additionalProperties: false, properties: { server: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' }, confirm: { type: 'boolean' }, confirm_dangerous: { type: 'boolean' }, skip_pre_restore: { type: 'boolean' } } } };
+  type Body = { server?: string; confirm?: boolean; confirm_dangerous?: boolean; skip_pre_restore?: boolean; hash?: string };
+  const schema = { body: { type: 'object', additionalProperties: false, properties: { hash: { type: 'string' }, server: { type: 'string', pattern: '^[a-z0-9][a-z0-9-]*$' }, confirm: { type: 'boolean' }, confirm_dangerous: { type: 'boolean' }, skip_pre_restore: { type: 'boolean' } } } };
   const handler = (kind: RestoreSource['kind']) => async (request: { params: { id: string }; body: Body; session?: { username: string } }, reply: FastifyReply) => {
     const src: RestoreSource = { kind, id: Number(request.params.id) };
     const b = request.body ?? {};
     const pre: PreRestore = b.skip_pre_restore ? 'skip' : 'required';
     try {
       const plan = await planRestore(d, src, b.server, pre);
-      if (!b.confirm) return { plan, needs_confirm: ['confirm', 'confirm_dangerous'] };
+      if (!b.confirm) return { plan, needs_confirm: ['confirm', 'hash', 'confirm_dangerous'] };
+      if (!b.hash) return reply.code(400).send({ error: 'hash_required', message: 'Для запуска передайте hash плана.' });
+      if (b.hash !== plan.hash) return reply.code(409).send({ error: 'plan_stale', message: 'План устарел, обновите.' });
       if (!b.confirm_dangerous) return reply.code(400).send({ error: 'confirm_dangerous', message: 'Восстановление заменяет данные сервиса: нужно отдельное подтверждение confirm_dangerous.', plan });
       const { id } = await startRestore(d, src, { server: b.server, preRestore: pre }, request.session!.username);
       return reply.code(202).send({ procedure_id: id });

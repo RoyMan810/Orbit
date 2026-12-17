@@ -324,10 +324,10 @@ const lastError = (db: Db, stack: string): string =>
   ((db.prepare("SELECT error FROM procedures WHERE kind = 'update.deploy' AND json_extract(details, '$.stack') = ? ORDER BY id DESC LIMIT 1").get(stack) as { error: string | null } | undefined)?.error) ?? 'выкатка не удалась';
 
 /** Контейнеры стека running и RestartCount не растёт за healthWatchMs: бот в цикле падений тоже «running» (стенд S5). */
-export async function dockerHealth(d: Pick<UpdateDeps, 'healthWatchMs' | 'sleep'> & { client: Pick<StackApi, 'executeTerminal'> }, server: string, project: string): Promise<{ ok: boolean; detail: string }> {
+export async function dockerHealth(d: Pick<UpdateDeps, 'healthWatchMs' | 'sleep'> & { client: Pick<StackApi, 'executeTerminal'>; terminal?: string }, server: string, project: string): Promise<{ ok: boolean; detail: string }> {
   const cmd = `docker inspect -f '{{.Name}} {{.State.Status}} {{.RestartCount}}' $(docker compose -p ${q(project)} ps -a -q)`;
   const snap = async () => {
-    const r = await d.client.executeTerminal(server, cmd, UPDATE_TERMINAL, 2 * 60_000);
+    const r = await d.client.executeTerminal(server, cmd, d.terminal ?? UPDATE_TERMINAL, 2 * 60_000);
     if (r.exitCode === null) throw new Error(`проверка Docker на ${server}: код выхода не получен`);
     const items = r.lines.map((l) => l.replace(ANSI, '').trim()).flatMap((l) => {
       const m = /^\/?([\w.-]+) (\w+) (\d+)$/.exec(l);

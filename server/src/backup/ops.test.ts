@@ -14,7 +14,7 @@ import { backupCommand } from './job.ts';
 import { createAndStoreKey, KEY_FILE } from './key.ts';
 import { buildOp, runOp } from './ops.ts';
 import { planRestore, registerRestore, startRestore, type RestoreDeps } from './restore.ts';
-import { expectedLabel } from './run.ts';
+import { expectedLabel, isBusy } from './run.ts';
 import { issueToken, maskBackupUrl, redeemToken, resetTokens, TOKEN_TTL_MS } from './tokens.ts';
 import { cleanupTransfers, MAX_TRANSFER_BYTES, receiveFile, registerTransfer, TRANSFER_MAX_AGE_MS } from './transfer.ts';
 import { backupWarnings, startVerify, verifyState } from './verify.ts';
@@ -49,12 +49,18 @@ const addCopy = (o: Partial<{ server: string; file: string; roles: string[] | nu
 
 type Handler = (server: string, job: Record<string, unknown>) => { ok: boolean; [k: string]: unknown } | Promise<{ ok: boolean; [k: string]: unknown }> | Error;
 const calls: { server: string; terminal: string; command: string; job?: Record<string, unknown> }[] = [];
+/** Команды rm -f на серверах (удаление перенесённой копии). */
+const rms: { server: string; command: string }[] = [];
 let handler: Handler;
 const deps = (extra: Partial<RestoreDeps> = {}): RestoreDeps => ({
   db, registry, log: { warn: vi.fn(), error: vi.fn() }, now: () => NOW,
   config: { secretsDir: dir, komodoUrl: 'https://k.test', orbitDomain: 'orbit.example.com', dataDir: dir },
   makeClient: () => ({
     executeTerminal: async (server: string, command: string, terminal = 'orbit') => {
+      if (/rm -f --/.test(command)) {
+        rms.push({ server, command });
+        return { lines: [], exitCode: 0 };
+      }
       if (command.includes('orbit.backup.sha256')) return { lines: [expectedLabel(topo(), registry, server) ?? ''], exitCode: 0 };
       const job = JSON.parse(Buffer.from(command.split(' ').at(-1)!, 'base64').toString()) as Record<string, unknown>;
       calls.push({ server, terminal, command, job });
@@ -76,6 +82,7 @@ beforeEach(async () => {
   setSetting(db, 'telegram.chat_id', '-1001');
   privateKey = (await createAndStoreKey(db, dir)).privateKey;
   calls.length = 0;
+  rms.length = 0;
   resetTokens();
   handler = () => ({ ok: true });
 });
@@ -137,6 +144,35 @@ describe('маршруты ключа, загрузки и скачивания'
     const t = issueToken({ kind: 'upload', server: 'main', file: FILE });
     expect((await a.inject({ method: 'PUT', url: `/api/backup/upload/${t}`, headers: { 'content-type': 'application/octet-stream' }, payload: DATA })).statusCode).toBe(201);
     expect((await a.inject({ method: 'PUT', url: `/api/backup/upload/${t}`, headers: { 'content-type': 'application/octet-stream' }, payload: DATA })).statusCode).toBe(404);
+  });
+  it('неверный токен загрузки: 404 до чтения тела (поток не потребляется), любые Content-Type', async () => {
+    const a = await app();
+    for (const type of ['application/json', 'application/octet-stream', 'text/plain']) {
+      let produced = 0;
+      async function* big() {
+        while (produced < 3000) { produced++; yield Buffer.alloc(64 * 1024); }
+      }
+      const r = await a.inject({ method: 'PUT', url: `/api/backup/upload/${'x'.repeat(43)}`, headers: { 'content-type': type }, payload: Readable.from(big()) });
+      expect(r.statusCode).toBe(404);
+      expect(produced).toBeLessThan(200);
+    }
+  });
+  it('загрузка администратором без сессии: 401 до чтения тела', async () => {
+    const a = Fastify();
+    a.addHook('onRequest', async (_r, reply) => reply.code(401).send({ error: 'unauthorized' }));
+    registerTransfer(a, deps());
+    await a.ready();
+    let produced = 0;
+    async function* big() { while (produced < 3000) { produced++; yield Buffer.alloc(64 * 1024); } }
+    const r = await a.inject({ method: 'PUT', url: `/api/transfers/upload?name=${FILE}`, headers: { 'content-type': 'application/json' }, payload: Readable.from(big()) });
+    expect(r.statusCode).toBe(401);
+    expect(produced).toBeLessThan(200);
+  });
+  it('scope по шаблону имени: сервер с ctl в названии остаётся service', async () => {
+    const svc = await receiveFile(deps(), Readable.from([DATA]), 'my-ctl-1-svc-daily-20261217T030000Z.tar.gz.age', 'x');
+    expect(svc.scope).toBe('service');
+    const ctl = await receiveFile(deps(), Readable.from([DATA]), 'main-ctl-daily-20261217T030000Z.tar.gz.age', 'main');
+    expect(ctl.scope).toBe('controller');
   });
   it('скачивание цели и браузера: одноразовые, содержимое то же', async () => {
     const a = await app();
@@ -203,11 +239,20 @@ describe('ключ в задании и командах', () => {
     expect(c.terminal).toBe('orbit-backup');
     expect(redeemToken(String(c.job?.key_url).split('/').at(-1)!, 'key')).toBeNull();
   });
-  it('restore: тома пишутся, файлы стека только для чтения, stop из манифеста роли', () => {
+  it('restore: тома и данные (files) пишутся, compare_files (.env) только для чтения, stop из манифеста роли', () => {
     const b = buildOp(deps(), { server: 'main', mode: 'restore', file: FILE, roles: ['test-bpanel.bpanel'] }, { key: 'https://orbit.example.com/api/backup/key/' + 'A'.repeat(43) });
     expect(b.mounts.find((m) => m.includes('/backup/volumes/'))).not.toMatch(/:ro$/);
-    expect(b.mounts.filter((m) => m.includes('/backup/files/')).every((m) => m.endsWith(':ro'))).toBe(true);
+    expect(b.mounts.find((m) => m.includes('data_conf.json'))).not.toMatch(/:ro$/);
+    expect(b.mounts.find((m) => m.includes('.env:/backup/files/'))).toMatch(/:ro$/);
+    expect(b.job).toMatchObject({ files: ['test-bpanel.bpanel.data_conf.json'], compare_files: ['test-bpanel.bpanel.env'] });
+    expect(b.job.no_start).toBeUndefined();
     expect(backupCommand(b)).toContain('backup-run restore ');
+  });
+  it('restore noStart: флаг no_start в задании; роли фильтруют и файлы', () => {
+    const b = buildOp(deps(), { server: 'main', mode: 'restore', file: FILE, roles: ['test-bpanel.bpanel'], noStart: true }, { key: 'https://orbit.example.com/api/backup/key/' + 'A'.repeat(43) });
+    expect(b.job.no_start).toBe(true);
+    const none = buildOp(deps(), { server: 'main', mode: 'restore', file: FILE, roles: ['other.role'] }, { key: 'https://orbit.example.com/api/backup/key/' + 'A'.repeat(43) });
+    expect(none.job).toMatchObject({ postgres: [], volumes: [], files: [], compare_files: [] });
   });
 });
 
@@ -287,15 +332,106 @@ describe('восстановление', () => {
     a.addHook('onRequest', async (r) => { r.session = { username: 'admin', jwt: 'j', checkedAt: 0 }; });
     registerRestore(a, deps());
     const post = (body: object) => a.inject({ method: 'POST', url: `/api/backups/${id}/restore`, payload: body });
-    expect((await post({})).json()).toMatchObject({ plan: { target: 'main' }, needs_confirm: ['confirm', 'confirm_dangerous'] });
-    expect((await post({ confirm: true })).statusCode).toBe(400);
+    const shown = (await post({})).json<{ plan: { hash: string } }>();
+    expect(shown).toMatchObject({ plan: { target: 'main' }, needs_confirm: ['confirm', 'hash', 'confirm_dangerous'] });
+    const { hash } = shown.plan;
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect((await post({ confirm: true, confirm_dangerous: true })).statusCode).toBe(400); // без hash
+    expect((await post({ confirm: true, confirm_dangerous: true, hash: 'f'.repeat(64) })).statusCode).toBe(409); // план устарел
+    expect((await post({ confirm: true, hash })).statusCode).toBe(400);
     expect(calls).toHaveLength(0);
-    const r = await post({ confirm: true, confirm_dangerous: true });
+    const r = await post({ confirm: true, confirm_dangerous: true, hash });
     expect(r.statusCode).toBe(202);
     await vi.waitFor(() => expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.restore'").get()).toEqual({ status: 'succeeded' }));
     expect(calls.map((c) => c.job?.mode)).toEqual(['run', 'restore']);
     expect(calls[0].job?.level).toBe('pre_restore');
     expect(calls[1].job?.stop).toEqual([]);
+  });
+  it('замок цели держится всю процедуру: бэкап и операции не берут его повторно, после конца замок свободен', async () => {
+    const id = addCopy();
+    const busyAt: Record<string, boolean> = {};
+    handler = (_s, job) => {
+      busyAt[String(job.mode)] = isBusy('main');
+      return job.mode === 'run' ? { ok: true, file: 'main-svc-pre_restore-20261217T060000Z.tar.gz.age', bytes: 5, sha256: 'a'.repeat(64) } : { ok: true, files: [] };
+    };
+    const { done } = await startRestore(deps({ health: async () => ({ ok: !isBusy('x') && isBusy('main'), detail: 'замок не держится на health' }) }), { kind: 'backup', id }, { preRestore: 'required' }, 'admin');
+    expect(isBusy('main')).toBe(true);
+    await expect(startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip' }, 'admin')).rejects.toMatchObject({ code: 'busy' });
+    await done;
+    expect(busyAt).toEqual({ run: true, restore: true });
+    expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.restore'").get()).toEqual({ status: 'succeeded' });
+    expect(isBusy('main')).toBe(false);
+  });
+  it('роли отката: только роли модуля, соседние роли сервера не затрагиваются', async () => {
+    const id = addCopy({ roles: ['test-bpanel.bpanel', 'test-bpanel.other'] });
+    await expect(planRestore(deps(), { kind: 'backup', id }, undefined, 'skip')).rejects.toMatchObject({ code: 'roles_missing' });
+    const p = await planRestore(deps(), { kind: 'backup', id }, undefined, 'skip', ['test-bpanel.bpanel']);
+    expect(p.roles).toEqual(['test-bpanel.bpanel']);
+    await expect(planRestore(deps(), { kind: 'backup', id }, undefined, 'skip', ['x.y'])).rejects.toMatchObject({ code: 'no_roles' });
+    expect(p.files_replaced).toEqual(['test-bpanel.bpanel.data_conf.json']);
+    expect(p.files_compared).toEqual(['test-bpanel.bpanel.env']);
+    const copy = addCopy({ file: 'main-svc-daily-20261216T030000Z.tar.gz.age', roles: ['test-bpanel.bpanel', 'test-bpanel.other'] });
+    await (await startRestore(deps(), { kind: 'backup', id: copy }, { preRestore: 'skip', roles: ['test-bpanel.bpanel'], noStart: true }, 'admin')).done;
+    expect(calls.map((c) => c.job?.no_start)).toEqual([true]);
+    expect(calls[0].job?.postgres).toHaveLength(1);
+  });
+  it('finish заменяет health: сбой finish = процедура failed; успех = succeeded', async () => {
+    const id = addCopy();
+    const health = vi.fn(async () => ({ ok: true, detail: '' }));
+    await (await startRestore(deps({ health }), { kind: 'backup', id }, { preRestore: 'skip', finish: async () => ({ ok: false, detail: 'выкатка старого образа не удалась' }) }, 'admin')).done;
+    expect(health).not.toHaveBeenCalled();
+    expect(db.prepare("SELECT status, error FROM procedures WHERE kind = 'backup.restore'").get()).toMatchObject({ status: 'failed', error: expect.stringContaining('выкатка старого образа') });
+  });
+  it('transfer-файл копии самой цели: перенос не нужен, пока копия не удалена ротацией', async () => {
+    const id = addCopy();
+    await receiveFile(deps(), Readable.from([DATA]), FILE, 'main');
+    const tid = (db.prepare('SELECT id FROM transfers').get() as { id: number }).id;
+    expect(await planRestore(deps(), { kind: 'transfer', id: tid })).toMatchObject({ target: 'main', transfer: false });
+    expect(await planRestore(deps(), { kind: 'transfer', id: tid }, 'sub')).toMatchObject({ transfer: true });
+    db.prepare('UPDATE backups SET deleted_at = ? WHERE id = ?').run('2026-12-17T00:00:00Z', id);
+    expect(await planRestore(deps(), { kind: 'transfer', id: tid })).toMatchObject({ target: 'main', transfer: true });
+  });
+  it('перенесённый файл удаляется с цели только после успеха и только если его создал перенос', async () => {
+    const id = addCopy();
+    const flow = (getResult: Record<string, unknown>) => async (server: string, job: Record<string, unknown>) => {
+      if (job.mode === 'put') { await receiveFile(deps(), Readable.from([DATA]), FILE, server); return { ok: true }; }
+      if (job.mode === 'get') return getResult as { ok: boolean };
+      if (job.mode === 'run') return { ok: true, file: `${server}-svc-pre_restore-20261217T060000Z.tar.gz.age`, bytes: 5, sha256: 'a'.repeat(64) };
+      return { ok: true, files: [] };
+    };
+    const go = async () => (await startRestore(deps(), { kind: 'backup', id }, { server: 'sub', preRestore: 'skip' }, 'admin')).done;
+    // создан переносом + успех: удаляем на цели (sub), не на источнике
+    handler = flow({ ok: true, file: FILE, sha256: SHA });
+    await go();
+    expect(rms.map((r) => r.server)).toEqual(['sub']);
+    expect(rms[0].command).toContain(FILE);
+    // файл уже был на цели с тем же содержимым: восстанавливаем из него и не удаляем
+    rms.length = 0;
+    handler = flow({ ok: false, exists: true, file: FILE, sha256: SHA, error: 'файл уже есть' });
+    await go();
+    expect(rms).toEqual([]);
+    expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.restore' ORDER BY id DESC").get()).toEqual({ status: 'succeeded' });
+    expect(calls.at(-1)?.job?.mode).toBe('restore');
+    // файл с таким именем, но другим содержимым: отказ, ничего не удаляем и не восстанавливаем
+    calls.length = 0;
+    handler = flow({ ok: false, exists: true, file: FILE, sha256: 'c'.repeat(64), error: 'файл уже есть' });
+    await go();
+    expect(rms).toEqual([]);
+    expect(calls.some((c) => c.job?.mode === 'restore')).toBe(false);
+    expect(db.prepare("SELECT status, error FROM procedures WHERE kind = 'backup.restore' ORDER BY id DESC").get()).toMatchObject({ status: 'failed', error: expect.stringContaining('другим содержимым') });
+    // сбой восстановления: перенесённый файл остаётся (нужен для повтора)
+    handler = (s, j) => (j.mode === 'restore' ? { ok: false, error: 'pg_restore' } : (flow({ ok: true, file: FILE, sha256: SHA }))(s, j));
+    await go();
+    expect(rms).toEqual([]);
+  });
+  it('битый файл (sha256 не совпал) удаляется с цели', async () => {
+    const id = addCopy();
+    handler = async (server, job) => {
+      if (job.mode === 'put') { await receiveFile(deps(), Readable.from([DATA]), FILE, server); return { ok: true }; }
+      return { ok: true, file: FILE, sha256: 'b'.repeat(64) };
+    };
+    await (await startRestore(deps(), { kind: 'backup', id }, { server: 'sub', preRestore: 'skip' }, 'admin')).done;
+    expect(rms.map((r) => r.server)).toEqual(['sub']);
   });
   it('на другой сервер: pull с источника, push на цель, затем pre_restore и restore; перенесённая копия убирается', async () => {
     const id = addCopy();

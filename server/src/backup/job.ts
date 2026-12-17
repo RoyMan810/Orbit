@@ -35,8 +35,13 @@ export interface BackupJob {
   file?: string;
   postgres: { name: string; container: string; database: string; user: string; verify_image?: string; verify_tables?: string[]; migrations_table?: string }[];
   volumes: string[];
+  /** Данные для восстановления целиком (каталоги data, uploads). */
   files: string[];
+  /** Файлы только для сравнения по хешу при restore (.env). */
+  compare_files?: string[];
   stop?: string[];
+  /** restore: остановленные контейнеры не запускать (их поднимет выкатка стека, откат обновления). */
+  no_start?: boolean;
   /** Только задание контроллера (задача T4): команды до архивации. Модули сюда ничего не кладут. */
   pre?: string[];
   telegram: { enabled: boolean; chat_id?: string; thread_id?: number };
@@ -88,6 +93,7 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
 
   const job: BackupJob = { version: 1, mode: 'run', server, scope: extra.scope === 'controller' ? 'ctl' : 'svc', level, keep: keepFor(t, level), age_recipient: key, postgres: [], volumes: [], files: [], telegram: { enabled: false } };
   const mounts: string[] = [];
+  const compare: string[] = [];
   const controller = extra.scope === 'controller';
   if (controller) {
     if (!t.servers.find((s) => s.id === server)?.roles.includes('controller')) throw new BackupError(`Сервер "${server}" не контроллер`);
@@ -110,15 +116,18 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
       job.volumes.push(name);
       mounts.push(`${v}:/backup/volumes/${name}:ro`);
     }
-    for (const f of b.files ?? []) {
-      if (f.startsWith('/') || f.split('/').includes('..')) throw new BackupError(`Путь файла бэкапа "${f}" в манифесте ${p.moduleId}/${p.name} должен быть относительным без ..`);
-      if (!p.role.stack) throw new BackupError(`У роли ${p.moduleId}/${p.name} есть файлы бэкапа, но нет стека`);
-      const name = `${prefix}.${fileName(f)}`;
-      job.files.push(name);
-      mounts.push(`${p.role.stack.run_directory}/${f}:/backup/files/${name}:ro`);
+    for (const [list, into] of [[b.files, job.files], [b.compare_files, compare]] as const) {
+      for (const f of list ?? []) {
+        if (f.startsWith('/') || f.split('/').includes('..')) throw new BackupError(`Путь файла бэкапа "${f}" в манифесте ${p.moduleId}/${p.name} должен быть относительным без ..`);
+        if (!p.role.stack) throw new BackupError(`У роли ${p.moduleId}/${p.name} есть файлы бэкапа, но нет стека`);
+        const name = `${prefix}.${fileName(f)}`;
+        into.push(name);
+        mounts.push(`${p.role.stack.run_directory}/${f}:/backup/files/${name}:ro`);
+      }
     }
   }
-  if (!controller && !job.postgres.length && !job.volumes.length && !job.files.length) throw new BackupError(`На сервере "${server}" нет данных сервисов для бэкапа`);
+  if (compare.length) job.compare_files = compare;
+  if (!controller && !job.postgres.length && !job.volumes.length && !job.files.length && !compare.length) throw new BackupError(`На сервере "${server}" нет данных сервисов для бэкапа`);
   if (extra.pre?.length) job.pre = [...(job.pre ?? []), ...extra.pre];
 
   const tg = t.backups?.telegram ?? true;

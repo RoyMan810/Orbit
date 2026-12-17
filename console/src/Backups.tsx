@@ -7,7 +7,7 @@ import { text } from './text.ts';
 
 const t = text.backups;
 
-interface RestorePlan { file: string; source_server: string | null; target: string; transfer: boolean; roles: string[]; stop: string[]; replaced: { postgres: string[]; volumes: string[] }; files_compared: string[]; pre_restore: string; warnings: string[]; steps: string[] }
+interface RestorePlan { file: string; source_server: string | null; target: string; transfer: boolean; roles: string[]; stop: string[]; replaced: { postgres: string[]; volumes: string[] }; files_compared: string[]; files_replaced: string[]; hash: string; pre_restore: string; warnings: string[]; steps: string[] }
 
 /** Восстановление: план -> опасное подтверждение -> ход. Для копии сервера (kind=backups) и файла в Orbit (kind=transfers). */
 function Restore({ kind, id, file, servers, initial, onClose }: { kind: 'backups' | 'transfers'; id: number; file: string; servers: string[]; initial: string; onClose: () => void }) {
@@ -29,7 +29,7 @@ function Restore({ kind, id, file, servers, initial, onClose }: { kind: 'backups
   const run = async () => {
     setErr(null);
     try {
-      setProc((await api<{ procedure_id: number }>(`/api/${kind}/${id}/restore`, 'POST', body({ confirm: true, confirm_dangerous: true }))).procedure_id);
+      setProc((await api<{ procedure_id: number }>(`/api/${kind}/${id}/restore`, 'POST', body({ confirm: true, confirm_dangerous: true, hash: plan?.hash }))).procedure_id);
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -58,6 +58,7 @@ function Restore({ kind, id, file, servers, initial, onClose }: { kind: 'backups
             {plan.stop.length > 0 && <li>{t.stop}: {plan.stop.join(', ')}</li>}
             {plan.replaced.postgres.length > 0 && <li>{t.postgres}: {plan.replaced.postgres.join(', ')}</li>}
             {plan.replaced.volumes.length > 0 && <li>{t.volumes}: {plan.replaced.volumes.join(', ')}</li>}
+            {plan.files_replaced.length > 0 && <li>{t.filesReplaced}: {plan.files_replaced.join(', ')}</li>}
             {plan.files_compared.length > 0 && <li>{t.compared}: {plan.files_compared.join(', ')}</li>}
             <li>{plan.pre_restore === 'skip' ? t.skipPre : t.preRestore}</li>
           </ul>
