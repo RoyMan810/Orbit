@@ -21,12 +21,15 @@ export function registerBackups(app: FastifyInstance, d: BackupDeps) {
       // неверное расписание: next_run остаётся null, ошибку показывает экран настроек
     }
     const rows = d.db.prepare('SELECT * FROM backups WHERE deleted_at IS NULL ORDER BY id DESC').all() as { server: string }[];
+    const servers = backupServers(d);
     return {
+      // копии серверов, где больше нет роли backup или самого сервера: удаляются только записью (DELETE ?force=1)
+      orphans: rows.filter((r) => !servers.includes(r.server)),
       schedule,
       next_run: next,
       key_set: !!getSetting(d.db, 'backup.age_public'),
       local_dir: t?.backups?.local_dir ?? DEFAULT_LOCAL_DIR,
-      servers: backupServers(d).map((server) => ({ server, running: isBusy(server), backups: rows.filter((r) => r.server === server) })),
+      servers: servers.map((server) => ({ server, running: isBusy(server), backups: rows.filter((r) => r.server === server) })),
     };
   });
 
@@ -46,20 +49,29 @@ export function registerBackups(app: FastifyInstance, d: BackupDeps) {
     },
   );
 
-  app.delete<{ Params: { id: string } }>('/api/backups/:id', async (request, reply) => {
-    const row = d.db.prepare('SELECT id, server, file FROM backups WHERE id = ? AND deleted_at IS NULL').get(Number(request.params.id)) as { id: number; server: string; file: string } | undefined;
+  // force: убрать только запись, к серверу не обращаться (сервера или роли backup больше нет, файл уже пропал); файл на сервере остаётся
+  app.delete<{ Params: { id: string }; Querystring: { force?: string } }>('/api/backups/:id', async (request, reply) => {
+    const row = d.db.prepare('SELECT id, server, file, dir FROM backups WHERE id = ? AND deleted_at IS NULL').get(Number(request.params.id)) as { id: number; server: string; file: string; dir: string | null } | undefined;
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Копия не найдена.' });
-    // имя только по шаблону: в команду rm не попадает ничего другого
-    if (!FILE_PATTERN.test(row.file)) return reply.code(422).send({ error: 'bad_file_name', message: 'Имя файла копии не соответствует шаблону, удаление отклонено.' });
-    const dir = (appliedTopology(d.db)?.backups?.local_dir ?? DEFAULT_LOCAL_DIR).replace(/\/+$/, '');
-    try {
-      const r = await (await serviceClient(d)).executeTerminal(row.server, `rm -f -- ${q(`${dir}/${row.file}`)}`, BACKUP_TERMINAL);
-      if (r.exitCode !== 0) return reply.code(502).send({ error: 'delete_failed', message: `Не удалось удалить файл на сервере (код ${r.exitCode ?? 'неизвестен'}).` });
-    } catch (e) {
-      return reply.code(502).send({ error: 'delete_failed', message: `Сервер недоступен: ${msg(e)}` });
+    const force = request.query.force === '1' || request.query.force === 'true';
+    if (!force) {
+      // тот же терминал orbit-backup пересоздаётся и оборвал бы идущий бэкап
+      if (isBusy(row.server)) return reply.code(409).send({ error: 'backup_running', message: `На сервере "${row.server}" идёт бэкап: удалить копию можно после его завершения.` });
+      // имя только по шаблону: в команду rm не попадает ничего другого
+      if (!FILE_PATTERN.test(row.file)) return reply.code(422).send({ error: 'bad_file_name', message: 'Имя файла копии не соответствует шаблону, удаление отклонено.' });
+      // каталог, записанный вместе с копией; у старых записей без него текущий local_dir
+      const dir = (row.dir ?? appliedTopology(d.db)?.backups?.local_dir ?? DEFAULT_LOCAL_DIR).replace(/\/+$/, '');
+      const path = q(`${dir}/${row.file}`);
+      try {
+        const r = await (await serviceClient(d)).executeTerminal(row.server, `[ -f ${path} ] || exit 3; rm -f -- ${path}`, BACKUP_TERMINAL);
+        if (r.exitCode === 3) return reply.code(404).send({ error: 'file_missing', message: 'Файл не найден на сервере. Запись можно убрать без обращения к серверу: повторите с force=1.' });
+        if (r.exitCode !== 0) return reply.code(502).send({ error: 'delete_failed', message: `Не удалось удалить файл на сервере (код ${r.exitCode ?? 'неизвестен'}).` });
+      } catch (e) {
+        return reply.code(502).send({ error: 'delete_failed', message: `Сервер недоступен: ${msg(e)}` });
+      }
     }
     d.db.prepare('UPDATE backups SET deleted_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
-    addRevision(d.db, request.session!.username, `Бэкапы: удалена копия ${row.file}`, { server: row.server, id: row.id });
-    return { ok: true };
+    addRevision(d.db, request.session!.username, `Бэкапы: удалена ${force ? 'запись о копии (файл на сервере не тронут)' : 'копия'} ${row.file}`, { server: row.server, id: row.id, force });
+    return { ok: true, file_removed: !force };
   });
 }

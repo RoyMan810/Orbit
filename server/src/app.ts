@@ -20,6 +20,7 @@ import { registerNotifierRoutes } from './notifier/routes.ts';
 import { registerBackupSettings } from './setup/backup-settings.ts';
 import { registerBackups } from './backup/routes.ts';
 import { startBackupScheduler } from './backup/scheduler.ts';
+import { reconcileInterrupted } from './backup/run.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -41,6 +42,8 @@ export async function buildApp(
   const registry = loadModules(config.modulesDir);
 
   markInterruptedProcedures(db);
+  // сверка каталогов копий серверов, где бэкап прервал рестарт (фоном: Komodo может быть ещё недоступен)
+  void reconcileInterrupted({ db, config, registry, log: app.log }).catch((e: unknown) => app.log.warn({ err: String(e) }, 'сверка прерванных бэкапов'));
   const reload = startIngressReload({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => reload.stop());
   const monitoring = startMonitoring({ db, config, registry, log: app.log });

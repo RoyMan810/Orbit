@@ -13,7 +13,7 @@ import jobSchema from '../../../modules/backup/job.schema.json' with { type: 'js
 
 export type Level = 'daily' | 'weekly' | 'monthly' | 'pre_update' | 'pre_restore' | 'manual';
 export const DEFAULT_LOCAL_DIR = '/var/backups/orbit';
-/** Хвост имени копии: <сервер>-<уровень>-<UTC>.tar.gz.age; шаблон берётся из схемы задания. */
+/** Имя копии: <сервер>-<scope>-<уровень>-<UTC>.tar.gz.age (scope svc|ctl); шаблон берётся из схемы задания. */
 export const FILE_PATTERN = new RegExp((jobSchema.definitions.job.properties.file as { pattern: string }).pattern);
 
 const DEFAULT_KEEP = { daily: 7, weekly: 4, monthly: 3, pre_update: 3 };
@@ -26,6 +26,8 @@ export interface BackupJob {
   version: 1;
   mode: 'run' | 'verify' | 'restore';
   server: string;
+  /** svc = данные сервисов, ctl = контроллер: входит в имя файла и в префикс ротации. */
+  scope: 'svc' | 'ctl';
   level: Level;
   keep?: number;
   age_recipient?: string;
@@ -60,12 +62,12 @@ export function keepFor(t: Topology, level: Level): number {
   return Math.max(1, r?.[key] ?? DEFAULT_KEEP[key]);
 }
 
-/** Образ postgres из images.lock модуля: запись, чей image начинается с `postgres`; без неё verify не настраивается. */
-function postgresImage(registry: ModuleRegistry, moduleId: string): string | undefined {
+/** Образ postgres роли из images.lock модуля: запись с image `postgres*` и role = роль, которой принадлежит БД; без неё verify не настраивается. */
+function postgresImage(registry: ModuleRegistry, moduleId: string, role: string): string | undefined {
   const rel = registry.get(moduleId)?.images;
   if (!rel) return undefined;
-  const lock = parse(readFileSync(join(registry.dirOf(moduleId), rel), 'utf8')) as { images?: { image: string; tag: string; digest: string }[] };
-  const e = lock.images?.find((i) => i.image.startsWith('postgres'));
+  const lock = parse(readFileSync(join(registry.dirOf(moduleId), rel), 'utf8')) as { images?: { image: string; tag: string; digest: string; role?: string }[] };
+  const e = lock.images?.find((i) => i.image.startsWith('postgres') && i.role === role);
   return e ? `${e.image}:${e.tag}@${e.digest}` : undefined;
 }
 
@@ -73,21 +75,21 @@ const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const fileName = (p: string) => p.replace(/^\.+/, '').replace(/[^A-Za-z0-9._-]+/g, '_').toLowerCase();
 
 /** Задание `run` для сервера из манифестов его действующих ролей. Бэкап контроллера (pre) добавляет задача T4 через `extra.pre`. */
-export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: string, level: Level, extra: { pre?: string[] } = {}): BuiltBackup {
+export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: string, level: Level, extra: { pre?: string[]; scope?: 'service' | 'controller' } = {}): BuiltBackup {
   const roles = placedRoles(t, registry).filter((p) => p.server.id === server);
   const own = roles.find((p) => p.name === 'backup' && p.moduleId && p.role.stack);
   if (!own?.role.stack) throw new BackupError(`На сервере "${server}" нет роли backup`);
   const key = getSetting(db, 'backup.age_public');
   if (!key) throw new BackupError('нет ключа бэкапов: создайте его на экране Настройки или в мастере');
 
-  const job: BackupJob = { version: 1, mode: 'run', server, level, keep: keepFor(t, level), age_recipient: key, postgres: [], volumes: [], files: [], telegram: { enabled: false } };
+  const job: BackupJob = { version: 1, mode: 'run', server, scope: extra.scope === 'controller' ? 'ctl' : 'svc', level, keep: keepFor(t, level), age_recipient: key, postgres: [], volumes: [], files: [], telegram: { enabled: false } };
   const mounts: string[] = [];
   for (const p of roles) {
     const b = p.role.backup;
     if (!b || !p.moduleId) continue;
     const prefix = `${p.moduleId}.${p.name}`;
     for (const pg of b.postgres ?? []) {
-      const verify_image = postgresImage(registry, p.moduleId);
+      const verify_image = postgresImage(registry, p.moduleId, p.name);
       job.postgres.push({ name: `${prefix}.${pg.name}`, container: pg.container, database: pg.database, user: pg.user, ...(verify_image ? { verify_image } : {}), ...(pg.verify_tables ? { verify_tables: pg.verify_tables } : {}), ...(pg.migrations_table ? { migrations_table: pg.migrations_table } : {}) });
     }
     for (const v of b.volumes ?? []) {
@@ -120,7 +122,7 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
 export function backupCommand(b: BuiltBackup): string {
   const v = b.mounts.map((m) => `-v ${q(m)}`).join(' ');
   const payload = Buffer.from(JSON.stringify(b.job), 'utf8').toString('base64');
-  return `cd ${q(b.runDirectory)} && docker compose -p ${q(b.project)} --env-file .env run --rm -T ${v} --entrypoint /usr/local/bin/orbit-backup backup ${b.job.mode} ${payload}`;
+  return `cd ${q(b.runDirectory)} && docker compose -p ${q(b.project)} --env-file .env run --rm -T ${v} --entrypoint /usr/local/bin/orbit-backup backup-run ${b.job.mode} ${payload}`;
 }
 
 /** Команда чтения метки образа сервиса backup: stdout содержит значение orbit.backup.sha256. */

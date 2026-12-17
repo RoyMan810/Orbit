@@ -47,14 +47,14 @@ const curlLog = () => (existsSync(join(dir, 'curl.log')) ? readFileSync(join(dir
 
 describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки docker, curl, backup, sleep'})`, () => {
   it('run: итог, дамп и manifest без telegram, ротация по числу копий своего уровня', () => {
-    for (const n of ['20200101', '20200102', '20200103']) writeFileSync(join(archive, `main-daily-${n}T000000Z.tar.gz.age`), 'x');
-    writeFileSync(join(archive, 'main-weekly-20200101T000000Z.tar.gz.age'), 'x');
+    for (const n of ['20200101', '20200102', '20200103']) writeFileSync(join(archive, `main-svc-daily-${n}T000000Z.tar.gz.age`), 'x');
+    writeFileSync(join(archive, 'main-svc-weekly-20200101T000000Z.tar.gz.age'), 'x');
     const { r, result } = run({ telegram: { enabled: false } });
     expect(r.status).toBe(0);
-    expect(result).toMatchObject({ ok: true, mode: 'run', telegram: { status: 'disabled' }, pruned: ['main-daily-20200102T000000Z.tar.gz.age', 'main-daily-20200101T000000Z.tar.gz.age'] });
-    expect(result.file).toMatch(/^main-daily-\d{8}T\d{6}Z\.tar\.gz\.age$/);
+    expect(result).toMatchObject({ ok: true, mode: 'run', telegram: { status: 'disabled' }, pruned: ['main-svc-daily-20200102T000000Z.tar.gz.age', 'main-svc-daily-20200101T000000Z.tar.gz.age'] });
+    expect(result.file).toMatch(/^main-svc-daily-\d{8}T\d{6}Z\.tar\.gz\.age$/);
     expect(result.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(readdirSync(archive).sort()).toEqual(['main-daily-20200103T000000Z.tar.gz.age', result.file, 'main-weekly-20200101T000000Z.tar.gz.age'].sort());
+    expect(readdirSync(archive).sort()).toEqual(['main-svc-daily-20200103T000000Z.tar.gz.age', result.file, 'main-svc-weekly-20200101T000000Z.tar.gz.age'].sort());
     expect(readFileSync(join(bdir, 'dumps/a.b.dump'), 'utf8')).toBe('dump-db1\n');
     expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')).telegram).toBeUndefined();
   });
@@ -88,10 +88,30 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(existsSync(join(archive, result.file))).toBe(true);
   });
 
-  it('5xx: повтор с паузой 5, 10 с до attempts, затем failed', () => {
+  it('5xx: пауза 5 с между попытками, после последней паузы нет, затем failed', () => {
     const { result } = run({ telegram: { enabled: true, chat_id: '-100', attempts: 2 } }, {}, ['502|{}', '502|{}']);
     expect(result.telegram.status).toBe('failed');
-    expect(readFileSync(join(dir, 'sleep.log'), 'utf8').trim().split('\n')).toEqual(['5', '10']);
+    expect(readFileSync(join(dir, 'sleep.log'), 'utf8').trim().split('\n')).toEqual(['5']);
+  });
+
+  it('scope ctl: свой префикс имени и ротации, копии svc не затрагиваются', () => {
+    for (const n of ['20200101', '20200102', '20200103']) writeFileSync(join(archive, `main-svc-daily-${n}T000000Z.tar.gz.age`), 'x');
+    const { result } = run({ scope: 'ctl', telegram: { enabled: false } });
+    expect(result.file).toMatch(/^main-ctl-daily-\d{8}T\d{6}Z\.tar\.gz\.age$/);
+    expect(result.pruned).toEqual([]);
+  });
+
+  it('подпись части содержит sha256 всего архива', () => {
+    const { result } = run({ telegram: { enabled: true, chat_id: '-100' } }, {}, ['200|{}']);
+    expect(curlLog()[0]).toContain(`архив sha256 ${result.sha256}`);
+  });
+
+  it('бюджет времени отправки исчерпан: telegram failed, копия остаётся, ok=true, паузы нет', () => {
+    const { r, result } = run({ telegram: { enabled: true, chat_id: '-100' } }, { ORBIT_TG_BUDGET: '0' }, []);
+    expect(r.status).toBe(0);
+    expect(result.telegram).toMatchObject({ status: 'failed', error: expect.stringContaining('бюджет') });
+    expect(curlLog()).toHaveLength(0);
+    expect(existsSync(join(archive, result.file))).toBe(true);
   });
 
   it('сбой pg_dump: ok=false, код 1', () => {
