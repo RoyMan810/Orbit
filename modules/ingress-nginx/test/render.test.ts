@@ -165,7 +165,8 @@ describe('ingress-nginx', () => {
 
 // Поведение certs.sh с поддельным docker: порядок вызовов и метка .orbit-reloaded
 const hasSh = spawnSync('sh', ['-c', 'true']).status === 0;
-describe.skipIf(!hasSh)('certs.sh с поддельным docker', () => {
+// запуск sh на Windows под полной нагрузкой прогона дольше 5 с по умолчанию
+describe.skipIf(!hasSh)('certs.sh с поддельным docker', { timeout: 30_000 }, () => {
   const setup = (config: Record<string, unknown>, dockerBody = 'exit 0') => {
     const dir = mkdtempSync(join(tmpdir(), 'orbit-certs-'));
     const bin = join(dir, 'bin');
