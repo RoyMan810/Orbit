@@ -13,9 +13,10 @@ import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { monitoringSteps } from '../monitoring/step.ts';
+import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions';
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -60,6 +61,8 @@ export interface PlanInput {
   firewall?: Record<string, FirewallInfo>;
   /** Мониторинг (T6a): каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
   monitoring?: MonitoringInfo | null;
+  /** Права группы orbit-service (CR-29 п. 2); нет: шаг не нужен. */
+  servicePermissions?: ServicePermissions;
 }
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
@@ -479,6 +482,8 @@ export function buildPlan(input: PlanInput): Plan {
   const mon = input.monitoring ? monitoringSteps(input.monitoring) : { head: [], tail: [] };
   steps.unshift(...mon.head);
   steps.push(...mon.tail);
+  const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
+  if (sp) steps.unshift(sp);
   warnings.push(...(input.monitoring?.warnings ?? []));
   return { steps, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(steps)).digest('hex') };
 }
