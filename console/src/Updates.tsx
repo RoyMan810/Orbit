@@ -226,7 +226,13 @@ export function Updates() {
               </table>
             </div>
           ))}
-          {m.last_update && <p>{t.result}: {m.last_update.details.result ? t.res[m.last_update.details.result as keyof typeof t.res] ?? m.last_update.details.result : m.last_update.status}{m.last_update.error ? ` (${m.last_update.error})` : ''}</p>}
+          {m.last_update && (() => {
+            const lu = m.last_update;
+            // после успешного отката needs_restore снят, а result остаётся needs_restore: показываем итог отката, не «нужно решение»
+            const restored = lu.details.result === 'needs_restore' && !lu.details.needs_restore;
+            const res = restored ? 'restored' : lu.details.result;
+            return <p>{t.result}: {res ? t.res[res as keyof typeof t.res] ?? res : lu.status}{!restored && lu.error ? ` (${lu.error})` : ''}</p>;
+          })()}
         </section>
       ))}
       <h3>{t.pins}</h3>
