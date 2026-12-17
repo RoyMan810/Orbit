@@ -497,7 +497,7 @@ export function buildPlan(input: PlanInput): Plan {
   // без процедуры обновления (без бэкапа pre_update); для роли с миграциями при старте такой шаг опасен
   if (input.pins?.length && !input.viaUpdate) {
     for (const st of want) {
-      const hit = steps.find((s) => s.stack === st.name && s.kind === 'file.write' && s.data?.path === st.compose_path && input.pins!.some((x) => x.module === st.module && typeof s.data?.contents === 'string' && s.data.contents.includes(x.digest) && !(typeof s.data.previous === 'string' && s.data.previous.includes(x.digest))));
+      const hit = steps.find((s) => s.stack === st.name && s.kind === 'file.write' && s.data?.path === st.compose_path && input.pins!.some((x) => x.module === st.module && typeof s.data?.contents === 'string' && s.data.contents.includes(x.digest) && typeof s.data.previous === 'string' && !s.data.previous.includes(x.digest)));
       if (!hit) continue;
       warnings.push(`Стек ${st.name} получит версию из закрепления без процедуры обновления (без бэкапа pre_update)`);
       if (roleOf(st, registry).migrates_on_start) for (const s of steps) if (s.stack === st.name && (s === hit || s.kind === 'stack.deploy')) s.dangerous = true;

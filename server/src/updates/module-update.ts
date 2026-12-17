@@ -286,7 +286,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
  */
 export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: string; before: PinRow | null; st: { stack: string; server: string; role: string }; outcomes: StackOutcomeRow[]; parent: number; author: string }): Promise<{ ok: boolean; detail: string }> {
   const backPins = pinsWith(readPins(d.db), a.module, a.image, a.before ? { module: a.module, image: a.image, tag: a.before.tag, digest: a.before.digest } : null);
-  const r = await deployStack(d, a.module, { ...a.st, migrates_on_start: migrates(d, a.module, a.st.role) }, backPins, a.author, a.parent).catch((e: unknown) => ({ state: 'unknown' as const, detail: `исход неизвестен: ${msg(e)}` }));
+  const r = await deployStack(d, a.module, { ...a.st, migrates_on_start: migrates(d, a.module, a.st.role) }, backPins, a.author, a.parent, true).catch((e: unknown) => ({ state: 'unknown' as const, detail: `исход неизвестен: ${msg(e)}` }));
   if (r.state !== 'ok') return { ok: false, detail: `выкатка прежнего образа: ${r.detail}` };
   if (!a.outcomes.some((o) => o.stack !== a.st.stack && o.state === 'updated')) restorePinOf(d, a.module, a.image, a.before);
   return { ok: true, detail: '' };
@@ -319,12 +319,21 @@ async function defaultBackup(d: UpdateDeps, server: string, author: string): Pro
 }
 
 /** Один стек: upgrade_pre, обычные шаги плана (файлы, деплой по итоговому Update, wire, health), проверка Docker, upgrade_post. */
-async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks'][number], pins: ImagePin[], author: string, parent: number): Promise<{ state: 'ok' | 'failed' | 'unknown'; detail: string }> {
+async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks'][number], pins: ImagePin[], author: string, parent: number, force = false): Promise<{ state: 'ok' | 'failed' | 'unknown'; detail: string }> {
   const manifest = d.registry.get(module)!;
   const stackPlan = async (): Promise<Plan> => {
     const t = appliedTopology(d.db)!;
     const plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, viaUpdate: true, komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
-    return { ...plan, steps: [...hookStep('upgrade_pre'), ...plan.steps.filter((s) => s.stack === st.stack)] };
+    const mine = plan.steps.filter((s) => s.stack === st.stack);
+    // force (откат): повтор после сбоя health даёт пустой план, но контейнеры могут быть остановлены: deploy принудительный
+    const at = mine.findIndex((s) => s.kind === 'stack.deploy');
+    if (force && at >= 0) mine[at] = { ...mine[at], data: { ...mine[at].data, force: true } };
+    else if (force) {
+      const wire = mine.findIndex((s) => s.kind === 'reload' || s.kind === 'hook');
+      const step: Step = { id: `${st.stack}:stack.deploy`, server: st.server, stack: st.stack, kind: 'stack.deploy', summary: `Принудительно запустить стек ${st.stack} с прежним образом`, restarts: [], dangerous: false, data: { force: true } };
+      mine.splice(wire < 0 ? mine.length : wire, 0, step);
+    }
+    return { ...plan, steps: [...hookStep('upgrade_pre'), ...mine] };
   };
   const hookStep = (hook: 'upgrade_pre' | 'upgrade_post'): Step[] =>
     manifest.hooks?.[hook] ? [{ id: `${st.stack}:hook:${hook}`, server: st.server, stack: st.stack, kind: 'hook', summary: `Хук ${hook} роли ${st.role}`, restarts: [], dangerous: false, data: { hook, module, role: st.role } }] : [];
