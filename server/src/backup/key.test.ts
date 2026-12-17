@@ -1,4 +1,4 @@
-import fs, { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,8 +6,8 @@ import { Decrypter, Encrypter } from 'age-encryption';
 import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
-import { getSetting } from '../setup/index.ts';
-import { createAndStoreKey, createKey, KEY_FILE, readPrivateKey, RECIPIENT_RE } from './key.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
+import { createAndStoreKey, createKey, KEY_FILE, readPrivateKey, reconcileKey, RECIPIENT_RE } from './key.ts';
 
 let dir: string;
 let db: Db;
@@ -39,6 +39,43 @@ describe('ключ бэкапов', () => {
     expect(getSetting(db, 'backup.age_public')).toBe(k.publicKey);
     expect(getSetting(db, 'backup.age_created_at')).toBeTruthy();
     expect(JSON.stringify(db.prepare('SELECT * FROM settings').all())).not.toContain(k.privateKey);
+  });
+});
+
+describe('замена ключа', () => {
+  const olds = () => readdirSync(dir).filter((f) => f.startsWith(`${KEY_FILE}.20`));
+  it('прежний приватный ключ остаётся как backup-age.key.<UTC> (600), текущий новый', async () => {
+    const a = await createAndStoreKey(db, dir, () => new Date('2026-12-17T10:15:00Z'));
+    const b = await createAndStoreKey(db, dir, () => new Date('2026-12-17T10:16:00Z'));
+    expect(olds()).toEqual([`${KEY_FILE}.20261217T101600Z`]);
+    expect(readFileSync(join(dir, olds()[0]), 'utf8').trim()).toBe(a.privateKey);
+    if (process.platform !== 'win32') expect(statSync(join(dir, olds()[0])).mode & 0o777).toBe(0o600);
+    expect(await readPrivateKey(dir)).toBe(b.privateKey);
+    expect(getSetting(db, 'backup.age_public')).toBe(b.publicKey);
+    expect(getSetting(db, 'backup.age_pending')).toBe('');
+  });
+
+  it('сбой записи файла: файл и настройка прежние, pending сброшен', async () => {
+    const a = await createAndStoreKey(db, dir);
+    mkdirSync(join(dir, `${KEY_FILE}.tmp`)); // writeFile в каталог падает
+    await expect(createAndStoreKey(db, dir)).rejects.toThrow();
+    expect(await readPrivateKey(dir)).toBe(a.privateKey);
+    expect(getSetting(db, 'backup.age_public')).toBe(a.publicKey);
+    expect(getSetting(db, 'backup.age_pending')).toBe('');
+  });
+
+  it('обрыв после записи файла: reconcileKey фиксирует настройку; если файл прежний, pending отбрасывается', async () => {
+    const a = await createAndStoreKey(db, dir);
+    const n = await createKey();
+    setSetting(db, 'backup.age_pending', JSON.stringify({ public: n.publicKey, at: '2026-01-01T00:00:00.000Z' }));
+    await reconcileKey(db, dir); // файл ещё прежний
+    expect(getSetting(db, 'backup.age_public')).toBe(a.publicKey);
+    setSetting(db, 'backup.age_pending', JSON.stringify({ public: n.publicKey, at: '2026-01-01T00:00:00.000Z' }));
+    writeFileSync(join(dir, KEY_FILE), `${n.privateKey}\n`);
+    await reconcileKey(db, dir);
+    expect(getSetting(db, 'backup.age_public')).toBe(n.publicKey);
+    expect(getSetting(db, 'backup.age_created_at')).toBe('2026-01-01T00:00:00.000Z');
+    expect(getSetting(db, 'backup.age_pending')).toBe('');
   });
 });
 
