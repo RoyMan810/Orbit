@@ -17,6 +17,10 @@ import { parseOutcome, type BackupResult } from './result.ts';
 
 /** Терминал бэкапа свой на сервер: параллельный execute в один терминал обрывает предыдущий (стенд M5). */
 export const BACKUP_TERMINAL = 'orbit-backup';
+/** Отдельный терминал для сверки и удаления: терминал создаётся с recreate Always и оборвал бы идущий бэкап. */
+export const BACKUP_CHECK_TERMINAL = 'orbit-backup-check';
+/** Файл моложе этого считается недописанным: скрипт мог ещё писать его при обрыве связи. */
+const SETTLED_SECONDS = 120;
 const BACKUP_TIMEOUT_MS = 30 * 60_000;
 const LABEL_TIMEOUT_MS = 2 * 60_000;
 
@@ -174,15 +178,16 @@ async function execute(d: BackupDeps, t: Topology, built: ReturnType<typeof buil
  */
 export async function reconcileCopies(d: Pick<BackupDeps, 'db'>, client: TerminalClient, server: string, localDir: string): Promise<number> {
   const dir = localDir.replace(/\/+$/, '');
-  const cmd = `cd ${q(dir)} && for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c %s "$f")"; done; true`;
-  const r = await client.executeTerminal(server, onHost(d.db, server, cmd), BACKUP_TERMINAL, LABEL_TIMEOUT_MS);
+  const cmd = `cd ${q(dir)} && now=$(date +%s) && for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true`;
+  const r = await client.executeTerminal(server, onHost(d.db, server, cmd), BACKUP_CHECK_TERMINAL, LABEL_TIMEOUT_MS);
   if (r.exitCode !== 0) throw new Error(`ls каталога копий: код выхода ${r.exitCode ?? 'неизвестен'}`);
   const known = new Set((d.db.prepare('SELECT file FROM backups WHERE server = ?').all(server) as { file: string }[]).map((x) => x.file));
   let added = 0;
   for (const raw of r.lines) {
-    const m = /^(\S+) (\d+)$/.exec(raw.replace(ANSI, '').trim());
+    const m = /^(\S+) (\d+) (\d+) (\d+)$/.exec(raw.replace(ANSI, '').trim());
     const f = m?.[1];
-    if (!m || !f || !f.startsWith(`${server}-`) || !FILE_PATTERN.test(f) || known.has(f)) continue;
+    if (!m || !f || !/^(svc|ctl)-/.test(f.slice(server.length + 1)) || !f.startsWith(`${server}-`) || !FILE_PATTERN.test(f) || known.has(f)) continue;
+    if (Number(m[4]) - Number(m[3]) < SETTLED_SECONDS) continue; // ещё пишется или только что дописан: следующая сверка
     const p = /^.+-(svc|ctl)-([a-z_]+)-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z\.tar\.gz\.age$/.exec(f);
     if (!p) continue;
     d.db.prepare(

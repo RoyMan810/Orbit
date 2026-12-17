@@ -4,7 +4,7 @@
 # Бэкап, проверка и восстановление запускает Orbit разовым контейнером сервиса backup-run: docker compose run --rm --entrypoint /usr/local/bin/orbit-backup backup-run <режим> <задание>
 # backup-run использует образ, собранный сервисом backup, и сам ничего не собирает: профиль run включается явным запуском сервиса
 x-backup: &backup
-  image: orbit-backup:5ee1ecb567a8
+  image: orbit-backup:a87c4361fc63
   init: true
   environment:
     - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
@@ -20,7 +20,7 @@ services:
     build:
       context: .
       labels:
-        orbit.backup.sha256: 5ee1ecb567a8e6f450cb692e7996d092abb7d40b6628a741da848525cdd1fe11
+        orbit.backup.sha256: a87c4361fc631dd98ffe0632503bdb5cbe6812c5e5c9a6213cd5b3c1266c9912
     entrypoint: ["sleep", "infinity"]
     <<: *backup
     restart: unless-stopped
