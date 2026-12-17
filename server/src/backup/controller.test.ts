@@ -96,13 +96,15 @@ describe('снимок SQLite', () => {
   });
 });
 
+let coreVersion = '2.3.4';
 describe('запуск контроллера', () => {
   const log = { warn: vi.fn(), error: vi.fn() };
   const deps = (exec: (s: string, c: string, t?: string) => Promise<{ lines: string[]; exitCode: number | null }>): BackupDeps => ({
-    db, registry, log, config: { secretsDir: dir, dataDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec as never, getVersion: async () => ({ version: '2.3.4' }) }),
+    db, registry, log, config: { secretsDir: dir, dataDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec as never, getVersion: async () => ({ version: coreVersion }) }),
   });
   const result = JSON.stringify({ ok: true, mode: 'run', file: 'main-ctl-manual-20261217T030000Z.tar.gz.age', bytes: 10, sha256: 'a'.repeat(64), telegram: { status: 'sent', parts: 1 } });
   beforeEach(() => {
+    coreVersion = '2.3.4';
     writeFileSync(join(dir, 'komodo-service.json'), JSON.stringify({ key: 'K', secret: 'S' }));
     db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(topo()));
   });
@@ -136,6 +138,24 @@ describe('запуск контроллера', () => {
     expect((await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'sub', scope: 'ctl' } })).statusCode).toBe(404);
     expect((await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main', scope: 'svc' } })).statusCode).toBe(422);
     expect((await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main', scope: 'x' } })).statusCode).toBe(400);
+  });
+  it('образ km в задании берётся по фактической версии Core из GetVersion', async () => {
+    const label = expectedLabel(topo(), registry, 'main')!;
+    let job = '';
+    const exec = vi.fn(async (_s: string, c: string) => {
+      if (c.includes('backup-run')) job = Buffer.from(c.split(' ').at(-1)!, 'base64').toString();
+      return { lines: c.includes('docker inspect') ? [label] : [result], exitCode: 0 };
+    });
+    await app(exec).inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main', scope: 'ctl' } });
+    await vi.waitFor(() => expect(job).not.toBe(''));
+    expect(job).toContain(requireKomodoCliImage('2.3.4'));
+  });
+  it('версии Core нет в compat: копия отказана с причиной, на сервер ничего не уходит', async () => {
+    coreVersion = '2.9.9';
+    const exec = vi.fn(async () => ({ lines: [], exitCode: 0 }));
+    await app(exec).inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main', scope: 'ctl' } });
+    await vi.waitFor(() => expect(db.prepare("SELECT status, error FROM procedures WHERE kind = 'backup.run'").get()).toMatchObject({ status: 'failed', error: expect.stringContaining('нет в installer/compat.yaml') }));
+    expect(exec).not.toHaveBeenCalled();
   });
   it('успех ctl: запись scope controller', async () => {
     const label = expectedLabel(topo(), registry, 'main')!;

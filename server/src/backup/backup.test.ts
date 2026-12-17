@@ -114,7 +114,7 @@ describe('сборка задания', () => {
     expect(buildJob(db, t, registry, 'main', 'daily').job.telegram).toEqual({ enabled: false });
   });
   it('scope ctl для контроллера; verify_image выбирается по роли записи images.lock, а не по первому postgres', () => {
-    expect(buildJob(db, topo(), registry, 'main', 'daily', { scope: 'controller' }).job.scope).toBe('ctl');
+    expect(buildJob(db, topo(), registry, 'main', 'daily', { scope: 'controller', kmImage: 'km' }).job.scope).toBe('ctl');
     expect(buildJob(db, topo(), registry, 'main', 'daily').job.postgres[0].verify_image).toBe(`postgres:18.4@sha256:${'2'.repeat(64)}`);
   });
   it('точка расширения pre попадает в задание', () => {
