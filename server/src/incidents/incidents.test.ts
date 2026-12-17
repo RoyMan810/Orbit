@@ -144,6 +144,32 @@ describe('A7: остановлен сервер', () => {
     expect(db.prepare("SELECT check_id FROM incident_signals WHERE role = 'skipped'").all()).toEqual([{ check_id: 'site.1' }]);
   });
 
+  it('закрытие родителя: отказы потомков, накопленные при лежащем родителе, не засчитываются (стенд A7, шаг 5)', () => {
+    db.prepare("UPDATE checks SET gatus_key = 'g_a' WHERE id = 'svc.a'").run();
+    down(at(0), 'n1', false);
+    down(at(2), 'n1', true); // кратко поднялся: сигналы сброшены
+    down(at(3), 'n1', false); // дребезг: тот же инцидент
+    const f = (min: number) => ({ success: false, timestamp: new Date(T0 + min * 60_000).toISOString() });
+    // после первого закрытия svc.a ещё не дошёл до порога и остался «неизвестно»
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(4, 30), p, [{ key: 'g_a', results: [f(3.5), f(4.5)] }]);
+    down(at(5), 'n1', true);
+    // в момент сверки три неудачи подряд после первого закрытия, но две из них при лежащем родителе
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(5, 40), p, [{ key: 'g_a', results: [f(3.5), f(4.5), f(5.5)] }]);
+    expect(incidents().filter((i) => i.state === "open").map((i) => [i.object, i.started_at])).toEqual([]);
+    // три свежие неудачи после закрытия: отказ живой
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(8), p, [{ key: 'g_a', results: [f(4.5), f(5.5), f(6.5), f(7.5)] }]);
+    expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toEqual(['service:n1:app.web']);
+  });
+
+  it('TRIGGERED сразу после восстановления родителя (серия началась при нём) инцидент не открывает', () => {
+    down(at(0), 'n1', false);
+    down(at(10), 'n1', true);
+    for (const p of ['p1', 'p2']) gatus(at(11), 'svc.a', 'TRIGGERED', p);
+    expect(incidents().filter((i) => i.state === 'open')).toHaveLength(0);
+    for (const p of ['p1', 'p2']) gatus(at(14), 'svc.a', 'TRIGGERED', p);
+    expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toEqual(['service:n1:app.web']);
+  });
+
   it('поглощённый закрывается молча вместе с родителем, живой отказ открывается с уведомлением', () => {
     for (const p of ['p1', 'p2']) gatus(at(0), 'svc.a', 'TRIGGERED', p);
     down(at(1), 'n1', false);

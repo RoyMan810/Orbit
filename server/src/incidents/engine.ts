@@ -225,6 +225,8 @@ function recordGatusImpl(db: Db, ctx: Ctx, e: { point: string; group?: string; n
   if (!c) return false;
   const fail = e.state === 'TRIGGERED';
   const first = iso(new Date(ctx.now.getTime() - (c.failure_threshold - 1) * c.interval_s * 1000));
+  // серия неудач началась при лежащем предке: решает сверка по результатам после его восстановления
+  if (fail && Date.parse(first) <= parentRecoveredAt(db, c) && !active(db, c.object)) return true;
   setSignal(db, ctx, c.id, e.point, fail ? 'fail' : 'ok', { firstFail: first });
   reevaluate(db, ctx, c.id);
   return true;
@@ -339,6 +341,14 @@ function tickImpl(db: Db, ctx: Ctx): void {
 
 export interface GatusStatus { key: string; results?: { success: boolean; timestamp?: string }[] }
 
+/** Время последнего закрытия инцидента на объекте-предке проверки (мс) или 0. */
+function parentRecoveredAt(db: Db, c: Check): number {
+  const objs = ancestors(db, dependsOf(c));
+  if (!objs.length) return 0;
+  const r = row<{ t: string | null }>(db, `SELECT MAX(closed_at) AS t FROM incidents WHERE object IN (${objs.map(() => '?').join(',')})`, ...objs);
+  return r?.t ? Date.parse(r.t) : 0;
+}
+
 /** statuses = null: точка недоступна, её сигналы «неизвестно». */
 function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStatus[] | null): void {
   db.prepare('INSERT INTO point_status (point, readable, at) VALUES (?, ?, ?) ON CONFLICT (point) DO UPDATE SET readable = excluded.readable, at = excluded.at').run(point, statuses === null ? 0 : 1, iso(ctx.now));
@@ -348,6 +358,10 @@ function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStat
     // после сброса сигнала в unknown (закрытие родителя, недоступная точка) верны только результаты позже сброса
     const prev = row<Sig & { changed_at: string }>(db, 'SELECT * FROM signals WHERE check_id = ? AND point = ?', c.id, point);
     if (prev?.state === 'unknown') res = res.filter((r) => Date.parse(r.timestamp ?? '') > Date.parse(prev.changed_at));
+    // и только позже последнего восстановления предка: отказы при лежащем родителе его следствие, даже если сигнала
+    // ещё не было или он не дошёл до порога (стенд A7, шаг 5: сервер панели закрылся, через 1 с открылись его сайты)
+    const recovered = parentRecoveredAt(db, c);
+    if (recovered) res = res.filter((r) => Date.parse(r.timestamp ?? '') > recovered);
     const tail = (n: number) => (res.length >= n ? res.slice(-n) : []);
     const okRun = tail(c.success_threshold);
     const failRun = tail(c.failure_threshold);
