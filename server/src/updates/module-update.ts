@@ -33,6 +33,8 @@ export interface UpdateDeps extends BackupDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Подмена бэкапа pre_update в тестах. */
   backup?: (server: string, author: string) => Promise<BackupOutcome>;
+  /** Подмена копии контроллера (scope ctl, pre_update) в тестах. */
+  backupController?: (server: string, author: string) => Promise<BackupOutcome>;
   /** Восстановление копии для отката миграции (restore.ts); без неё откат возвращает 501. Бросает BackupError при отказе до запуска. */
   restore?: (a: RollbackRestore) => Promise<{ procedure_id: number; done: Promise<void> }>;
 }
@@ -67,6 +69,8 @@ export interface UpdatePlan {
   role: string;
   stacks: { stack: string; server: string; role: string; migrates_on_start: boolean }[];
   backup_servers: string[];
+  /** Сервер-контроллер, чьи стеки обновляются без своего backup роли: перед обновлением делается копия контроллера (scope ctl). */
+  controller_backup: string | null;
   window_minutes: number;
   steps: { id: string; stack: string; summary: string; diff?: string; dangerous: boolean }[];
   hash: string;
@@ -144,6 +148,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
     module: req.module, image: req.image, from: { tag: cur.tag, digest: cur.digest }, to, unpin, verified, role: lock.role ?? '',
     stacks: stacks.map((s) => ({ stack: s.name, server: s.server, role: s.role, migrates_on_start: migrates(d, s.module, s.role) })),
     backup_servers: backupServers,
+    controller_backup: stacks.find((s) => t.servers.find((x) => x.id === s.server)?.roles.includes('controller') && !d.registry.get(s.module)?.roles[s.role]?.backup)?.server ?? null,
     window_minutes: t.maintenance?.update_window_minutes ?? DEFAULT_WINDOW_MIN,
     steps: steps.map((s) => ({ id: s.id, stack: s.stack, summary: s.summary, ...(s.diff ? { diff: s.diff } : {}), dangerous: s.dangerous })),
     hash: '',
@@ -186,6 +191,9 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
     // бэкапы независимых серверов
     const backups = new Map<string, BackupOutcome>();
     await Promise.all(p.backup_servers.filter((s) => !down.has(s)).map(async (s) => backups.set(s, await (d.backup ?? ((sv, a) => defaultBackup(d, sv, a)))(s, author))));
+    // копия контроллера для его стеков (ingress, Gatus) без backup у роли: после копий сервисов, чтобы не занять сервер дважды
+    let ctlBackup: BackupOutcome | null = null;
+    if (p.controller_backup && !down.has(p.controller_backup)) ctlBackup = await (d.backupController ?? ((sv, a) => defaultBackup(d, sv, a, 'controller')))(p.controller_backup, author);
     const pinsBefore = p._pins.before;
     const apply = (pins: ImagePin[], st: UpdatePlan['stacks'][number]) => deployStack(d, p.module, st, pins, author, id);
     let pinned = false;
@@ -208,6 +216,11 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
       if (down.has(st.server)) {
         warnings.push(`сервер ${st.server} недоступен: стек ${st.stack} пропущен`);
         push({ state: 'skipped', detail: 'сервер недоступен' });
+        continue;
+      }
+      if (ctlBackup && !ctlBackup.ok && st.server === p.controller_backup && !d.registry.get(p.module)?.roles[st.role]?.backup) {
+        warnings.push(`копия контроллера не сделана (${ctlBackup.error}): стек ${st.stack} не обновляется`);
+        push({ state: 'skipped', detail: `нет копии контроллера: ${ctlBackup.error}` });
         continue;
       }
       const b = backups.get(st.server);

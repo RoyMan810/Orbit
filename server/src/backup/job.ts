@@ -84,7 +84,7 @@ const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const fileName = (p: string) => p.replace(/^\.+/, '').replace(/[^A-Za-z0-9._-]+/g, '_').toLowerCase();
 
 /** Задание `run`: scope service из манифестов ролей сервера, scope controller (ctl) из состава контроллера (controller.ts). ca: у Orbit свой корневой сертификат. */
-export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: string, level: Level, extra: { pre?: string[]; scope?: 'service' | 'controller'; ca?: boolean } = {}): BuiltBackup {
+export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: string, level: Level, extra: { pre?: string[]; scope?: 'service' | 'controller'; ca?: boolean; kmImage?: string } = {}): BuiltBackup {
   const roles = placedRoles(t, registry).filter((p) => p.server.id === server);
   const own = roles.find((p) => p.name === 'backup' && p.moduleId && p.role.stack);
   if (!own?.role.stack) throw new BackupError(`На сервере "${server}" нет роли backup`);
@@ -97,7 +97,8 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
   const controller = extra.scope === 'controller';
   if (controller) {
     if (!t.servers.find((s) => s.id === server)?.roles.includes('controller')) throw new BackupError(`Сервер "${server}" не контроллер`);
-    const c = controllerParts(t, registry, server, extra.ca ?? !!process.env.NODE_EXTRA_CA_CERTS);
+    if (!extra.kmImage) throw new BackupError('не задан образ km (komodo-cli) версии работающего Core');
+    const c = controllerParts(t, registry, server, extra.ca ?? !!process.env.NODE_EXTRA_CA_CERTS, extra.kmImage);
     for (const v of c.volumes) { job.volumes.push(v.name); mounts.push(`${v.volume}:/backup/volumes/${v.name}:ro`); }
     for (const f of c.files) { job.files.push(f.name); mounts.push(`${f.path}:/backup/files/${f.name}:ro`); }
     job.pre = c.pre;

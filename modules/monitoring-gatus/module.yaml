@@ -63,3 +63,9 @@ roles:
         - {template: probe/Dockerfile, path: probe/Dockerfile}
         - {template: probe/lib.ts, path: probe/lib.ts}
         - {template: probe/probe.ts, path: probe/probe.ts}
+# Образ Gatus обновляется процедурой модуля (ТЗ 13): окно, копия контроллера, проверка Docker, автооткат на прежний digest.
+# Не проверено на стенде: формы тегов релизов TwiN/gatus (v5.x.y) и ghcr.io/twin/gatus; закреплённый тег stable плавающий, обновление идёт на версионный тег.
+images: images.lock
+updates:
+  sources:
+    - {image: ghcr.io/twin/gatus, github: TwiN/gatus, tag_prefix: v}

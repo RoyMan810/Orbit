@@ -14,7 +14,8 @@ import { Decrypter } from 'age-encryption';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
-import { controllerParts, KM_IMAGE } from '../backup/controller.ts';
+import { controllerParts } from '../backup/controller.ts';
+import { controllerKomodoTag, requireKomodoCliImage } from '../updates/controller-compat.ts';
 import { BackupError, FILE_PATTERN } from '../backup/job.ts';
 import { SECRET_RE } from '../backup/key.ts';
 import { appliedTopology } from '../backup/run.ts';
@@ -106,6 +107,8 @@ export interface ArchiveInfo {
   file: string;
   /** Версия Komodo из compose.env архива. */
   komodoVersion: string;
+  /** Образ km (komodo-cli) этой версии по digest из compat.yaml. */
+  kmImage: string;
   hasKeys: boolean;
   hasCa: boolean;
   /** Стеки из архива: роль, каталог на хосте, имя в архиве. */
@@ -116,12 +119,11 @@ export interface ArchiveInfo {
   warnings: string[];
 }
 
-const komodoTag = () => KM_IMAGE.match(/komodo-cli:([^@]+)@/)![1];
 const envValue = (env: string, key: string): string | undefined => env.match(new RegExp(`^${key}=(?:"([^"\\n]*)"|([^\\s#]*))`, 'm'))?.slice(1).find((x) => x !== undefined);
 const nonEmptyDir = (p: string) => existsSync(p) && statSync(p).isDirectory() && readdirSync(p).length > 0;
 
-/** Проверка распакованного архива (out/backup) до любых изменений. Бросает RestoreRefusal. */
-export function checkArchive(out: string, file: string, config: Pick<Config, 'komodoPublicUrl'>, registry: ModuleRegistry): ArchiveInfo {
+/** Проверка распакованного архива (out/backup) до любых изменений. installed: версия Komodo этой установки. Бросает RestoreRefusal. */
+export function checkArchive(out: string, file: string, config: Pick<Config, 'komodoPublicUrl'>, registry: ModuleRegistry, installed: string): ArchiveInfo {
   const src = join(out, 'backup');
   const refuse = (code: string, m: string): never => { throw new RestoreRefusal(code, m); };
   if (!existsSync(src)) refuse('not_controller', 'В архиве нет каталога backup/: это не копия Orbit.');
@@ -151,7 +153,13 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   if (!existsSync(join(src, 'files/orbit.secrets'))) refuse('no_orbit_secrets', 'В архиве нет секретов Orbit.');
   const version = envValue(env, 'COMPOSE_KOMODO_IMAGE_TAG');
   if (!version) return refuse('no_version', 'В compose.env архива нет версии Komodo.');
-  if (version !== komodoTag()) refuse('komodo_version', `Версия Komodo в архиве (${version}) не совпадает с установленной (${komodoTag()}). Установите контроллер той версии Orbit, которой сделана копия.`);
+  if (version !== installed) refuse('komodo_version', `Версия Komodo в архиве (${version}) не совпадает с установленной (${installed}). Установите контроллер той версии Orbit, которой сделана копия.`);
+  let kmImage: string;
+  try {
+    kmImage = requireKomodoCliImage(version);
+  } catch (e) {
+    return refuse('komodo_not_in_compat', msg(e));
+  }
 
   const warnings: string[] = [];
   const hasKeys = nonEmptyDir(join(src, 'volumes/komodo.keys'));
@@ -176,7 +184,7 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   const entries: ArchiveInfo['entries'] = [];
   const ctl = topology?.servers.find((s) => s.roles.includes('controller'));
   if (topology && ctl) {
-    const parts = controllerParts(topology, registry, ctl.id, existsSync(join(src, 'files/orbit.ca')));
+    const parts = controllerParts(topology, registry, ctl.id, existsSync(join(src, 'files/orbit.ca')), kmImage);
     for (const f of parts.files) {
       if (FIXED_FILES.has(f.name) || !existsSync(join(src, 'files', f.name))) continue;
       entries.push({ role: f.name.endsWith('.ingress') ? 'ingress' : 'monitoring', path: f.path, name: f.name });
@@ -187,7 +195,7 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   const kmExpect = km.counts;
   if (km.unparsed.length) warnings.push(`В manifest.json не удалось разобрать строки счётчиков km (${km.unparsed.length}): сверка по ним не выполняется.`);
   if (!kmExpect.length) warnings.push('В manifest.json нет счётчиков km: сверка числа восстановленных записей невозможна, проверяется только вывод km на ошибки.');
-  return { file, komodoVersion: version, hasKeys, hasCa: existsSync(join(src, 'files/orbit.ca')), entries, kmExpect, komodoHostMatches, warnings };
+  return { file, komodoVersion: version, kmImage, hasKeys, hasCa: existsSync(join(src, 'files/orbit.ca')), entries, kmExpect, komodoHostMatches, warnings };
 }
 
 export interface RestorePlan {
@@ -269,7 +277,7 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
   await copyFile(SCRIPT, join(dir, 'controller-restore.sh'));
   await chmod(join(dir, 'controller-restore.sh'), 0o700);
   const w = (name: string, data: string) => writeFile(join(dir, name), data, { mode: 0o600 });
-  await w('restore.env', `KM_IMAGE='${KM_IMAGE}'\nHAS_KEYS=${info.hasKeys ? 1 : 0}\n`);
+  await w('restore.env', `KM_IMAGE='${info.kmImage}'\nHAS_KEYS=${info.hasKeys ? 1 : 0}\n`);
   await w('km-expect.txt', info.kmExpect.map((c) => `${c.name}\t${c.count}\n`).join(''));
   await w('entries.tsv', info.entries.map((e) => `${e.role}\t${e.path}\t${e.name}\n`).join(''));
   const now = new Date().toISOString();
@@ -431,7 +439,7 @@ export function registerControllerRestore(app: FastifyInstance, d: RestoreRouteD
         await extractArchive(src, key, restoreDir(d.config));
         await rm(src, { force: true, maxRetries: 5, retryDelay: 50 }); // зашифрованный файл больше не нужен
         // распаковка пишет backup/ прямо в каталог восстановления
-        const info = checkArchive(restoreDir(d.config), file, d.config, d.registry);
+        const info = checkArchive(restoreDir(d.config), file, d.config, d.registry, controllerKomodoTag(d.db));
         prepared = info;
         return reply.headers(noStore).send(buildPlan(info));
       } catch (e) {

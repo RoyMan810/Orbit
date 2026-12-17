@@ -59,7 +59,7 @@ export async function buildApp(
     : undefined);
   app.addHook('onClose', async () => restoreWatcher.stop());
   // итог обновления контроллера (скрипт на хосте пережил перезапуск Orbit): журнал, Telegram, закрытие окна
-  const upgradeWatcher = startUpgradeWatcher(db, config, app.log);
+  const upgradeWatcher = startUpgradeWatcher(db, config, app.log, async () => (await (await serviceClient({ config })).getVersion()).version);
   app.addHook('onClose', async () => upgradeWatcher.stop());
   // прерванная замена ключа бэкапов: файл и публичный ключ в настройках не должны расходиться
   await reconcileKey(db, config.secretsDir);

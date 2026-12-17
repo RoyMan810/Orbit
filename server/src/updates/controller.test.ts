@@ -10,6 +10,7 @@ import { loadModules } from '../modules/registry.ts';
 import { getSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
 import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, updateServers, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
+import { requireKomodoCliImage } from './controller-compat.ts';
 import { checkVersions } from './versions.ts';
 
 const D = (c: string) => `sha256:${c.repeat(64)}`;
@@ -65,6 +66,21 @@ describe('план', () => {
     expect(p.steps.map((s) => s.id)).toEqual(['backup', 'komodo', 'after']);
     expect(p.steps.find((s) => s.id === 'komodo')!.dangerous).toBe(true);
     expect((await planController(deps(), { komodo_tag: '2.3.5', confirm_unverified: true })).hash).toBe(p.hash);
+  });
+  it('версии Core нет в compat: план отказывает (образ km для дампа неизвестен)', async () => {
+    version = '2.3.0';
+    expect(await code(planController(deps(), { komodo_tag: '2.3.5', confirm_unverified: true }))).toBe('compat_unknown');
+  });
+  it('образ km в плане и в upgrade.env берётся по версии работающего Core, версия цели и исходная передаются скрипту', async () => {
+    const d = deps();
+    const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    expect(plan.komodo!.km_image).toBe(requireKomodoCliImage('2.3.4'));
+    expect(plan.steps.find((s) => s.id === 'komodo')!.summary).toContain('нет в compat.yaml');
+    await startControllerUpdate(d, plan, 'admin').done;
+    const env = readFileSync(join(dir, 'upgrade/upgrade.env'), 'utf8');
+    expect(env).toContain(`KM_IMAGE='${requireKomodoCliImage('2.3.4')}'`);
+    expect(env).toContain("CORE_VERSION='2.3.5'");
+    expect(env).toContain("FROM_VERSION='2.3.4'");
   });
   it('Komodo недоступен: версия Core неизвестна, план не строится', async () => {
     const d = deps({ client: { ...deps().client, getVersion: async () => { throw new Error('down'); } } as never });
@@ -136,6 +152,24 @@ describe('итог после перезапуска Orbit', () => {
     expect(existsSync(join(dir, 'upgrade'))).toBe(false);
     expect(JSON.parse(getSetting(db, 'controller.upgrade_last')!)).toMatchObject({ state: 'ok' });
   });
+  it('версия Core после обновления: подтверждена или не подтверждена записывается в итог', async () => {
+    for (const [got, ok] of [['2.3.5', true], ['2.3.4', false]] as const) {
+      const { d, id } = await start();
+      writeResult(d, { state: 'ok', steps: [{ step: 'komodo', ok: true, at: 'x' }] });
+      await finalizeUpgrade(db, d.config, async () => got);
+      const steps = (JSON.parse(proc(id).details) as { steps: { step: string; ok: boolean; note: string }[] }).steps;
+      expect(steps.at(-1)).toMatchObject({ step: 'version', ok });
+      expect(steps.at(-1)!.note).toContain(ok ? 'подтверждена' : 'не подтверждена');
+      db.prepare('DELETE FROM procedures').run();
+    }
+  });
+  it('GetVersion не ответил: версия не подтверждена, итог процедуры не меняется', async () => {
+    const { d, id } = await start();
+    writeResult(d, { state: 'ok', steps: [{ step: 'komodo', ok: true, at: 'x' }] });
+    await finalizeUpgrade(db, d.config, async () => { throw new Error('down'); });
+    expect(proc(id).status).toBe('succeeded');
+    expect((JSON.parse(proc(id).details) as { steps: { ok: boolean }[] }).steps.at(-1)!.ok).toBe(false);
+  });
   it('failed с откатом: процедура failed, версия Komodo не меняется', async () => {
     const { d, id } = await start();
     writeResult(d, { state: 'failed', error: 'komodo: откат', steps: [{ step: 'komodo', ok: false, at: 'x', rolled_back: true }] });
@@ -187,6 +221,19 @@ describe('итог после перезапуска Orbit', () => {
     expect(decode((terminal.mock.calls[0] as [string, string])[1])).toContain('docker load -i /opt/orbit/orbit/data/orbit-images/');
     expect(readImages(db)).toHaveLength(1);
     expect(readdirSyncSafe(join(dir, 'orbit-images'))).toEqual([]);
+  });
+  it('тот же тег, что у работающего образа: отказ до docker load', async () => {
+    const d = deps(); d.config.orbitImage = 'orbit:0.6.0';
+    await expect(uploadOrbitImage(d, Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/уже работает/);
+    expect(terminal).not.toHaveBeenCalled();
+  });
+  it('другой тег, но тот же ID, что у работающего: отказ, лишний тег снимается, записи нет', async () => {
+    const d = deps(); d.config.orbitImage = 'orbit:0.5.0';
+    terminal.mockResolvedValue({ lines: [load('0.6.0'), `ORBIT_RUNNING_ID=${D('c')}`], exitCode: 0 });
+    await expect(uploadOrbitImage(d, Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/тот же образ/);
+    expect(decode((terminal.mock.calls[0] as [string, string])[1])).toContain("docker image inspect -f '{{.Id}}' 'orbit:0.5.0'");
+    expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain("docker rmi 'orbit:0.6.0'");
+    expect(readImages(db)).toEqual([]);
   });
   it('исход docker load неизвестен (обрыв): запись не создаётся', async () => {
     terminal.mockResolvedValue({ lines: [], exitCode: null });
@@ -246,5 +293,12 @@ describe('версии контроллера', () => {
     await checkVersions({ db, registry, log, fetch: fetchStub });
     await checkVersions({ db, registry, log, fetch: (async () => new Response('', { status: 500 })) as never });
     expect(db.prepare("SELECT available_tag, error FROM versions WHERE module = 'controller'").get()).toMatchObject({ available_tag: '2.3.5', error: expect.stringContaining('500') });
+  });
+});
+
+describe('образ km по версии (compat.yaml)', () => {
+  it('известная версия даёт cli по digest, неизвестная отказ с причиной', () => {
+    expect(requireKomodoCliImage('v2.3.4')).toMatch(/^ghcr\.io\/moghtech\/komodo-cli:2\.3\.4@sha256:[0-9a-f]{64}$/);
+    expect(() => requireKomodoCliImage('2.9.9')).toThrow(/нет в installer\/compat\.yaml/);
   });
 });

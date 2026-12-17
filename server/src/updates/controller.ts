@@ -13,7 +13,6 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
 import { BackupError } from '../backup/job.ts';
 import { appliedTopology, type BackupDeps } from '../backup/run.ts';
-import { KM_IMAGE } from '../backup/controller.ts';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { hostCommand } from '../firewall/host.ts';
@@ -22,10 +21,10 @@ import type { KomodoClient } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { CONTROLLER_MODULE, isKomodoVerified, loadControllerCompat } from './controller-compat.ts';
+import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
-import { controllerKomodoTag, fetchDigest } from './versions.ts';
+import { fetchDigest } from './versions.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
 export const HOST_UPGRADE_DIR = '/opt/orbit/orbit/data/upgrade';
@@ -50,7 +49,7 @@ export class ControllerRefusal extends Error {
 
 export type ControllerClient = Pick<KomodoClient, 'executeTerminal' | 'listServers' | 'getVersion'>;
 export interface ControllerDeps extends BackupDeps {
-  config: Pick<Config, 'secretsDir' | 'komodoUrl' | 'dataDir' | 'controller'>;
+  config: Pick<Config, 'secretsDir' | 'komodoUrl' | 'dataDir' | 'controller'> & Partial<Pick<Config, 'orbitImage'>>;
   client: ControllerClient;
   fetch?: typeof fetch;
   /** Подмена бэкапа в тестах. */
@@ -117,11 +116,21 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     const tag = tags[0];
     if (!/^[A-Za-z0-9./_-]+:[A-Za-z0-9._-]+$/.test(tag)) throw new BackupError(`Некорректный тег образа: ${tag}`);
     if (isFloating(tag.split(':').pop()!)) throw new BackupError(`Тег ${tag} плавающий: нужен уникальный тег версии, иначе откат на прежний образ невозможен`);
-    const script = `docker load -i ${HOST_IMAGES_DIR}/${name}.tar && docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}} ORBIT_VERSION={{index .Config.Labels "org.opencontainers.image.version"}}' '${tag}'`;
+    // тот же тег, что у работающего образа: docker load перетёр бы его, прежний образ остался бы без тега и откат стал бы невозможен
+    const running = d.config.orbitImage ?? null;
+    const same = 'Этот образ уже работает: откат был бы невозможен. Загрузите образ с другим тегом версии.';
+    if (running && (tag === running || tag === running.replace(/@sha256:[0-9a-f]{64}$/, ''))) throw new BackupError(`Тег ${tag} совпадает с тегом работающего образа Orbit. ${same}`);
+    // ID работающего образа берётся до загрузки (после неё тег мог бы указывать уже на новый)
+    const pre = running ? `R=$(docker image inspect -f '{{.Id}}' '${running}' 2>/dev/null); ` : 'R=; ';
+    const script = `${pre}docker load -i ${HOST_IMAGES_DIR}/${name}.tar && docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}} ORBIT_VERSION={{index .Config.Labels "org.opencontainers.image.version"}}' '${tag}' && echo "ORBIT_RUNNING_ID=$R"`;
     const r = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(script, true), 'orbit-image-load', 15 * 60_000);
     if (r.exitCode === null) throw new BackupError('Исход docker load неизвестен: проверьте образы на хосте контроллера');
     const info = /ORBIT_IMAGE_ID=(sha256:[0-9a-f]{64}) ORBIT_VERSION=(.*)$/m.exec(r.lines.join('\n'));
     if (r.exitCode !== 0 || !info) throw new BackupError(`docker load не удался (код ${r.exitCode}): ${r.lines.slice(-3).join(' ').slice(0, 200)}`);
+    if (info[1] === /ORBIT_RUNNING_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'))?.[1]) {
+      await d.client.executeTerminal(d.config.controller.serverName, hostCommand(`docker rmi '${tag}'`, true), 'orbit-image-load', 2 * 60_000).catch(() => undefined); // снять лишний тег
+      throw new BackupError(`Тег ${tag} указывает на тот же образ (ID), что работает сейчас. ${same}`);
+    }
     const row: OrbitImage = { id: name, tag, image_id: info[1], version: info[2].trim() || tag.split(':').pop()!, bytes, loaded_at: (d.now ?? (() => new Date()))().toISOString() };
     writeImages(d.db, [...readImages(d.db).filter((i) => i.tag !== tag), row]);
     addRevision(d.db, author, `Обновления: загружен образ Orbit ${tag}`, { image_id: row.image_id, bytes });
@@ -159,7 +168,7 @@ export interface ControllerRequest {
   confirm_unverified?: boolean;
 }
 export interface ControllerPlan {
-  komodo: { from: string; to: { tag: string; core: string; periphery: string }; verified: boolean } | null;
+  komodo: { from: string; to: { tag: string; core: string; periphery: string }; verified: boolean; km_image: string } | null;
   orbit: { to: { id: string; tag: string; image_id: string; version: string } } | null;
   server: string;
   window_minutes: number;
@@ -192,6 +201,13 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил, версия Core неизвестна: ${msg(e)}`);
     }
     if (from === tag) throw new ControllerRefusal('same_version', `Core уже версии ${tag}.`);
+    // дамп и откат БД идут утилитой km версии работающего Core (from), а не новой
+    let kmImage: string;
+    try {
+      kmImage = requireKomodoCliImage(from);
+    } catch (e) {
+      throw new ControllerRefusal('compat_unknown', msg(e));
+    }
     const verified = isKomodoVerified(tag);
     if (!verified && !req.confirm_unverified) throw new ControllerRefusal('unverified', `Версия Komodo ${tag} не проверена Orbit (нет в installer/compat.yaml). Для установки нужен confirm_unverified.`);
     const c = loadControllerCompat().sources.komodo.images;
@@ -201,8 +217,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
     } catch (e) {
       throw new ControllerRefusal('digest_unknown', `Digest образов Komodo ${tag} не получен: ${msg(e)}`);
     }
-    komodo = { from, to: { tag, core, periphery }, verified };
-    steps.push({ id: 'komodo', summary: `Komodo Core и periphery контроллера ${from} → ${tag} (образы по digest, БД Komodo не обновляется; дамп БД для отката при миграции). Core и интерфейс Komodo недоступны несколько минут`, dangerous: true });
+    komodo = { from, to: { tag, core, periphery }, verified, km_image: kmImage };
+    steps.push({ id: 'komodo', summary: `Komodo Core и periphery контроллера ${from} → ${tag} (образы по digest, БД Komodo не обновляется; дамп БД для отката при миграции). Core и интерфейс Komodo недоступны несколько минут${verified ? '' : `. Версии ${tag} нет в compat.yaml: копия контроллера после обновления будет отказывать, пока версию не добавят (digest образа cli)`}`, dangerous: true });
   }
   let orbit: ControllerPlan['orbit'] = null;
   if (req.orbit_image) {
@@ -267,8 +283,8 @@ export async function launchUpgrade(d: Pick<ControllerDeps, 'config' | 'client'>
   await chmod(join(dir, 'controller-upgrade.sh'), 0o700);
   const q = (s: string) => `'${s}'`;
   const env = [
-    `DO_KOMODO=${plan.komodo ? 1 : 0}`, `DO_ORBIT=${plan.orbit ? 1 : 0}`, `KM_IMAGE=${q(KM_IMAGE)}`,
-    ...(plan.komodo ? [`CORE_IMAGE=${q(`${loadControllerCompat().sources.komodo.images.core}:${plan.komodo.to.tag}@${plan.komodo.to.core}`)}`, `PERIPHERY_IMAGE=${q(`${loadControllerCompat().sources.komodo.images.periphery}:${plan.komodo.to.tag}@${plan.komodo.to.periphery}`)}`] : []),
+    `DO_KOMODO=${plan.komodo ? 1 : 0}`, `DO_ORBIT=${plan.orbit ? 1 : 0}`,
+    ...(plan.komodo ? [`KM_IMAGE=${q(plan.komodo.km_image)}`, `CORE_VERSION=${q(plan.komodo.to.tag)}`, `FROM_VERSION=${q(plan.komodo.from)}`, `CORE_IMAGE=${q(`${loadControllerCompat().sources.komodo.images.core}:${plan.komodo.to.tag}@${plan.komodo.to.core}`)}`, `PERIPHERY_IMAGE=${q(`${loadControllerCompat().sources.komodo.images.periphery}:${plan.komodo.to.tag}@${plan.komodo.to.periphery}`)}`] : []),
     ...(plan.orbit ? [`ORBIT_IMAGE=${q(plan.orbit.to.tag)}`, `ORBIT_IMAGE_ID=${q(plan.orbit.to.image_id)}`] : []),
   ].join('\n');
   await writeFile(join(dir, 'upgrade.env'), `${env}\n`, { mode: 0o600 });
@@ -302,7 +318,7 @@ export interface LastUpgrade { at: string; state: 'ok' | 'failed' | 'unknown'; e
  * закрытие окна, удаление каталога. state running оставляет всё как есть; running дольше часа без записей скрипта = «исход неизвестен».
  * Возвращает true, пока обновление ещё идёт.
  */
-export async function finalizeUpgrade(db: Db, config: Pick<Config, 'dataDir'>): Promise<boolean> {
+export async function finalizeUpgrade(db: Db, config: Pick<Config, 'dataDir'>, getVersion?: () => Promise<string>): Promise<boolean> {
   const p = pending(db);
   if (!p) {
     if (existsSync(upgradeDir(config)) && !starting) await rm(upgradeDir(config), { recursive: true, force: true });
@@ -321,6 +337,19 @@ export async function finalizeUpgrade(db: Db, config: Pick<Config, 'dataDir'>): 
   } else {
     state = r.state; error = r.error; steps = r.steps;
   }
+  // сверка версии Core через API (служебным ключом) после старта Orbit: «подтверждена» или «не подтверждена» в итоге процедуры
+  if (p.komodo_tag && steps.some((s) => s.step === 'komodo' && s.ok)) {
+    let note: string;
+    let ok = false;
+    try {
+      const v = getVersion ? stripV(await getVersion()) : null;
+      ok = v === p.komodo_tag;
+      note = v === null ? 'версия не проверялась' : ok ? `версия Core ${v} подтверждена через API` : `Core отвечает версией ${v}, ожидалась ${p.komodo_tag}: версия не подтверждена`;
+    } catch (e) {
+      note = `версия Core не подтверждена: GetVersion не ответил (${msg(e)})`;
+    }
+    steps = [...steps, { step: 'version', ok, at: new Date().toISOString(), note }];
+  }
   setPending(db, null);
   if (p.window_id) db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(p.window_id);
   const done = steps.some((s) => s.step === 'komodo' && s.ok);
@@ -335,8 +364,8 @@ export async function finalizeUpgrade(db: Db, config: Pick<Config, 'dataDir'>): 
   return false;
 }
 
-export function startUpgradeWatcher(db: Db, config: Pick<Config, 'dataDir'>, log: { warn(o: object, m: string): void }): { stop(): void } {
-  const tick = () => void finalizeUpgrade(db, config).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка обновления контроллера'));
+export function startUpgradeWatcher(db: Db, config: Pick<Config, 'dataDir'>, log: { warn(o: object, m: string): void }, getVersion?: () => Promise<string>): { stop(): void } {
+  const tick = () => void finalizeUpgrade(db, config, getVersion).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка обновления контроллера'));
   tick();
   const timer = setInterval(tick, 5000);
   timer.unref();
@@ -433,6 +462,7 @@ export function registerControllerUpdates(app: FastifyInstance, d: ControllerRou
         status: !v || v.error || !target ? 'unknown' : available && available !== target ? 'update_available' : 'current',
       },
       images: readImages(d.db),
+      orbit: { image: d.config.orbitImage ?? null },
       running: isUpgrading(d.db), procedure_id: p?.procedure_id ?? null,
       last: last ? (JSON.parse(last) as LastUpgrade) : null,
       // серверы с periphery не той версии, что Core (после обновления контроллера: «устарело»)

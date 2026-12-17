@@ -10,6 +10,7 @@ interface CtlImage { id: string; tag: string; image_id: string; version: string;
 interface CtlStep { step: string; ok: boolean; error?: string; rolled_back?: boolean; note?: string }
 interface CtlState {
   komodo: { current: string | null; current_error: string | null; available: string | null; verified: boolean; checked_at: string | null; error: string | null; status: 'current' | 'update_available' | 'unknown' };
+  orbit: { image: string | null };
   images: CtlImage[]; running: boolean; procedure_id: number | null;
   last: { at: string; state: 'ok' | 'failed' | 'unknown'; error: string | null; steps: CtlStep[]; komodo: string | null; orbit: string | null; procedure_id: number } | null;
   servers: { name: string; state: string | null; version: string | null; behind: boolean }[];
@@ -135,6 +136,7 @@ export function ControllerUpdates() {
       </table>
       <h4>{t.orbit}</h4>
       <p><small>{t.orbitHint}</small></p>
+      <p>{t.orbitCurrent}: <code>{s.orbit.image ?? t.unknown}</code></p>
       {s.images.length === 0 ? <p>{t.noImages}</p> : (
         <ul>{s.images.map((i) => <li key={i.id}>{i.tag} ({i.version}, {fmtBytes(i.bytes)}) <button disabled={busy} onClick={() => void del(i.id)}>{t.del}</button></li>)}</ul>
       )}

@@ -42,3 +42,9 @@ roles:
       post_deploy: sh ./certs.sh issue
 hooks:
   firewall: hooks/firewall.ts
+# nginx обновляется процедурой модуля (ТЗ 13). Образ acme.sh (плавающий latest по digest) в источники не входит: меняется релизом Orbit.
+# Не проверено на стенде: релизы nginx/nginx на GitHub с тегом release-X.Y.Z и соответствие тегов Docker Hub nginx:X.Y.Z (по Context7 и официальным страницам не сверялось).
+images: images.lock
+updates:
+  sources:
+    - {image: nginx, github: nginx/nginx, release_prefix: release-}

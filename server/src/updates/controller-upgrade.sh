@@ -2,7 +2,7 @@
 # Обновление контроллера (ТЗ 13, A13, ADR 0007): Komodo Core и periphery контроллера, затем Orbit.
 # Работает на хосте контроллера отдельным юнитом (`systemd-run --unit orbit-upgrade --collect`, стенд M6 S7): юнит переживает перезапуск
 # Core, periphery и Orbit. Запускает Orbit: server/src/updates/controller.ts кладёт скрипт и upgrade.env в <каталог>.
-# Использование: controller-upgrade.sh <каталог>. upgrade.env: DO_KOMODO, CORE_IMAGE, PERIPHERY_IMAGE, KM_IMAGE, DO_ORBIT, ORBIT_IMAGE, ORBIT_IMAGE_ID.
+# Использование: controller-upgrade.sh <каталог>. upgrade.env: DO_KOMODO, CORE_VERSION, FROM_VERSION, CORE_IMAGE, PERIPHERY_IMAGE, KM_IMAGE (cli версии FROM_VERSION), DO_ORBIT, ORBIT_IMAGE, ORBIT_IMAGE_ID.
 # Итог по шагам: <каталог>/result.json (тот же формат, что у controller-restore.sh). Шаги: dump, komodo, orbit.
 # Сбой шага возвращает прежний compose ТОЛЬКО этого шага; прежние успешные шаги остаются. Повтор безопасен: уже обновлённый шаг только проверяется.
 # Официальной страницы обновления Komodo 2.3.4 нет: процедура = смена image в compose, pull и up -d (docs/m6/research-komodo.md, раздел 3).
@@ -47,14 +47,14 @@ OC=$O/compose.yaml
 dc() { docker compose -p komodo -f "$KC" --env-file "$KOMODO/compose.env" "$@"; }
 oc() { docker compose -p orbit -f "$OC" "$@"; }
 
-# Core отвечает HTTP на 127.0.0.1:9120 (любой код: проверка точной версии и связи periphery делается Orbit после старта),
-# контейнеры core и periphery running и не перезапускаются STABLE секунд.
+# Core: неавторизованный GET /version на 127.0.0.1:9120 отдаёт версию (исходники Komodo v2.3.4, bin/core/src/api/mod.rs; на стенде не проверено)
+# и она равна ожидаемой, контейнеры core и periphery running и не перезапускаются STABLE секунд. Связь periphery и GetVersion проверяет Orbit после старта.
 containers_state() { docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$@" 2>/dev/null; }
-wait_komodo() {
-  local i=0 code ids a b
+wait_komodo() { # wait_komodo ожидаемая_версия
+  local i=0 code ids a b want=$1
   while [ "$i" -lt "$WAIT" ]; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:9120/ 2>/dev/null || true)
-    if [ -n "$code" ] && [ "$code" != 000 ]; then
+    code=$(curl -fsS -m 5 http://127.0.0.1:9120/version 2>/dev/null | tr -d '[:space:]v' || true)
+    if [ -n "$code" ] && [ "$code" = "$want" ]; then
       ids=$(dc ps -q core periphery 2>/dev/null | tr '\n' ' ')
       if [ -n "$ids" ]; then
         # shellcheck disable=SC2086
@@ -96,7 +96,7 @@ write_result running
 # ---------------------------------------------------------------- Komodo Core и periphery
 komodo_done=0
 if [ "$DO_KOMODO" = 1 ]; then
-  : "${CORE_IMAGE:?}" "${PERIPHERY_IMAGE:?}" "${KM_IMAGE:?}"
+  : "${CORE_IMAGE:?}" "${PERIPHERY_IMAGE:?}" "${KM_IMAGE:?}" "${CORE_VERSION:?}" "${FROM_VERSION:?}"
   grep -qF "image: $CORE_IMAGE" "$KC" && grep -qF "image: $PERIPHERY_IMAGE" "$KC" && komodo_done=1
   if [ "$komodo_done" = 0 ]; then
     # 1. Дамп БД Komodo для отката при миграции (открытым текстом, каталог 700, удаляется после шага)
@@ -111,14 +111,14 @@ if [ "$DO_KOMODO" = 1 ]; then
     undo() { mv -f "$KC.prev" "$KC"; }
     # pull до остановки: сбой скачивания ничего не меняет
     dc pull core periphery >/dev/null 2>&1 || { undo; fail komodo "docker compose pull не удался, прежний compose возвращён" true; }
-    dc up -d core periphery >/dev/null 2>&1 && wait_komodo
+    dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$CORE_VERSION"
     if [ $? -ne 0 ]; then
       # откат шага: прежний compose, затем при необходимости дамп (Core мог мигрировать БД)
       undo
-      if dc up -d core periphery >/dev/null 2>&1 && wait_komodo; then fail komodo "новая версия не прошла проверку, возвращён прежний compose" true; fi
+      if dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then fail komodo "новая версия не прошла проверку, возвращён прежний compose" true; fi
       dc down >/dev/null 2>&1
       docker volume rm komodo_postgres-data komodo_ferretdb-state >/dev/null 2>&1
-      if dc up -d --wait postgres ferretdb >/dev/null 2>&1 && km restore && dc up -d core periphery >/dev/null 2>&1 && wait_komodo; then
+      if dc up -d --wait postgres ferretdb >/dev/null 2>&1 && km restore && dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then
         fail komodo "новая версия не прошла проверку; прежний compose возвращён, БД Komodo восстановлена из дампа" true
       fi
       fail komodo "новая версия не прошла проверку, откат не удался: дамп БД оставлен в $DIR/km-dump, восстановите из копии контроллера" false
@@ -126,7 +126,7 @@ if [ "$DO_KOMODO" = 1 ]; then
   fi
   if [ "$komodo_done" = 1 ]; then
     # compose уже новый (повтор или прерванный запуск): только проверка, откат без дампа не делается
-    wait_komodo || fail komodo "compose уже содержит новые образы, но Core не прошёл проверку: откат не выполнялся" false
+    wait_komodo "$CORE_VERSION" || fail komodo "compose уже содержит новые образы, но Core не прошёл проверку: откат не выполнялся" false
   fi
   rm -rf "$DIR/km-dump"
   ok_step komodo "$([ "$komodo_done" = 1 ] && echo 'уже обновлено')"
@@ -143,6 +143,9 @@ if [ "$DO_ORBIT" = 1 ]; then
     base=$OC.prev; [ -e "$base" ] || base=$OC
     sed "s|^\( *image: \).*|\1$ORBIT_IMAGE|" "$base" >"$OC.next" || fail orbit "не удалось подготовить compose"
     grep -qF "image: $ORBIT_IMAGE" "$OC.next" || { rm -f "$OC.next"; fail orbit "в compose нет строки image"; }
+    # переменная ORBIT_IMAGE в окружении Orbit (образ знает сам Orbit); в compose старой установки её нет: добавляется
+    if grep -q '^ *ORBIT_IMAGE:' "$OC.next"; then sed -i "s|^\( *ORBIT_IMAGE:\).*|\1 $ORBIT_IMAGE|" "$OC.next"
+    else sed -i "/^ *environment:/a\\      ORBIT_IMAGE: $ORBIT_IMAGE" "$OC.next"; fi
     # остановка до снимка: SQLite копируется без записи; новая версия может мигрировать схему
     oc stop orbit >/dev/null 2>&1 || fail orbit "не удалось остановить Orbit"
     rm -rf "$DIR/orbit-db-pre"; install -d -m 700 "$DIR/orbit-db-pre"

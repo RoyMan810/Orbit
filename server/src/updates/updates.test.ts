@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
@@ -12,7 +13,7 @@ import { formatMessage } from '../notifier/texts.ts';
 import { applyPins, renderRole } from '../render/render.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type BackupOutcome, type RollbackRestore, type UpdateDeps } from './module-update.ts';
-import { currentOf, readPins, setPin } from './pins.ts';
+import { currentOf, readLock, readPins, setPin } from './pins.ts';
 import { registerUpdates } from './routes.ts';
 import { runAutoUpdates } from './scheduler.ts';
 import { checkVersions, fetchDigest, isVerified, latestRelease, RateLimitError, VersionCheckError } from './versions.ts';
@@ -53,7 +54,7 @@ function terminal(grow: (cmd: string) => boolean = () => false, state = 'running
 const nonDeploy = (name: string) => k.calls.filter((c) => c === `deployStackIfChanged:${name}` || c === `deployStack:${name}`).length;
 const deps = (over: Partial<UpdateDeps> = {}): UpdateDeps => ({
   db, config: { secretsDir: '/nonexistent', dataDir: '/nonexistent', komodoUrl: 'https://k' }, registry, log, client: k.api as never, poll: { intervalMs: 1 },
-  healthWatchMs: 0, sleep: async () => {}, backup: async () => ({ ok: true, backupId: 7 }) satisfies BackupOutcome, ...over,
+  healthWatchMs: 0, sleep: async () => {}, backup: async () => ({ ok: true, backupId: 7 }) satisfies BackupOutcome, backupController: async () => ({ ok: true, backupId: 8 }), ...over,
 });
 const webFile = (stack: string) => k.stacks.get(stack)!.files.get('docker-compose.yml')!;
 const windows = () => (db.prepare('SELECT COUNT(*) AS n FROM maintenance_windows').get() as { n: number }).n;
@@ -252,6 +253,18 @@ describe('процедура обновления', () => {
     expect(readPins(db)).toEqual([]);
     expect(proc(id).error).toContain('нет ключа');
     expect(windows()).toBe(0);
+  });
+  it('стек на контроллере без backup у роли: перед обновлением копия контроллера (scope ctl); сбой копии: стек контроллера не обновляется', async () => {
+    const ctl = vi.fn(async () => ({ ok: true, backupId: 9 }) as BackupOutcome);
+    const ok = await update({}, { backupController: ctl });
+    expect(ok.result).toBe('succeeded');
+    expect(ctl).toHaveBeenCalledWith('main', 'admin');
+    k.calls.length = 0;
+    const bad = await update({ tag: '1.2.0', digest: D2, confirm_unverified: true }, { backupController: async () => ({ ok: false, error: 'нет места' }) });
+    expect(bad.result).toBe('partial');
+    expect(nonDeploy('main-web')).toBe(0);
+    expect(nonDeploy('n2-web')).toBeGreaterThan(0);
+    expect(proc(bad.id).error).toContain('нет копии контроллера');
   });
   it('исход неизвестен: обрыв Komodo, откат не делается, окно закрыто', async () => {
     k.api.writeStackFileContents.mockRejectedValue(new Error('socket hang up'));
@@ -514,5 +527,29 @@ describe('закрепление после частичного успеха (�
     expect(plan.steps.filter((s) => s.stack === 'n2-web').every((s) => !s.dangerous)).toBe(true);
     // процедура обновления сама строит план с pin: предупреждений нет
     expect((await planNow(true)).warnings).toBeUndefined();
+  });
+});
+
+describe('модули контроллера в процедуре обновления (ТЗ 13)', () => {
+  const real = loadModules(resolve(import.meta.dirname, '../../../modules'));
+  const modules = resolve(import.meta.dirname, '../../../modules');
+  it.each([['monitoring-gatus', 'ghcr.io/twin/gatus'], ['ingress-nginx', 'nginx'], ['ingress-caddy', 'caddy']])('%s: источник версий объявлен, образ из images.lock есть в шаблонах по тому же тегу и digest', (id, image) => {
+    expect(real.get(id)!.updates!.sources.map((s) => s.image)).toContain(image);
+    const lock = readLock(real, id).find((i) => i.image === image)!;
+    expect(lock.digest).toMatch(/^sha256:[0-9a-f]{64}$/);
+    const templates = readdirSync(join(modules, id, 'templates')).map((f) => readFileSync(join(modules, id, 'templates', f), 'utf8')).join('\n');
+    expect(templates).toContain(`image: ${image}:${lock.tag}@${lock.digest}`);
+    expect(real.get(id)!.roles[Object.keys(real.get(id)!.roles)[0]].migrates_on_start).toBeFalsy();
+  });
+  it('release_prefix: тег релиза nginx release-1.31.0 даёт тег образа 1.31.0', async () => {
+    const t = { ...emptyTopology(['198.51.100.7']), servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller', 'ingress'], ingress: 'nginx' as const }], modules: { 'ingress-nginx': {} } };
+    setApplied(t as Topology);
+    const f = (async (url: string) => {
+      if (url.includes('api.github.com')) return new Response(JSON.stringify({ tag_name: 'release-1.31.0' }));
+      if (url.includes('/token')) return new Response(JSON.stringify({ token: 'T' }));
+      return new Response('', { headers: { 'docker-content-digest': D1 } });
+    }) as never;
+    await checkVersions({ db, registry: real, log, fetch: f });
+    expect(db.prepare("SELECT available_tag FROM versions WHERE module = 'ingress-nginx' AND image = 'nginx'").get()).toEqual({ available_tag: '1.31.0' });
   });
 });
