@@ -31,6 +31,8 @@ export interface IngressSite {
   routes: { path: string; upstream: string; strip_prefix: boolean }[];
   /** Пути без allow/deny к тому же upstream (приёмники); остаток пути в журнале доступа маскируется. */
   open_paths: string[];
+  /** expose.large_uploads: ingress не ограничивает и не буферизует тело запроса. */
+  large_uploads: boolean;
 }
 
 /** Всё, что видит шаблон роли. Логику топологии считает ядро, шаблон только подставляет и перебирает. */
@@ -216,7 +218,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
           return port === undefined ? [] : [{ path: r.path, upstream: `http://127.0.0.1:${port}`, strip_prefix: r.strip_prefix ?? false }];
         });
         routes.sort((a, b) => b.path.length - a.path.length);
-        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted, routes, open_paths: e.open_paths ?? [] });
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted, routes, open_paths: e.open_paths ?? [], large_uploads: !!e.large_uploads });
       }
     }
     sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));

@@ -49,10 +49,18 @@ orbit.example.com {
             wrap console
             fields {
                 request>uri regexp ^(/hooks/).* ${1}***
+                request>uri regexp ^(/api/backup/).* ${1}***
             }
         }
     }
     handle /hooks/* {
+        reverse_proxy http://127.0.0.1:8080 {
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Host {host}
+            header_up X-Forwarded-Port 443
+        }
+    }
+    handle /api/backup/* {
         reverse_proxy http://127.0.0.1:8080 {
             header_up X-Real-IP {remote_host}
             header_up X-Forwarded-Host {host}

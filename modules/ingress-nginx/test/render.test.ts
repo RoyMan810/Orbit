@@ -51,7 +51,7 @@ describe('ingress-nginx: маршруты по путям', () => {
     expectGolden(join(modDir, 'test/golden/routes'), { 'sites.conf': site(cabinet()) });
   });
   it('сайты без routes не получают лишних location', () => {
-    expect(site(withNginx(topologyFixtures.t1()))).not.toContain('location /api/');
+    expect(site(withNginx(topologyFixtures.t1()))).not.toMatch(/location \/api\/(?!backup\/)/); // /api/backup/ — открытый путь контроллера, не маршрут
   });
 });
 
@@ -83,7 +83,7 @@ describe('ingress-nginx', () => {
   it('extra_config попадает в server-блок своего домена', () => {
     const s = site(withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: { 'panel.example.com': 'client_max_body_size 50m;' } }));
     expect(s).toMatch(/server_name panel\.example\.com;[\s\S]*?client_max_body_size 50m;[\s\S]*?\n}/);
-    expect(s.match(/client_max_body_size/g)).toHaveLength(1);
+    expect(s.match(/client_max_body_size 50m/g)).toHaveLength(1);
   });
   it('B1: пустой admin_allow_from: сайты контроллера закрыты (deny all), а не открыты', () => {
     const t = t1();
@@ -112,7 +112,7 @@ describe('ingress-nginx', () => {
   it('I9: extra_config не попадает в сайты контроллера; фигурные скобки запрещены схемой', () => {
     const s = site(withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: { 'orbit.example.com': 'allow all;' } }));
     const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
-    expect(orbit.replace(/location \/hooks\/ \{[\s\S]*?\n {4}\}/, '')).not.toContain('allow all');
+    expect(orbit.replace(/location \/(hooks|api\/backup)\/ \{[\s\S]*?\n {4}\}/g, '')).not.toContain('allow all');
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'location / { }' } })).not.toEqual([]);
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'client_max_body_size 5m;' } })).toEqual([]);
   });

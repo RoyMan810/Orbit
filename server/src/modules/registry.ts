@@ -28,6 +28,8 @@ export interface ExposeSpec {
   open_paths?: string[];
   /** Сайт только с адресов администратора и серверов топологии (allow-список ТЗ 17), как интерфейсы контроллера. */
   admin_only?: boolean;
+  /** Тело запроса без предела ingress и без буферизации (копии бэкапов в сотни МБ); предел проверяет само приложение. */
+  large_uploads?: boolean;
 }
 /** Фактический порт expose по параметрам роли и модуля (те же правила, что у ports[] с config_key). */
 export function exposePort(e: ExposeSpec, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
