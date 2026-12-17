@@ -1,0 +1,21 @@
+# Бэкап Orbit на {{server.id}}. Создаётся Orbit, правки вручную будут перезаписаны.
+# Файл .env пишет Komodo из environment стека.
+# Постоянный контейнер ничего не делает: Komodo не выкатывает стек, где все сервисы под profiles (стенд M6, S1).
+# Бэкап, проверка и восстановление запускает Orbit: docker compose run --rm --entrypoint /usr/local/bin/orbit-backup backup <режим> <задание>
+services:
+  backup:
+    # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов образа.
+    image: orbit-backup:{{slice (file_sha256 'Dockerfile' 'orbit-backup.sh') 0 12}}
+    pull_policy: build
+    build:
+      context: .
+      labels:
+        orbit.backup.sha256: {{file_sha256 'Dockerfile' 'orbit-backup.sh'}}
+    entrypoint: ["sleep", "infinity"]
+    init: true
+    restart: unless-stopped
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - {{module.config.local_dir}}:/archive
