@@ -80,13 +80,16 @@ export function variableName(moduleId: string, secret: string): string {
 /** Роль данных для бэкапа: непустой раздел backup в манифесте роли (ADR 0007). */
 const hasBackupData = (r: RoleSpec | undefined) => !!r?.backup && !!(r.backup.postgres?.length || r.backup.volumes?.length || r.backup.files?.length);
 
-/** Сервер, которому нужна роль has-backup: у него есть роль включённого модуля с данными. Контроллер получит её вместе с настоящим заданием бэкапа контроллера (задача T4), пока без него роль ему не ставится. */
-function needsBackupRole(t: Topology, registry: ModuleRegistry, server: TopologyServer): boolean {
+/** У сервера есть роль включённого модуля с данными для бэкапа сервисов (scope svc). */
+export function hasServiceBackup(t: Topology, registry: ModuleRegistry, server: TopologyServer): boolean {
   return server.roles.some((name) => {
     const owner = registry.roleOwner(name);
     return !!owner && Object.hasOwn(t.modules, owner.module.id) && hasBackupData(owner.role);
   });
 }
+
+/** Сервер, которому нужна роль has-backup: данные сервисов или роль controller (бэкап контроллера, scope ctl). */
+const needsBackupRole = (t: Topology, registry: ModuleRegistry, server: TopologyServer) => server.roles.includes('controller') || hasServiceBackup(t, registry, server);
 
 /** Роли, которые ядро ставит на сервер само: link-from (сервер стоит from связи) и has-backup (на сервере есть данные для бэкапа). Модуль должен быть включён. */
 export function autoRoles(t: Topology, registry: ModuleRegistry, serverId: string): string[] {

@@ -10,6 +10,8 @@ import { enqueue } from '../notifier/queue.ts';
 import { renderRole, RenderError } from '../render/render.ts';
 import { getSetting } from '../setup/index.ts';
 import { parseStoredTopology, type Topology } from '../topology/types.ts';
+import { takeSnapshot } from './controller.ts';
+import { hostCommand } from '../firewall/host.ts';
 import { backupCommand, buildJob, BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN, labelCommand, type Level } from './job.ts';
 import { parseOutcome, type BackupResult } from './result.ts';
 
@@ -31,7 +33,7 @@ interface Logger {
 }
 export interface BackupDeps {
   db: Db;
-  config: Pick<Config, 'secretsDir' | 'komodoUrl'>;
+  config: Pick<Config, 'secretsDir' | 'komodoUrl' | 'dataDir'>;
   registry: ModuleRegistry;
   log: Logger;
   /** По умолчанию клиент Komodo с ключом из secrets/komodo-service.json. */
@@ -47,6 +49,12 @@ const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+
+/** Команда для каталога копий: на контроллере periphery в контейнере и local_dir хоста не видит, скрипт идёт в пространствах имён хоста. */
+export function onHost(db: Db, server: string, script: string): string {
+  const controller = !!appliedTopology(db)?.servers.find((s) => s.id === server)?.roles.includes('controller');
+  return controller ? hostCommand(script, true) : script;
+}
 
 export function appliedTopology(db: Db): Topology | null {
   const row = db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
@@ -138,6 +146,14 @@ async function execute(d: BackupDeps, t: Topology, built: ReturnType<typeof buil
     }
     fail(`исход неизвестен: ${detail}. Проверьте каталог ${built.localDir} на сервере.${found}`, true);
   };
+  let dropSnapshot: (() => void) | undefined;
+  if (scope === 'controller') {
+    try {
+      dropSnapshot = takeSnapshot(d.db, d.config.dataDir);
+    } catch (e) {
+      return fail(`не удалось снять снимок БД Orbit: ${msg(e)}`);
+    }
+  }
   try {
     const run = await client.executeTerminal(server, backupCommand(built), BACKUP_TERMINAL, BACKUP_TIMEOUT_MS);
     const out = parseOutcome(run);
@@ -151,6 +167,8 @@ async function execute(d: BackupDeps, t: Topology, built: ReturnType<typeof buil
     // запрос оборвался (таймаут, обрыв): команда на сервере могла выполниться
     d.log.error({ server, err: msg(e) }, 'бэкап: запрос не выполнен');
     await unknownOutcome(msg(e));
+  } finally {
+    dropSnapshot?.();
   }
 }
 
@@ -161,7 +179,7 @@ async function execute(d: BackupDeps, t: Topology, built: ReturnType<typeof buil
 export async function reconcileCopies(d: Pick<BackupDeps, 'db'>, client: TerminalClient, server: string, localDir: string): Promise<number> {
   const dir = localDir.replace(/\/+$/, '');
   const cmd = `cd ${q(dir)} && now=$(date +%s) && for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true`;
-  const r = await client.executeTerminal(server, cmd, BACKUP_CHECK_TERMINAL, LABEL_TIMEOUT_MS);
+  const r = await client.executeTerminal(server, onHost(d.db, server, cmd), BACKUP_CHECK_TERMINAL, LABEL_TIMEOUT_MS);
   if (r.exitCode !== 0) throw new Error(`ls каталога копий: код выхода ${r.exitCode ?? 'неизвестен'}`);
   const known = new Set((d.db.prepare('SELECT file FROM backups WHERE server = ?').all(server) as { file: string }[]).map((x) => x.file));
   let added = 0;

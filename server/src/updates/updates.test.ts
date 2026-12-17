@@ -51,7 +51,7 @@ function terminal(grow: (cmd: string) => boolean = () => false, state = 'running
 }
 const nonDeploy = (name: string) => k.calls.filter((c) => c === `deployStackIfChanged:${name}` || c === `deployStack:${name}`).length;
 const deps = (over: Partial<UpdateDeps> = {}): UpdateDeps => ({
-  db, config: { secretsDir: '/nonexistent', komodoUrl: 'https://k' }, registry, log, client: k.api as never, poll: { intervalMs: 1 },
+  db, config: { secretsDir: '/nonexistent', dataDir: '/nonexistent', komodoUrl: 'https://k' }, registry, log, client: k.api as never, poll: { intervalMs: 1 },
   healthWatchMs: 0, sleep: async () => {}, backup: async () => ({ ok: true, backupId: 7 }) satisfies BackupOutcome, ...over,
 });
 const webFile = (stack: string) => k.stacks.get(stack)!.files.get('docker-compose.yml')!;

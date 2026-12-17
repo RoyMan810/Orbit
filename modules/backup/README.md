@@ -23,6 +23,22 @@
 ## Имя копии и ключ
 Файл: `<сервер>-<scope>-<уровень>-<UTC>.tar.gz.age`, scope `svc` (сервисы) или `ctl` (контроллер): ротация по префиксу `<сервер>-<scope>-<уровень>-`, копии разных scope не пересекаются. Ключ age на сервере только в tmpfs `/dev/shm` (без неё verify и restore отказывают). Общий бюджет отправки в Telegram 20 минут (меньше таймаута терминала 30 минут): по исчерпании `telegram.status=failed`, локальная копия остаётся, итог ok. В подписи каждой части sha256 части и всего архива.
 
+## Архив контроллера (scope ctl)
+Задание `ctl` собирает ядро (server/src/backup/controller.ts), скрипт тот же. Имя: `<сервер>-ctl-<уровень>-<UTC>.tar.gz.age`. Содержимое после расшифровки (корень `backup/`):
+| Путь в архиве | Что | Источник на хосте |
+|---|---|---|
+| `km/<время>/*.gz` | дамп БД Komodo (`km database backup`), открытые секреты | разовый контейнер komodo-cli, `docker cp` из /backups |
+| `volumes/komodo.keys/` | том `komodo_keys` целиком (core.\*, periphery.\*) | том Docker, снимается вместе с дампом |
+| `files/komodo.config/` | `compose.env`, `ferretdb.compose.yaml`, `secrets/` (db-password, jwt-secret, webhook-secret) | /opt/orbit/komodo |
+| `files/orbit.data/orbit.db` | снимок SQLite (`VACUUM INTO`), не живая БД | делает Orbit перед запуском, удаляет после |
+| `files/orbit.secrets/`, `files/orbit.ca/` | секреты Orbit; свой корень УЦ (если установка с --tls-ca) | /opt/orbit/orbit/{secrets,ca} |
+| `files/ingress-<nginx\|caddy>.ingress/`, `files/monitoring-gatus.monitoring/` | стеки ingress и Gatus контроллера | /opt/orbit/{ingress,ingress-caddy,gatus} |
+| `pre.log`, `manifest.json` | вывод km и задание; в manifest `km_backed_up`: строки km «Backed up N items» по коллекциям для сверки при восстановлении | |
+
+Дамп km и пароль БД открытым файлом не лежат: пароль идёт через tmpfs-файл (`/dev/shm`), дамп остаётся в слое одноразового контейнера и копируется в `/backup/km` контейнера бэкапа; на хосте остаётся только архив age (600). Порядок восстановления: docs/m6/stand-results.md, S4. Монтирование хоста только :ro и только под /opt/orbit/ (белый список). Каталог `gatus` в /opt/orbit/orbit (из постановки) установщик не создаёт: берётся /opt/orbit/gatus.
+
+Не проверено на стенде: запуск km без `-v` (дамп в слое контейнера и `docker cp`), точный формат строк «Backed up N items» (сохраняются строки как есть), `--env-file` из двух переменных БД.
+
 ## Ручная сборка частей из Telegram
 Части называются `<файл>.age.part.000`, `.001`, … Скачать все, затем:
 ```

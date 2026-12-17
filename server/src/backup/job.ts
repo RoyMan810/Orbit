@@ -7,6 +7,7 @@ import { createAjv } from '../ajv.ts';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { placedRoles } from '../render/context.ts';
+import { controllerParts } from './controller.ts';
 import { getSetting } from '../setup/index.ts';
 import type { Topology } from '../topology/types.ts';
 import jobSchema from '../../../modules/backup/job.schema.json' with { type: 'json' };
@@ -74,8 +75,8 @@ function postgresImage(registry: ModuleRegistry, moduleId: string, role: string)
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const fileName = (p: string) => p.replace(/^\.+/, '').replace(/[^A-Za-z0-9._-]+/g, '_').toLowerCase();
 
-/** Задание `run` для сервера из манифестов его действующих ролей. Бэкап контроллера (pre) добавляет задача T4 через `extra.pre`. */
-export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: string, level: Level, extra: { pre?: string[]; scope?: 'service' | 'controller' } = {}): BuiltBackup {
+/** Задание `run`: scope service из манифестов ролей сервера, scope controller (ctl) из состава контроллера (controller.ts). ca: у Orbit свой корневой сертификат. */
+export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: string, level: Level, extra: { pre?: string[]; scope?: 'service' | 'controller'; ca?: boolean } = {}): BuiltBackup {
   const roles = placedRoles(t, registry).filter((p) => p.server.id === server);
   const own = roles.find((p) => p.name === 'backup' && p.moduleId && p.role.stack);
   if (!own?.role.stack) throw new BackupError(`На сервере "${server}" нет роли backup`);
@@ -84,7 +85,16 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
 
   const job: BackupJob = { version: 1, mode: 'run', server, scope: extra.scope === 'controller' ? 'ctl' : 'svc', level, keep: keepFor(t, level), age_recipient: key, postgres: [], volumes: [], files: [], telegram: { enabled: false } };
   const mounts: string[] = [];
-  for (const p of roles) {
+  const controller = extra.scope === 'controller';
+  if (controller) {
+    if (!t.servers.find((s) => s.id === server)?.roles.includes('controller')) throw new BackupError(`Сервер "${server}" не контроллер`);
+    const c = controllerParts(t, registry, server, extra.ca ?? !!process.env.NODE_EXTRA_CA_CERTS);
+    for (const v of c.volumes) { job.volumes.push(v.name); mounts.push(`${v.volume}:/backup/volumes/${v.name}:ro`); }
+    for (const f of c.files) { job.files.push(f.name); mounts.push(`${f.path}:/backup/files/${f.name}:ro`); }
+    job.pre = c.pre;
+  }
+  // у контроллера данные сервисов идут отдельным заданием svc
+  for (const p of controller ? [] : roles) {
     const b = p.role.backup;
     if (!b || !p.moduleId) continue;
     const prefix = `${p.moduleId}.${p.name}`;
@@ -105,7 +115,8 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
       mounts.push(`${p.role.stack.run_directory}/${f}:/backup/files/${name}:ro`);
     }
   }
-  if (extra.pre?.length) job.pre = extra.pre;
+  if (!controller && !job.postgres.length && !job.volumes.length && !job.files.length) throw new BackupError(`На сервере "${server}" нет данных сервисов для бэкапа`);
+  if (extra.pre?.length) job.pre = [...(job.pre ?? []), ...extra.pre];
 
   const tg = t.backups?.telegram ?? true;
   const chat = getSetting(db, 'telegram.chat_id');

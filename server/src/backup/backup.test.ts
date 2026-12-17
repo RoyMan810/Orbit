@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
@@ -72,9 +72,9 @@ describe('размещение has-backup', () => {
     expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
     expect(renderRole(t, registry, 'main', 'backup')?.files[0].contents).toContain('orbit.backup.sha256');
   });
-  it('T2: роль ставится только серверам с данными, контроллер без данных её пока не получает (вернёт задача T4)', () => {
+  it('T2: контроллер получает роль всегда (бэкап ctl), сервер без данных нет', () => {
     const t = { ...twoServers(), modules: { 'test-backup': {} } };
-    expect(autoRoles(t, registry, 'main')).toEqual([]);
+    expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
     expect(autoRoles(t, registry, 'sub')).toEqual([]);
   });
   it('вручную роль назначить нельзя (R1)', () => {
@@ -190,7 +190,7 @@ describe('метка образа', () => {
 describe('выполнение и планировщик', () => {
   const log = { warn: vi.fn(), error: vi.fn() };
   const deps = (exec: TerminalClient['executeTerminal']): BackupDeps => ({
-    db, registry, log, config: { secretsDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec }), now: () => new Date('2026-12-17T03:00:00Z'),
+    db, registry, log, config: { secretsDir: dir, dataDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec }), now: () => new Date('2026-12-17T03:00:00Z'),
   });
   const queued = () => (db.prepare('SELECT kind FROM notify_queue ORDER BY id').all() as { kind: string }[]).map((r) => r.kind);
   const procs = () => db.prepare("SELECT status, error FROM procedures WHERE kind = 'backup.run' ORDER BY id").all() as { status: string; error: string | null }[];
@@ -211,8 +211,13 @@ describe('выполнение и планировщик', () => {
     const label = expectedLabel(topo(), registry, 'main')!;
     const exec = terminal(label);
     await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
-    expect(db.prepare('SELECT server, level, scope, file, telegram_status FROM backups').all()).toEqual([{ server: 'main', level: 'daily', scope: 'service', file: 'main-svc-manual-20261217T030000Z.tar.gz.age', telegram_status: 'sent' }]);
-    expect(procs().map((p) => p.status).sort()).toEqual(['failed', 'succeeded']);
+    // main = контроллер и панель: сначала копия сервисов, потом контроллера
+    expect(db.prepare('SELECT server, level, scope, telegram_status FROM backups ORDER BY id').all()).toEqual([
+      { server: 'main', level: 'daily', scope: 'service', telegram_status: 'sent' },
+      { server: 'main', level: 'daily', scope: 'controller', telegram_status: 'sent' },
+    ]);
+    expect(procs().map((p) => p.status).sort()).toEqual(['failed', 'succeeded', 'succeeded']);
+    expect(existsSync(join(dir, 'backup-snapshot'))).toBe(false);
     expect(procs().find((p) => p.status === 'failed')!.error).toMatch(/^Сервер недоступен/);
     expect(db.prepare("SELECT payload FROM notify_queue WHERE kind = 'backup.failed'").get()).toMatchObject({ payload: expect.stringContaining('server_unreachable') });
     expect(exec.mock.calls.every((c) => (c as unknown[])[2] === 'orbit-backup')).toBe(true); // сверка и удаление идут в orbit-backup-check
@@ -234,6 +239,7 @@ describe('выполнение и планировщик', () => {
     expect(queued()).toContain('backup.ok');
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
+    t.servers[0].roles = ['bpanel']; // не контроллер: одна копия сервисов
     setApplied(t);
     db.exec('DELETE FROM notify_queue');
     await runScheduledBackups(deps(terminal(label, ok([result({ telegram: { status: 'failed', error: 'x' } })]))), new Date(2026, 11, 17, 3, 0));
@@ -254,6 +260,7 @@ describe('выполнение и планировщик', () => {
     const label = expectedLabel(topo(), registry, 'main')!;
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
+    t.servers[0].roles = ['bpanel']; // не контроллер: одна копия сервисов
     setApplied(t);
     await runScheduledBackups(deps(terminal(label, ok([result()], null))), new Date(2026, 11, 17, 3, 0));
     expect(procs().map((p) => p.status)).toEqual(['unknown']);
@@ -264,6 +271,7 @@ describe('выполнение и планировщик', () => {
     const label = expectedLabel(topo(), registry, 'main')!;
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
+    t.servers[0].roles = ['bpanel']; // не контроллер: одна копия сервисов
     setApplied(t);
     db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('main', 'service', 'daily', 'main-svc-daily-20261216T030000Z.tar.gz.age', 'x')").run();
     const exec = vi.fn(async (_s: string, command: string) => {
@@ -324,7 +332,7 @@ describe('выполнение и планировщик', () => {
     expect(exec).toHaveBeenCalledTimes(2);
     release();
     await first;
-    expect(procs()).toHaveLength(1);
+    expect(procs()).toHaveLength(2); // svc и затем ctl первого прохода; второй проход оба раза упёрся в занятый сервер
   });
 
   describe('API', () => {
@@ -350,7 +358,9 @@ describe('выполнение и планировщик', () => {
       db.prepare('UPDATE backups SET dir = ? WHERE id = ?').run('/srv/old-dir', id); // local_dir топологии позже сменили
       const exec = vi.fn(async () => ok([]));
       expect((await app(exec).inject({ method: 'DELETE', url: `/api/backups/${id}` })).statusCode).toBe(200);
-      expect(exec).toHaveBeenCalledWith('main', "[ -f '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age' ] || exit 3; rm -f -- '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age'", 'orbit-backup-check');
+      // main = контроллер: команда идёт в пространствах имён хоста (host.ts), скрипт в base64
+      const script = "[ -f '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age' ] || exit 3; rm -f -- '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age'";
+      expect(exec).toHaveBeenCalledWith('main', expect.stringContaining(Buffer.from(script).toString('base64')), 'orbit-backup-check');
       expect(db.prepare('SELECT deleted_at FROM backups WHERE id = ?').get(id)).not.toEqual({ deleted_at: null });
     });
     it('DELETE: идёт бэкап сервера: 409, терминал не трогается', async () => {
