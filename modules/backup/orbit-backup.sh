@@ -126,10 +126,20 @@ do_run() {
       docker exec "$ct" pg_dump -U "$user" -d "$db" -Fc >"$BDIR/dumps/$name.dump" || exit 1
     done
   } || die "pg_dump завершился с ошибкой"
+  # число строк проверяемых таблиц на момент копии: пустая тогда таблица не считается сбоем проверки (пустой бот на стенде M6)
+  rowsat='{}'
+  printf %s "$job" | jq -c '.postgres[] | select((.verify_tables // []) | length > 0)' >"$tmp/vt.list"
+  while IFS= read -r pg; do
+    ct=$(printf %s "$pg" | jq -r .container); user=$(printf %s "$pg" | jq -r .user); db=$(printf %s "$pg" | jq -r .database); name=$(printf %s "$pg" | jq -r .name)
+    for t in $(printf %s "$pg" | jq -r '.verify_tables[]'); do
+      c=$(docker exec "$ct" psql -U "$user" -d "$db" -Atc "select count(*) from $t" </dev/null 2>/dev/null) || die "не удалось посчитать строки $name.$t"
+      rowsat=$(printf %s "$rowsat" | jq -c --arg n "$name" --arg t "$t" --argjson c "$c" '.[$n][$t] = $c')
+    done
+  done <"$tmp/vt.list"
   # счётчики km («Backed up N items» по коллекциям): km restore возвращает 0 и при испорченной коллекции, сверка по ним (T8)
   esc=$(printf '\033')
   counts=$(sed "s/$esc\[[0-9;]*m//g" $BDIR/pre.log | jq -Rn '[inputs | select(test("Backed up [0-9]+"))]')
-  printf %s "$job" | jq --argjson c "${counts:-[]}" 'del(.pre, .telegram) + (if ($c | length) > 0 then {km_backed_up: $c} else {} end)' >$BDIR/manifest.json
+  printf %s "$job" | jq --argjson c "${counts:-[]}" --argjson r "$rowsat" 'del(.pre, .telegram) + {pg_rows: $r} + (if ($c | length) > 0 then {km_backed_up: $c} else {} end)' >$BDIR/manifest.json
   fn="$server-$scope-$level-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
   BACKUP_FILENAME=$fn AGE_PUBLIC_KEYS=$rcp BACKUP_RETENTION_DAYS=-1 backup >"$tmp/offen.log" 2>&1 || { tail -n 5 "$tmp/offen.log" >&2; die "backup (offen) завершился с ошибкой"; }
   out=$ARCHIVE/$fn.age
@@ -167,7 +177,9 @@ verify_one() { # $1 JSON одного postgres; печатает JSON прове
     for t in $(printf %s "$1" | jq -r '.verify_tables[]?'); do
       c=$(pg_query "select count(*) from $t" 2>/dev/null) || c=0
       rows=$(printf %s "$rows" | jq -c --arg t "$t" --argjson c "${c:-0}" '. + {($t):$c}')
-      [ "${c:-0}" -gt 0 ] || err="таблица $t пуста"
+      want=$(jq -r --arg n "$name" --arg t "$t" '.pg_rows[$n][$t] // empty' "$root/manifest.json" 2>/dev/null)
+      # пустая на момент копии таблица допустима; равенство не требуется: строки меняются между pg_dump и подсчётом
+      [ "${c:-0}" -gt 0 ] || [ "$want" = 0 ] || err="таблица $t пуста"
     done
     mt=$(printf %s "$1" | jq -r '.migrations_table // empty')
     case $mt in
