@@ -185,7 +185,8 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string) {
   if (suppressed(db, ctx.now, c.object, deps)) return;
 
   const last = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'closed' ORDER BY closed_at DESC LIMIT 1", c.object);
-  if (last?.closed_at && ctx.now.getTime() - Date.parse(last.closed_at) <= FLAP_MS) {
+  // ТЗ 12.2: объединяется повторное открытие «того же инцидента», то есть с той же причиной; другая причина на том же объекте даёт новый
+  if (last?.closed_at && last.cause_check === c.id && ctx.now.getTime() - Date.parse(last.closed_at) <= FLAP_MS) {
     db.prepare("UPDATE incidents SET state = 'open', closed_at = NULL, reopen_count = reopen_count + 1 WHERE id = ?").run(last.id);
     addSignal(db, ctx, last.id, c, 'member');
     return notify(db, ctx, 'incident.reopen', { ...last, state: 'open', closed_at: null });

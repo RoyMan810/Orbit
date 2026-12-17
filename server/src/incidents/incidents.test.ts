@@ -227,6 +227,15 @@ describe('окна, дребезг, дубли', () => {
     expect(queue().map((x) => x.kind)).toContain('incident.reopen');
   });
 
+  it('дребезг: другая причина на том же объекте даёт новый инцидент (стенд A7: срок cascade, затем bridge-порт)', () => {
+    check('link.2', 'gatus', 'link:l1', ['server:n1']);
+    gatus(at(0), 'link.1', 'TRIGGERED', 'p1'); gatus(at(0), 'link.1', 'TRIGGERED', 'p2');
+    gatus(at(1), 'link.1', 'RESOLVED', 'p1'); gatus(at(1), 'link.1', 'RESOLVED', 'p2');
+    gatus(at(3), 'link.2', 'TRIGGERED', 'p1'); gatus(at(3), 'link.2', 'TRIGGERED', 'p2');
+    expect(incidents().map((i) => [i.state, i.reopen_count])).toEqual([['closed', 0], ['open', 0]]);
+    expect(queue().map((x) => x.kind)).not.toContain('incident.reopen');
+  });
+
   it('пороги Orbit 3/2', () => {
     const s = (ok: boolean, m: number) => recordOrbit(db, at(m), { id: 'o.1', object: 'server:n9', title: 'o', ok, message: '' });
     s(false, 0); s(false, 1);
