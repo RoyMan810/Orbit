@@ -6,6 +6,7 @@ import { DEFAULT_SCHEDULE, nextRun } from './cron.ts';
 import { BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN, type Level } from './job.ts';
 import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, serviceClient, startBackup, type BackupDeps } from './run.ts';
 import { backupServers } from './scheduler.ts';
+import { verifyState } from './verify.ts';
 
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -20,7 +21,10 @@ export function registerBackups(app: FastifyInstance, d: BackupDeps) {
     } catch {
       // неверное расписание: next_run остаётся null, ошибку показывает экран настроек
     }
-    const rows = d.db.prepare('SELECT * FROM backups WHERE deleted_at IS NULL ORDER BY id DESC').all() as { server: string }[];
+    const now = (d.now ?? (() => new Date()))();
+    // verify: ok | failed | stale (успех был давно) | never; unverified = не ok (копия не проверена или проверка старше 35 дней)
+    const rows = (d.db.prepare('SELECT * FROM backups WHERE deleted_at IS NULL ORDER BY id DESC').all() as { server: string; verified_at: string | null; verify_ok: number | null }[])
+      .map((r) => { const verify = verifyState(r, now); return { ...r, verify, unverified: verify !== 'ok' }; });
     const servers = backupServers(d);
     return {
       // копии серверов, где больше нет роли backup или самого сервера: удаляются только записью (DELETE ?force=1)

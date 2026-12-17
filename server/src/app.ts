@@ -21,6 +21,10 @@ import { registerBackupSettings } from './setup/backup-settings.ts';
 import { registerBackups } from './backup/routes.ts';
 import { startBackupScheduler } from './backup/scheduler.ts';
 import { registerUpdates } from './updates/routes.ts';
+import { maskBackupUrl } from './backup/tokens.ts';
+import { registerTransfer, startTransferCleanup } from './backup/transfer.ts';
+import { registerVerify, startVerifyScheduler } from './backup/verify.ts';
+import { registerRestore, startRestore } from './backup/restore.ts';
 import { startUpdateChecker } from './updates/scheduler.ts';
 import { reconcileInterrupted } from './backup/run.ts';
 import { reconcileKey } from './backup/key.ts';
@@ -37,7 +41,7 @@ export async function buildApp(
   const app = Fastify({
     trustProxy: '127.0.0.1',
     // тела запросов и cookie не логируются: в них пароли, токены и сессии
-    logger: { level: config.logLevel, serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: maskHookUrl(r.url), host: r.hostname, remoteAddress: r.ip }) },
+    logger: { level: config.logLevel, serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: maskBackupUrl(maskHookUrl(r.url)), host: r.hostname, remoteAddress: r.ip }) },
      redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
   });
 
@@ -55,6 +59,10 @@ export async function buildApp(
   app.addHook('onClose', async () => monitoring.stop());
   const backups = startBackupScheduler({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => backups.stop());
+  const ops = { db, config, registry, log: app.log };
+  const transferCleanup = startTransferCleanup(ops);
+  const verifier = startVerifyScheduler(ops);
+  app.addHook('onClose', async () => { transferCleanup.stop(); verifier.stop(); });
   const updates = startUpdateChecker({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => updates.stop());
   const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
@@ -82,8 +90,11 @@ export async function buildApp(
   registerFirewall(app, db, registry, makeClient);
   registerIncidents(app, db, registry);
   registerBackups(app, { db, config, registry, log: app.log });
-  // restore подключит задача T4 (восстановление): без него откат миграции отвечает 501
-  registerUpdates(app, { db, config, registry, log: app.log, clientFor: makeClient });
+  registerTransfer(app, ops);
+  registerVerify(app, ops);
+  registerRestore(app, ops);
+  // откат обновления: восстановление копии pre_update на том же сервере (confirm_dangerous уже получен маршрутом rollback); сбой pre_restore не блокирует откат
+  registerUpdates(app, { db, config, registry, log: app.log, clientFor: makeClient, restore: async (backupId, author) => ({ procedure_id: (await startRestore(ops, { kind: 'backup', id: backupId }, { preRestore: 'try' }, author)).id }) });
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.
