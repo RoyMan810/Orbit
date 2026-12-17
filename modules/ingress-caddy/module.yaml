@@ -36,3 +36,8 @@ roles:
         {{/if}}{{/each}}true
 hooks:
   firewall: hooks/firewall.ts
+# Caddy обновляется процедурой модуля (ТЗ 13). Не проверено на стенде: теги Docker Hub caddy:X.Y.Z совпадают с релизами caddyserver/caddy (vX.Y.Z).
+images: images.lock
+updates:
+  sources:
+    - {image: caddy, github: caddyserver/caddy}

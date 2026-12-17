@@ -1,0 +1,4 @@
+# Образы ingress-caddy.
+# Шаблоны содержат те же строки образ:тег@digest; соответствие проверяет test/images.test.ts.
+images:
+  - {image: caddy, tag: 2.11.9, digest: "sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7", role: ingress}

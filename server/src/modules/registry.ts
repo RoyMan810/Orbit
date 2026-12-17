@@ -146,7 +146,7 @@ export interface ModuleManifest {
   images?: string;
   compatibility?: string;
   /** Источники новых версий образов (ТЗ 13): ядро не знает имён проектов, всё объявляет модуль. */
-  updates?: { sources: { image: string; github: string; tag_prefix?: string; compat_key?: string }[] };
+  updates?: { sources: { image: string; github: string; tag_prefix?: string; release_prefix?: string; compat_key?: string }[] };
 }
 
 export interface ModuleRegistry {

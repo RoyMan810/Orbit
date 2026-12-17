@@ -215,7 +215,7 @@ export const text = {
       komodo: 'Komodo (Core и periphery контроллера)', current: 'Работает', available: 'Доступна', unknown: 'Версия Komodo неизвестна', checkError: (e: string) => `Ошибка проверки: ${e}. Это не значит, что обновлений нет.`,
       selectKomodo: (tag: string) => `Обновить Komodo до ${tag}`, selectOrbit: 'Обновить Orbit образом', none: 'не обновлять Orbit',
       orbit: 'Orbit: образы, загруженные файлом', orbitHint: 'До публикации образов Orbit в реестре (M8) загружается результат docker save с уникальным тегом версии (не latest).',
-      upload: 'Загрузить образ (tar из docker save)', uploading: (n: number) => `Загрузка ${n}%`, uploaded: 'Образ загружен в Docker хоста контроллера', noImages: 'Образов нет', del: 'Удалить', delConfirm: 'Образ будет удалён с хоста, если он не используется',
+      upload: 'Загрузить образ (tar из docker save)', uploading: (n: number) => `Загрузка ${n}%`, uploaded: 'Образ загружен в Docker хоста контроллера', noImages: 'Образов нет', orbitCurrent: 'Работающий образ Orbit', del: 'Удалить', delConfirm: 'Образ будет удалён с хоста, если он не используется',
       plan: 'Показать план', planTitle: 'План обновления контроллера', confirm: 'Подтвердить и обновить', danger: 'Опасные шаги: Komodo и Orbit перезапускаются, интерфейс на время потеряет связь',
       unverified: 'Версия Komodo не проверена Orbit (нет в installer/compat.yaml): совместимость не гарантирована', confirmUnverified: 'Понимаю риск, ставлю непроверенную версию',
       restarting: 'Orbit перезапускается… интерфейс опрашивает состояние, страницу закрывать не нужно.', running: 'Обновление идёт на хосте контроллера', stale: 'План устарел: он пересчитан, проверьте заново',

@@ -309,6 +309,7 @@
               "image": { "type": "string", "description": "Образ как в images.lock (без тега)" },
               "github": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "Репозиторий GitHub owner/repo: Releases задают последнюю версию" },
               "tag_prefix": { "type": "string", "description": "Префикс тега образа относительно тега релиза без ведущего v (например v)" },
+              "release_prefix": { "type": "string", "description": "Префикс тега релиза GitHub, который отбрасывается (например release- у nginx/nginx)" },
               "compat_key": { "type": "string", "description": "Ключ записи verified в compat.yaml модуля, по значению которого проверяется тег этого образа (например node, panel)" }
             }
           }

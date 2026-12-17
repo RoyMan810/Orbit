@@ -122,7 +122,8 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
       try {
         if (sum.rate_limited) throw new RateLimitError('GitHub: лимит запросов исчерпан раньше в этом прогоне');
         if (!releases.has(src.github)) releases.set(src.github, latestRelease(f, src.github));
-        tag = `${src.tag_prefix ?? ''}${stripV(await releases.get(src.github)!)}`;
+        const rel = await releases.get(src.github)!;
+        tag = `${src.tag_prefix ?? ''}${stripV(src.release_prefix && rel.startsWith(src.release_prefix) ? rel.slice(src.release_prefix.length) : rel)}`;
         // тег не новее текущего (тот же или откат): digest не запрашиваем
         digest = tag === cur.tag ? cur.digest : await fetchDigest(f, src.image, tag);
       } catch (e) {
