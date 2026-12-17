@@ -1,0 +1,10 @@
+# Проверенные версии компонентов контроллера (ТЗ 13, ADR 0007). Обновляется вручную при релизе Orbit.
+# Komodo: пара Core и periphery одной версии на стенде M0 (2.3.4); Komodo 2.4 вне M6 (шифрование БД и ключей, нужен отдельный CR).
+# Образ Orbit в этот список не входит: релиз Orbit сам является проверенной сборкой (до M8 загружается файлом, ТЗ 13).
+verified:
+  - {komodo: 2.3.4, stand: M0}
+# Источник версий раз в сутки: GitHub Releases и digest тегов по HEAD манифеста ghcr.io (как у модулей, versions.ts).
+sources:
+  komodo:
+    github: moghtech/komodo
+    images: {core: ghcr.io/moghtech/komodo-core, periphery: ghcr.io/moghtech/komodo-periphery}

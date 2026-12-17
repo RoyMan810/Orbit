@@ -1,0 +1,149 @@
+// Скрипт controller-upgrade.sh с заглушками docker, curl и sleep в PATH: порядок шагов, откат только шага со сбоем, дамп km, повтор.
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+const SCRIPT = resolve(import.meta.dirname, 'controller-upgrade.sh');
+const posix = (p: string) => p.replaceAll('\\', '/');
+const hasBash = spawnSync('bash', ['-c', 'true']).status === 0;
+
+const CORE_OLD = 'ghcr.io/moghtech/komodo-core:2.3.4@sha256:old';
+const PERI_OLD = 'ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:old';
+const CORE_NEW = 'ghcr.io/moghtech/komodo-core:2.3.5@sha256:new';
+const PERI_NEW = 'ghcr.io/moghtech/komodo-periphery:2.3.5@sha256:new';
+const ORBIT_NEW = 'orbit:new';
+
+// STUB_FAIL: подстрока аргументов, при которой docker падает. STUB_CORE_BAD: Core с новым compose не отвечает; STUB_CORE_BAD_ALWAYS: пока не было km restore.
+const DOCKER = `#!/bin/bash
+echo "$*" >>"$STUB_LOG"
+if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then exit 1; fi
+case "$*" in
+  *"km database backup"*) echo x >"$STUB_DUMP/t1.gz" ;;
+  *"ps -q"*) echo cid1; echo cid2 ;;
+  "inspect"*) echo "running 0" ;;
+  "image inspect"*) echo "$STUB_IMG_ID" ;;
+esac
+exit 0
+`;
+const CURL = `#!/bin/bash
+case "$*" in
+  *9120*)
+    if { [ "\${STUB_CORE_BAD:-0}" = 1 ] && grep -q 'komodo-core:2.3.5' "$STUB_KC"; } || { [ "\${STUB_CORE_BAD_ALWAYS:-0}" = 1 ] && ! grep -q 'database restore' "$STUB_LOG"; }; then echo 000; else echo 200; fi ;;
+  *8080*)
+    if [ "\${STUB_ORBIT_BAD:-0}" = 1 ] && grep -q 'image: orbit:new' "$STUB_OC"; then exit 22; fi ;;
+esac
+exit 0
+`;
+
+let dir: string, root: string, work: string, stubs: string;
+const put = (p: string, data = 'x') => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, data); };
+const KC = () => join(root, 'komodo/ferretdb.compose.yaml');
+const OC = () => join(root, 'orbit/compose.yaml');
+
+function setup() {
+  dir = mkdtempSync(join(tmpdir(), 'orbit-cup-'));
+  root = join(dir, 'opt'); work = join(dir, 'work'); stubs = join(dir, 'stubs');
+  put(KC(), `services:\n  core:\n    image: ${CORE_OLD}\n  periphery:\n    image: ${PERI_OLD}\n  postgres:\n    image: pg@sha256:1\n`);
+  put(join(root, 'komodo/compose.env'), 'KOMODO_DATABASE_USERNAME=a\nKOMODO_DATABASE_PASSWORD=b\n');
+  put(OC(), 'services:\n  orbit:\n    image: orbit:old\n');
+  put(join(root, 'orbit/data/orbit.db'), 'OLDDB');
+  put(join(work, 'upgrade.env'), `DO_KOMODO=1\nCORE_IMAGE='${CORE_NEW}'\nPERIPHERY_IMAGE='${PERI_NEW}'\nKM_IMAGE='km:img'\nDO_ORBIT=1\nORBIT_IMAGE='${ORBIT_NEW}'\nORBIT_IMAGE_ID='sha256:id1'\n`);
+  put(join(stubs, 'docker'), DOCKER); put(join(stubs, 'curl'), CURL); put(join(stubs, 'sleep'), '#!/bin/bash\nexit 0\n');
+  for (const f of ['docker', 'curl', 'sleep']) chmodSync(join(stubs, f), 0o755);
+}
+
+function run(env: Record<string, string> = {}) {
+  const r = spawnSync('bash', [posix(SCRIPT), posix(work)], {
+    env: {
+      ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_UPGRADE_ROOT: posix(root), ORBIT_UPGRADE_SHM: posix(dir), WAIT_SECS: '4', STABLE_SECS: '0',
+      STUB_LOG: posix(join(dir, 'docker.log')), STUB_DUMP: posix(join(work, 'km-dump')), STUB_IMG_ID: 'sha256:id1', STUB_KC: posix(KC()), STUB_OC: posix(OC()), ...env,
+    },
+    encoding: 'utf8',
+  });
+  const result = JSON.parse(readFileSync(join(work, 'result.json'), 'utf8')) as { state: string; error: string | null; steps: { step: string; ok: boolean; rolled_back?: boolean; note?: string }[] };
+  const log = existsSync(join(dir, 'docker.log')) ? readFileSync(join(dir, 'docker.log'), 'utf8') : '';
+  return { r, result, log };
+}
+const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
+
+(hasBash ? describe : describe.skip)('controller-upgrade.sh', { timeout: 60_000 }, () => {
+  beforeEach(setup);
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('синтаксис bash -n', () => expect(spawnSync('bash', ['-n', posix(SCRIPT)]).status).toBe(0));
+
+  it('успех: dump, komodo, orbit; compose новые, прежние остаются рядом, дамп удалён', () => {
+    const { r, result, log } = run();
+    expect(r.status, r.stderr).toBe(0);
+    expect(result).toMatchObject({ state: 'ok', error: null });
+    expect(names(result)).toEqual(['dump', 'komodo', 'orbit']);
+    const kc = readFileSync(KC(), 'utf8');
+    expect(kc).toContain(`image: ${CORE_NEW}`);
+    expect(kc).toContain(`image: ${PERI_NEW}`);
+    expect(kc).toContain('image: pg@sha256:1'); // БД не обновляется
+    expect(readFileSync(`${KC()}.prev`, 'utf8')).toContain(CORE_OLD);
+    expect(readFileSync(OC(), 'utf8')).toContain('image: orbit:new');
+    expect(existsSync(join(work, 'km-dump'))).toBe(false);
+    const order = ['km database backup', 'pull core periphery', 'up -d core periphery', 'stop orbit', 'up -d orbit'].map((s) => log.indexOf(s));
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(order.every((i) => i >= 0)).toBe(true);
+  });
+
+  it('повтор после успеха безопасен: дамп и pull не выполняются, шаги «уже обновлено»', () => {
+    run();
+    rmSync(join(dir, 'docker.log'));
+    const { r, result, log } = run();
+    expect(r.status, r.stderr).toBe(0);
+    expect(result.state).toBe('ok');
+    expect(result.steps.map((s) => s.note)).toEqual(['уже обновлено', 'уже обновлено']);
+    expect(log).not.toContain('km database backup');
+    expect(log).not.toContain('pull');
+  });
+
+  it('Core не поднялся, прежний поднялся: compose Core возвращён, БД не трогается, Orbit не обновляется', () => {
+    const { r, result, log } = run({ STUB_CORE_BAD: '1' });
+    expect(r.status).toBe(1);
+    expect(result.state).toBe('failed');
+    expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', ok: false, rolled_back: true });
+    expect(names(result)).not.toContain('orbit');
+    expect(readFileSync(KC(), 'utf8')).toContain(CORE_OLD);
+    expect(log).not.toContain('database restore');
+    expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
+  });
+
+  it('прежний Core тоже не поднялся: дамп km восстанавливается, тома keys не трогаются', () => {
+    const { result, log } = run({ STUB_CORE_BAD: '1', STUB_CORE_BAD_ALWAYS: '1' });
+    expect(result.state).toBe('failed');
+    expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', rolled_back: true });
+    expect(result.error).toContain('восстановлена из дампа');
+    expect(log).toContain('volume rm komodo_postgres-data komodo_ferretdb-state');
+    expect(log).not.toContain('keys');
+    expect(log).toContain('km database restore');
+  });
+
+  it('сбой Orbit откатывает только Orbit: Komodo остаётся новым, база и compose Orbit возвращены', () => {
+    const { r, result } = run({ STUB_ORBIT_BAD: '1' });
+    expect(r.status).toBe(1);
+    expect(names(result)).toEqual(['dump', 'komodo', 'orbit']);
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false, rolled_back: true });
+    expect(result.steps[1]).toMatchObject({ step: 'komodo', ok: true });
+    expect(readFileSync(KC(), 'utf8')).toContain(CORE_NEW);
+    expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
+    expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('OLDDB');
+  });
+
+  it('pull не удался: прежний compose возвращён до остановки контейнеров', () => {
+    const { result, log } = run({ STUB_FAIL: ' pull ' });
+    expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', ok: false, rolled_back: true });
+    expect(readFileSync(KC(), 'utf8')).toContain(CORE_OLD);
+    expect(log).not.toContain('up -d core');
+  });
+
+  it('образ Orbit с другим ID: отказ до любых изменений Orbit', () => {
+    const { result } = run({ STUB_IMG_ID: 'sha256:other' });
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false });
+    expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
+  });
+});
