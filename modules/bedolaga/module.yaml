@@ -8,6 +8,14 @@ roles:
   bot:
     description: Бот Bedolaga, PostgreSQL и Redis одним стеком по docker-compose.local.yml; веб-сервер бота только на 127.0.0.1
     restart_dangerous: true
+    # Бот мигрирует БД (Alembic) при старте, пути отката нет (ADR 0007)
+    migrates_on_start: true
+    # data и uploads: bind-каталоги в run_directory (volumes: ./data, ./uploads в шаблоне), поэтому в files, а не в volumes
+    backup:
+      postgres:
+        - {name: bedolaga.bot, container: remnawave_bot_db, database: remnawave_bot, user: remnawave_user, verify_tables: [users], migrations_table: alembic_version}
+      files: [.env, data, uploads]
+      stop: [remnawave_bot]
     expose: {port: {config_key: web_api_port, default: 8080}, kind: webhook, domain_key: bot}
     checks: templates/checks/bot.yaml.hbs
     provides:
