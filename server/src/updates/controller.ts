@@ -22,7 +22,7 @@ import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
-import { defaultBackup } from './module-update.ts';
+import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
 import { fetchDigest } from './versions.ts';
 
@@ -36,7 +36,6 @@ export const MAX_IMAGE_BYTES = 3 * 1024 ** 3;
 /** Тег и ID образа работающего контейнера Orbit (compose-проект orbit, служба orbit). */
 const RUNNING_PROBE = `C=$(docker ps -q --filter label=com.docker.compose.project=orbit --filter label=com.docker.compose.service=orbit | head -n1); docker inspect -f 'ORBIT_RUNNING={{.Config.Image}} {{.Image}}' "$C"`;
 const SCRIPT = resolve(import.meta.dirname, 'controller-upgrade.sh');
-const DEFAULT_WINDOW_MIN = 30;
 const STALE_RUNNING_MS = 60 * 60_000;
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const stripV = (t: string) => t.replace(/^v/, '');

@@ -16,7 +16,7 @@ import { currentOf, isFloating, readLock, readPins, removePin, setPin, type PinR
 import { fetchDigest, isVerified } from './versions.ts';
 
 export const UPDATE_TERMINAL = 'orbit-update';
-const DEFAULT_WINDOW_MIN = 30;
+export const DEFAULT_WINDOW_MIN = 30;
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;

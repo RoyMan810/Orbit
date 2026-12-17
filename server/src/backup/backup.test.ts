@@ -17,7 +17,7 @@ import { backupCommand, buildJob, keepFor, labelCommand, levelFor, validateJob, 
 import { parseOutcome } from './result.ts';
 import { registerBackups } from './routes.ts';
 import { expectedLabel, reconcileInterrupted, type BackupDeps, type TerminalClient } from './run.ts';
-import { runScheduledBackups } from './scheduler.ts';
+import { runScheduledBackups, startBackupScheduler } from './scheduler.ts';
 
 const fixtures = resolve(import.meta.dirname, '../../test/fixtures');
 const KEY = `age1${'q'.repeat(58)}`;
@@ -224,6 +224,20 @@ describe('выполнение и планировщик', () => {
     expect(queued()).toEqual(['backup.failed']); // успех без notify_success молчит
   });
 
+  it('планировщик перечитывает расписание из применённой топологии без перезапуска', async () => {
+    const exec = terminal(expectedLabel(topo(), registry, 'main')!);
+    const at = new Date(2026, 11, 17, 4, 0);
+    const s = startBackupScheduler({ ...deps(exec), now: () => at, tickMs: 5 });
+    try {
+      await new Promise((r) => setTimeout(r, 60));
+      expect(exec).not.toHaveBeenCalled(); // умолчание 0 3 * * *: в 04:00 не срабатывает
+      setApplied({ ...topo(), backups: { schedule: '0 4 * * *' } });
+      await vi.waitFor(() => expect(exec).toHaveBeenCalled());
+    } finally {
+      s.stop();
+    }
+  });
+
   it('метка не совпала: запуск отменён с причиной, бэкап не стартовал', async () => {
     const exec = terminal('f'.repeat(64));
     await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
@@ -352,6 +366,8 @@ describe('выполнение и планировщик', () => {
       expect(body.servers.find((s: { server: string }) => s.server === 'main').backups).toHaveLength(1);
       expect(body).toMatchObject({ schedule: DEFAULT_SCHEDULE, key_set: true });
       expect(typeof body.next_run).toBe('string');
+      expect(body.servers.map((s: { server: string; controller: boolean }) => [s.server, s.controller]).sort()).toEqual([['main', true], ['sub', false]]);
+      expect(body.defaults).toMatchObject({ schedule: DEFAULT_SCHEDULE, local_dir: '/var/backups/orbit', telegram: true, retention: { daily: 7, weekly: 4, monthly: 3, pre_update: 3 } });
     });
     it('DELETE: удаляет по шаблону имени в каталоге, записанном с копией; помечает deleted_at', async () => {
       const id = insert('main-svc-daily-20261217T030000Z.tar.gz.age');

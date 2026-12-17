@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError } from './api.ts';
-import { fmtBytes, pct, type BackupCopy, type BackupsData, type TransferItem } from './lib.ts';
-import { Link } from './nav.tsx';
+import { api, ApiError, useDraft } from './api.ts';
+import { FieldIssues, IssueList } from './Issues.tsx';
+import { fmtBytes, numOrUndef, patchBackups, pct, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
+import { Link, navigate } from './nav.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 
@@ -109,6 +110,56 @@ function Upload({ onDone }: { onDone: () => void }) {
   );
 }
 
+const KEEP = ['daily', 'weekly', 'monthly', 'pre_update'] as const;
+
+/** Редактор topology.backups в черновике; пустое поле = умолчание сервера (ключ удаляется). */
+function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
+  const d = useDraft();
+  const top = d.topology;
+  if (d.error) return <p role="alert">{d.error}</p>;
+  if (!top) return <p>{text.loading}</p>;
+  const b = top.backups ?? {};
+  const edit = d.setTopology;
+  return (
+    <>
+      <h4>{t.editor}</h4>
+      <p><small>{t.editorHint}</small></p>
+      <IssueList issues={d.issues} />
+      <div>
+        <label>{t.schedule} <input value={b.schedule ?? ''} placeholder={defaults.schedule} size={20} onChange={(e) => edit(patchBackups(top, { schedule: e.target.value }))} /></label> <small>({t.defaultWord}: {defaults.schedule})</small>
+        <FieldIssues issues={d.issues} path="backups.schedule" />
+      </div>
+      <div>
+        {KEEP.map((k) => (
+          <label key={k} style={{ marginRight: 12 }}>{t.keepLabels[k]} <input type="number" min={0} style={{ width: 60 }} value={b.retention?.[k] ?? ''} placeholder={String(defaults.retention[k])}
+            onChange={(e) => edit(patchBackups(top, { retention: { ...b.retention, [k]: numOrUndef(e.target.value) } }))} /></label>
+        ))}
+        <small>({t.defaultWord}: {KEEP.map((k) => defaults.retention[k]).join('/')})</small>
+        <FieldIssues issues={d.issues} path="backups.retention" deep />
+      </div>
+      <div>
+        <label>{t.dir} <input value={b.local_dir ?? ''} placeholder={defaults.local_dir} size={30} onChange={(e) => edit(patchBackups(top, { local_dir: e.target.value }))} /></label> <small>({t.defaultWord}: {defaults.local_dir})</small>
+        <FieldIssues issues={d.issues} path="backups.local_dir" />
+      </div>
+      <div>
+        <label>Telegram{' '}
+          <select value={b.telegram === undefined ? '' : String(b.telegram)} onChange={(e) => edit(patchBackups(top, { telegram: e.target.value === '' ? undefined : e.target.value === 'true' }))}>
+            <option value="">{t.telegramDefault}</option>
+            <option value="true">{t.telegramOn}</option>
+            <option value="false">{t.telegramOff}</option>
+          </select>
+        </label>
+        <FieldIssues issues={d.issues} path="backups.telegram" />
+      </div>
+      <p>
+        <button onClick={() => void d.validate(top)}>{text.validate}</button>{' '}
+        <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{t.saveDraft}</button>{' '}
+        <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button> {d.status}
+      </p>
+    </>
+  );
+}
+
 export function Backups() {
   const [data, setData] = useState<BackupsData | null>(null);
   const [warns, setWarns] = useState<{ code: string; message: string }[]>([]);
@@ -177,7 +228,8 @@ export function Backups() {
         <li>Telegram: {data.telegram ? t.telegramOn : t.telegramOff}</li>
         <li>{t.key}: {data.key_set ? t.keySet : t.keyNone} <Link href="/settings">{t.toSettings}</Link></li>
       </ul>
-      <p><small>{t.policyHint} <Link href="/topology">{t.toTopology}</Link></small></p>
+      <p><small>{t.policyHint}</small></p>
+      <PolicyEditor defaults={data.defaults} />
       {warns.length > 0 && <><h3>{t.warnings}</h3><ul role="status">{warns.map((w, i) => <li key={i} style={{ color: '#8a6d00' }}>{w.message}{w.code === 'no_key' && <> <Link href="/settings">{t.toSettings}</Link></>}</li>)}</ul></>}
       {proc !== null && <Procedure id={proc} onDone={load} />}
       {restore && <Restore key={`${restore.kind}${restore.id}`} {...restore} servers={serverIds} initial={restore.server} onClose={() => { setRestore(null); load(); }} />}
@@ -187,7 +239,7 @@ export function Backups() {
           <h3>{s.server}{s.running && <small> ({t.running})</small>}</h3>
           <p>
             <button disabled={s.running} onClick={() => void start('/api/backups/run', { server: s.server, scope: 'svc' })}>{t.runSvc}</button>{' '}
-            <button disabled={s.running} onClick={() => void start('/api/backups/run', { server: s.server, scope: 'ctl' })}>{t.runCtl}</button>{' '}
+            {s.controller && <button disabled={s.running} onClick={() => void start('/api/backups/run', { server: s.server, scope: 'ctl' })}>{t.runCtl}</button>}{' '}
             <button disabled={s.running || s.backups.length === 0} onClick={() => void start('/api/backups/verify', { server: s.server })}>{t.verifyNow}</button>
           </p>
           {s.backups.length === 0 ? <p>{t.noCopies}</p> : <table>{head}<tbody>{s.backups.map((c) => row(c, false, s.running))}</tbody></table>}

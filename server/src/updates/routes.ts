@@ -5,7 +5,7 @@ import type { ClientFactory } from '../servers.ts';
 import { appliedTopology } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
 import { currentOf, readPins, type PinRow } from './pins.ts';
-import { isUpdating, planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type StackOutcomeRow, type UpdateDeps, type UpdateRequest } from './module-update.ts';
+import { DEFAULT_WINDOW_MIN, isUpdating, planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type StackOutcomeRow, type UpdateDeps, type UpdateRequest } from './module-update.ts';
 import { checkVersions, updatableModules } from './versions.ts';
 
 export type UpdateRouteDeps = Omit<UpdateDeps, 'client'> & {
@@ -25,6 +25,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
   app.get('/api/updates', async () => {
     const top = t();
     return {
+      window_default: DEFAULT_WINDOW_MIN,
       modules: updatableModules(d.db, d.registry).map((module) => {
         const m = d.registry.get(module)!;
         const images = m.updates!.sources.map((src) => {

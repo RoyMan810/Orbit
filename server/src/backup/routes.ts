@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { addRevision } from '../journal.ts';
 import { getSetting } from '../setup/index.ts';
 import { DEFAULT_SCHEDULE, nextRun } from './cron.ts';
-import { BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN, type Level } from './job.ts';
+import { BackupError, DEFAULT_KEEP, DEFAULT_LOCAL_DIR, FILE_PATTERN, type Level } from './job.ts';
 import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, onHost, serviceClient, startBackup, type BackupDeps } from './run.ts';
 import { backupServers } from './scheduler.ts';
 import { verifyState } from './verify.ts';
@@ -34,7 +34,9 @@ export function registerBackups(app: FastifyInstance, d: BackupDeps) {
       key_set: !!getSetting(d.db, 'backup.age_public'),
       local_dir: t?.backups?.local_dir ?? DEFAULT_LOCAL_DIR,
       telegram: t?.backups?.telegram ?? true,
-      servers: servers.map((server) => ({ server, running: isBusy(server), backups: rows.filter((r) => r.server === server) })),
+      // значения, которые сервер берёт при пустом ключе topology.backups (редактор показывает их как подсказку)
+      defaults: { schedule: DEFAULT_SCHEDULE, local_dir: DEFAULT_LOCAL_DIR, telegram: true, retention: DEFAULT_KEEP },
+      servers: servers.map((server) => ({ server, running: isBusy(server), controller: !!t?.servers.find((x) => x.id === server)?.roles.includes('controller'), backups: rows.filter((r) => r.server === server) })),
     };
   });
 
