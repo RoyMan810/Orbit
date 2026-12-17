@@ -11,12 +11,13 @@ import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
+import type { BackupTokenInfo } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { monitoringSteps } from '../monitoring/step.ts';
 import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token';
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -61,6 +62,8 @@ export interface PlanInput {
   firewall?: Record<string, FirewallInfo>;
   /** Мониторинг (T6a): каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
   monitoring?: MonitoringInfo | null;
+  /** Токен бота для модуля backup (шаг записи Variable без значения). Нет: роли backup с core_secret токена нет. */
+  backupToken?: BackupTokenInfo | null;
   /** Права группы orbit-service (CR-29 п. 2); нет: шаг не нужен. */
   servicePermissions?: ServicePermissions;
 }
@@ -261,7 +264,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const rotated = input.applied?.modules?.[st.module] ? (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotated.length) force = restartAll = changed = true;
   // смена core-секрета (цели пробы, секрет приёмника) шагом мониторинга: Variable DeployStackIfChanged не виден, контейнер читает env только при старте
-  const monRedeploy = exists && !!input.monitoring?.redeploy.includes(st.name);
+  const monRedeploy = exists && !!(input.monitoring?.redeploy.includes(st.name) || input.backupToken?.redeploy.includes(st.name));
   if (monRedeploy) force = restartAll = changed = true;
   // D1: параметры роли и модуля, которые читает только хук (например, config_profile ноды), меняют роль без правки стека: шаги wire и health без перезапуска
   const wasServer = input.applied?.servers.find((x) => x.id === st.server);
@@ -481,9 +484,10 @@ export function buildPlan(input: PlanInput): Plan {
   }
   const mon = input.monitoring ? monitoringSteps(input.monitoring) : { head: [], tail: [] };
   steps.unshift(...mon.head);
+  if (input.backupToken?.step) steps.unshift(input.backupToken.step);
   steps.push(...mon.tail);
   const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
   if (sp) steps.unshift(sp);
-  warnings.push(...(input.monitoring?.warnings ?? []));
+  warnings.push(...(input.monitoring?.warnings ?? []), ...(input.backupToken?.warnings ?? []));
   return { steps, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(steps)).digest('hex') };
 }

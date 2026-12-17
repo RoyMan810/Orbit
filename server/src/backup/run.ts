@@ -125,7 +125,7 @@ async function execute(d: BackupDeps, t: Topology, built: ReturnType<typeof buil
   }
   const unknownOutcome = async (detail: string) => {
     // команда на сервере могла выполниться: сверяем каталог копий и дописываем найденные
-    let found = '';
+    let found: string;
     try {
       const n = await reconcileCopies(d, client, server, built.localDir);
       found = n ? ` Сверка каталога: найдено и записано копий ${n}.` : ' Сверка каталога: новых копий нет.';

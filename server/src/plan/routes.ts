@@ -10,6 +10,7 @@ import { RenderError } from '../render/render.ts';
 import { emptyTopology, parseStoredTopology, type Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { join } from 'node:path';
+import { collectBackupToken } from '../backup/token.ts';
 import { collectFirewall } from '../firewall/observe.ts';
 import { collectServicePermissions } from './service-permissions.ts';
 import { collectMonitoring, type MonitoringInfo } from '../monitoring/collect.ts';
@@ -52,7 +53,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
         const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook });
         monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
-        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, monitoring, servicePermissions: await collectServicePermissions(client), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, monitoring, backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
