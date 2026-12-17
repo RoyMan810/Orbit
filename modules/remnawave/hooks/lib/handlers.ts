@@ -360,8 +360,10 @@ export const firewall: Handler = async (input, deps) => {
   // каскад: сервер-источник подключается к bridge-порту этого сервера. Bridge-inbound тоже в профиле ноды,
   // но открыт только ноде-входу (ТЗ 11, 8.5): правило «всем» для его порта не создаётся (стенд M5)
   const bridges = ctx.links.filter((l) => l.kind === 'cascade' && l.to === input.server);
-  const bridgePorts = new Set(bridges.map((l) => l.bridge_port));
-  const out = rules.filter((r) => !(r.from === 'any' && typeof r.port === 'number' && bridgePorts.has(r.port)));
-  for (const l of bridges) out.push({ port: l.bridge_port, proto: l.outbound === 'hysteria2' ? 'udp' : 'tcp', from: `server:${l.from}` });
+  const bridgeProto = (l: (typeof bridges)[number]) => (l.outbound === 'hysteria2' ? 'udp' : 'tcp');
+  // пара (порт, протокол): 443/tcp клиентов остаётся при bridge 443/udp
+  const bridgeKeys = new Set(bridges.map((l) => `${l.bridge_port}/${bridgeProto(l)}`));
+  const out = rules.filter((r) => !(r.from === 'any' && typeof r.port === 'number' && bridgeKeys.has(`${r.port}/${r.proto}`)));
+  for (const l of bridges) out.push({ port: l.bridge_port, proto: bridgeProto(l), from: `server:${l.from}` });
   return ok(undefined, { firewall: { rules: out, ...(drift.length ? { drift } : {}) } });
 };
