@@ -115,7 +115,12 @@ do_run() {
   [ -n "$rcp" ] || die "не задан age_recipient"
   rm -rf $BDIR/dumps $BDIR/km $BDIR/pre.log $BDIR/manifest.json; mkdir -p $BDIR/dumps
   : >$BDIR/pre.log
-  printf %s "$job" | jq -r '.pre[]?' | while IFS= read -r cmd; do sh -c "$cmd" >>$BDIR/pre.log 2>&1 </dev/null || exit 1; done || die "команда pre завершилась с ошибкой"
+  # команда pre многострочная: каждая целиком в одном sh -c (построчный read разрывал её, стенд M6)
+  npre=$(jget '.pre // [] | length'); i=0
+  while [ "$i" -lt "$npre" ]; do
+    sh -c "$(printf %s "$job" | jq -r ".pre[$i]")" >>$BDIR/pre.log 2>&1 </dev/null || die "команда pre завершилась с ошибкой: $(tail -n 3 $BDIR/pre.log | tr '\n' ' ' | cut -c1-300)"
+    i=$((i + 1))
+  done
   printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' | {
     while IFS="$(printf '\t')" read -r name ct user db; do
       docker exec "$ct" pg_dump -U "$user" -d "$db" -Fc >"$BDIR/dumps/$name.dump" || exit 1
