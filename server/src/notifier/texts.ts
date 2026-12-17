@@ -73,6 +73,19 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       const b = payload as { server: string; level: string; file?: string; bytes?: number; seconds?: number };
       return [`🟢 Бэкап выполнен: ${esc(b.server)}, уровень ${esc(b.level)}`, ...(b.file ? [esc(b.file)] : []), ...(b.bytes !== undefined ? [`Размер: ${(b.bytes / 1048576).toFixed(1)} МиБ`] : []), ...(b.seconds !== undefined ? [`Длительность: ${formatDuration(b.seconds)}`] : [])].join('\n');
     }
+    case 'update.available': {
+      const b = payload as { module: string; image: string; current: string; tag: string; verified?: boolean };
+      return [`⬆️ <b>Доступно обновление</b>: ${esc(b.module)}`, `${esc(b.image)}: ${esc(b.current)} → ${esc(b.tag)}`, b.verified ? 'Версия проверена.' : 'Версия не проверена: для установки нужно явное подтверждение.'].join('\n');
+    }
+    case 'update.result': {
+      const b = payload as { module: string; image: string; from: string; to: string; result: string; error?: string; warnings?: string[]; procedure_id?: number; backup_id?: number | null };
+      const head: Record<string, string> = {
+        succeeded: '🟢 Обновлено', partial: '⚠️ Обновлено частично', rolled_back: '🟠 Обновление откатено на прежний digest',
+        needs_restore: '🔴 Обновление не прошло: нужно восстановление', failed: '🔴 Обновление не выполнено', unknown: '🔴 Исход обновления неизвестен',
+      };
+      const link = controllerDomain && b.procedure_id ? `\n<a href="${esc(`https://${controllerDomain}/updates`).replaceAll('"', '&quot;')}">Открыть в Orbit</a>` : '';
+      return [`<b>${head[b.result] ?? esc(b.result)}</b>: ${esc(b.module)}`, `${esc(b.image)}: ${esc(b.from)} → ${esc(b.to)}`, ...(b.error ? [esc(b.error)] : []), ...(b.result === 'needs_restore' && b.backup_id ? [`Копия pre_update: #${esc(b.backup_id)}`] : []), ...(b.warnings ?? []).map((w) => esc(w))].join('\n') + link;
+    }
     case 'test':
       return '🧪 Orbit: тестовое сообщение. Если вы его видите, уведомления работают.';
     default:

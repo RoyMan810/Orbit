@@ -1,0 +1,25 @@
+# Фикстура обновлений: роль web без миграций и роль core с миграциями и данными для бэкапа
+id: test-upd
+version: 0.1.0
+images: images.lock
+compatibility: compat.yaml
+updates:
+  sources:
+    - {image: example/web, github: example/web}
+    - {image: ghcr.io/example/core, github: example/core, tag_prefix: v}
+roles:
+  web:
+    stack:
+      run_directory: /opt/web
+      project_name: web
+      files:
+        - {template: templates/web.yaml.hbs, path: docker-compose.yml, compose: true}
+  core:
+    migrates_on_start: true
+    backup:
+      files: [.env]
+    stack:
+      run_directory: /opt/core
+      project_name: core
+      files:
+        - {template: templates/core.yaml.hbs, path: docker-compose.yml, compose: true}
