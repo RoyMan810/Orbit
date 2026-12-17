@@ -80,13 +80,17 @@ export async function fetchDigest(f: Fetch, image: string, tag: string): Promise
 
 const stripV = (t: string) => t.replace(/^v/, '');
 
-/** Проверенная версия: тег есть в images.lock модуля или среди значений `verified` его compat.yaml. */
+/**
+ * Проверенная версия: тег есть в images.lock модуля для этого образа или совпадает со значением ключа `compat_key` источника образа
+ * в одной из записей `verified` compat.yaml (тег node 3.4.11 не «проверен» оттого, что панель 3.4.11 проверена). Без compat_key только images.lock.
+ */
 export function isVerified(registry: ModuleRegistry, moduleId: string, image: string, tag: string): boolean {
   if (readLock(registry, moduleId).some((i) => i.image === image && i.tag === tag)) return true;
   const rel = registry.get(moduleId)?.compatibility;
-  if (!rel) return false;
+  const key = registry.get(moduleId)?.updates?.sources.find((s) => s.image === image)?.compat_key;
+  if (!rel || !key) return false;
   const doc = parse(readFileSync(join(registry.dirOf(moduleId), rel), 'utf8')) as { verified?: Record<string, unknown>[] } | null;
-  return (doc?.verified ?? []).some((e) => Object.values(e).some((v) => typeof v !== 'object' && stripV(String(v)) === stripV(tag)));
+  return (doc?.verified ?? []).some((e) => e[key] !== undefined && typeof e[key] !== 'object' && stripV(String(e[key])) === stripV(tag));
 }
 
 /** Модули применённой топологии (включённые) с объявленными источниками. */

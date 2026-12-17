@@ -13,6 +13,8 @@ export interface BackupResult {
   files?: { name: string; same: boolean }[];
   checks?: { name: string; ok: boolean; rows?: Record<string, number>; migration?: string; error?: string }[];
   error?: string;
+  /** get: файл с таким именем уже был в /archive и не перезаписан (sha256 его). */
+  exists?: boolean;
 }
 export type Outcome = { state: 'ok' | 'failed'; result: BackupResult } | { state: 'unknown'; detail: string };
 

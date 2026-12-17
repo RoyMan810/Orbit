@@ -91,14 +91,14 @@ describe('сборка задания', () => {
     const b = buildJob(db, t, registry, 'main', 'daily');
     expect(b.job).toMatchObject({
       server: 'main', scope: 'svc', level: 'daily', keep: 5, age_recipient: KEY, volumes: ['test-bpanel.bpanel.bpanel_data'],
-      files: ['test-bpanel.bpanel.env', 'test-bpanel.bpanel.data_conf.json'],
+      files: ['test-bpanel.bpanel.data_conf.json'], compare_files: ['test-bpanel.bpanel.env'],
       telegram: { enabled: true, chat_id: '-1001', thread_id: 7 },
     });
     expect(b.job.postgres[0]).toEqual({ name: 'test-bpanel.bpanel.db', container: 'bpanel-db', database: 'app', user: 'app', verify_image: `postgres:18.4@sha256:${'2'.repeat(64)}`, verify_tables: ['users'], migrations_table: '_prisma_migrations' });
     expect(b.mounts).toEqual([
       'bpanel_data:/backup/volumes/test-bpanel.bpanel.bpanel_data:ro',
-      '/opt/test-bpanel/.env:/backup/files/test-bpanel.bpanel.env:ro',
       '/opt/test-bpanel/data/conf.json:/backup/files/test-bpanel.bpanel.data_conf.json:ro',
+      '/opt/test-bpanel/.env:/backup/files/test-bpanel.bpanel.env:ro',
       '/srv/bk:/archive',
     ]);
     expect(validateJob(b.job)).toBe(true);

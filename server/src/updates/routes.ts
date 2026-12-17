@@ -4,8 +4,8 @@ import { addRevision } from '../journal.ts';
 import type { ClientFactory } from '../servers.ts';
 import { appliedTopology } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
-import { currentOf, readPins, setPin, removePin } from './pins.ts';
-import { isUpdating, planUpdate, startUpdate, UpdateRefusal, type UpdateDeps, type UpdateRequest } from './module-update.ts';
+import { currentOf, readPins, type PinRow } from './pins.ts';
+import { isUpdating, planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type StackOutcomeRow, type UpdateDeps, type UpdateRequest } from './module-update.ts';
 import { checkVersions, updatableModules } from './versions.ts';
 
 export type UpdateRouteDeps = Omit<UpdateDeps, 'client'> & {
@@ -40,6 +40,12 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
           };
         });
         const last = d.db.prepare("SELECT id, status, error, started_at, finished_at, details FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? ORDER BY id DESC LIMIT 1").get(module) as { details: string } | undefined;
+        const details = last ? (JSON.parse(last.details) as { rollback?: { procedure_id: number } }) : {};
+        // ход отката: статус и причина сбоя процедуры восстановления (карточка «Нужно решение» показывает их, пока откат не завершён успехом)
+        const rollbackOf = (x: { rollback?: { procedure_id: number } }) => {
+          const p = x.rollback && (d.db.prepare('SELECT id, status, error FROM procedures WHERE id = ?').get(x.rollback.procedure_id) as { id: number; status: string; error: string | null } | undefined);
+          return p ? { procedure_id: p.id, status: p.status, error: p.error } : null;
+        };
         return {
           module, auto_update: !!top?.modules[module]?.auto_update, allow_latest: !!top?.modules[module]?.allow_latest, updating: isUpdating(module),
           roles: [...new Set(images.map((i) => i.role))].map((role) => ({
@@ -48,7 +54,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
             auto_update_risk: !!top?.modules[module]?.auto_update && !!m.roles[role]?.migrates_on_start,
             images: images.filter((i) => i.role === role),
           })),
-          last_update: last ? { ...last, details: JSON.parse(last.details) as object } : null,
+          last_update: last ? { ...last, details, rollback: rollbackOf(details) } : null,
         };
       }),
     };
@@ -90,34 +96,52 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
     return planOrRun(request, reply, { module: pin.module, image: pin.image }, { confirm: q.confirm === 'true', hash: q.hash, confirm_dangerous: q.confirm_dangerous === 'true' });
   });
 
-  // Опасное действие «прежний digest и восстановление pre_update» (ADR 0007): само восстановление делает задача T4 (deps.restore)
+  // Опасное действие «прежний digest и восстановление pre_update» (ADR 0007). Порядок, гарантирующий, что образ с миграциями
+  // не стартует на восстановленной БД:
+  //   1) проверки и план восстановления (ключ, замок сервера, копия, роли): при отказе ничего не меняется, pin остаётся;
+  //   2) pre_restore (try), остановка контейнеров приложения ролей модуля, pg_restore, тома и каталоги данных, приложение НЕ запускается (no_start);
+  //   3) выкатка стека с прежним digest (compose up пересоздаёт остановленный контейнер со старым образом), docker health, хук health;
+  //   4) только после успеха: pin возвращается (если нет других стеков на новой версии), needs_restore снимается, окно закрывается.
+  // Сбой на любом шаге оставляет карточку «Нужно решение» с причиной (details.rollback, процедура restore); приложение остаётся остановленным.
   app.post<{ Params: { id: string }; Body: { confirm_restore?: boolean } }>(
     '/api/updates/:id/rollback',
     { schema: { body: { type: 'object', additionalProperties: false, properties: { confirm_restore: { type: 'boolean' } } } } },
     async (request, reply) => {
-      const row = d.db.prepare("SELECT details FROM procedures WHERE id = ? AND kind = 'module.update'").get(Number(request.params.id)) as { details: string } | undefined;
+      const pid = Number(request.params.id);
+      const row = d.db.prepare("SELECT details FROM procedures WHERE id = ? AND kind = 'module.update'").get(pid) as { details: string } | undefined;
       if (!row) return reply.code(404).send({ error: 'not_found', message: 'Процедура обновления не найдена.' });
-      const det = JSON.parse(row.details) as { module: string; image: string; needs_restore?: boolean; backup_id?: number | null; window_id?: number; before_pin?: { role: string; tag: string; digest: string; prev_tag: string | null; prev_digest: string | null; verified: number } | null };
-      if (!det.needs_restore || !det.backup_id) return reply.code(409).send({ error: 'no_restore_needed', message: 'У этой процедуры нет сбоя с миграцией и копии pre_update.' });
+      const det = JSON.parse(row.details) as { module: string; image: string; needs_restore?: boolean; backup_id?: number | null; backup_ids?: Record<string, number>; window_id?: number; rollback?: { procedure_id: number }; stacks?: StackOutcomeRow[]; before_pin?: PinRow | null };
+      const st = det.stacks?.find((s) => s.state === 'needs_restore');
+      // копия именно сервера этого стека (backup_ids), для старых записей backup_id
+      const backupId = st ? (det.backup_ids?.[st.server] ?? det.backup_id) : null;
+      if (!det.needs_restore || !st || !backupId) return reply.code(409).send({ error: 'no_restore_needed', message: 'У этой процедуры нет сбоя с миграцией и копии pre_update.' });
+      const prev = det.rollback ? (d.db.prepare('SELECT status FROM procedures WHERE id = ?').get(det.rollback.procedure_id) as { status: string } | undefined) : undefined;
+      if (prev?.status === 'running') return reply.code(409).send({ error: 'rollback_running', message: 'Откат уже выполняется.', procedure_id: det.rollback!.procedure_id });
       if (!d.restore) return reply.code(501).send({ error: 'restore_unavailable', message: 'Восстановление из копии в этой сборке Orbit не подключено.' });
-      if (!request.body?.confirm_restore) return reply.code(400).send({ error: 'confirm_restore', message: `Будет возвращён прежний образ и восстановлена копия #${det.backup_id}: данные, записанные после копии, пропадут. Нужно отдельное подтверждение.`, backup_id: det.backup_id });
+      if (!request.body?.confirm_restore) return reply.code(400).send({ error: 'confirm_restore', message: `Будет возвращён прежний образ и восстановлена копия #${backupId}: данные, записанные после копии, пропадут. Нужно отдельное подтверждение.`, backup_id: backupId });
       const author = request.session!.username;
-      // прежний digest: закрепление возвращается до восстановления, чтобы оно подняло старый образ
-      const b = det.before_pin;
-      if (b) setPin(d.db, { module: det.module, role: b.role, image: det.image, tag: b.tag, digest: b.digest, prev: b.prev_tag ? { tag: b.prev_tag, digest: b.prev_digest ?? '' } : null, verified: !!b.verified, author });
-      else removePin(d.db, det.module, det.image);
-      addRevision(d.db, author, `Обновления: откат ${det.module} с восстановлением копии #${det.backup_id}`, { procedure: Number(request.params.id) });
+      const deps: UpdateDeps = { ...d, client: d.clientFor(request.session!.jwt) };
+      const role = st.stack.slice(st.server.length + 1); // имя стека <сервер>-<роль>
       let r: Awaited<ReturnType<NonNullable<typeof d.restore>>>;
       try {
-        r = await d.restore(det.backup_id, author);
+        r = await d.restore({
+          backupId, author, roles: [`${det.module}.${role}`],
+          finish: () => rollbackDeploy(deps, { module: det.module, image: det.image, before: det.before_pin ?? null, st: { stack: st.stack, server: st.server, role }, outcomes: det.stacks ?? [], parent: pid, author }),
+        });
       } catch (e) {
         if (!(e instanceof BackupError)) throw e;
         return reply.code(409).send({ error: 'restore_refused', message: e.message });
       }
-      // решение принято: карточка «нужно решение» на экране больше не показывается
-      d.db.prepare("UPDATE procedures SET details = json_set(details, '$.needs_restore', json('false')) WHERE id = ?").run(Number(request.params.id));
-      if (det.window_id) d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(det.window_id);
-      return reply.code(202).send({ backup_id: det.backup_id, ...(r ?? {}) });
+      // откат запущен: процедура восстановления привязана к обновлению; needs_restore остаётся до её успеха
+      d.db.prepare("UPDATE procedures SET details = json_set(details, '$.rollback', json(?)) WHERE id = ?").run(JSON.stringify({ procedure_id: r.procedure_id }), pid);
+      addRevision(d.db, author, `Обновления: откат ${det.module} с восстановлением копии #${backupId}`, { procedure: pid, restore: r.procedure_id });
+      void r.done.then(() => {
+        const fin = d.db.prepare('SELECT status FROM procedures WHERE id = ?').get(r.procedure_id) as { status: string } | undefined;
+        if (fin?.status !== 'succeeded') return;
+        d.db.prepare("UPDATE procedures SET details = json_set(details, '$.needs_restore', json('false')) WHERE id = ?").run(pid);
+        if (det.window_id) d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(det.window_id);
+      });
+      return reply.code(202).send({ backup_id: backupId, procedure_id: r.procedure_id });
     },
   );
 }

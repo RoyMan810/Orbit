@@ -122,8 +122,10 @@ export interface RoleBackup {
   postgres?: { name: string; container: string; database: string; user: string; verify_tables?: string[]; migrations_table?: string }[];
   /** Имена томов Docker (как в шаблоне стека). */
   volumes?: string[];
-  /** Пути файлов относительно run_directory стека роли (например .env). */
+  /** Данные для восстановления: пути файлов и каталогов относительно run_directory стека (например data, uploads); каталоги заменяются целиком. */
   files?: string[];
+  /** Файлы только для сравнения по хешу при восстановлении (например .env: секреты живут в Komodo, не перезаписываются). */
+  compare_files?: string[];
   /** Контейнеры приложения, которые останавливаются на время восстановления. */
   stop?: string[];
 }
@@ -144,7 +146,7 @@ export interface ModuleManifest {
   images?: string;
   compatibility?: string;
   /** Источники новых версий образов (ТЗ 13): ядро не знает имён проектов, всё объявляет модуль. */
-  updates?: { sources: { image: string; github: string; tag_prefix?: string }[] };
+  updates?: { sources: { image: string; github: string; tag_prefix?: string; compat_key?: string }[] };
 }
 
 export interface ModuleRegistry {

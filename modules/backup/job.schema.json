@@ -36,7 +36,9 @@
         "file": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*-(svc|ctl)-[a-z_]+-[0-9]{8}T[0-9]{6}Z\\.tar\\.gz\\.age$", "description": "verify, restore, put, get: имя копии в /archive: <server>-<scope>-<level>-<UTC>.tar.gz.age" },
         "postgres": { "type": "array", "items": { "$ref": "#/definitions/postgres" } },
         "volumes": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/volumes/<name>" },
-        "files": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/files/<name>" },
+        "files": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/files/<name>: данные, которые restore заменяет целиком (каталоги data, uploads)" },
+        "compare_files": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/files/<name>, которые restore не перезаписывает, а сравнивает по хешу (.env: секреты живут в Komodo)" },
+        "no_start": { "type": "boolean", "description": "restore: остановленные контейнеры stop не запускать (ни при успехе, ни при сбое): их поднимет выкатка стека (откат обновления с прежним образом)" },
         "stop": { "type": "array", "items": { "type": "string" }, "description": "restore: контейнеры приложения, остановить до и запустить после" },
         "pre": {
           "type": "array",
@@ -94,10 +96,11 @@
         },
         "files": {
           "type": "array",
-          "description": "restore: сравнение файлов стека из копии с текущими по хешу; файлы не перезаписываются",
+          "description": "restore: сравнение compare_files из копии с текущими по хешу; эти файлы не перезаписываются",
           "items": { "type": "object", "required": ["name", "same"], "properties": { "name": { "type": "string" }, "same": { "type": "boolean" } } }
         },
-        "error": { "type": "string" }
+        "error": { "type": "string" },
+        "exists": { "type": "boolean", "description": "get: файл с таким именем уже есть в /archive и не перезаписан; sha256 в итоге его, а не скачанного" }
       }
     }
   },

@@ -28,6 +28,10 @@ export interface OpSpec {
   /** put: загрузка (upload), get: скачивание (transfer); токены выпускает runOp. */
   token?: { kind: 'upload' | 'transfer'; sha256?: string };
   procedure?: number;
+  /** Замок сервера уже у вызывающего (процедура держит его целиком, например восстановление): runOp его не берёт и не отпускает. */
+  locked?: boolean;
+  /** restore: остановленные контейнеры не запускать (откат обновления: стек выкатывается с прежним образом). */
+  noStart?: boolean;
 }
 
 /** Задание операции: данные ролей из манифестов, но под операцию: verify и restore с ключом по ссылке, put и get без данных. */
@@ -40,23 +44,27 @@ export function buildOp(d: OpsDeps, spec: OpSpec, urls: { key?: string; transfer
   const job: BackupJob = {
     ...base.job, mode: spec.mode, file: spec.file, telegram: { enabled: false },
     postgres: base.job.postgres.filter((x) => inRoles(x.name)), volumes: base.job.volumes.filter(inRoles), files: base.job.files.filter(inRoles),
+    compare_files: (base.job.compare_files ?? []).filter(inRoles),
   };
   delete job.age_recipient;
   delete job.keep;
   delete job.pre;
-  let mounts = base.mounts.filter((m) => /:\/backup\/(volumes|files)\/(.+?)(:ro)?$/.test(m) && inRoles(/:\/backup\/(?:volumes|files)\/([^:]+)/.exec(m)![1]));
+  const mountName = (m: string) => /:\/backup\/(?:volumes|files)\/([^:]+)/.exec(m)?.[1] ?? '';
+  let mounts = base.mounts.filter((m) => /:\/backup\/(volumes|files)\//.test(m) && inRoles(mountName(m)));
   if (spec.mode === 'put' || spec.mode === 'get') {
-    Object.assign(job, { postgres: [], volumes: [], files: [] });
+    Object.assign(job, { postgres: [], volumes: [], files: [], compare_files: [] });
     mounts = [];
     job.transfer_url = urls.transfer;
   } else if (spec.mode === 'verify') {
-    Object.assign(job, { volumes: [], files: [] });
+    Object.assign(job, { volumes: [], files: [], compare_files: [] });
     mounts = [];
     job.postgres = job.postgres.filter((x) => x.verify_image);
     job.key_url = urls.key;
   } else {
-    // restore: тома пишутся, файлы стека только читаются (сравнение), останавливаются контейнеры из манифестов выбранных ролей
-    mounts = mounts.map((m) => (m.includes(':/backup/volumes/') ? m.replace(/:ro$/, '') : m));
+    // restore: тома и files (каталоги данных) пишутся, compare_files (.env) только читаются; останавливаются контейнеры из манифестов выбранных ролей
+    const writable = new Set([...job.volumes, ...job.files]);
+    mounts = mounts.map((m) => (writable.has(mountName(m)) ? m.replace(/:ro$/, '') : m));
+    if (spec.noStart) job.no_start = true;
     job.stop = placedRoles(t, d.registry).filter((p) => p.server.id === spec.server && p.moduleId && inRoles(`${p.moduleId}.${p.name}.`)).flatMap((p) => p.role.backup?.stop ?? []);
     job.key_url = urls.key;
   }
@@ -73,7 +81,7 @@ export async function runOp(d: OpsDeps, spec: OpSpec): Promise<Outcome> {
   if (!t) throw new BackupError('топология ещё не применена');
   const domain = d.config.orbitDomain;
   if (!domain) throw new BackupError('ORBIT_DOMAIN не задан: у контроллера нет адреса для одноразовых ссылок');
-  const unlock = tryLock(spec.server);
+  const unlock = spec.locked ? () => undefined : tryLock(spec.server);
   if (!unlock) throw new BackupError(`на сервере "${spec.server}" уже выполняется бэкап или другая операция с копиями`);
   const tokens: string[] = [];
   try {

@@ -4,13 +4,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { runApply } from '../apply/apply.ts';
 import { openDb, type Db } from '../db/index.ts';
-import { startProcedure } from '../journal.ts';
+import { BackupError } from '../backup/job.ts';
+import { finishProcedure, startProcedure } from '../journal.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames } from '../plan/plan.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
 import { applyPins, renderRole } from '../render/render.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
-import { planUpdate, startUpdate, UpdateRefusal, type BackupOutcome, type UpdateDeps } from './module-update.ts';
+import { planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type BackupOutcome, type RollbackRestore, type UpdateDeps } from './module-update.ts';
 import { currentOf, readPins, setPin } from './pins.ts';
 import { registerUpdates } from './routes.ts';
 import { runAutoUpdates } from './scheduler.ts';
@@ -131,6 +132,14 @@ describe('источники версий', () => {
     expect(isVerified(registry, 'test-upd', 'example/web', '1.0.0')).toBe(true);
     expect(isVerified(registry, 'test-upd', 'ghcr.io/example/core', 'v1.1.0')).toBe(true);
     expect(isVerified(registry, 'test-upd', 'example/web', '1.2.0')).toBe(false);
+  });
+  it('проверенность по ключу compat_key: тег ноды не проверен значением панели; без ключа только images.lock', () => {
+    const real = loadModules(resolve(import.meta.dirname, '../../../modules'));
+    expect(isVerified(real, 'remnawave', 'remnawave/backend', '3.4.11')).toBe(true);
+    expect(isVerified(real, 'remnawave', 'remnawave/node', '3.4.11')).toBe(false);
+    expect(isVerified(real, 'remnawave', 'remnawave/node', '3.4.6')).toBe(true);
+    expect(isVerified(real, 'remnawave', 'remnawave/subscription-page', '3.4.6')).toBe(false);
+    expect(isVerified(registry, 'test-upd', 'example/web', 'v1.1.0')).toBe(true);
   });
   it('checkVersions: запись, одно уведомление на новый тег, ошибка = неизвестно (прежнее значение остаётся)', async () => {
     let fail = false;
@@ -363,31 +372,118 @@ describe('API', () => {
     expect((await a.inject({ method: 'DELETE', url: '/api/updates/pins/999' })).statusCode).toBe(404);
   });
   describe('rollback', () => {
-    const failed = async () => {
-      terminal((cmd) => cmd.includes("'core'"));
-      return (await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 })).id;
+    const failed = async (backup?: UpdateDeps['backup']) => {
+      // новый образ core в цикле падений, прежний работает
+      terminal((cmd) => cmd.includes("'core'") && webFile('main-core').includes('v1.1.0'));
+      return (await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 }, backup ? { backup } : {})).id;
     };
+    /** Подмена restore: как startRestore, процедура восстановления в журнале, finish вызывается после «восстановления». */
+    const restoreMock = (log: string[] = [], over: { fail?: boolean } = {}) => vi.fn(async (a: RollbackRestore) => {
+      const id = startProcedure(db, 'backup.restore', a.author);
+      const done = (async () => {
+        log.push(`restore pins=${readPins(db).length} core=${webFile('main-core').includes('v1.1.0') ? 'new' : 'old'}`);
+        const r = over.fail ? { ok: false, detail: 'pg_restore' } : await a.finish();
+        finishProcedure(db, id, r.ok ? 'succeeded' : 'failed', r.ok ? undefined : r.detail);
+      })();
+      return { procedure_id: id, done };
+    });
+    const post = (a: Awaited<ReturnType<typeof app>>, id: number, payload: object = { confirm_restore: true }) => a.inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload });
+    const details = (id: number) => JSON.parse(proc(id).details) as { needs_restore: boolean; rollback?: { procedure_id: number }; backup_ids: Record<string, number> };
+
     it('без функции восстановления 501, прежний digest не возвращается', async () => {
       const id = await failed();
-      const r = await (await app()).inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload: { confirm_restore: true } });
-      expect(r.statusCode).toBe(501);
+      expect((await post(await app(), id)).statusCode).toBe(501);
       expect(readPins(db)).toHaveLength(1);
     });
-    it('нужно отдельное подтверждение; с ним возвращает pin и вызывает restore(копия pre_update)', async () => {
+    it('нужно отдельное подтверждение; отказ restore (замок, нет роли) до запуска оставляет pin и needs_restore', async () => {
       const id = await failed();
-      const restore = vi.fn(async () => ({ procedure_id: 77 }));
+      const restore = restoreMock();
       const a = await app({ restore });
-      expect((await a.inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload: {} })).statusCode).toBe(400);
+      expect((await post(a, id, {})).statusCode).toBe(400);
       expect(restore).not.toHaveBeenCalled();
-      const r = await a.inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload: { confirm_restore: true } });
+      const refused = await app({ restore: async () => { throw new BackupError('сервер занят'); } });
+      expect((await post(refused, id)).statusCode).toBe(409);
+      expect(readPins(db)).toHaveLength(1);
+      expect(details(id)).toMatchObject({ needs_restore: true });
+      expect(details(id).rollback).toBeUndefined();
+    });
+    it('успех: сначала восстановление при новом pin и новом образе, затем прежний образ; needs_restore и окно снимаются после успеха', async () => {
+      const id = await failed(async (s) => ({ ok: true, backupId: s === 'main' ? 42 : 43 }));
+      expect(details(id).backup_ids).toEqual({ main: 42 });
+      const log: string[] = [];
+      const restore = restoreMock(log);
+      const a = await app({ restore });
+      const r = await post(a, id);
       expect(r.statusCode).toBe(202);
-      expect(restore).toHaveBeenCalledWith(7, 'admin');
+      expect(restore).toHaveBeenCalledWith(expect.objectContaining({ backupId: 42, author: 'admin', roles: ['test-upd.core'] }));
+      await vi.waitFor(() => expect(details(id).needs_restore).toBe(false));
+      expect(log).toEqual(['restore pins=1 core=new']); // восстановление шло до смены pin и до выкатки старого образа
+      expect(webFile('main-core')).toContain('core:v1.0.0@');
       expect(readPins(db)).toEqual([]);
-      expect(windows()).toBe(0); // окно, оставленное сбоем, закрыто решением администратора
+      expect(windows()).toBe(0);
+      expect(details(id).rollback?.procedure_id).toBe(r.json().procedure_id);
+    });
+    it('сбой отката: needs_restore, окно и pin остаются, причина видна в списке; повтор разрешён', async () => {
+      const id = await failed();
+      const a = await app({ restore: restoreMock([], { fail: true }) });
+      expect((await post(a, id)).statusCode).toBe(202);
+      await vi.waitFor(() => expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.restore'").get()).toEqual({ status: 'failed' }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(details(id).needs_restore).toBe(true);
+      expect(windows()).toBe(1);
+      expect(readPins(db)).toHaveLength(1);
+      const list = (await a.inject('/api/updates')).json() as { modules: { last_update: { rollback: { status: string; error: string } } }[] };
+      expect(list.modules[0].last_update.rollback).toMatchObject({ status: 'failed', error: 'pg_restore' });
+      expect((await post(a, id)).statusCode).toBe(202);
+    });
+    it('повторный rollback при идущем откате 409', async () => {
+      const id = await failed();
+      const gate: { release?: () => void } = {};
+      const restore = vi.fn(async () => {
+        const pid = startProcedure(db, 'backup.restore', 'admin');
+        return { procedure_id: pid, done: new Promise<void>((res) => { gate.release = res; }) };
+      });
+      const a = await app({ restore });
+      expect((await post(a, id)).statusCode).toBe(202);
+      const again = await post(a, id);
+      expect(again.statusCode).toBe(409);
+      expect(again.json()).toMatchObject({ error: 'rollback_running' });
+      expect(restore).toHaveBeenCalledTimes(1);
+      gate.release?.();
+    });
+    it('есть другой стек на новой версии: pin после отката остаётся', async () => {
+      const id = await failed();
+      const a = await app();
+      const det = JSON.parse(proc(id).details) as { stacks: { stack: string; server: string; state: string }[]; module: string; image: string; before_pin: null };
+      expect(a).toBeDefined();
+      expect(await rollbackDeploy(deps(), { module: det.module, image: det.image, before: null, st: { stack: 'main-core', server: 'main', role: 'core' }, outcomes: [...det.stacks, { stack: 'n2-core', server: 'n2', state: 'updated' }], parent: id, author: 'admin' })).toEqual({ ok: true, detail: '' });
+      expect(readPins(db)).toHaveLength(1);
     });
     it('у обычной процедуры отката нет', async () => {
       const { id } = await update();
-      expect((await (await app({ restore: async () => {} })).inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload: { confirm_restore: true } })).statusCode).toBe(409);
+      expect((await post(await app({ restore: restoreMock() }), id)).statusCode).toBe(409);
     });
+  });
+});
+
+describe('закрепление после частичного успеха (план)', () => {
+  const planNow = async (viaUpdate = false) => {
+    const t = topo();
+    return buildPlan({ topology: t, applied: t, registry, pins: readPins(db), viaUpdate, komodo: await fetchKomodoState(k.api as never, orbitStackNames(t, t, registry)) });
+  };
+  it('стек, откатанный/пропущенный при остающемся pin, получает предупреждение; роль с миграциями опасна', async () => {
+    await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 });
+    await update();
+    expect((await planNow()).steps).toEqual([]);
+    // стек вернули на прежнюю версию (откат или пропуск), pin остался
+    k.stacks.get('main-core')!.files.set('docker-compose.yml', renderRole(topo(), registry, 'main', 'core')!.files[0].contents);
+    k.stacks.get('n2-web')!.files.set('docker-compose.yml', renderRole(topo(), registry, 'n2', 'web')!.files[0].contents);
+    const plan = await planNow();
+    expect(plan.warnings).toEqual(expect.arrayContaining([expect.stringContaining('main-core получит версию из закрепления без процедуры обновления (без бэкапа pre_update)'), expect.stringContaining('n2-web получит версию')]));
+    expect(plan.warnings?.some((w) => w.includes('main-web'))).toBe(false);
+    expect(plan.steps.filter((s) => s.stack === 'main-core' && s.dangerous).length).toBeGreaterThan(0);
+    expect(plan.steps.filter((s) => s.stack === 'n2-web').every((s) => !s.dangerous)).toBe(true);
+    // процедура обновления сама строит план с pin: предупреждений нет
+    expect((await planNow(true)).warnings).toBeUndefined();
   });
 });

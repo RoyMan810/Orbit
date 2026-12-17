@@ -14,4 +14,5 @@ roles:
       postgres:
         - {name: db, container: bpanel-db, database: app, user: app, verify_tables: [users], migrations_table: _prisma_migrations}
       volumes: [bpanel_data]
-      files: [.env, data/conf.json]
+      files: [data/conf.json]
+      compare_files: [.env]

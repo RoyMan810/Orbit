@@ -14,7 +14,8 @@ roles:
     backup:
       postgres:
         - {name: db, container: remnawave_bot_db, database: remnawave_bot, user: remnawave_user, verify_tables: [users], migrations_table: alembic_version}
-      files: [.env, data, uploads]
+      files: [data, uploads]
+      compare_files: [.env]
       stop: [remnawave_bot]
     expose: {port: {config_key: web_api_port, default: 8080}, kind: webhook, domain_key: bot}
     checks: templates/checks/bot.yaml.hbs
@@ -64,5 +65,5 @@ hooks:
 # Источники новых версий (ТЗ 13). Тег образа бота с v (v5.3.0); тег образа кабинета без v (1.83.0); формы тегов релизов не проверены на стенде
 updates:
   sources:
-    - {image: ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot, github: BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot, tag_prefix: v}
-    - {image: ghcr.io/bedolaga-dev/bedolaga-cabinet, github: BEDOLAGA-DEV/bedolaga-cabinet}
+    - {image: ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot, github: BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot, tag_prefix: v, compat_key: bot}
+    - {image: ghcr.io/bedolaga-dev/bedolaga-cabinet, github: BEDOLAGA-DEV/bedolaga-cabinet, compat_key: cabinet}

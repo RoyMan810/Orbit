@@ -26,9 +26,9 @@ describe('манифесты с backup', () => {
   it('remnawave и bedolaga проходят схему, backup и migrates_on_start у нужных ролей', () => {
     const registry = loadModules(modulesDir);
     const roles = (id: string) => registry.get(id)!.roles;
-    expect(roles('remnawave').panel).toMatchObject({ migrates_on_start: true, backup: { stop: ['remnawave'], files: ['.env'] } });
+    expect(roles('remnawave').panel).toMatchObject({ migrates_on_start: true, backup: { stop: ['remnawave'], compare_files: ['.env'] } });
     expect(roles('remnawave').node.backup).toBeUndefined();
-    expect(roles('bedolaga').bot).toMatchObject({ migrates_on_start: true, backup: { files: ['.env', 'data', 'uploads'] } });
+    expect(roles('bedolaga').bot).toMatchObject({ migrates_on_start: true, backup: { files: ['data', 'uploads'], compare_files: ['.env'] } });
     expect(roles('bedolaga').cabinet.backup).toBeUndefined();
     expect(roles('backup').backup.placement).toBe('has-backup');
   });

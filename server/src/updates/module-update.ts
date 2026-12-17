@@ -33,8 +33,16 @@ export interface UpdateDeps extends BackupDeps {
   sleep?: (ms: number) => Promise<void>;
   /** Подмена бэкапа pre_update в тестах. */
   backup?: (server: string, author: string) => Promise<BackupOutcome>;
-  /** Восстановление копии (задача T4); без неё откат миграции возвращает 501. */
-  restore?: (backupId: number, author: string) => Promise<{ procedure_id?: number } | void>;
+  /** Восстановление копии для отката миграции (restore.ts); без неё откат возвращает 501. Бросает BackupError при отказе до запуска. */
+  restore?: (a: RollbackRestore) => Promise<{ procedure_id: number; done: Promise<void> }>;
+}
+export interface RollbackRestore {
+  backupId: number;
+  author: string;
+  /** Роли обновлённого модуля ("модуль.роль"): соседние роли сервера не восстанавливаются. */
+  roles: string[];
+  /** Вместо проверки health после восстановления: выкатка стека с прежним образом и health; приложение до неё остановлено. */
+  finish: () => Promise<{ ok: boolean; detail: string }>;
 }
 
 export interface UpdateRequest {
@@ -72,6 +80,12 @@ export class UpdateRefusal extends Error {
 }
 
 const migrates = (d: UpdateDeps, module: string, role: string) => !!d.registry.get(module)?.roles[role]?.migrates_on_start;
+
+/** Возвращает прежнее закрепление (или снимает, если его не было). */
+export function restorePinOf(d: Pick<UpdateDeps, 'db'>, module: string, image: string, before: PinRow | null): void {
+  if (before) setPin(d.db, { module: before.module, role: before.role, image: before.image, tag: before.tag, digest: before.digest, prev: before.prev_tag ? { tag: before.prev_tag, digest: before.prev_digest ?? '' } : null, verified: !!before.verified, author: before.author, at: before.created_at });
+  else removePin(d.db, module, image);
+}
 
 /** Закрепления после замены записи (module, image): target = null убирает закрепление. */
 function pinsWith(pins: PinRow[], module: string, image: string, target: ImagePin | null): ImagePin[] {
@@ -119,7 +133,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   const names = new Set(stacks.map((s) => s.name));
   let plan: Plan;
   try {
-    plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
+    plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, viaUpdate: true, komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
   } catch (e) {
     if (e instanceof PlanError) throw new UpdateRefusal('plan_failed', e.message);
     throw new UpdateRefusal('komodo_unavailable', `Komodo не ответил, план не построен: ${msg(e)}`);
@@ -142,6 +156,8 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
 const running = new Set<string>();
 export const isUpdating = (module: string) => running.has(module);
 
+export interface StackOutcomeRow { stack: string; server: string; state: string }
+
 export type UpdateResult = 'succeeded' | 'partial' | 'rolled_back' | 'needs_restore' | 'failed' | 'unknown';
 interface StackOutcome { stack: string; server: string; state: 'updated' | 'rolled_back' | 'needs_restore' | 'skipped' | 'failed' | 'unknown'; detail?: string }
 
@@ -163,6 +179,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
   let result: UpdateResult;
   let error: string | undefined;
   let backupId: number | undefined;
+  const backupIds: Record<string, number> = {};
   try {
     const servers = await d.client.listServers().catch(() => []);
     const down = new Set(servers.filter((s) => s.info?.state && s.info.state !== 'Ok').map((s) => s.name));
@@ -178,7 +195,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
       if (p.unpin) removePin(d.db, p.module, p.image);
       else setPin(d.db, { module: p.module, role: p.role, image: p.image, tag: p.to.tag, digest: p.to.digest, prev: p.from, verified: p.verified, author });
     };
-    const restorePin = () => (pinsBefore ? setPin(d.db, { module: pinsBefore.module, role: pinsBefore.role, image: pinsBefore.image, tag: pinsBefore.tag, digest: pinsBefore.digest, prev: pinsBefore.prev_tag ? { tag: pinsBefore.prev_tag, digest: pinsBefore.prev_digest ?? '' } : null, verified: !!pinsBefore.verified, author: pinsBefore.author, at: pinsBefore.created_at }) : removePin(d.db, p.module, p.image));
+    const restorePin = () => restorePinOf(d, p.module, p.image, pinsBefore);
     const toPins = pinsWith(readPins(d.db), p.module, p.image, p._pins.target);
     // прежняя версия: прежнее закрепление, а без него images.lock (рендер без pin)
     const backPins = pinsWith(readPins(d.db), p.module, p.image, pinsBefore ? { module: p.module, image: p.image, tag: pinsBefore.tag, digest: pinsBefore.digest } : null);
@@ -199,7 +216,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
         push({ state: 'skipped', detail: `нет бэкапа: ${b.error}` });
         continue;
       }
-      if (b?.ok) backupId = b.backupId;
+      if (b?.ok) backupIds[st.server] = backupId = b.backupId;
       else if (b && !b.ok) warnings.push(`бэкап pre_update сервера ${st.server} не сделан: ${b.error}`);
       pinTarget();
       const r = await apply(toPins, st);
@@ -214,6 +231,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
       }
       // сбой выкатки или health
       if (migrates(d, p.module, st.role)) {
+        backupId = b?.ok ? b.backupId : undefined; // копия именно этого сервера: откат берёт её, а не последнюю из других серверов
         push({ state: 'needs_restore', detail: r.detail });
         error = `${st.stack}: ${r.detail}. Роль мигрирует БД при старте: автоматического отката нет, нужно «прежний digest и восстановление бэкапа pre_update»${b?.ok ? ` (копия #${b.backupId})` : ''}`;
         break stop;
@@ -243,19 +261,35 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
     error = `исход неизвестен: ${msg(e)}`;
     d.log.error({ module: p.module, err: msg(e) }, 'обновление: непредвиденный сбой');
   }
-  // ADR 0007: при сбое с миграцией окно остаётся до решения администратора (откат через /rollback или удаление окна на экране окон)
+  // ADR 0007: при сбое с миграцией окно остаётся до решения администратора (откат через /rollback или удаление окна на экране окон).
+  // Длительность максимальная по схеме окон (10080 мин = 7 суток): окно не «закрывается само» раньше решения, но и не вечное
   if (result === 'needs_restore' && windowId !== null) {
     d.db.prepare('UPDATE maintenance_windows SET duration_minutes = 10080 WHERE id = ?').run(windowId);
     details.window_id = windowId;
+    details.window_note = 'Окно обслуживания открыто на максимальный срок (7 суток) до решения: успешный откат или удаление окна на экране окон закрывают его.';
   } else closeWindow(d.db, windowId);
   details.result = result;
   details.warnings = warnings;
+  details.backup_ids = backupIds;
   if (result === 'needs_restore') Object.assign(details, { needs_restore: true, backup_id: backupId ?? null });
   save();
   if (result === 'succeeded') finishProcedure(d.db, id, 'succeeded');
   else finishProcedure(d.db, id, result === 'unknown' ? 'unknown' : 'failed', [error, ...warnings].filter(Boolean).join('; '));
   enqueue(d.db, 'update.result', { module: p.module, image: p.image, from: p.from.tag, to: p.to.tag, result, error: error ?? '', warnings, procedure_id: id, backup_id: backupId ?? null });
   return result;
+}
+
+/**
+ * Выкатка стека с прежним образом для отката миграции (после восстановления копии; приложение к этому моменту остановлено флагом no_start).
+ * Образ берётся из прежнего закрепления (или images.lock) явным списком закреплений, затем docker health. Закрепление в хранилище
+ * возвращается только после успеха и только если нет других стеков на новой версии (иначе им грозит возврат без процедуры, см. план).
+ */
+export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: string; before: PinRow | null; st: { stack: string; server: string; role: string }; outcomes: StackOutcomeRow[]; parent: number; author: string }): Promise<{ ok: boolean; detail: string }> {
+  const backPins = pinsWith(readPins(d.db), a.module, a.image, a.before ? { module: a.module, image: a.image, tag: a.before.tag, digest: a.before.digest } : null);
+  const r = await deployStack(d, a.module, { ...a.st, migrates_on_start: migrates(d, a.module, a.st.role) }, backPins, a.author, a.parent).catch((e: unknown) => ({ state: 'unknown' as const, detail: `исход неизвестен: ${msg(e)}` }));
+  if (r.state !== 'ok') return { ok: false, detail: `выкатка прежнего образа: ${r.detail}` };
+  if (!a.outcomes.some((o) => o.stack !== a.st.stack && o.state === 'updated')) restorePinOf(d, a.module, a.image, a.before);
+  return { ok: true, detail: '' };
 }
 
 function openWindow(d: UpdateDeps, p: UpdatePlan): number | null {
@@ -289,7 +323,7 @@ async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks
   const manifest = d.registry.get(module)!;
   const stackPlan = async (): Promise<Plan> => {
     const t = appliedTopology(d.db)!;
-    const plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
+    const plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, viaUpdate: true, komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
     return { ...plan, steps: [...hookStep('upgrade_pre'), ...plan.steps.filter((s) => s.stack === st.stack)] };
   };
   const hookStep = (hook: 'upgrade_pre' | 'upgrade_post'): Step[] =>
@@ -324,10 +358,10 @@ const lastError = (db: Db, stack: string): string =>
   ((db.prepare("SELECT error FROM procedures WHERE kind = 'update.deploy' AND json_extract(details, '$.stack') = ? ORDER BY id DESC LIMIT 1").get(stack) as { error: string | null } | undefined)?.error) ?? 'выкатка не удалась';
 
 /** Контейнеры стека running и RestartCount не растёт за healthWatchMs: бот в цикле падений тоже «running» (стенд S5). */
-export async function dockerHealth(d: Pick<UpdateDeps, 'healthWatchMs' | 'sleep'> & { client: Pick<StackApi, 'executeTerminal'> }, server: string, project: string): Promise<{ ok: boolean; detail: string }> {
+export async function dockerHealth(d: Pick<UpdateDeps, 'healthWatchMs' | 'sleep'> & { client: Pick<StackApi, 'executeTerminal'>; terminal?: string }, server: string, project: string): Promise<{ ok: boolean; detail: string }> {
   const cmd = `docker inspect -f '{{.Name}} {{.State.Status}} {{.RestartCount}}' $(docker compose -p ${q(project)} ps -a -q)`;
   const snap = async () => {
-    const r = await d.client.executeTerminal(server, cmd, UPDATE_TERMINAL, 2 * 60_000);
+    const r = await d.client.executeTerminal(server, cmd, d.terminal ?? UPDATE_TERMINAL, 2 * 60_000);
     if (r.exitCode === null) throw new Error(`проверка Docker на ${server}: код выхода не получен`);
     const items = r.lines.map((l) => l.replace(ANSI, '').trim()).flatMap((l) => {
       const m = /^\/?([\w.-]+) (\w+) (\d+)$/.exec(l);

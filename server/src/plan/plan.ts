@@ -68,6 +68,8 @@ export interface PlanInput {
   servicePermissions?: ServicePermissions;
   /** Закреплённые версии образов (image_pins); подменяют строки из images.lock. */
   pins?: ImagePin[];
+  /** План строит процедура обновления модуля: версия из закрепления выкатывается с бэкапом pre_update, предупреждения о закреплении не нужны. */
+  viaUpdate?: boolean;
 }
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
@@ -491,5 +493,15 @@ export function buildPlan(input: PlanInput): Plan {
   const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
   if (sp) steps.unshift(sp);
   warnings.push(...(input.monitoring?.warnings ?? []), ...(input.backupToken?.warnings ?? []));
+  // закрепление осталось после частичного обновления, а этот стек пропущен или откатан: обычный план доведёт его до закреплённой версии
+  // без процедуры обновления (без бэкапа pre_update); для роли с миграциями при старте такой шаг опасен
+  if (input.pins?.length && !input.viaUpdate) {
+    for (const st of want) {
+      const hit = steps.find((s) => s.stack === st.name && s.kind === 'file.write' && s.data?.path === st.compose_path && input.pins!.some((x) => x.module === st.module && typeof s.data?.contents === 'string' && s.data.contents.includes(x.digest) && !(typeof s.data.previous === 'string' && s.data.previous.includes(x.digest))));
+      if (!hit) continue;
+      warnings.push(`Стек ${st.name} получит версию из закрепления без процедуры обновления (без бэкапа pre_update)`);
+      if (roleOf(st, registry).migrates_on_start) for (const s of steps) if (s.stack === st.name && (s === hit || s.kind === 'stack.deploy')) s.dangerous = true;
+    }
+  }
   return { steps, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(steps)).digest('hex') };
 }
