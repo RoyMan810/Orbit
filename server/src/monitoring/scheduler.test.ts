@@ -175,6 +175,31 @@ describe('хук checks', () => {
     expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.gone'").get()).toEqual({ n: 0 });
     expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.l1'").get()).toEqual({ n: 1 });
   });
+  const hookOut = (status: string, ok: boolean) =>
+    writeFileSync(join(mods, 'test-dummy/hooks/checks.ts'), `console.log(JSON.stringify({ status: '${status}', message: 'm', checks: { signals: [{ id: 'c3.l1', object: 'link:l1', title: 'C3', ok: ${ok}, message: 'x' }] } }));`);
+  const run2 = () => monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: 'x' }) }));
+  const gone = () => db.prepare("INSERT OR IGNORE INTO checks (id, source, object, depends, title, location, updated_at) VALUES ('c3.gone', 'orbit', 'link:l1', '[]', 'старая', '', 'x')").run();
+  const count = (id: string) => db.prepare('SELECT count(*) AS n FROM checks WHERE id = ?').get(id);
+  it('чистка: инцидент, который держит снятая проверка, закрывается «проверка снята», затем проверка удаляется', async () => {
+    recordOrbit(db, ctxFromDb(db, loadModules(mods), new Date()), { id: 'c3.gone', object: 'link:l1', title: 'старая', ok: false, message: 'x', failure: 1 });
+    expect(db.prepare("SELECT state FROM incidents").all()).toEqual([{ state: 'open' }]);
+    await run2();
+    expect(db.prepare("SELECT state FROM incidents").all()).toEqual([{ state: 'closed' }]);
+    expect(JSON.parse((db.prepare("SELECT payload FROM notify_queue WHERE kind = 'incident.close'").get() as { payload: string }).payload)).toMatchObject({ reason: 'проверка снята' });
+    expect(count('c3.gone')).toEqual({ n: 0 });
+  });
+  it('хук со status fail (панель недоступна): чистки нет, сигнал отказа записан', async () => {
+    gone(); hookOut('fail', false);
+    await run2();
+    expect(count('c3.gone')).toEqual({ n: 1 });
+    expect(db.prepare("SELECT count(*) AS n FROM signals WHERE check_id = 'c3.l1'").get()).toEqual({ n: 1 });
+  });
+  it('сигнал ok:false при полном ответе: чистка идёт, сигнал в отказе остаётся', async () => {
+    gone(); hookOut('ok', false);
+    await run2();
+    expect(count('c3.gone')).toEqual({ n: 0 });
+    expect(count('c3.l1')).toEqual({ n: 1 });
+  });
   it('секрет роли маской (служебный пользователь): хук пропускается, ложного отказа нет', async () => {
     await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: '#########' }) }));
     expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.l1'").get()).toEqual({ n: 0 });

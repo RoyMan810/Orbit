@@ -160,8 +160,8 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
         o.log.warn({ check: s.id, err: msg(e) }, 'мониторинг: сигнал хука не записан');
       }
     }
-    // хук может отдать часть сигналов при сбое источника (панель недоступна: только panel.api): чистка лишь при всех успешных
-    if (hooks.complete && hooks.signals.every((s) => s.ok)) pruneOrbit(o.db, new Set(hooks.signals.map((s) => s.id)));
+    // чистка по полноте ответа хуков (secrets, status fail, исключение), а не по ok сигналов: сигнал в отказе остаётся в keep
+    if (hooks.complete) pruneOrbit(o.db, ctxFromDb(o.db, o.registry, now()), new Set(hooks.signals.map((s) => s.id)));
     // (г)
     tick(o.db, ctxFromDb(o.db, o.registry, now()));
   } catch (e) {
