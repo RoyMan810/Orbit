@@ -17,6 +17,8 @@ import { startMonitoring } from './monitoring/scheduler.ts';
 import { startNotifier } from './notifier/queue.ts';
 import { startDeadman } from './notifier/deadman.ts';
 import { registerNotifierRoutes } from './notifier/routes.ts';
+import { registerBackups } from './backup/routes.ts';
+import { startBackupScheduler } from './backup/scheduler.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -42,6 +44,8 @@ export async function buildApp(
   app.addHook('onClose', async () => reload.stop());
   const monitoring = startMonitoring({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => monitoring.stop());
+  const backups = startBackupScheduler({ db, config, registry, log: app.log });
+  app.addHook('onClose', async () => backups.stop());
   const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
   const deadman = startDeadman({ db, log: app.log });
   app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
@@ -65,6 +69,7 @@ export async function buildApp(
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerFirewall(app, db, registry, makeClient);
   registerIncidents(app, db, registry);
+  registerBackups(app, { db, config, registry, log: app.log });
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

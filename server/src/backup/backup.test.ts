@@ -1,0 +1,322 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import Fastify from 'fastify';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openDb, type Db } from '../db/index.ts';
+import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
+import { autoRoles, effectiveRoles } from '../render/context.ts';
+import { renderRole } from '../render/render.ts';
+import { setSetting } from '../setup/index.ts';
+import { validateTopology } from '../topology/validate.ts';
+import { emptyTopology, type Topology } from '../topology/types.ts';
+import { formatMessage } from '../notifier/texts.ts';
+import { twoServers, singleServer } from '../../test/topology-fixtures.ts';
+import { DEFAULT_SCHEDULE, nextRun, parseCron } from './cron.ts';
+import { backupCommand, buildJob, keepFor, labelCommand, levelFor, validateJob, BackupError } from './job.ts';
+import { parseOutcome } from './result.ts';
+import { registerBackups } from './routes.ts';
+import { expectedLabel, type BackupDeps, type TerminalClient } from './run.ts';
+import { runScheduledBackups } from './scheduler.ts';
+
+const fixtures = resolve(import.meta.dirname, '../../test/fixtures');
+const KEY = `age1${'q'.repeat(58)}`;
+const ok = (lines: string[], exitCode: number | null = 0) => ({ lines, exitCode });
+const result = (o: object = {}) => JSON.stringify({ ok: true, mode: 'run', file: 'main-manual-20261217T030000Z.tar.gz.age', bytes: 1234, sha256: 'a'.repeat(64), seconds: 5, telegram: { status: 'sent', parts: 1 }, ...o });
+
+let dir: string;
+let db: Db;
+let registry: ModuleRegistry;
+
+/** Топология: панель с данными (модуль включён) и модуль backup; main = контроллер + панель, sub = только панель. */
+function topo(): Topology {
+  return {
+    ...emptyTopology(['198.51.100.7']),
+    servers: [
+      { id: 'main', address: '203.0.113.11', roles: ['controller', 'bpanel'] },
+      { id: 'sub', address: '203.0.113.12', roles: ['bpanel'] },
+      { id: 'bare', address: '203.0.113.13', roles: [] },
+    ],
+    modules: { 'test-bpanel': {}, 'test-backup': {} },
+    domains: { controller: 'orbit.example.com', komodo: 'komodo.example.com' },
+  };
+}
+const setApplied = (t: Topology) => db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'orbit-bk-'));
+  writeFileSync(join(dir, 'komodo-service.json'), JSON.stringify({ key: 'K', secret: 'S' }));
+  db = openDb(':memory:');
+  registry = loadModules(join(fixtures, 'backup-modules'));
+  setSetting(db, 'backup.age_public', KEY);
+  setSetting(db, 'telegram.chat_id', '-1001');
+  setSetting(db, 'telegram.topic_id', '7');
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('размещение has-backup', () => {
+  it('сервер с данными и контроллер получают роль, пустой сервер нет', () => {
+    const t = topo();
+    expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
+    expect(effectiveRoles(t, registry, t.servers[1])).toEqual(['bpanel', 'backup']);
+    expect(autoRoles(t, registry, 'bare')).toEqual([]);
+  });
+  it('модуль backup не включён: роли нет', () => {
+    const t = topo();
+    delete t.modules['test-backup'];
+    expect(autoRoles(t, registry, 'main')).toEqual([]);
+  });
+  it('T1 (всё на одном): роль на единственном сервере, стек рендерится', () => {
+    const t = { ...singleServer(), modules: { 'test-backup': {} } };
+    expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
+    expect(renderRole(t, registry, 'main', 'backup')?.files[0].contents).toContain('orbit.backup.sha256');
+  });
+  it('T2: контроллер без данных всё равно получает роль, сервер без данных нет', () => {
+    const t = { ...twoServers(), modules: { 'test-backup': {} } };
+    expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
+    expect(autoRoles(t, registry, 'sub')).toEqual([]);
+  });
+  it('вручную роль назначить нельзя (R1)', () => {
+    const t = topo();
+    t.servers[2].roles = ['backup'];
+    expect(validateTopology(t, registry).some((i) => i.rule === 'R1' && /автоматически/.test(i.message))).toBe(true);
+  });
+});
+
+describe('сборка задания', () => {
+  it('тома, файлы, postgres с verify_image из images.lock, keep, telegram', () => {
+    const t = topo();
+    t.backups = { retention: { daily: 5 }, local_dir: '/srv/bk' };
+    const b = buildJob(db, t, registry, 'main', 'daily');
+    expect(b.job).toMatchObject({
+      server: 'main', level: 'daily', keep: 5, age_recipient: KEY, volumes: ['test-bpanel.bpanel.bpanel_data'],
+      files: ['test-bpanel.bpanel.env', 'test-bpanel.bpanel.data_conf.json'],
+      telegram: { enabled: true, chat_id: '-1001', thread_id: 7 },
+    });
+    expect(b.job.postgres[0]).toEqual({ name: 'test-bpanel.bpanel.db', container: 'bpanel-db', database: 'app', user: 'app', verify_image: `postgres:18.4@sha256:${'2'.repeat(64)}`, verify_tables: ['users'], migrations_table: '_prisma_migrations' });
+    expect(b.mounts).toEqual([
+      'bpanel_data:/backup/volumes/test-bpanel.bpanel.bpanel_data:ro',
+      '/opt/test-bpanel/.env:/backup/files/test-bpanel.bpanel.env:ro',
+      '/opt/test-bpanel/data/conf.json:/backup/files/test-bpanel.bpanel.data_conf.json:ro',
+      '/srv/bk:/archive',
+    ]);
+    expect(validateJob(b.job)).toBe(true);
+  });
+  it('нет ключа: понятная причина', () => {
+    db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
+    expect(() => buildJob(db, topo(), registry, 'main', 'daily')).toThrow(/нет ключа бэкапов/);
+  });
+  it('сервер без роли backup отвергается; telegram выключен без chat_id или флага', () => {
+    expect(() => buildJob(db, topo(), registry, 'bare', 'daily')).toThrow(BackupError);
+    const t = topo();
+    t.backups = { telegram: false };
+    expect(buildJob(db, t, registry, 'main', 'daily').job.telegram).toEqual({ enabled: false });
+  });
+  it('точка расширения pre попадает в задание', () => {
+    expect(buildJob(db, topo(), registry, 'main', 'daily', { pre: ['echo x'] }).job.pre).toEqual(['echo x']);
+  });
+  it('уровни: keep и дата', () => {
+    const t = topo();
+    expect([keepFor(t, 'daily'), keepFor(t, 'weekly'), keepFor(t, 'monthly'), keepFor(t, 'pre_update'), keepFor(t, 'manual'), keepFor(t, 'pre_restore')]).toEqual([7, 4, 3, 3, 3, 3]);
+    expect(levelFor(new Date(2026, 11, 1))).toBe('monthly'); // 1 декабря 2026, вторник
+    expect(levelFor(new Date(2026, 11, 14))).toBe('weekly'); // понедельник
+    expect(levelFor(new Date(2026, 11, 15))).toBe('daily');
+  });
+  it('команда: без пайпа, с экранированием, base64 задания и меткой образа', () => {
+    const b = buildJob(db, topo(), registry, 'main', 'manual');
+    const cmd = backupCommand(b);
+    expect(cmd.startsWith("cd '/opt/orbit/backup' && docker compose -p 'orbit-backup' --env-file .env run --rm -T ")).toBe(true);
+    expect(cmd).not.toContain('|');
+    expect(cmd).toContain("-v '/var/backups/orbit:/archive' --entrypoint /usr/local/bin/orbit-backup backup run ");
+    const payload = cmd.split(' ').at(-1)!;
+    expect(JSON.parse(Buffer.from(payload, 'base64').toString())).toEqual(b.job);
+    expect(labelCommand(b)).toContain('orbit.backup.sha256');
+  });
+});
+
+describe('cron', () => {
+  it('поля, шаги, списки и день недели', () => {
+    const m = parseCron('*/15 3,5 * * 1-5');
+    expect(m(new Date(2026, 11, 14, 3, 30))).toBe(true); // понедельник
+    expect(m(new Date(2026, 11, 14, 4, 30))).toBe(false);
+    expect(m(new Date(2026, 11, 13, 3, 30))).toBe(false); // воскресенье
+    expect(parseCron('0 0 * * 7')(new Date(2026, 11, 13, 0, 0))).toBe(true);
+  });
+  it('день месяца и день недели вместе: любое из двух', () => {
+    const m = parseCron('0 0 1 * 1');
+    expect(m(new Date(2026, 11, 1, 0, 0))).toBe(true);
+    expect(m(new Date(2026, 11, 7, 0, 0))).toBe(true);
+    expect(m(new Date(2026, 11, 8, 0, 0))).toBe(false);
+  });
+  it('неверное выражение', () => {
+    for (const bad of ['', '* * * *', '61 * * * *', '*/0 * * * *', 'a * * * *']) expect(() => parseCron(bad)).toThrow();
+  });
+  it('следующий запуск по умолчанию в 03:00', () => {
+    const n = nextRun(DEFAULT_SCHEDULE, new Date(2026, 11, 17, 3, 0))!;
+    expect([n.getDate(), n.getHours(), n.getMinutes()]).toEqual([18, 3, 0]);
+  });
+});
+
+describe('разбор итога', () => {
+  it('успех и telegram failed', () => {
+    const o = parseOutcome(ok(['\x1b[32mlog', `\x1b[0m${result()}`]));
+    expect(o.state).toBe('ok');
+    const t = parseOutcome(ok([result({ telegram: { status: 'failed', error: 'x' } })]));
+    expect(t.state === 'ok' && t.result.telegram?.status).toBe('failed');
+  });
+  it('ok:false: failed с ошибкой', () => {
+    expect(parseOutcome(ok([result({ ok: false, error: 'нет места' })], 1))).toMatchObject({ state: 'failed', result: { error: 'нет места' } });
+  });
+  it('нет JSON или нет маркера кода: неизвестен', () => {
+    expect(parseOutcome(ok(['просто текст']))).toMatchObject({ state: 'unknown' });
+    expect(parseOutcome(ok([result()], null))).toMatchObject({ state: 'unknown' });
+    expect(parseOutcome(ok(['{"x":1}']))).toMatchObject({ state: 'unknown' });
+    expect(parseOutcome(ok([result()], 3))).toMatchObject({ state: 'unknown' });
+  });
+});
+
+describe('метка образа', () => {
+  it('ожидаемая метка берётся из рендера роли backup', () => {
+    expect(expectedLabel(topo(), registry, 'main')).toMatch(/^[0-9a-f]{64}$/);
+    expect(expectedLabel(topo(), registry, 'bare')).toBeUndefined();
+  });
+});
+
+describe('выполнение и планировщик', () => {
+  const log = { warn: vi.fn(), error: vi.fn() };
+  const deps = (exec: TerminalClient['executeTerminal']): BackupDeps => ({
+    db, registry, log, config: { secretsDir: dir, komodoUrl: 'https://k.test' }, makeClient: () => ({ executeTerminal: exec }), now: () => new Date('2026-12-17T03:00:00Z'),
+  });
+  const queued = () => (db.prepare('SELECT kind FROM notify_queue ORDER BY id').all() as { kind: string }[]).map((r) => r.kind);
+  const procs = () => db.prepare("SELECT status, error FROM procedures WHERE kind = 'backup.run' ORDER BY id").all() as { status: string; error: string | null }[];
+
+  /** Терминал: метка, затем итог; сервер "down" недоступен. */
+  const terminal = (label: string, out = ok([result()])) => vi.fn(async (server: string, command: string) => {
+    if (server === 'sub') throw new Error('agent offline');
+    return command.includes('docker inspect') ? ok([label]) : out;
+  });
+
+  beforeEach(() => {
+    setApplied(topo());
+    log.warn.mockReset();
+    log.error.mockReset();
+  });
+
+  it('расписание: недоступный сервер пропущен, остальные идут; копия записана, терминал свой', async () => {
+    const label = expectedLabel(topo(), registry, 'main')!;
+    const exec = terminal(label);
+    await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
+    expect(db.prepare('SELECT server, level, scope, file, telegram_status FROM backups').all()).toEqual([{ server: 'main', level: 'daily', scope: 'service', file: 'main-manual-20261217T030000Z.tar.gz.age', telegram_status: 'sent' }]);
+    expect(procs().map((p) => p.status).sort()).toEqual(['failed', 'succeeded']);
+    expect(procs().find((p) => p.status === 'failed')!.error).toMatch(/недоступен/);
+    expect(exec.mock.calls.every((c) => (c as unknown[])[2] === 'orbit-backup')).toBe(true);
+    expect(queued()).toEqual(['backup.failed']); // успех без notify_success молчит
+  });
+
+  it('метка не совпала: запуск отменён с причиной, бэкап не стартовал', async () => {
+    const exec = terminal('f'.repeat(64));
+    await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
+    expect(exec.mock.calls.some((c) => !(c[1] as string).includes('docker inspect') && (c[0] === 'main'))).toBe(false);
+    expect(procs().some((p) => /не совпадает/.test(p.error ?? ''))).toBe(true);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM backups').get()).toEqual({ n: 0 });
+  });
+
+  it('успех уведомляется при backup.notify_success, сбой Telegram даёт предупреждение', async () => {
+    setSetting(db, 'backup.notify_success', '1');
+    const label = expectedLabel(topo(), registry, 'main')!;
+    await runScheduledBackups(deps(terminal(label)), new Date(2026, 11, 17, 3, 0));
+    expect(queued()).toContain('backup.ok');
+    const t = topo();
+    t.servers = t.servers.filter((s) => s.id === 'main');
+    setApplied(t);
+    db.exec('DELETE FROM notify_queue');
+    await runScheduledBackups(deps(terminal(label, ok([result({ telegram: { status: 'failed', error: 'x' } })]))), new Date(2026, 11, 17, 3, 0));
+    expect(queued()).toEqual(['backup.no_external']);
+    expect(formatMessage('backup.no_external', { server: 'main', level: 'daily' })).toContain('Нет внешней копии');
+  });
+
+  it('без ключа: отказ в журнале и уведомление', async () => {
+    db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
+    const exec = terminal('x');
+    await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
+    expect(exec).not.toHaveBeenCalled();
+    expect(procs().every((p) => /нет ключа бэкапов/.test(p.error ?? ''))).toBe(true);
+    expect(queued()).toContain('backup.failed');
+  });
+
+  it('нет маркера кода: исход unknown, копия не записана', async () => {
+    const label = expectedLabel(topo(), registry, 'main')!;
+    const t = topo();
+    t.servers = t.servers.filter((s) => s.id === 'main');
+    setApplied(t);
+    await runScheduledBackups(deps(terminal(label, ok([result()], null))), new Date(2026, 11, 17, 3, 0));
+    expect(procs().map((p) => p.status)).toEqual(['unknown']);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM backups').get()).toEqual({ n: 0 });
+  });
+
+  it('два бэкапа одного сервера одновременно не запускаются', async () => {
+    const label = expectedLabel(topo(), registry, 'main')!;
+    const t = topo();
+    t.servers = t.servers.filter((s) => s.id === 'main');
+    setApplied(t);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const exec = vi.fn(async (_s: string, command: string) => {
+      if (command.includes('docker inspect')) return ok([label]);
+      await gate;
+      return ok([result()]);
+    });
+    const d = deps(exec);
+    const first = runScheduledBackups(d, new Date(2026, 11, 17, 3, 0));
+    await vi.waitFor(() => expect(exec).toHaveBeenCalledTimes(2));
+    await runScheduledBackups(d, new Date(2026, 11, 17, 3, 0)); // второй проход пропускается
+    expect(exec).toHaveBeenCalledTimes(2);
+    release();
+    await first;
+    expect(procs()).toHaveLength(1);
+  });
+
+  describe('API', () => {
+    const app = (exec: TerminalClient['executeTerminal']) => {
+      const a = Fastify();
+      a.addHook('onRequest', async (req) => { Object.assign(req, { session: { username: 'admin', jwt: 'j', checkedAt: 0 } }); });
+      registerBackups(a, deps(exec));
+      return a;
+    };
+    const insert = (file: string) => Number(db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('main', 'service', 'daily', ?, 'x')").run(file).lastInsertRowid);
+
+    it('GET: копии по серверам и время следующего запуска', async () => {
+      insert('main-daily-20261217T030000Z.tar.gz.age');
+      const r = await app(vi.fn()).inject('/api/backups');
+      const body = r.json();
+      expect(body.servers.map((s: { server: string }) => s.server).sort()).toEqual(['main', 'sub']);
+      expect(body.servers.find((s: { server: string }) => s.server === 'main').backups).toHaveLength(1);
+      expect(body).toMatchObject({ schedule: DEFAULT_SCHEDULE, key_set: true });
+      expect(typeof body.next_run).toBe('string');
+    });
+    it('DELETE: удаляет по шаблону имени, помечает deleted_at', async () => {
+      const id = insert('main-daily-20261217T030000Z.tar.gz.age');
+      const exec = vi.fn(async () => ok([]));
+      expect((await app(exec).inject({ method: 'DELETE', url: `/api/backups/${id}` })).statusCode).toBe(200);
+      expect(exec).toHaveBeenCalledWith('main', "rm -f -- '/var/backups/orbit/main-daily-20261217T030000Z.tar.gz.age'", 'orbit-backup');
+      expect(db.prepare('SELECT deleted_at FROM backups WHERE id = ?').get(id)).not.toEqual({ deleted_at: null });
+    });
+    it('DELETE: имя не по шаблону отвергается без обращения к серверу', async () => {
+      const id = insert('../../etc/passwd');
+      const exec = vi.fn();
+      expect((await app(exec).inject({ method: 'DELETE', url: `/api/backups/${id}` })).statusCode).toBe(422);
+      expect(exec).not.toHaveBeenCalled();
+    });
+    it('POST run: 202 с id процедуры; сервер без роли 404; без ключа 422', async () => {
+      const label = expectedLabel(topo(), registry, 'main')!;
+      const a = app(terminal(label));
+      const r = await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main' } });
+      expect(r.statusCode).toBe(202);
+      expect(typeof r.json().procedure_id).toBe('number');
+      await vi.waitFor(() => expect(db.prepare('SELECT COUNT(*) AS n FROM backups').get()).toEqual({ n: 1 }));
+      expect((await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'bare' } })).statusCode).toBe(404);
+      db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
+      expect((await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main' } })).statusCode).toBe(422);
+    });
+  });
+});

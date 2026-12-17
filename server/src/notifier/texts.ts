@@ -61,6 +61,18 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       return `ℹ️ Причина найдена: ${esc(p.title)} входит в инцидент ${esc(p.cause?.title)}` + link;
     case 'config.applied':
       return `⚙️ Применены изменения конфигурации: ${esc(p.summary)}${p.revision_id ? ` (ревизия ${esc(p.revision_id)})` : ''}`;
+    case 'backup.failed': {
+      const b = payload as { server: string; level: string; error: string; unknown?: boolean };
+      return [`🔴 <b>${b.unknown ? 'Исход бэкапа неизвестен' : 'Бэкап не выполнен'}</b>`, `Сервер: ${esc(b.server)}, уровень: ${esc(b.level)}`, esc(b.error)].join('\n');
+    }
+    case 'backup.no_external': {
+      const b = payload as { server: string; level: string; file?: string; error?: string };
+      return [`⚠️ <b>Нет внешней копии</b>`, `Сервер: ${esc(b.server)}, уровень: ${esc(b.level)}`, 'Копия сохранена только на сервере: отправка в Telegram не удалась.', ...(b.error ? [esc(b.error)] : [])].join('\n');
+    }
+    case 'backup.ok': {
+      const b = payload as { server: string; level: string; file?: string; bytes?: number; seconds?: number };
+      return [`🟢 Бэкап выполнен: ${esc(b.server)}, уровень ${esc(b.level)}`, ...(b.file ? [esc(b.file)] : []), ...(b.bytes !== undefined ? [`Размер: ${(b.bytes / 1048576).toFixed(1)} МиБ`] : []), ...(b.seconds !== undefined ? [`Длительность: ${formatDuration(b.seconds)}`] : [])].join('\n');
+    }
     case 'test':
       return '🧪 Orbit: тестовое сообщение. Если вы его видите, уведомления работают.';
     default:

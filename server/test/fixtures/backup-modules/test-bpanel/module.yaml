@@ -1,0 +1,17 @@
+# Фикстура: роль с данными для бэкапа (БД, том, файл)
+id: test-bpanel
+version: 0.1.0
+images: images.lock
+roles:
+  bpanel:
+    migrates_on_start: true
+    stack:
+      run_directory: /opt/test-bpanel
+      project_name: test-bpanel
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}
+    backup:
+      postgres:
+        - {name: db, container: bpanel-db, database: app, user: app, verify_tables: [users], migrations_table: _prisma_migrations}
+      volumes: [bpanel_data]
+      files: [.env, data/conf.json]

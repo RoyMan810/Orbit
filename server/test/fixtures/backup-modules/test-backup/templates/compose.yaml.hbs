@@ -1,0 +1,7 @@
+services:
+  backup:
+    image: orbit-backup:{{slice (file_sha256 'templates/compose.yaml.hbs') 0 12}}
+    build:
+      context: .
+      labels:
+        orbit.backup.sha256: {{file_sha256 'templates/compose.yaml.hbs'}}
