@@ -117,3 +117,14 @@ describe('откат файлов', () => {
     expect(events[0]).toContain('НЕ возвращено');
   });
 });
+
+describe('topology.save', () => {
+  it('единственный шаг: applied записан, ревизия создана, серверы не тронуты', async () => {
+    const step: Step = { id: 'orbit:topology.save', server: 'main', stack: 'orbit', kind: 'topology.save', summary: 'Сохранить настройки Orbit: modules.x', restarts: [], dangerous: false };
+    const { k, run, db } = setup([step], {});
+    expect(await run()).toBe('succeeded');
+    expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeTruthy();
+    expect(db.prepare('SELECT count(*) AS n FROM revisions').get()).toMatchObject({ n: 1 });
+    expect(k.stacks.get('x')!.files.size).toBe(0);
+  });
+});

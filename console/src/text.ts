@@ -198,7 +198,7 @@ export const text = {
     auto: 'Автообновление', autoOn: 'включено', autoOff: 'выключено', autoHint: 'Включается на экране Модули.',
     autoRisk: 'Автообновление роли с миграциями БД рискованно: после сбоя назад возвращает только восстановление копии.', migrates: 'миграции БД при старте',
     cols: { image: 'Образ', current: 'Текущая', available: 'Доступная', verified: 'Проверена', checked: 'Проверено', status: 'Статус', actions: 'Действия' },
-    status: { current: 'актуально', update_available: 'есть обновление', unknown: 'неизвестно' },
+    status: { current: 'актуально', update_available: 'есть обновление', unknown: 'неизвестно', unused: 'не используется' },
     verifiedYes: 'да', verifiedNo: 'НЕ проверена', notChecked: 'не проверялось', pinned: 'закреплена',
     checkError: (e: string) => `Ошибка проверки: ${e}. Это не значит, что обновлений нет.`,
     update: 'Обновить', planTitle: 'План обновления', from: 'Было', to: 'Станет', stacks: 'Стеки', migratesStack: 'миграции БД', backupServers: 'Копия pre_update перед обновлением', window: (m: number) => `Окно обслуживания: ${m} мин`,
