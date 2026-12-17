@@ -13,6 +13,7 @@ import { Backups } from './Backups.tsx';
 import { Updates } from './Updates.tsx';
 import { Overview } from './Overview.tsx';
 import { text } from './text.ts';
+import { RestoreNotice } from './RestoreNotice.tsx';
 import { Setup } from './Setup.tsx';
 import { Login } from './Login.tsx';
 import { Link, usePath } from './nav.tsx';
@@ -42,7 +43,7 @@ function App() {
         </nav>
         <span>{user} <button onClick={() => void logout()}>Выйти</button></span>
       </header>
-      <main>{path === '/' && <Overview />}
+      <main><RestoreNotice />{path === '/' && <Overview />}
         {path === '/incidents' && <Incidents />}
         {path === '/cascades' && <Cascades />}
         {path === '/settings' && <Settings />}
