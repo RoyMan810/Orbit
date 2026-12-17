@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
-import { renderTopology, type RenderedStack } from '../render/render.ts';
+import { renderTopology, type ImagePin, type RenderedStack } from '../render/render.ts';
 import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { firewallStep } from '../firewall/step.ts';
@@ -63,6 +63,8 @@ export interface PlanInput {
   monitoring?: MonitoringInfo | null;
   /** Права группы orbit-service (CR-29 п. 2); нет: шаг не нужен. */
   servicePermissions?: ServicePermissions;
+  /** Закреплённые версии образов (image_pins); подменяют строки из images.lock. */
+  pins?: ImagePin[];
 }
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
@@ -73,8 +75,8 @@ export class PlanError extends Error {
   }
 }
 
-const stacksOf = (t: Topology, registry: ModuleRegistry): RenderedStack[] =>
-  Object.values(renderTopology(t, registry).servers).flatMap((s) => s.stacks);
+const stacksOf = (t: Topology, registry: ModuleRegistry, pins: ImagePin[] = []): RenderedStack[] =>
+  Object.values(renderTopology(t, registry, pins).servers).flatMap((s) => s.stacks);
 
 /** Стеки Orbit = стеки желаемого и применённого состояния; чужие стеки Komodo не читаются и не трогаются. */
 export function orbitStackNames(topology: Topology, applied: Topology | null, registry: ModuleRegistry, extra: string[] = []): string[] {
@@ -383,7 +385,7 @@ function canonical(x: unknown): string {
 
 export function buildPlan(input: PlanInput): Plan {
   const { topology, applied, registry, komodo } = input;
-  const want = orderStacks(stacksOf(topology, registry), registry);
+  const want = orderStacks(stacksOf(topology, registry, input.pins), registry);
   const appliedStacks = applied ? stacksOf(applied, registry) : [];
   const scheduled = new Set<string>();
   const steps: Step[] = [];

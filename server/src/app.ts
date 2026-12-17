@@ -20,6 +20,8 @@ import { registerNotifierRoutes } from './notifier/routes.ts';
 import { registerBackupSettings } from './setup/backup-settings.ts';
 import { registerBackups } from './backup/routes.ts';
 import { startBackupScheduler } from './backup/scheduler.ts';
+import { registerUpdates } from './updates/routes.ts';
+import { startUpdateChecker } from './updates/scheduler.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -47,6 +49,8 @@ export async function buildApp(
   app.addHook('onClose', async () => monitoring.stop());
   const backups = startBackupScheduler({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => backups.stop());
+  const updates = startUpdateChecker({ db, config, registry, log: app.log });
+  app.addHook('onClose', async () => updates.stop());
   const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
   const deadman = startDeadman({ db, log: app.log });
   app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
@@ -72,6 +76,8 @@ export async function buildApp(
   registerFirewall(app, db, registry, makeClient);
   registerIncidents(app, db, registry);
   registerBackups(app, { db, config, registry, log: app.log });
+  // restore подключит задача T4 (восстановление): без него откат миграции отвечает 501
+  registerUpdates(app, { db, config, registry, log: app.log, clientFor: makeClient });
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

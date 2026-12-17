@@ -1,0 +1,3 @@
+images:
+  - {image: example/web, tag: 1.0.0, digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", role: web}
+  - {image: ghcr.io/example/core, tag: v1.0.0, digest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", role: core}

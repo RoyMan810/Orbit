@@ -141,6 +141,8 @@ export interface ModuleManifest {
   monitoring?: { hook_secret?: string; probe_targets?: string[]; web_role?: string; web_port_key?: string };
   images?: string;
   compatibility?: string;
+  /** Источники новых версий образов (ТЗ 13): ядро не знает имён проектов, всё объявляет модуль. */
+  updates?: { sources: { image: string; github: string; tag_prefix?: string }[] };
 }
 
 export interface ModuleRegistry {

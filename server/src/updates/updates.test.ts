@@ -1,0 +1,393 @@
+import { resolve } from 'node:path';
+import Fastify from 'fastify';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeKomodo } from '../../test/fake-komodo.ts';
+import { runApply } from '../apply/apply.ts';
+import { openDb, type Db } from '../db/index.ts';
+import { startProcedure } from '../journal.ts';
+import { buildPlan, fetchKomodoState, orbitStackNames } from '../plan/plan.ts';
+import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
+import { formatMessage } from '../notifier/texts.ts';
+import { applyPins, renderRole } from '../render/render.ts';
+import { emptyTopology, type Topology } from '../topology/types.ts';
+import { planUpdate, startUpdate, UpdateRefusal, type BackupOutcome, type UpdateDeps } from './module-update.ts';
+import { currentOf, readPins, setPin } from './pins.ts';
+import { registerUpdates } from './routes.ts';
+import { runAutoUpdates } from './scheduler.ts';
+import { checkVersions, fetchDigest, isVerified, latestRelease, RateLimitError, VersionCheckError } from './versions.ts';
+
+const fixtures = resolve(import.meta.dirname, '../../test/fixtures/update-modules');
+const D1 = `sha256:${'c'.repeat(64)}`;
+const D2 = `sha256:${'d'.repeat(64)}`;
+const OLD_WEB = `sha256:${'a'.repeat(64)}`;
+
+let db: Db;
+let registry: ModuleRegistry;
+let k: ReturnType<typeof fakeKomodo>;
+const log = { warn: vi.fn(), error: vi.fn() };
+
+function topo(mod: Topology['modules'][string] = {}): Topology {
+  return {
+    ...emptyTopology(['198.51.100.7']),
+    servers: [
+      { id: 'main', address: '203.0.113.11', roles: ['controller', 'web', 'core'] },
+      { id: 'n2', address: '203.0.113.12', roles: ['web'] },
+    ],
+    modules: { 'test-upd': mod },
+    domains: { controller: 'orbit.example.com', komodo: 'komodo.example.com' },
+  };
+}
+const setApplied = (t: Topology) => db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
+
+/** Эмулятор терминала: docker inspect отвечает состоянием контейнера; grow — RestartCount растёт между замерами. */
+function terminal(grow: (cmd: string) => boolean = () => false, state = 'running') {
+  const n = new Map<string, number>();
+  k.api.executeTerminal.mockImplementation((async (_s: string, cmd: string) => {
+    if (!cmd.includes('docker inspect')) return { lines: [], exitCode: 0 };
+    const c = (n.get(cmd) ?? 0) + 1;
+    n.set(cmd, c);
+    return { lines: [`/app ${state} ${grow(cmd) ? c : 0}`], exitCode: 0 };
+  }) as never);
+}
+const nonDeploy = (name: string) => k.calls.filter((c) => c === `deployStackIfChanged:${name}` || c === `deployStack:${name}`).length;
+const deps = (over: Partial<UpdateDeps> = {}): UpdateDeps => ({
+  db, config: { secretsDir: '/nonexistent', komodoUrl: 'https://k' }, registry, log, client: k.api as never, poll: { intervalMs: 1 },
+  healthWatchMs: 0, sleep: async () => {}, backup: async () => ({ ok: true, backupId: 7 }) satisfies BackupOutcome, ...over,
+});
+const webFile = (stack: string) => k.stacks.get(stack)!.files.get('docker-compose.yml')!;
+const windows = () => (db.prepare('SELECT COUNT(*) AS n FROM maintenance_windows').get() as { n: number }).n;
+const proc = (id: number) => db.prepare('SELECT * FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null; details: string };
+const notified = (kind: string) => (db.prepare('SELECT payload FROM notify_queue WHERE kind = ?').all(kind) as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
+
+async function update(req: Partial<Parameters<typeof planUpdate>[1]> = {}, over: Partial<UpdateDeps> = {}) {
+  const d = deps(over);
+  const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1, ...req });
+  const { id, done } = startUpdate(d, plan, 'admin');
+  return { id, result: await done };
+}
+
+beforeEach(async () => {
+  db = openDb(':memory:');
+  registry = loadModules(fixtures);
+  k = fakeKomodo();
+  setApplied(topo());
+  terminal();
+  // исходное состояние: стеки развёрнуты по images.lock
+  const t = topo();
+  const plan = buildPlan({ topology: t, applied: null, registry, komodo: await fetchKomodoState(k.api as never, orbitStackNames(t, null, registry)) });
+  const procedure = startProcedure(db, 'apply', 'a');
+  await runApply({ db, client: k.api as never, registry, topology: t, applied: null, plan, replan: async () => plan, author: 'a', procedure, emit: () => {}, poll: { intervalMs: 1 } });
+  db.prepare('DELETE FROM procedures').run();
+  db.prepare('DELETE FROM notify_queue').run();
+  k.calls.length = 0;
+});
+
+describe('закрепление в рендере', () => {
+  it('без pin рендер не меняется, с pin подставляется repo:tag@digest только своего модуля', () => {
+    const t = topo();
+    const plain = renderRole(t, registry, 'main', 'web')!.files[0].contents;
+    expect(renderRole(t, registry, 'main', 'web', [])!.files[0].contents).toBe(plain);
+    expect(plain).toContain(`image: example/web:1.0.0@${OLD_WEB}`);
+    const pinned = renderRole(t, registry, 'main', 'web', [{ module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 }])!.files[0].contents;
+    expect(pinned).toContain(`image: example/web:1.1.0@${D1}`);
+    expect(renderRole(t, registry, 'main', 'web', [{ module: 'other', image: 'example/web', tag: '9', digest: D1 }])!.files[0].contents).toBe(plain);
+  });
+  it('applyPins не трогает образ с похожим именем', () => {
+    const c = `image: foo/example/web:1@${OLD_WEB}\nimage: example/web-x:1@${OLD_WEB}`;
+    expect(applyPins(c, [{ module: 'm', image: 'example/web', tag: '2', digest: D1 }])).toBe(c);
+  });
+});
+
+describe('источники версий', () => {
+  const res = (status: number, body: unknown = {}, headers: Record<string, string> = {}) => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers });
+  it('релиз GitHub: tag_name; 403 с remaining 0 и 429 это лимит, а не «нет обновлений»', async () => {
+    expect(await latestRelease((async () => res(200, { tag_name: 'v5.4.0' })) as never, 'o/r')).toBe('v5.4.0');
+    await expect(latestRelease((async () => res(403, {}, { 'x-ratelimit-remaining': '0' })) as never, 'o/r')).rejects.toBeInstanceOf(RateLimitError);
+    await expect(latestRelease((async () => res(429)) as never, 'o/r')).rejects.toBeInstanceOf(RateLimitError);
+    await expect(latestRelease((async () => res(403)) as never, 'o/r')).rejects.toBeInstanceOf(VersionCheckError);
+    await expect(latestRelease((async () => res(404)) as never, 'o/r')).rejects.toThrow(/нет опубликованных/);
+  });
+  it('digest: токен и HEAD манифеста Docker Hub и ghcr, Docker-Content-Digest', async () => {
+    const urls: { url: string; method?: string; accept?: string; auth?: string }[] = [];
+    const f = (async (url: string, init: RequestInit) => {
+      const h = init.headers as Record<string, string>;
+      urls.push({ url, method: init.method, accept: h.accept, auth: h.authorization });
+      return url.includes('/token') ? res(200, { token: 'T' }) : res(200, '', { 'docker-content-digest': D1 });
+    }) as never;
+    expect(await fetchDigest(f, 'postgres', '18.4')).toBe(D1);
+    expect(await fetchDigest(f, 'ghcr.io/o/r', 'v1')).toBe(D1);
+    expect(urls.map((u) => u.url)).toEqual([
+      'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/postgres:pull', 'https://registry-1.docker.io/v2/library/postgres/manifests/18.4',
+      'https://ghcr.io/token?scope=repository:o/r:pull', 'https://ghcr.io/v2/o/r/manifests/v1',
+    ]);
+    expect(urls[1]).toMatchObject({ method: 'HEAD', auth: 'Bearer T' });
+    expect(urls[1].accept).toContain('application/vnd.oci.image.index.v1+json');
+    expect(urls[1].accept).toContain('application/vnd.docker.distribution.manifest.list.v2+json');
+    await expect(fetchDigest((async (u: string) => (u.includes('/token') ? res(200, { token: 'T' }) : res(404))) as never, 'postgres', 'x')).rejects.toThrow(/тега нет/);
+    await expect(fetchDigest((async (u: string) => (u.includes('/token') ? res(200, { token: 'T' }) : res(200))) as never, 'postgres', 'x')).rejects.toThrow(/Docker-Content-Digest/);
+    await expect(fetchDigest(f, 'quay.io/a/b', '1')).rejects.toThrow(/не поддерживается/);
+  });
+  it('проверенность: images.lock и значения verified compat.yaml (с v и без)', () => {
+    expect(isVerified(registry, 'test-upd', 'example/web', '1.0.0')).toBe(true);
+    expect(isVerified(registry, 'test-upd', 'ghcr.io/example/core', 'v1.1.0')).toBe(true);
+    expect(isVerified(registry, 'test-upd', 'example/web', '1.2.0')).toBe(false);
+  });
+  it('checkVersions: запись, одно уведомление на новый тег, ошибка = неизвестно (прежнее значение остаётся)', async () => {
+    let fail = false;
+    let calls = 0;
+    const f = (async (url: string) => {
+      calls++;
+      if (fail) return res(403, {}, { 'x-ratelimit-remaining': '0' });
+      if (url.includes('api.github.com')) return res(200, { tag_name: url.includes('example/core') ? 'v1.1.0' : '1.1.0' });
+      return url.includes('/token') ? res(200, { token: 'T' }) : res(200, '', { 'docker-content-digest': D1 });
+    }) as never;
+    const base = { db, registry, log, fetch: f };
+    expect(await checkVersions(base)).toEqual({ checked: 2, errors: 0, rate_limited: false });
+    const row = db.prepare("SELECT * FROM versions WHERE image = 'example/web'").get() as Record<string, unknown>;
+    expect(row).toMatchObject({ current_tag: '1.0.0', available_tag: '1.1.0', available_digest: D1, verified: 1, error: null });
+    expect(db.prepare("SELECT available_tag FROM versions WHERE image = 'ghcr.io/example/core'").get()).toMatchObject({ available_tag: 'v1.1.0' });
+    await checkVersions(base);
+    expect(notified('update.available')).toHaveLength(2); // повторная проверка не шлёт
+    fail = true;
+    calls = 0;
+    expect(await checkVersions(base)).toMatchObject({ errors: 2, rate_limited: true });
+    expect(calls).toBe(1); // после лимита GitHub больше не спрашиваем
+    expect(db.prepare("SELECT * FROM versions WHERE image = 'example/web'").get()).toMatchObject({ available_tag: '1.1.0', error: expect.stringContaining('лимит') });
+    expect(formatMessage('update.available', notified('update.available')[0])).toContain('1.0.0 → 1.1.0');
+  });
+});
+
+describe('планирование и совместимость', () => {
+  const refusal = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => (e as UpdateRefusal).code);
+  it('непроверенная версия запрещена; флаг снимает запрет; автообновление не снимает никогда', async () => {
+    const d = deps();
+    const req = { module: 'test-upd', image: 'example/web', tag: '1.2.0', digest: D1 };
+    expect(await refusal(planUpdate(d, req))).toBe('unverified');
+    expect((await planUpdate(d, { ...req, confirm_unverified: true })).verified).toBe(false);
+    expect(await refusal(planUpdate(d, { ...req, confirm_unverified: true, auto: true }))).toBe('unverified');
+  });
+  it('плавающий тег только при allow_latest; digest при этом запоминается', async () => {
+    const d = deps();
+    const req = { module: 'test-upd', image: 'example/web', tag: 'latest', digest: D1, confirm_unverified: true };
+    expect(await refusal(planUpdate(d, req))).toBe('floating_tag');
+    setApplied(topo({ allow_latest: true }));
+    await update({ ...req });
+    expect(readPins(db)[0]).toMatchObject({ tag: 'latest', digest: D1 });
+  });
+  it('план показывает стеки, шаги и бэкап; hash меняется с версией', async () => {
+    const a = await planUpdate(deps(), { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
+    expect(a.stacks.map((s) => s.stack)).toEqual(['main-web', 'n2-web']);
+    expect(a.steps.some((s) => s.summary.includes('docker-compose.yml'))).toBe(true);
+    expect(a.backup_servers).toEqual([]);
+    const c = await planUpdate(deps(), { module: 'test-upd', image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 });
+    expect(c.stacks).toEqual([{ stack: 'main-core', server: 'main', role: 'core', migrates_on_start: true }]);
+    expect(c.backup_servers).toEqual(['main']);
+    expect(c.hash).not.toBe(a.hash);
+  });
+});
+
+describe('процедура обновления', () => {
+  it('успех: pin записан, файлы выкачены новым digest, окно закрыто, итог в журнале и Telegram', async () => {
+    const { id, result } = await update();
+    expect(result).toBe('succeeded');
+    expect(webFile('main-web')).toContain(`example/web:1.1.0@${D1}`);
+    expect(webFile('n2-web')).toContain(`example/web:1.1.0@${D1}`);
+    expect(readPins(db)[0]).toMatchObject({ image: 'example/web', tag: '1.1.0', prev_tag: '1.0.0', prev_digest: OLD_WEB });
+    expect(currentOf(db, registry, 'test-upd', 'example/web')).toMatchObject({ tag: '1.1.0' });
+    expect(proc(id).status).toBe('succeeded');
+    expect(windows()).toBe(0);
+    expect(notified('update.result')[0]).toMatchObject({ result: 'succeeded', to: '1.1.0' });
+  });
+  it('окно обслуживания открыто на время процедуры и покрывает службы затронутых ролей', async () => {
+    const d = deps();
+    const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
+    let scope = '';
+    k.api.deployStackIfChanged.mockImplementation((async () => {
+      scope = (db.prepare('SELECT scope, duration_minutes AS m FROM maintenance_windows').get() as { scope: string; m: number }).scope;
+      return { _id: { $oid: 'u' }, status: 'Complete', success: true };
+    }) as never);
+    await startUpdate(d, plan, 'admin').done;
+    expect(JSON.parse(scope)).toEqual(['service:main:test-upd.web', 'service:n2:test-upd.web']);
+  });
+  it('роль без миграций: health не прошёл (RestartCount растёт, State running) -> откат на прежний digest', async () => {
+    terminal((cmd) => cmd.includes("'web'") && (webFile('main-web').includes('1.1.0') || webFile('n2-web').includes('1.1.0'))); // после отката перезапуски прекращаются
+    const { id, result } = await update();
+    expect(result).toBe('rolled_back');
+    expect(webFile('main-web')).toContain(`example/web:1.0.0@${OLD_WEB}`);
+    expect(readPins(db)).toEqual([]);
+    expect(proc(id)).toMatchObject({ status: 'failed' });
+    expect(proc(id).error).toContain('откат');
+    expect(windows()).toBe(0);
+    expect(notified('update.result')[0]).toMatchObject({ result: 'rolled_back' });
+  });
+  it('роль с migrates_on_start: сбой health = needs_restore, откат не выполняется, окно остаётся до решения (ADR 0007)', async () => {
+    terminal((cmd) => cmd.includes("'core'"));
+    const backup = vi.fn(async () => ({ ok: true, backupId: 42 }) as BackupOutcome);
+    const { id, result } = await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 }, { backup });
+    expect(result).toBe('needs_restore');
+    expect(backup).toHaveBeenCalledWith('main', 'admin');
+    expect(nonDeploy('main-core')).toBe(1); // откатной выкатки нет
+    expect(webFile('main-core')).toContain(`core:v1.1.0@${D2}`);
+    expect(JSON.parse(proc(id).details)).toMatchObject({ needs_restore: true, backup_id: 42, result: 'needs_restore' });
+    expect(proc(id).status).toBe('failed');
+    expect(readPins(db)).toHaveLength(1);
+    expect(windows()).toBe(1);
+    expect(JSON.parse(proc(id).details).window_id).toBeTypeOf('number');
+    expect(notified('update.result')[0]).toMatchObject({ result: 'needs_restore', backup_id: 42 });
+    expect(formatMessage('update.result', notified('update.result')[0], 'orbit.example.com')).toContain('#42');
+  });
+  it('без успешного бэкапа роль с миграциями не обновляется', async () => {
+    const { result, id } = await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 }, { backup: async () => ({ ok: false, error: 'нет ключа' }) });
+    expect(result).toBe('failed');
+    expect(nonDeploy('main-core')).toBe(0);
+    expect(readPins(db)).toEqual([]);
+    expect(proc(id).error).toContain('нет ключа');
+    expect(windows()).toBe(0);
+  });
+  it('исход неизвестен: обрыв Komodo, откат не делается, окно закрыто', async () => {
+    k.api.writeStackFileContents.mockRejectedValue(new Error('socket hang up'));
+    const { id, result } = await update();
+    expect(result).toBe('unknown');
+    expect(proc(id).status).toBe('unknown');
+    expect(readPins(db)).toHaveLength(1); // закрепление остаётся до сверки
+    expect(nonDeploy('main-web')).toBe(0);
+    expect(windows()).toBe(0);
+  });
+  it('ошибка итогового Update (деплой отвечает 200, а Update success:false) = сбой, откат', async () => {
+    // Update с success:false, пока в стеке новая версия; откат проходит
+    k.api.deployStackIfChanged.mockImplementation((async (n: string) => ({ _id: { $oid: 'u' }, status: 'Complete', success: !webFile(n).includes('1.1.0'), logs: [{ stage: 'Compose Up', stderr: 'denied' }] })) as never);
+    const { result } = await update({}, {});
+    expect(result).toBe('rolled_back');
+  });
+  it('недоступный сервер пропускается, остальные обновляются: итог частичный', async () => {
+    k.api.listServers.mockResolvedValue([{ id: 'x', name: 'n2', info: { state: 'NotOk' } }] as never);
+    const { id, result } = await update();
+    expect(result).toBe('partial');
+    expect(webFile('main-web')).toContain('1.1.0');
+    expect(webFile('n2-web')).toContain('1.0.0'); // недоступный сервер не тронут
+    expect(proc(id).error).toContain('n2-web');
+    expect(JSON.parse(proc(id).details).warnings[0]).toContain('n2');
+    expect(readPins(db)).toHaveLength(1);
+  });
+  it('хуки upgrade_pre и upgrade_post вызываются только при наличии в манифесте', async () => {
+    await update();
+    // по одной процедуре выкатки на стек; у модуля нет upgrade_*: шагов-хуков нет
+    expect(db.prepare("SELECT COUNT(*) AS n FROM procedures WHERE kind = 'update.deploy'").get()).toMatchObject({ n: 2 });
+    expect(k.api.executeTerminal).toHaveBeenCalled();
+  });
+  it('снятие закрепления возвращает images.lock той же процедурой', async () => {
+    await update();
+    const d = deps();
+    const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web' });
+    expect(plan).toMatchObject({ unpin: true, to: { tag: '1.0.0', digest: OLD_WEB } });
+    expect(await startUpdate(d, plan, 'admin').done).toBe('succeeded');
+    expect(readPins(db)).toEqual([]);
+    expect(webFile('main-web')).toContain(`1.0.0@${OLD_WEB}`);
+  });
+  it('повторный запуск того же модуля во время обновления отклоняется', async () => {
+    const d = deps();
+    const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
+    const a = startUpdate(d, plan, 'admin');
+    expect(() => startUpdate(d, plan, 'admin')).toThrow(/уже обновляется/);
+    await a.done;
+  });
+});
+
+describe('автообновление', () => {
+  const seed = (tag: string, verified: number, auto = true) => {
+    setApplied(topo({ auto_update: auto }));
+    db.prepare("INSERT OR REPLACE INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'web', 'example/web', '1.0.0', ?, ?, ?, ?, 'x')").run(OLD_WEB, tag, D1, verified);
+  };
+  it('ставит проверенную версию от имени auto-update, один раз на тег', async () => {
+    seed('1.1.0', 1);
+    const d = { ...deps(), client: async () => k.api as never };
+    await runAutoUpdates(d);
+    expect(webFile('main-web')).toContain('1.1.0');
+    expect(db.prepare("SELECT author FROM procedures WHERE kind = 'module.update'").get()).toMatchObject({ author: 'auto-update' });
+    await runAutoUpdates(d);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM procedures WHERE kind = 'module.update'").get()).toMatchObject({ n: 1 });
+  });
+  it('непроверенную версию не берёт никогда, и без auto_update не берёт', async () => {
+    seed('1.2.0', 0);
+    await runAutoUpdates({ ...deps(), client: async () => k.api as never });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM procedures').get()).toMatchObject({ n: 0 });
+    seed('1.1.0', 1, false);
+    await runAutoUpdates({ ...deps(), client: async () => k.api as never });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM procedures').get()).toMatchObject({ n: 0 });
+  });
+});
+
+describe('API', () => {
+  async function app(over: Partial<UpdateDeps> = {}) {
+    const a = Fastify();
+    a.addHook('onRequest', async (req) => { Object.assign(req, { session: { username: 'admin', jwt: 'j', checkedAt: 0 } }); });
+    registerUpdates(a, { ...deps(over), clientFor: () => k.api as never });
+    await a.ready();
+    return a;
+  }
+  const body = { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 };
+  it('GET: роли, проверена ли версия, признак миграций и риска автообновления', async () => {
+    setApplied(topo({ auto_update: true }));
+    db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'core', 'ghcr.io/example/core', 'v1.0.0', ?, 'v1.1.0', ?, 1, 'x')").run(D2, D2);
+    type Role = { role: string; migrates_on_start: boolean; auto_update_risk: boolean; images: { status: string; verified: boolean }[] };
+    const r = (await (await app()).inject('/api/updates')).json() as { modules: { roles: Role[] }[] };
+    const roles = r.modules[0].roles;
+    expect(roles.find((x) => x.role === 'core')).toMatchObject({ migrates_on_start: true, auto_update_risk: true, images: [{ status: 'update_available', verified: true }] });
+    expect(roles.find((x) => x.role === 'web')).toMatchObject({ auto_update_risk: false, images: [{ status: 'unknown' }] });
+  });
+  it('POST: план без confirm, запуск только с hash и подтверждением', async () => {
+    const a = await app();
+    const plan = (await a.inject({ method: 'POST', url: '/api/updates', payload: body })).json() as { plan: { hash: string } };
+    expect(plan.plan.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(readPins(db)).toEqual([]);
+    expect((await a.inject({ method: 'POST', url: '/api/updates', payload: { ...body, confirm: true } })).statusCode).toBe(400);
+    expect((await a.inject({ method: 'POST', url: '/api/updates', payload: { ...body, confirm: true, hash: 'x' } })).statusCode).toBe(409);
+    const run = await a.inject({ method: 'POST', url: '/api/updates', payload: { ...body, confirm: true, hash: plan.plan.hash } });
+    expect(run.statusCode).toBe(202);
+    expect(run.json()).toHaveProperty('procedure_id');
+    await vi.waitFor(() => expect(readPins(db)).toHaveLength(1));
+    await vi.waitFor(() => expect(proc(run.json().procedure_id).status).toBe('succeeded'));
+  });
+  it('POST: непроверенная версия 422 без флага', async () => {
+    const r = await (await app()).inject({ method: 'POST', url: '/api/updates', payload: { ...body, tag: '1.2.0' } });
+    expect(r.statusCode).toBe(422);
+    expect(r.json()).toMatchObject({ error: 'unverified' });
+  });
+  it('DELETE pins: план, затем выкатка по confirm', async () => {
+    setPin(db, { module: 'test-upd', role: 'web', image: 'example/web', tag: '1.1.0', digest: D1, verified: true, author: 'a' });
+    const a = await app();
+    const id = readPins(db)[0].id;
+    const plan = (await a.inject({ method: 'DELETE', url: `/api/updates/pins/${id}` })).json() as { plan: { hash: string; unpin: boolean } };
+    expect(plan.plan.unpin).toBe(true);
+    expect((await a.inject({ method: 'DELETE', url: `/api/updates/pins/${id}?confirm=true&hash=${plan.plan.hash}` })).statusCode).toBe(202);
+    expect((await a.inject({ method: 'DELETE', url: '/api/updates/pins/999' })).statusCode).toBe(404);
+  });
+  describe('rollback', () => {
+    const failed = async () => {
+      terminal((cmd) => cmd.includes("'core'"));
+      return (await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 })).id;
+    };
+    it('без функции восстановления 501, прежний digest не возвращается', async () => {
+      const id = await failed();
+      const r = await (await app()).inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload: { confirm_restore: true } });
+      expect(r.statusCode).toBe(501);
+      expect(readPins(db)).toHaveLength(1);
+    });
+    it('нужно отдельное подтверждение; с ним возвращает pin и вызывает restore(копия pre_update)', async () => {
+      const id = await failed();
+      const restore = vi.fn(async () => ({ procedure_id: 77 }));
+      const a = await app({ restore });
+      expect((await a.inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload: {} })).statusCode).toBe(400);
+      expect(restore).not.toHaveBeenCalled();
+      const r = await a.inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload: { confirm_restore: true } });
+      expect(r.statusCode).toBe(202);
+      expect(restore).toHaveBeenCalledWith(7, 'admin');
+      expect(readPins(db)).toEqual([]);
+      expect(windows()).toBe(0); // окно, оставленное сбоем, закрыто решением администратора
+    });
+    it('у обычной процедуры отката нет', async () => {
+      const { id } = await update();
+      expect((await (await app({ restore: async () => {} })).inject({ method: 'POST', url: `/api/updates/${id}/rollback`, payload: { confirm_restore: true } })).statusCode).toBe(409);
+    });
+  });
+});
