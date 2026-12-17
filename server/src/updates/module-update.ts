@@ -242,7 +242,6 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
     result = 'unknown';
     error = `исход неизвестен: ${msg(e)}`;
     d.log.error({ module: p.module, err: msg(e) }, 'обновление: непредвиденный сбой');
-  } finally {
   }
   // ADR 0007: при сбое с миграцией окно остаётся до решения администратора (откат через /rollback или удаление окна на экране окон)
   if (result === 'needs_restore' && windowId !== null) {
