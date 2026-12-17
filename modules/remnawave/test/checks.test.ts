@@ -105,10 +105,15 @@ describe('remnawave: хук checks', () => {
     expect(c.signals!.some((s) => s.id.endsWith('.credentials'))).toBe(false);
   });
 
-  it('hysteria2: сверка не выдаётся', async () => {
-    const { run } = setup(vnext(UUID), topo({ outbound: 'hysteria2' }));
-    const c = (await run()).out.checks;
-    expect(c.signals!.map((s) => s.id)).toEqual(['panel.api', 'node.node1', 'node.node2', 'c3.ru-de.monitor', 'c3.ru-de.service-user']);
+  it('hysteria2: auth outbound сверяется с vlessUuid (стенд M5: панель кладёт vlessUuid в auth)', async () => {
+    const hy = (auth: string) => ({ outbounds: [{ protocol: 'hysteria', tag: 'TO', settings: { version: 2, address: '203.0.113.22', port: 10444 }, streamSettings: { network: 'hysteria', hysteriaSettings: { version: 2, auth } } }] });
+    const ok = (await setup(hy(UUID), topo({ outbound: 'hysteria2' })).run()).out.checks;
+    expect(sig(ok, 'c3.ru-de.credentials')).toMatchObject({ ok: true });
+    const bad = (await setup(hy('00000000-0000-4000-8000-000000000000'), topo({ outbound: 'hysteria2' })).run()).out.checks;
+    expect(sig(bad, 'c3.ru-de.credentials')).toMatchObject({ ok: false, message: expect.stringContaining('не совпадают') });
+    // vless outbound при связи hysteria2: нужного outbound нет
+    const none = (await setup(vnext(UUID), topo({ outbound: 'hysteria2' })).run()).out.checks;
+    expect(sig(none, 'c3.ru-de.credentials')).toMatchObject({ ok: false, message: expect.stringContaining('нет hysteria outbound') });
   });
 
   it('без service_user проверяется только monitor', async () => {
