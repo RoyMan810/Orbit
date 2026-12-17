@@ -77,10 +77,25 @@ export function variableName(moduleId: string, secret: string): string {
   return `${moduleId}_${secret}`.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
 }
 
-/** Роли с placement: link-from, которые ядро ставит на сервер само (сервер стоит from связи, модуль включён). */
+/** Роль данных для бэкапа: непустой раздел backup в манифесте роли (ADR 0007). */
+const hasBackupData = (r: RoleSpec | undefined) => !!r?.backup && !!(r.backup.postgres?.length || r.backup.volumes?.length || r.backup.files?.length);
+
+/** Сервер, которому нужна роль has-backup: у него есть роль включённого модуля с данными или роль controller (если модуль backup включён). */
+function needsBackupRole(t: Topology, registry: ModuleRegistry, server: TopologyServer): boolean {
+  if (server.roles.includes('controller')) return true;
+  return server.roles.some((name) => {
+    const owner = registry.roleOwner(name);
+    return !!owner && Object.hasOwn(t.modules, owner.module.id) && hasBackupData(owner.role);
+  });
+}
+
+/** Роли, которые ядро ставит на сервер само: link-from (сервер стоит from связи) и has-backup (на сервере есть данные для бэкапа). Модуль должен быть включён. */
 export function autoRoles(t: Topology, registry: ModuleRegistry, serverId: string): string[] {
-  if (!t.links.some((l) => l.from === serverId)) return [];
-  return Object.keys(t.modules).flatMap((id) => Object.entries(registry.get(id)?.roles ?? {}).filter(([, r]) => r.placement === 'link-from').map(([n]) => n));
+  const server = t.servers.find((s) => s.id === serverId);
+  const isLinkFrom = t.links.some((l) => l.from === serverId);
+  const hasBackup = !!server && needsBackupRole(t, registry, server);
+  return Object.keys(t.modules).flatMap((id) =>
+    Object.entries(registry.get(id)?.roles ?? {}).filter(([, r]) => (r.placement === 'link-from' && isLinkFrom) || (r.placement === 'has-backup' && hasBackup)).map(([n]) => n));
 }
 
 /** Действующие роли сервера: назначенные администратором плюс автоматические (link-from). Единое место для рендера, плана, файрвола и проверок. */
