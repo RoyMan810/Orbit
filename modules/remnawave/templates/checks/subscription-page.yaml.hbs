@@ -1,7 +1,8 @@
 {{!-- Проверка Subscription Page снаружи: TLS домена подписки и срок сертификата. --}}
 {{!-- Стенд M5 (subscription-page 8.0.1): без действующего shortUuid соединение рвётся на любом пути, --}}
 {{!-- /internal/health отвечает только изнутри контейнера. Поэтому HTTP-проверки без секрета нет: --}}
-{{!-- работу приложения проверяют C2 (проба берёт подписку monitor) и healthcheck контейнера в Komodo. --}}
+{{!-- Проверка tls:// видит ingress и сертификат; падение контейнера подписки ловит Komodo (StackStateChange стека), --}}
+{{!-- а содержимое подписки проверяет C2 (проба берёт подписку monitor). healthcheck в compose-шаблоне нет. --}}
 - id: https.{{server.id}}.subscription
   object: service:{{server.id}}:remnawave.subscription-page
   depends: [server:{{server.id}}]

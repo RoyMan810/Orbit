@@ -34,7 +34,7 @@ Gatus (проверки и оповещения) и проба каскада. �
 
 ## Проба: контракт
 
-Образ: `probe/Dockerfile` (`FROM node:26-slim@digest`, `COPY --from=ghcr.io/xtls/xray-core@digest /usr/local/bin/xray`), скрипты `probe/lib.ts`, `probe/probe.ts` (Node 26 исполняет .ts напрямую, зависимостей нет). Стек Komodo: `image: orbit-probe:<первые 12 знаков sha256>`, `pull_policy: build`, `build.context: ./probe`, метка `orbit.probe.sha256` = полный sha256 файлов `probe/Dockerfile`, `probe/lib.ts`, `probe/probe.ts` (helper `file_sha256`: содержимое файлов подряд, после каждого байт 0). Orbit сверяет метку образа на сервере с этим хешем.
+Образ: `probe/Dockerfile` (`FROM node:26-slim@digest`, `COPY --from=ghcr.io/xtls/xray-core@digest /usr/local/bin/xray`), скрипты `probe/lib.ts`, `probe/probe.ts` (Node 26 исполняет .ts напрямую, зависимостей нет). Dockerfile использует `COPY --chmod`, поэтому нужен BuildKit (его использует `docker compose build`; на стенде с Komodo 2.3.4 сборка прошла). Стек Komodo: `image: orbit-probe:<первые 12 знаков sha256>`, `pull_policy: build`, `build.context: ./probe`, метка `orbit.probe.sha256` = полный sha256 файлов `probe/Dockerfile`, `probe/lib.ts`, `probe/probe.ts` (helper `file_sha256`: содержимое файлов подряд, после каждого байт 0). Orbit сверяет метку образа на сервере с этим хешем.
 
 **Вход: переменная окружения `PROBE_TARGETS`**: JSON-массив или его base64 (для `.env` безопаснее base64). Пусто: целей нет. Элемент:
 

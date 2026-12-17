@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
-import { reconcileGatus, reconcileKomodo, recordGatus, recordKomodo, recordOrbit, tick, monitoringState, type Ctx } from './engine.ts';
+import { pruneOrbit, reconcileGatus, reconcileKomodo, recordGatus, recordKomodo, recordOrbit, tick, monitoringState, type Ctx } from './engine.ts';
 import { resolve } from 'node:path';
 import { loadModules } from '../modules/registry.ts';
 import { buildApp } from '../app.ts';
@@ -260,6 +260,49 @@ describe('окна, дребезг, дубли', () => {
     gatus(at(3), 'link.2', 'TRIGGERED', 'p1'); gatus(at(3), 'link.2', 'TRIGGERED', 'p2');
     expect(incidents().map((i) => [i.state, i.reopen_count])).toEqual([['closed', 0], ['open', 0]]);
     expect(queue().map((x) => x.kind)).not.toContain('incident.reopen');
+  });
+
+  it('дребезг: переоткрывается закрытый инцидент своей причины, а не последний по времени с другой', () => {
+    check('link.2', 'gatus', 'link:l1', ['server:n1']);
+    const both = (c: Ctx, id: string, st: 'TRIGGERED' | 'RESOLVED') => { gatus(c, id, st, 'p1'); gatus(c, id, st, 'p2'); };
+    both(at(0), 'link.1', 'TRIGGERED'); both(at(1), 'link.1', 'RESOLVED'); // A закрыт
+    both(at(2), 'link.2', 'TRIGGERED'); both(at(3), 'link.2', 'RESOLVED'); // B закрыт позже
+    both(at(5), 'link.1', 'TRIGGERED');
+    expect(incidents().map((i) => [i.id, i.state, i.reopen_count])).toEqual([[1, 'open', 1], [2, 'closed', 0]]);
+  });
+
+  it('TRIGGERED, отброшенный из-за восстановления родителя, ставит сигнал точки в unknown', () => {
+    for (const p of ['p1', 'p2']) gatus(at(0), 'svc.a', 'RESOLVED', p);
+    down(at(1), 'n1', false);
+    down(at(10), 'n1', true);
+    gatus(at(11), 'svc.a', 'TRIGGERED', 'p1');
+    expect(db.prepare("SELECT state FROM signals WHERE check_id = 'svc.a' AND point = 'p1'").get()).toEqual({ state: 'unknown' });
+    expect(incidents().filter((i) => i.state === 'open')).toHaveLength(0);
+  });
+
+  it('Orbit: неудачи, накопленные при лежащем родителе, после его закрытия не засчитываются', () => {
+    const s = (ok: boolean, m: number) => recordOrbit(db, at(m), { id: 'o.2', object: 'service:n1:app.api', depends: ['server:n1'], title: 'o2', ok, message: 'x' });
+    down(at(0), 'n1', false);
+    s(false, 1); s(false, 2); // fails=2 при пороге 3, родитель лежит
+    down(at(5), 'n1', true);
+    s(false, 6);
+    expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toEqual([]);
+    s(false, 7); s(false, 8);
+    expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toEqual(['service:n1:app.api']);
+  });
+
+  it('pruneOrbit: проверка, которую держит открытый инцидент, снимается с закрытием «проверка снята» и уведомлением', () => {
+    const s = (m: number) => recordOrbit(db, at(m), { id: 'o.3', object: 'server:n9', title: 'o3', ok: false, message: 'x', failure: 1 });
+    s(0);
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    pruneOrbit(db, at(1), new Set());
+    expect(incidents().map((i) => i.state)).toEqual(['closed']);
+    expect(queue().at(-1)).toMatchObject({ kind: 'incident.close', reason: 'проверка снята', check_title: 'o3' });
+    expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'o.3'").get()).toEqual({ n: 0 });
+    // проверка в keep остаётся нетронутой
+    recordOrbit(db, at(2), { id: 'o.4', object: 'server:n8', title: 'o4', ok: false, message: 'x', failure: 1 });
+    pruneOrbit(db, at(3), new Set(['o.4']));
+    expect(incidents().map((i) => i.state)).toEqual(['closed', 'open']);
   });
 
   it('пороги Orbit 3/2', () => {

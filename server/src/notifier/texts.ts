@@ -30,6 +30,8 @@ export interface IncidentPayload {
   started_at: string;
   closed_at?: string;
   duration_s?: number;
+  /** Причина закрытия не по восстановлению (например «проверка снята»). */
+  reason?: string;
   cause?: { incident_id: number; object?: string; title: string };
   skipped?: { check_title: string; location?: string }[];
 }
@@ -51,6 +53,7 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       return [
         `🟢 <b>Закрыт: ${esc(p.title)}</b>`, ...body(), `Начало: ${formatTime(p.started_at)} UTC`,
         ...(p.duration_s !== undefined ? [`Длительность: ${formatDuration(p.duration_s)}`] : []),
+        ...(p.reason ? [`Причина закрытия: ${esc(p.reason)}`] : []),
       ].join('\n') + link;
     case 'incident.reopen':
       return [`🔴 <b>Снова открыт: ${esc(p.title)}</b>`, ...body(), `Начало первой неудачи: ${formatTime(p.started_at)} UTC`].join('\n') + link;

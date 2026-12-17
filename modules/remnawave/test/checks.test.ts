@@ -134,7 +134,9 @@ describe('remnawave: хук checks', () => {
   it('панель недоступна: один сигнал, без целей пробы и без сигналов по связям', async () => {
     const { p, run } = setup();
     p.state.down = true;
-    const c = (await run()).out.checks;
+    const o = (await run()).out;
+    const c = o.checks;
+    expect(o.status).toBe('fail'); // список проверок неполон: планировщик не чистит каталог
     expect(c.signals).toHaveLength(1);
     expect(c.signals![0]).toMatchObject({ id: 'panel.api', ok: false, object: 'service:main:remnawave.panel' });
     expect(c.probe_targets).toBeUndefined();

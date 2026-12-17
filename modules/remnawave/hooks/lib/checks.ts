@@ -2,7 +2,7 @@
 // C3 (monitor и служебный пользователь каскада), сверка учётных данных с outbound ноды-входа, статус нод в панели.
 // Вызывается один раз на панель (роль panel); для прочих ролей возвращает пустой результат.
 import { isIP } from 'node:net';
-import type { HookChecks, HookInput } from '../../../../server/src/hooks/runner.ts';
+import type { HookChecks, HookInput, HookOutput } from '../../../../server/src/hooks/runner.ts';
 import type { TopologyLink } from '../../../../server/src/topology/types.ts';
 import { clientOf, findNode, MONITOR_USER, need } from './handlers.ts';
 import type { Handler } from './io.ts';
@@ -73,18 +73,20 @@ export const checks: Handler = async (input, deps) => {
   const panelObject = `service:${input.server}:remnawave.panel`;
   const panelSignal = (ok: boolean, message: string): Signal => ({ id: 'panel.api', object: panelObject, depends: [`server:${input.server}`], title: 'API панели Remnawave', ok, message });
   const token = input.secrets.API_TOKEN;
-  if (!token) return { status: 'ok', checks: { signals: [panelSignal(false, 'Токен Orbit для панели не выпущен')] } };
+  // панель не опрошена: полный список проверок неизвестен, поэтому status fail (планировщик не чистит каталог), а сигнал panel.api остаётся
+  const down = (message: string): HookOutput => ({ status: 'fail', message, checks: { signals: [panelSignal(false, message)] } });
+  if (!token) return down('Токен Orbit для панели не выпущен');
   const c = clientOf(input, deps);
   try {
     await c.resolve();
   } catch (e) {
-    return { status: 'ok', checks: { signals: [panelSignal(false, (e as Error).message)] } };
+    return down((e as Error).message);
   }
   try {
     return { status: 'ok', checks: await collect(input, c, token, deps.now(), panelSignal(true, 'Панель отвечает')) };
   } catch (e) {
     const denied = e instanceof PanelError && (e.status === 401 || e.status === 403);
-    return { status: 'ok', checks: { signals: [panelSignal(false, denied ? 'Токен Orbit отклонён панелью (отозван, истёк или мало прав)' : (e as Error).message)] } };
+    return down(denied ? 'Токен Orbit отклонён панелью (отозван, истёк или мало прав)' : (e as Error).message);
   }
 };
 

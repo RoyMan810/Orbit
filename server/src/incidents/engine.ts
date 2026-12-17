@@ -91,7 +91,7 @@ function notify(db: Db, ctx: Ctx, kind: string, inc: Incident, extra: Record<str
     inc.id,
   ).map((s) => ({ check_title: s.title, location: s.location }));
   const payload: Record<string, unknown> = {
-    incident_id: inc.id, object: inc.object, title: inc.title, check_title: cause?.title ?? '', location: cause?.location ?? '',
+    incident_id: inc.id, object: inc.object, title: inc.title, check_title: cause?.title ?? inc.title, location: cause?.location ?? '',
     started_at: inc.started_at, ...extra,
   };
   if (skipped.length) payload.skipped = skipped;
@@ -119,10 +119,10 @@ function addSignal(db: Db, ctx: Ctx, incident: number, c: Check, role: 'cause' |
     .run(incident, c.id, '', role, iso(ctx.now));
 }
 
-function closeIncident(db: Db, ctx: Ctx, inc: Incident) {
+function closeIncident(db: Db, ctx: Ctx, inc: Incident, reason?: string) {
   db.prepare("UPDATE incidents SET state = 'closed', closed_at = ? WHERE id = ?").run(iso(ctx.now), inc.id);
   const closed = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', inc.id)!;
-  if (inc.state === 'open') notify(db, ctx, 'incident.close', closed);
+  if (inc.state === 'open') notify(db, ctx, 'incident.close', closed, reason ? { reason } : {});
   // Сигналы зависимых устарели: пока родитель стоял, их отказы могли быть следствием. Неуспешные сбрасываются в
   // «неизвестно» и откроют инцидент только по свежему событию/результату (с порогом заново). Поглощённые закрываются
   // молча; если отказ жив, свежий сигнал откроет инцидент уже с уведомлением.
@@ -154,7 +154,7 @@ function ancestors(db: Db, depends: string[]): string[] {
 }
 
 /** Приводит инциденты в соответствие с текущим состоянием проверки. */
-function reevaluate(db: Db, ctx: Ctx, checkId: string) {
+function reevaluate(db: Db, ctx: Ctx, checkId: string, closeReason?: string) {
   const c = getCheck(db, checkId);
   if (!c) return;
   const eff = effective(db, ctx, c).state;
@@ -167,7 +167,7 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string) {
   if (eff === 'ok') {
     for (const inc of held) {
       const members = rows<{ check_id: string }>(db, "SELECT DISTINCT check_id FROM incident_signals WHERE incident_id = ? AND role IN ('cause', 'member')", inc.id);
-      if (members.every((m) => { const mc = getCheck(db, m.check_id); return mc && effective(db, ctx, mc).state === 'ok'; })) closeIncident(db, ctx, inc);
+      if (members.every((m) => { const mc = getCheck(db, m.check_id); return mc && effective(db, ctx, mc).state === 'ok'; })) closeIncident(db, ctx, inc, closeReason);
     }
     return;
   }
@@ -184,9 +184,9 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string) {
   }
   if (suppressed(db, ctx.now, c.object, deps)) return;
 
-  const last = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'closed' ORDER BY closed_at DESC LIMIT 1", c.object);
+  const last = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'closed' AND cause_check = ? ORDER BY closed_at DESC LIMIT 1", c.object, c.id);
   // ТЗ 12.2: объединяется повторное открытие «того же инцидента», то есть с той же причиной; другая причина на том же объекте даёт новый
-  if (last?.closed_at && last.cause_check === c.id && ctx.now.getTime() - Date.parse(last.closed_at) <= FLAP_MS) {
+  if (last?.closed_at && ctx.now.getTime() - Date.parse(last.closed_at) <= FLAP_MS) {
     db.prepare("UPDATE incidents SET state = 'open', closed_at = NULL, reopen_count = reopen_count + 1 WHERE id = ?").run(last.id);
     addSignal(db, ctx, last.id, c, 'member');
     return notify(db, ctx, 'incident.reopen', { ...last, state: 'open', closed_at: null });
@@ -226,7 +226,11 @@ function recordGatusImpl(db: Db, ctx: Ctx, e: { point: string; group?: string; n
   const fail = e.state === 'TRIGGERED';
   const first = iso(new Date(ctx.now.getTime() - (c.failure_threshold - 1) * c.interval_s * 1000));
   // серия неудач началась при лежащем предке: решает сверка по результатам после его восстановления
-  if (fail && Date.parse(first) <= parentRecoveredAt(db, c) && !active(db, c.object)) return true;
+  // сигнал точки при этом «неизвестно», а не прежнее «ок»: экран не должен показывать здоровье, которого мы не знаем
+  if (fail && Date.parse(first) <= parentRecoveredAt(db, c) && !active(db, c.object)) {
+    setSignal(db, ctx, c.id, e.point, 'unknown');
+    return true;
+  }
   setSignal(db, ctx, c.id, e.point, fail ? 'fail' : 'ok', { firstFail: first });
   reevaluate(db, ctx, c.id);
   return true;
@@ -248,7 +252,9 @@ function recordOrbitImpl(db: Db, ctx: Ctx, s: OrbitSignal): void {
     s.failure ?? ctx.defaults.failure, s.success ?? ctx.defaults.success, iso(ctx.now));
   const c = getCheck(db, s.id)!;
   const prev = row<Sig>(db, "SELECT * FROM signals WHERE check_id = ? AND point = ''", s.id);
-  const fails = s.ok ? 0 : (prev?.fails ?? 0) + 1;
+  // неудачи, накопленные при лежащем предке, его следствие: после восстановления серия начинается заново
+  const stale = prev?.state !== 'fail' && !!prev?.fails && !!prev.first_fail_at && Date.parse(prev.first_fail_at) <= parentRecoveredAt(db, c);
+  const fails = s.ok ? 0 : (stale ? 0 : prev?.fails ?? 0) + 1;
   const oks = s.ok ? (prev?.oks ?? 0) + 1 : 0;
   let state: Eff = prev?.state ?? 'unknown';
   if (fails >= c.failure_threshold) state = 'fail';
@@ -428,17 +434,22 @@ function orbitUnknownImpl(db: Db, ctx: Ctx, object: string, message: string): vo
   }
 }
 /** Проверки хуков, о которых полный цикл хуков больше не сообщает (сменился протокол связи, убран служебный пользователь,
- *  удалена связь): удаляются, иначе экран навсегда показывает последний итог. Проверки открытых инцидентов остаются. */
-function pruneOrbitImpl(db: Db, keep: Set<string>): void {
+ *  удалена связь): удаляются, иначе экран навсегда показывает последний итог. Инцидент, который держит такая проверка,
+ *  закрывается с пометкой «проверка снята» (уведомление уходит как обычно); если его держат ещё и живые проверки, она остаётся. */
+function pruneOrbitImpl(db: Db, ctx: Ctx, keep: Set<string>): void {
   for (const { id } of rows<{ id: string }>(db, "SELECT id FROM checks WHERE source = 'orbit'")) {
     if (keep.has(id)) continue;
-    const held = row(db, "SELECT 1 AS x FROM incident_signals s JOIN incidents i ON i.id = s.incident_id WHERE s.check_id = ? AND i.state IN ('open', 'absorbed')", id);
-    if (held) continue;
+    const heldBy = () => row(db, "SELECT 1 AS x FROM incident_signals s JOIN incidents i ON i.id = s.incident_id WHERE s.check_id = ? AND s.role IN ('cause', 'member') AND i.state IN ('open', 'absorbed')", id);
+    if (heldBy()) {
+      setSignal(db, ctx, id, '', 'ok', { message: 'проверка снята', fails: 0, oks: 0 });
+      reevaluate(db, ctx, id, 'проверка снята');
+      if (heldBy()) continue;
+    }
     db.prepare('DELETE FROM signals WHERE check_id = ?').run(id);
     db.prepare('DELETE FROM checks WHERE id = ?').run(id);
   }
 }
-export const pruneOrbit = (db: Db, keep: Set<string>) => atomic(db, () => pruneOrbitImpl(db, keep));
+export const pruneOrbit = (db: Db, ctx: Ctx, keep: Set<string>) => atomic(db, () => pruneOrbitImpl(db, ctx, keep));
 export const recordOrbitUnknown = (db: Db, ctx: Ctx, object: string, message: string) => atomic(db, () => orbitUnknownImpl(db, ctx, object, message));
 export const recordOrbit = (db: Db, ctx: Ctx, s: OrbitSignal) => atomic(db, () => recordOrbitImpl(db, ctx, s));
 export const recordKomodo = (db: Db, ctx: Ctx, a: KomodoAlert) => atomic(db, () => recordKomodoImpl(db, ctx, a));
