@@ -51,6 +51,12 @@
 - **Восстановление в непустую БД.** Код 0, предупреждения нет.
 - **Повреждённый файл коллекции.** При обрезанном `Server.gz` вывод содержит `ERROR [Server]: Failed to get next line: unexpected end of file`, но затем «Finished restoring database ✅», и код 0. **Код выхода сбоя не отражает.** Orbit проверяет вывод на строки ERROR и сверяет счётчики «Restored N items» с «Backed up N items».
 
+- **Формат вывода** (17.12.2026, вечер; бэкап рабочей БД и восстановление во второй проект compose с пустыми томами, затем `down -v`). После снятия ANSI-кодов:
+  - бэкап: `<UTC>  INFO [Server]: Backed up 6 items`, в конце «Finished backing up database ✅» и «No backups to prune»;
+  - восстановление: `<UTC>  INFO [Server]: Restored 6 items`, в конце «Finished restoring database ✅»;
+  - имя коллекции в квадратных скобках стоит перед числом; коллекций 13 (Tag, Server, Alerter, Alert, Builder, User, UserGroup, ApiKey, Stack, Variable, Procedure, Update, Stats), порядок при восстановлении другой;
+  - на стенде все 13 счётчиков совпали (Stats 26 502, восстановление 10 с).
+
 ### S4. Репетиция A12 (ctl)
 
 - **Сбор архива контроллера: 22 с, 7 МБ.** В архив вошли:
