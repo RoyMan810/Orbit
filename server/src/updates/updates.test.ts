@@ -354,6 +354,14 @@ describe('API', () => {
     const r = (await (await app()).inject('/api/updates')).json() as { modules: { roles: { role: string; images: { status: string }[] }[] }[] };
     expect(r.modules[0].roles.find((x) => x.role === 'core')!.images[0].status).toBe('current');
   });
+  it('GET: образ роли, не размещённой ни на одном сервере, получает статус «не используется»', async () => {
+    const t = topo();
+    t.servers = [{ id: 'main', address: '203.0.113.11', roles: ['controller', 'web'] }];
+    setApplied(t);
+    db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'core', 'ghcr.io/example/core', 'v1.0.0', '', 'v1.1.0', ?, 1, 'x')").run('sha256:' + 'b'.repeat(64));
+    const r = (await (await app()).inject('/api/updates')).json() as { modules: { roles: { role: string; images: { status: string }[] }[] }[] };
+    expect(r.modules[0].roles.find((x) => x.role === 'core')!.images[0].status).toBe('unused');
+  });
   it('GET: роли, проверена ли версия, признак миграций и риска автообновления', async () => {
     setApplied(topo({ auto_update: true }));
     db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'core', 'ghcr.io/example/core', 'v1.0.0', ?, 'v1.1.0', ?, 1, 'x')").run(D2, D2);

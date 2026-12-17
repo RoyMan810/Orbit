@@ -8,7 +8,7 @@ import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type ImagePin, type RenderedStack } from '../render/render.ts';
 import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
-import type { Topology } from '../topology/types.ts';
+import { emptyTopology, type Topology } from '../topology/types.ts';
 import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 import type { BackupTokenInfo } from '../backup/token.ts';
@@ -17,7 +17,7 @@ import { monitoringSteps } from '../monitoring/step.ts';
 import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token' | 'topology.save';
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -382,6 +382,16 @@ function removeSteps(st: RenderedStack, registry: ModuleRegistry): Step[] {
 }
 
 /** JSON с отсортированными ключами: хеш не зависит от порядка полей. */
+/** Пути (до глубины 3) значений, различающихся в a и b; массивы и скаляры сравниваются целиком. */
+function changedPaths(a: unknown, b: unknown, path = '', depth = 0): string[] {
+  const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (canonical(a) === canonical(b)) return [];
+  if (a === undefined && obj(b)) a = {};
+  if (b === undefined && obj(a)) b = {};
+  if (!obj(a) || !obj(b) || depth >= 3) return [path];
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].sort().flatMap((k) => changedPaths(a[k], b[k], path ? `${path}.${k}` : k, depth + 1));
+}
+
 function canonical(x: unknown): string {
   return JSON.stringify(x, (_k, v: unknown) =>
     v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v,
@@ -492,6 +502,24 @@ export function buildPlan(input: PlanInput): Plan {
   steps.push(...mon.tail);
   const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
   if (sp) steps.unshift(sp);
+  // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его
+  if (!steps.length) {
+    const before = applied ?? emptyTopology(topology.firewall?.admin_allow_from);
+    const paths = changedPaths(before, topology);
+    if (paths.length) {
+      const pretty = (t: Topology) => JSON.stringify(JSON.parse(canonical(t)), null, 2);
+      steps.push({
+        id: 'orbit:topology.save',
+        server: (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '',
+        stack: 'orbit',
+        kind: 'topology.save',
+        summary: `Сохранить настройки Orbit: ${paths.join(', ')}`,
+        diff: unifiedDiff(pretty(before), pretty(topology), 'применено', 'черновик'),
+        restarts: [],
+        dangerous: false,
+      });
+    }
+  }
   warnings.push(...(input.monitoring?.warnings ?? []), ...(input.backupToken?.warnings ?? []));
   // закрепление осталось после частичного обновления, а этот стек пропущен или откатан: обычный план доведёт его до закреплённой версии
   // без процедуры обновления (без бэкапа pre_update); для роли с миграциями при старте такой шаг опасен

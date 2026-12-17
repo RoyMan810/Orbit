@@ -330,7 +330,7 @@ export interface TransferItem { id: number; file: string; source: string; bytes:
 export interface UpdateImage {
   image: string; role: string; current_tag: string | null; current_digest: string | null; pin_id: number | null;
   available_tag: string | null; available_digest: string | null; verified: boolean; checked_at: string | null; error: string | null;
-  status: 'current' | 'update_available' | 'unknown';
+  status: 'current' | 'update_available' | 'unknown' | 'unused';
 }
 export interface UpdateModule {
   module: string; auto_update: boolean; updating: boolean;

@@ -12,6 +12,8 @@ import { enqueue } from '../notifier/queue.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { placedRoles } from '../render/context.ts';
 import { renderTopology, type ImagePin } from '../render/render.ts';
+import type { Topology } from '../topology/types.ts';
+import type { ModuleRegistry } from '../modules/registry.ts';
 import { currentOf, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
 import { fetchDigest, isVerified } from './versions.ts';
 
@@ -131,8 +133,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   const target: ImagePin | null = unpin ? null : { module: req.module, image: req.image, ...to };
   const pins = pinsWith(readPins(d.db), req.module, req.image, target);
   // затронутые стеки: те, чей отрисованный compose ссылается на образ
-  const re = new RegExp(`\\bimage:\\s*${req.image.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`);
-  const stacks = Object.values(renderTopology(t, d.registry).servers).flatMap((s) => s.stacks).filter((s) => s.module === req.module && s.files.some((f) => re.test(f.contents)));
+  const stacks = stacksUsing(t, d.registry, req.module, req.image);
   if (!stacks.length) throw new UpdateRefusal('no_stacks', `Образ ${req.image} не используется ни одной ролью модуля ${req.module} в применённой топологии.`);
   const names = new Set(stacks.map((s) => s.name));
   let plan: Plan;
@@ -401,4 +402,10 @@ export async function dockerHealth(d: Pick<UpdateDeps, 'healthWatchMs' | 'sleep'
   const grow = b.items.filter((c) => c.state !== 'running' || c.restarts > (a.items.find((x) => x.name === c.name)?.restarts ?? 0));
   if (b.exitCode !== 0 || grow.length) return { ok: false, detail: `контейнеры перезапускаются или остановились: ${grow.map((c) => `${c.name} (${c.state}, перезапусков ${c.restarts})`).join(', ') || 'docker inspect не удался'}` };
   return { ok: true, detail: '' };
+}
+
+/** Стеки модуля, чей отрисованный compose ссылается на образ (пусто: образ ни одной ролью не используется). */
+export function stacksUsing(t: Topology, registry: ModuleRegistry, module: string, image: string) {
+  const re = new RegExp(`\\bimage:\\s*${image.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}:`);
+  return Object.values(renderTopology(t, registry).servers).flatMap((s) => s.stacks).filter((s) => s.module === module && s.files.some((f) => re.test(f.contents)));
 }

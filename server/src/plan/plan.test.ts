@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer, twoServers } from '../../test/topology-fixtures.ts';
 import { buildPlan } from './plan.ts';
+import { emptyTopology, type Topology } from '../topology/types.ts';
 
 const plan = (t = singleServer()) => {
   const registry = fixtureRegistry();
@@ -122,5 +123,27 @@ describe('D1: параметры роли, которые читает толь�
   });
   it('без изменений план роли пуст', () => {
     expect(make(topo('a'), topo('a')).filter((id) => id.startsWith('main-dummy-web:'))).toEqual([]);
+  });
+});
+
+describe('шаг topology.save: правка без стеков и файлов', () => {
+  const base = { ...emptyTopology(['198.51.100.7']), domains: { controller: 'orbit.example.com' } };
+  const build = (topology: Topology, applied: Topology | null) => buildPlan({ topology, applied, registry: fixtureRegistry(), komodo: { stacks: {}, variables: [] } });
+  const ids = (p: { steps: { kind: string }[] }) => p.steps.map((s) => s.kind);
+
+  it('auto_update и backups.schedule дают один шаг с путями и diff; hash стабилен', () => {
+    const draft = { ...base, modules: { remnawave: { auto_update: true } }, backups: { schedule: '0 3 * * *' } } as Topology;
+    const p = build(draft, base);
+    expect(ids(p)).toEqual(['topology.save']);
+    expect(p.steps[0]).toMatchObject({ dangerous: false, summary: 'Сохранить настройки Orbit: backups.schedule, modules.remnawave.auto_update' });
+    expect(p.steps[0].diff).toContain('+      "auto_update": true');
+    expect(build(structuredClone(draft), structuredClone(base)).hash).toBe(p.hash);
+  });
+
+  it('первое применение (applied = null) тоже сохраняет; после применения план пуст', () => {
+    const draft = { ...base, backups: { schedule: '0 3 * * *' } } as Topology;
+    expect(ids(build(draft, null))).toEqual(['topology.save']);
+    expect(build(draft, draft).steps).toEqual([]);
+    expect(build(emptyTopology(), null).steps).toEqual([]);
   });
 });
