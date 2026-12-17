@@ -1,6 +1,6 @@
 # ADR 0007. M6: бэкапы, восстановление, обновления модулей и контроллера
 
-Статус: предложено (M6), ждёт согласования CR-29 и этапа 0 на стенде · Дата: 17.12.2026 · Основание: ТЗ 1.8, разделы 1, 4.1–4.3, 5, 6 (`backups`, `maintenance`), 7 (манифест, хуки `upgrade_pre` и `upgrade_post`, `images.lock`, `compat.yaml`), 12.2, 13, 14, 16, 17, 19 (A9–A13, A18), 20, 21.1 (П8); ответы заказчика 17.12.2026; исследования docs/m6/research-backup.md, docs/m6/research-komodo.md, docs/m6/research-projects.md; факты стенда docs/m0/П7.md, П8.md, docs/m0/stand-results.md (строки 255–305), docs/m5/stand-results.md
+Статус: принято (M6), CR-29 согласован заказчиком вместе с планом M6 и внесён в ТЗ 1.9, этап 0 пройден 17.12.2026 · Дата: 17.12.2026 · Основание: ТЗ 1.8, разделы 1, 4.1–4.3, 5, 6 (`backups`, `maintenance`), 7 (манифест, хуки `upgrade_pre` и `upgrade_post`, `images.lock`, `compat.yaml`), 12.2, 13, 14, 16, 17, 19 (A9–A13, A18), 20, 21.1 (П8); ответы заказчика 17.12.2026; исследования docs/m6/research-backup.md, docs/m6/research-komodo.md, docs/m6/research-projects.md; факты стенда docs/m0/П7.md, П8.md, docs/m0/stand-results.md (строки 255–305), docs/m5/stand-results.md
 
 ## Контекст
 
