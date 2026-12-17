@@ -16,13 +16,13 @@ import { DEFAULT_SCHEDULE, nextRun, parseCron } from './cron.ts';
 import { backupCommand, buildJob, keepFor, labelCommand, levelFor, validateJob, BackupError } from './job.ts';
 import { parseOutcome } from './result.ts';
 import { registerBackups } from './routes.ts';
-import { expectedLabel, type BackupDeps, type TerminalClient } from './run.ts';
+import { expectedLabel, reconcileInterrupted, type BackupDeps, type TerminalClient } from './run.ts';
 import { runScheduledBackups } from './scheduler.ts';
 
 const fixtures = resolve(import.meta.dirname, '../../test/fixtures');
 const KEY = `age1${'q'.repeat(58)}`;
 const ok = (lines: string[], exitCode: number | null = 0) => ({ lines, exitCode });
-const result = (o: object = {}) => JSON.stringify({ ok: true, mode: 'run', file: 'main-manual-20261217T030000Z.tar.gz.age', bytes: 1234, sha256: 'a'.repeat(64), seconds: 5, telegram: { status: 'sent', parts: 1 }, ...o });
+const result = (o: object = {}) => JSON.stringify({ ok: true, mode: 'run', file: 'main-svc-manual-20261217T030000Z.tar.gz.age', bytes: 1234, sha256: 'a'.repeat(64), seconds: 5, telegram: { status: 'sent', parts: 1 }, ...o });
 
 let dir: string;
 let db: Db;
@@ -67,13 +67,14 @@ describe('размещение has-backup', () => {
     expect(autoRoles(t, registry, 'main')).toEqual([]);
   });
   it('T1 (всё на одном): роль на единственном сервере, стек рендерится', () => {
-    const t = { ...singleServer(), modules: { 'test-backup': {} } };
+    const one = singleServer();
+    const t = { ...one, servers: [{ ...one.servers[0], roles: [...one.servers[0].roles, 'bpanel'] }], modules: { 'test-bpanel': {}, 'test-backup': {} } };
     expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
     expect(renderRole(t, registry, 'main', 'backup')?.files[0].contents).toContain('orbit.backup.sha256');
   });
-  it('T2: контроллер без данных всё равно получает роль, сервер без данных нет', () => {
+  it('T2: роль ставится только серверам с данными, контроллер без данных её пока не получает (вернёт задача T4)', () => {
     const t = { ...twoServers(), modules: { 'test-backup': {} } };
-    expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
+    expect(autoRoles(t, registry, 'main')).toEqual([]);
     expect(autoRoles(t, registry, 'sub')).toEqual([]);
   });
   it('вручную роль назначить нельзя (R1)', () => {
@@ -89,7 +90,7 @@ describe('сборка задания', () => {
     t.backups = { retention: { daily: 5 }, local_dir: '/srv/bk' };
     const b = buildJob(db, t, registry, 'main', 'daily');
     expect(b.job).toMatchObject({
-      server: 'main', level: 'daily', keep: 5, age_recipient: KEY, volumes: ['test-bpanel.bpanel.bpanel_data'],
+      server: 'main', scope: 'svc', level: 'daily', keep: 5, age_recipient: KEY, volumes: ['test-bpanel.bpanel.bpanel_data'],
       files: ['test-bpanel.bpanel.env', 'test-bpanel.bpanel.data_conf.json'],
       telegram: { enabled: true, chat_id: '-1001', thread_id: 7 },
     });
@@ -112,6 +113,10 @@ describe('сборка задания', () => {
     t.backups = { telegram: false };
     expect(buildJob(db, t, registry, 'main', 'daily').job.telegram).toEqual({ enabled: false });
   });
+  it('scope ctl для контроллера; verify_image выбирается по роли записи images.lock, а не по первому postgres', () => {
+    expect(buildJob(db, topo(), registry, 'main', 'daily', { scope: 'controller' }).job.scope).toBe('ctl');
+    expect(buildJob(db, topo(), registry, 'main', 'daily').job.postgres[0].verify_image).toBe(`postgres:18.4@sha256:${'2'.repeat(64)}`);
+  });
   it('точка расширения pre попадает в задание', () => {
     expect(buildJob(db, topo(), registry, 'main', 'daily', { pre: ['echo x'] }).job.pre).toEqual(['echo x']);
   });
@@ -127,7 +132,7 @@ describe('сборка задания', () => {
     const cmd = backupCommand(b);
     expect(cmd.startsWith("cd '/opt/orbit/backup' && docker compose -p 'orbit-backup' --env-file .env run --rm -T ")).toBe(true);
     expect(cmd).not.toContain('|');
-    expect(cmd).toContain("-v '/var/backups/orbit:/archive' --entrypoint /usr/local/bin/orbit-backup backup run ");
+    expect(cmd).toContain("-v '/var/backups/orbit:/archive' --entrypoint /usr/local/bin/orbit-backup backup-run run ");
     const payload = cmd.split(' ').at(-1)!;
     expect(JSON.parse(Buffer.from(payload, 'base64').toString())).toEqual(b.job);
     expect(labelCommand(b)).toContain('orbit.backup.sha256');
@@ -206,9 +211,10 @@ describe('выполнение и планировщик', () => {
     const label = expectedLabel(topo(), registry, 'main')!;
     const exec = terminal(label);
     await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
-    expect(db.prepare('SELECT server, level, scope, file, telegram_status FROM backups').all()).toEqual([{ server: 'main', level: 'daily', scope: 'service', file: 'main-manual-20261217T030000Z.tar.gz.age', telegram_status: 'sent' }]);
+    expect(db.prepare('SELECT server, level, scope, file, telegram_status FROM backups').all()).toEqual([{ server: 'main', level: 'daily', scope: 'service', file: 'main-svc-manual-20261217T030000Z.tar.gz.age', telegram_status: 'sent' }]);
     expect(procs().map((p) => p.status).sort()).toEqual(['failed', 'succeeded']);
-    expect(procs().find((p) => p.status === 'failed')!.error).toMatch(/недоступен/);
+    expect(procs().find((p) => p.status === 'failed')!.error).toMatch(/^Сервер недоступен/);
+    expect(db.prepare("SELECT payload FROM notify_queue WHERE kind = 'backup.failed'").get()).toMatchObject({ payload: expect.stringContaining('server_unreachable') });
     expect(exec.mock.calls.every((c) => (c as unknown[])[2] === 'orbit-backup')).toBe(true);
     expect(queued()).toEqual(['backup.failed']); // успех без notify_success молчит
   });
@@ -254,6 +260,50 @@ describe('выполнение и планировщик', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM backups').get()).toEqual({ n: 0 });
   });
 
+  it('исход неизвестен: сверка каталога дописывает недостающие копии (размер из stat), существующие не дублируются', async () => {
+    const label = expectedLabel(topo(), registry, 'main')!;
+    const t = topo();
+    t.servers = t.servers.filter((s) => s.id === 'main');
+    setApplied(t);
+    db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('main', 'service', 'daily', 'main-svc-daily-20261216T030000Z.tar.gz.age', 'x')").run();
+    const exec = vi.fn(async (_s: string, command: string) => {
+      if (command.includes('docker inspect')) return ok([label]);
+      if (command.includes('stat -c %s')) return ok(['main-svc-daily-20261216T030000Z.tar.gz.age 10', 'main-svc-manual-20261217T030000Z.tar.gz.age 4096', 'main-ctl-daily-20261217T030000Z.tar.gz.age 77', 'main-evil.tar.gz.age 5', 'other-svc-daily-20261217T030000Z.tar.gz.age 1']);
+      return ok([result()], null); // маркера кода нет
+    });
+    await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
+    expect(procs()[0]).toMatchObject({ status: 'unknown' });
+    expect(procs()[0].error).toMatch(/записано копий 2/);
+    expect(db.prepare('SELECT file, scope, level, bytes, telegram_status, dir, created_at FROM backups ORDER BY id').all()).toEqual([
+      { file: 'main-svc-daily-20261216T030000Z.tar.gz.age', scope: 'service', level: 'daily', bytes: null, telegram_status: null, dir: null, created_at: 'x' },
+      { file: 'main-svc-manual-20261217T030000Z.tar.gz.age', scope: 'service', level: 'manual', bytes: 4096, telegram_status: null, dir: '/var/backups/orbit', created_at: '2026-12-17T03:00:00.000Z' },
+      { file: 'main-ctl-daily-20261217T030000Z.tar.gz.age', scope: 'controller', level: 'daily', bytes: 77, telegram_status: null, dir: '/var/backups/orbit', created_at: '2026-12-17T03:00:00.000Z' },
+    ]);
+  });
+
+  it('рестарт Orbit: прерванный backup.run сверяется один раз', async () => {
+    setApplied(topo());
+    const id = Number(db.prepare("INSERT INTO procedures (kind, status, started_at, author, details) VALUES ('backup.run', 'unknown', 'x', 'a', ?)").run(JSON.stringify({ server: 'main', level: 'daily' })).lastInsertRowid);
+    const exec = vi.fn(async () => ok(['main-svc-daily-20261217T030000Z.tar.gz.age 99']));
+    await reconcileInterrupted(deps(exec));
+    expect(db.prepare('SELECT file, bytes FROM backups').all()).toEqual([{ file: 'main-svc-daily-20261217T030000Z.tar.gz.age', bytes: 99 }]);
+    expect(JSON.parse((db.prepare('SELECT details FROM procedures WHERE id = ?').get(id) as { details: string }).details)).toMatchObject({ reconciled: 1 });
+    await reconcileInterrupted(deps(exec));
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+
+  it('нет ключа служебного пользователя и ошибка рендера: отказ Orbit, а не «сервер недоступен»', async () => {
+    const label = expectedLabel(topo(), registry, 'main')!;
+    const t = topo();
+    t.servers = t.servers.filter((s) => s.id === 'main');
+    setApplied(t);
+    rmSync(join(dir, 'komodo-service.json'));
+    await runScheduledBackups(deps(terminal(label)), new Date(2026, 11, 17, 3, 0));
+    expect(procs()[0]).toMatchObject({ status: 'failed' });
+    expect(procs()[0].error).toMatch(/^Отказ Orbit: нет ключа служебного пользователя/);
+    expect(db.prepare("SELECT payload FROM notify_queue WHERE kind = 'backup.failed'").get()).toMatchObject({ payload: expect.stringContaining('orbit_refused') });
+  });
+
   it('два бэкапа одного сервера одновременно не запускаются', async () => {
     const label = expectedLabel(topo(), registry, 'main')!;
     const t = topo();
@@ -286,7 +336,7 @@ describe('выполнение и планировщик', () => {
     const insert = (file: string) => Number(db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('main', 'service', 'daily', ?, 'x')").run(file).lastInsertRowid);
 
     it('GET: копии по серверам и время следующего запуска', async () => {
-      insert('main-daily-20261217T030000Z.tar.gz.age');
+      insert('main-svc-daily-20261217T030000Z.tar.gz.age');
       const r = await app(vi.fn()).inject('/api/backups');
       const body = r.json();
       expect(body.servers.map((s: { server: string }) => s.server).sort()).toEqual(['main', 'sub']);
@@ -294,12 +344,57 @@ describe('выполнение и планировщик', () => {
       expect(body).toMatchObject({ schedule: DEFAULT_SCHEDULE, key_set: true });
       expect(typeof body.next_run).toBe('string');
     });
-    it('DELETE: удаляет по шаблону имени, помечает deleted_at', async () => {
-      const id = insert('main-daily-20261217T030000Z.tar.gz.age');
+    it('DELETE: удаляет по шаблону имени в каталоге, записанном с копией; помечает deleted_at', async () => {
+      const id = insert('main-svc-daily-20261217T030000Z.tar.gz.age');
+      db.prepare('UPDATE backups SET dir = ? WHERE id = ?').run('/srv/old-dir', id); // local_dir топологии позже сменили
       const exec = vi.fn(async () => ok([]));
       expect((await app(exec).inject({ method: 'DELETE', url: `/api/backups/${id}` })).statusCode).toBe(200);
-      expect(exec).toHaveBeenCalledWith('main', "rm -f -- '/var/backups/orbit/main-daily-20261217T030000Z.tar.gz.age'", 'orbit-backup');
+      expect(exec).toHaveBeenCalledWith('main', "[ -f '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age' ] || exit 3; rm -f -- '/srv/old-dir/main-svc-daily-20261217T030000Z.tar.gz.age'", 'orbit-backup');
       expect(db.prepare('SELECT deleted_at FROM backups WHERE id = ?').get(id)).not.toEqual({ deleted_at: null });
+    });
+    it('DELETE: идёт бэкап сервера: 409, терминал не трогается', async () => {
+      const label = expectedLabel(topo(), registry, 'main')!;
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const exec = vi.fn(async (_s: string, command: string) => {
+        if (command.includes('docker inspect')) return ok([label]);
+        await gate;
+        return ok([result()]);
+      });
+      const id = insert('main-svc-daily-20261217T030000Z.tar.gz.age');
+      const a = app(exec);
+      expect((await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main' } })).statusCode).toBe(202);
+      await vi.waitFor(() => expect(exec).toHaveBeenCalledTimes(2));
+      const r = await a.inject({ method: 'DELETE', url: `/api/backups/${id}` });
+      expect(r.statusCode).toBe(409);
+      expect(r.json().message).toMatch(/идёт бэкап/);
+      expect(exec).toHaveBeenCalledTimes(2);
+      release();
+      await vi.waitFor(() => expect(db.prepare("SELECT COUNT(*) AS n FROM procedures WHERE status = 'running'").get()).toEqual({ n: 0 }));
+    });
+    it('DELETE: файла нет: 404 «файл не найден», запись остаётся; force убирает запись без обращения к серверу', async () => {
+      const id = insert('main-svc-daily-20261217T030000Z.tar.gz.age');
+      const exec = vi.fn(async () => ok([], 3));
+      const a = app(exec);
+      const r = await a.inject({ method: 'DELETE', url: `/api/backups/${id}` });
+      expect(r.statusCode).toBe(404);
+      expect(r.json().message).toMatch(/Файл не найден/);
+      expect(db.prepare('SELECT deleted_at FROM backups WHERE id = ?').get(id)).toEqual({ deleted_at: null });
+      exec.mockClear();
+      const f = await a.inject({ method: 'DELETE', url: `/api/backups/${id}?force=1` });
+      expect(f.json()).toEqual({ ok: true, file_removed: false });
+      expect(exec).not.toHaveBeenCalled();
+      expect(db.prepare('SELECT deleted_at FROM backups WHERE id = ?').get(id)).not.toEqual({ deleted_at: null });
+    });
+    it('GET: копии серверов без роли backup идут отдельной группой orphans и удаляются записью', async () => {
+      db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('gone', 'service', 'daily', 'gone-svc-daily-20261217T030000Z.tar.gz.age', 'x')").run();
+      const a = app(vi.fn());
+      const body = (await a.inject('/api/backups')).json();
+      expect(body.orphans.map((o: { server: string }) => o.server)).toEqual(['gone']);
+      expect(body.servers.flatMap((s: { backups: unknown[] }) => s.backups)).toHaveLength(0);
+      const id = body.orphans[0].id;
+      expect((await a.inject({ method: 'DELETE', url: `/api/backups/${id}?force=1` })).statusCode).toBe(200);
+      expect((await a.inject('/api/backups')).json().orphans).toHaveLength(0);
     });
     it('DELETE: имя не по шаблону отвергается без обращения к серверу', async () => {
       const id = insert('../../etc/passwd');

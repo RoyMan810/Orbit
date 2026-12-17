@@ -80,9 +80,8 @@ export function variableName(moduleId: string, secret: string): string {
 /** Роль данных для бэкапа: непустой раздел backup в манифесте роли (ADR 0007). */
 const hasBackupData = (r: RoleSpec | undefined) => !!r?.backup && !!(r.backup.postgres?.length || r.backup.volumes?.length || r.backup.files?.length);
 
-/** Сервер, которому нужна роль has-backup: у него есть роль включённого модуля с данными или роль controller (если модуль backup включён). */
+/** Сервер, которому нужна роль has-backup: у него есть роль включённого модуля с данными. Контроллер получит её вместе с настоящим заданием бэкапа контроллера (задача T4), пока без него роль ему не ставится. */
 function needsBackupRole(t: Topology, registry: ModuleRegistry, server: TopologyServer): boolean {
-  if (server.roles.includes('controller')) return true;
   return server.roles.some((name) => {
     const owner = registry.roleOwner(name);
     return !!owner && Object.hasOwn(t.modules, owner.module.id) && hasBackupData(owner.role);

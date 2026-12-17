@@ -7,6 +7,7 @@ import { runCheck } from '../firewall/check.ts';
 import { collectFirewall } from '../firewall/observe.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
+import { applyBackupToken } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
 import { syncRoleSecrets } from '../monitoring/role-secrets.ts';
@@ -67,7 +68,7 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
-const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions']);
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions', 'backup.token']);
 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -294,6 +295,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         if (!d.secretsDir) throw new PlanError('Каталог секретов контроллера не задан');
         (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
         roleSecretsDone = true;
+        return;
+      case 'backup.token':
+        if (!d.secretsDir) throw new PlanError('Каталог секретов контроллера не задан');
+        (await applyBackupToken(s, { db, client, secretsDir: d.secretsDir, save: (n, v) => saveVariable(client, n, v) })).forEach((v) => known.add(v));
         return;
       case 'service.permissions':
         await applyServicePermissions(s, client);
