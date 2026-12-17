@@ -138,5 +138,7 @@ export const text = {
   },
   overview: {
     openIncidents: (n: number) => `Открытых инцидентов: ${n}`, toIncidents: 'К инцидентам', r8: 'Предупреждения о точках наблюдения (R8)', noR8: 'Предупреждений R8 нет',
+    split: 'Расхождения точек наблюдения', noSplit: 'Расхождений нет',
+    splitItem: (title: string, points: string[]) => `${title}: проблема наблюдения с точки ${points.join(', ')} (отказ видят не все точки, инцидент не открыт)`,
   },
 } as const;
