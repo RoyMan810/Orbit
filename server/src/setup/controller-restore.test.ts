@@ -11,7 +11,7 @@ import { openDb, type Db } from '../db/index.ts';
 import type { KomodoDeps } from '../auth/index.ts';
 import { loadModules } from '../modules/registry.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
-import { checkArchive, extractArchive, finalizeRestore, normalizeKmCounts, RestoreRefusal, resetPrepared, restoreDir } from './controller-restore.ts';
+import { checkArchive, extractArchive, finalizeRestore, parseKmCounts, PREPARED_TTL_MS, RUNNING_TIMEOUT_MS, RestoreRefusal, resetPrepared, restoreDir } from './controller-restore.ts';
 import type { WizardDeps } from './index.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -32,7 +32,7 @@ interface Opts { scope?: string; keys?: boolean; dump?: boolean; tag?: string; h
 function buildTree(work: string, o: Opts = {}) {
   const b = join(work, 'backup');
   const put = (p: string, data = 'x') => { mkdirSync(dirname(join(b, p)), { recursive: true }); writeFileSync(join(b, p), data); };
-  put('manifest.json', JSON.stringify({ scope: o.scope ?? 'ctl', ...(o.counts === null ? {} : { km_backed_up: o.counts ?? ['Backed up 12 items [Server]', 'Backed up 3 items [Stack]'] }) }));
+  put('manifest.json', JSON.stringify({ scope: o.scope ?? 'ctl', ...(o.counts === null ? {} : { km_backed_up: o.counts ?? ['2026-12-17T16:46:45Z  INFO [Server]: Backed up 12 items', '2026-12-17T16:46:45Z  INFO [Stack]: Backed up 3 items'] }) }));
   if (o.dump !== false) put('km/20261217T060000/Server.gz');
   if (o.keys !== false) { put('volumes/komodo.keys/core.key'); put('volumes/komodo.keys/periphery.pub'); }
   put('files/komodo.config/compose.env', `COMPOSE_KOMODO_IMAGE_TAG="${o.tag ?? TAG}"\nKOMODO_HOST=${o.host ?? 'https://komodo.test'}\nKOMODO_DATABASE_PASSWORD=secret-db\n`);
@@ -83,7 +83,7 @@ describe('проверка архива контроллера', () => {
       { role: 'ingress', path: '/opt/orbit/ingress-caddy', name: 'ingress-caddy.ingress' },
       { role: 'monitoring', path: '/opt/orbit/gatus', name: 'monitoring-gatus.monitoring' },
     ]);
-    expect(info.kmExpect).toEqual(['12 [Server]', '3 [Stack]']);
+    expect(info.kmExpect).toEqual([{ name: 'Server', count: 12 }, { name: 'Stack', count: 3 }]);
   });
   it('без keys: можно, но предупреждение', async () => {
     const info = await inspect({ keys: false });
@@ -117,12 +117,25 @@ describe('проверка архива контроллера', () => {
 });
 
 describe('счётчики km', () => {
-  it('Backed up и Restored разбираются одинаково, ANSI снимается, шум игнорируется', () => {
-    const backed = normalizeKmCounts(['\x1b[32mBacked up 12 items\x1b[0m [Server]', 'other']);
-    const restored = normalizeKmCounts(['INFO  Restored 12 items [Server]  ', 'Finished restoring database']);
-    expect(backed).toEqual(['12 [Server]']);
-    expect(restored).toEqual(backed);
-    expect(normalizeKmCounts(['Restored 1 item [X]'])).toEqual(['1 [X]']);
+  it.each([
+    ['реальная строка Backed up (стенд 2.3.4)', ['2026-12-17T16:46:45.976576Z  INFO [Server]: Backed up 6 items'], [{ name: 'Server', count: 6 }], 0],
+    ['реальная строка Restored, ANSI снят', ['\x1b[32m2026-12-17T16:47:04.178162Z\x1b[0m  INFO [Stack]: Restored 3 items'], [{ name: 'Stack', count: 3 }], 0],
+    ['имя после числа (запасной вид)', ['Restored 1 item [X]'], [{ name: 'X', count: 1 }], 0],
+    ['шум без счётчиков', ['INFO Backing up to "/backups/x"...', 'Finished restoring database ✅', 'No backups to prune'], [], 0],
+    ['нет имени: неразобрана', ['INFO: Restored 5 items'], [], 1],
+    ['нет числа: неразобрана', ['INFO [Server]: Restored many items'], [], 1],
+  ])('%s', (_n, lines, counts, unparsed) => {
+    const r = parseKmCounts(lines);
+    expect(r.counts).toEqual(counts);
+    expect(r.unparsed).toHaveLength(unparsed);
+  });
+  it('Backed up и Restored одной коллекции дают одно и то же', () => {
+    expect(parseKmCounts(['INFO [Server]: Restored 6 items']).counts).toEqual(parseKmCounts(['INFO [Server]: Backed up 6 items']).counts);
+  });
+  it('нераспознанная строка в manifest: предупреждение при проверке архива, не отказ', async () => {
+    const info = await inspect({ counts: ['INFO [Server]: Backed up 12 items', 'Backed up lots'] });
+    expect(info.kmExpect).toEqual([{ name: 'Server', count: 12 }]);
+    expect(info.warnings.join(' ')).toMatch(/не удалось разобрать/);
   });
 });
 
@@ -150,7 +163,51 @@ describe('итог восстановления после перезапуск�
     expect(db.prepare("SELECT status, error FROM procedures WHERE kind = 'controller.restore'").get()).toEqual({ status: 'failed', error: 'km: ошибка' });
     write('backup-secret', 'x');
     expect(await finalizeRestore(db, cfgDir())).toBe(false);
+    expect(existsSync(restoreDir(cfgDir()))).toBe(true); // свежий каталог без итога: мог быть создан только что
+    expect(await finalizeRestore(db, cfgDir(), { now: Date.now() + PREPARED_TTL_MS + 1000 })).toBe(false);
     expect(existsSync(restoreDir(cfgDir()))).toBe(false);
+  });
+});
+
+describe('сверка: prepared, running, юнит', () => {
+  let db: Db;
+  beforeEach(() => { db = openDb(':memory:'); });
+  const c = () => ({ dataDir: dir });
+  const result = (state: string, updated: string, extra: object = {}) => {
+    mkdirSync(restoreDir(c()), { recursive: true });
+    writeFileSync(join(restoreDir(c()), 'result.json'), JSON.stringify({ state, started: updated, updated, steps: [], error: null, ...extra }));
+  };
+  const last = () => db.prepare("SELECT value FROM settings WHERE key = 'restore.last'").get() as { value: string } | undefined;
+
+  it('prepared свежий: каталог и файл копии остаются; просроченный: удаляются вместе с файлом этого восстановления', async () => {
+    mkdirSync(join(dir, 'transfer'));
+    for (const f of [FILE, 'main-ctl-daily-20250101T000000Z.tar.gz.age']) writeFileSync(join(dir, 'transfer', f), 'x');
+    result('prepared', new Date().toISOString(), { file: FILE });
+    expect(await finalizeRestore(db, c())).toBe(false);
+    expect(existsSync(restoreDir(c()))).toBe(true);
+    expect(await finalizeRestore(db, c(), { now: Date.now() + PREPARED_TTL_MS + 1000 })).toBe(false);
+    expect(existsSync(restoreDir(c()))).toBe(false);
+    expect(existsSync(join(dir, 'transfer', FILE))).toBe(false);
+    expect(existsSync(join(dir, 'transfer', 'main-ctl-daily-20250101T000000Z.tar.gz.age'))).toBe(true); // чужой файл цел
+    expect(last()).toBeUndefined();
+  });
+  it('running: юнит активен или неизвестен — ждём; юнит исчез после паузы или таймаут — исход неизвестен, каталог очищен', async () => {
+    const t0 = Date.now();
+    result('running', new Date(t0).toISOString());
+    expect(await finalizeRestore(db, c(), { now: t0 + 600_000, unitActive: async () => true })).toBe(true);
+    expect(await finalizeRestore(db, c(), { now: t0 + 600_000, unitActive: async () => null })).toBe(true);
+    expect(await finalizeRestore(db, c(), { now: t0 + 10_000, unitActive: async () => false })).toBe(true); // свежий: юнит мог ещё не стартовать
+    expect(await finalizeRestore(db, c(), { now: t0 + 600_000, unitActive: async () => false })).toBe(false);
+    expect(JSON.parse(last()!.value)).toMatchObject({ state: 'unknown' });
+    expect(existsSync(restoreDir(c()))).toBe(false);
+    result('running', new Date(t0).toISOString());
+    expect(await finalizeRestore(db, c(), { now: t0 + RUNNING_TIMEOUT_MS + 1000 })).toBe(false);
+    expect(db.prepare("SELECT status FROM procedures WHERE kind = 'controller.restore'").all()).toHaveLength(2);
+  });
+  it('failed: recovery и предупреждения попадают в restore.last', async () => {
+    result('failed', 'b', { error: 'km: x', recovery: 'installer_restored', warnings: ['w'] });
+    await finalizeRestore(db, c());
+    expect(JSON.parse(last()!.value)).toMatchObject({ state: 'failed', recovery: 'installer_restored', warnings: ['w'] });
   });
 });
 
@@ -215,7 +272,7 @@ describe('маршруты мастера', () => {
     const d = join(dir, 'data/restore');
     expect(readFileSync(join(d, 'restore.env'), 'utf8')).toContain('HAS_KEYS=1');
     expect(readFileSync(join(d, 'entries.tsv'), 'utf8')).toContain('ingress\t/opt/orbit/ingress-caddy\tingress-caddy.ingress');
-    expect(readFileSync(join(d, 'km-expect.txt'), 'utf8')).toBe('12 [Server]\n3 [Stack]\n');
+    expect(readFileSync(join(d, 'km-expect.txt'), 'utf8')).toBe('Server\t12\nStack\t3\n');
     expect(existsSync(join(d, 'controller-restore.sh'))).toBe(true);
     const st = await req('GET', '/api/setup/restore/status');
     expect(st.json().result.state).toBe('running');
@@ -225,12 +282,24 @@ describe('маршруты мастера', () => {
     for (const f of ['restore.env', 'km-expect.txt', 'entries.tsv']) expect(readFileSync(join(d, f), 'utf8')).not.toContain(key);
   });
 
+  it('inspect, тик сверки, apply: архив не удаляется до apply (маркер prepared)', async () => {
+    const { key } = await upload();
+    expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key })).statusCode).toBe(200);
+    expect(JSON.parse(readFileSync(join(dir, 'data/restore/result.json'), 'utf8')).state).toBe('prepared');
+    expect(await finalizeRestore(db, { dataDir: join(dir, 'data') })).toBe(false);
+    expect(existsSync(join(dir, 'data/restore/backup/manifest.json'))).toBe(true);
+    expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(202);
+    // повторный apply при running: 409, юнит второй раз не запускается
+    expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(409);
+    expect(term).toHaveBeenCalledOnce();
+  });
+
   it('apply без проверки: 409; чужой scope и неверный ключ: 422, каталог убран', async () => {
     expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(409);
     expect((await req('PUT', '/api/setup/restore/upload?name=main-svc-daily-20261217T060000Z.tar.gz.age', Buffer.from('x'))).statusCode).toBe(422);
     const { key } = await upload();
     expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key: await generateIdentity() })).json()).toMatchObject({ error: 'wrong_key' });
-    expect(existsSync(join(dir, 'data/restore'))).toBe(false);
+    expect(existsSync(join(dir, 'data/restore/backup'))).toBe(false); // остался только маркер prepared
     // файл остаётся для повторного ввода ключа; с верным ключом проверка проходит
     expect(existsSync(join(dir, 'data/transfer', FILE))).toBe(true);
     expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key })).statusCode).toBe(200);

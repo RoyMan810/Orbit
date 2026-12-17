@@ -4,7 +4,7 @@
 // Расшифрованный архив содержит открытые секреты: каталог 700, файлы 600, удаляется в любом исходе.
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { chmod, copyFile, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -44,19 +44,27 @@ const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const restoreDir = (config: Pick<Config, 'dataDir'>) => join(config.dataDir, RESTORE_SUBDIR);
 
 // ---------------------------------------------------------------- счётчики km
+export interface KmCount { name: string; count: number }
 /**
- * Строки km «Backed up N items [Коллекция]» и «Restored N items [Коллекция]» в одном виде «N хвост» (после снятия ANSI).
- * Формат «Restored» проверен на стенде только по тексту ТЗ (S3: «Restored N items»); хвост после items сравнивается как есть.
- * Тот же разбор делает controller-restore.sh (sed), результаты обязаны совпадать.
+ * Строки km после снятия ANSI (стенд, komodo-cli 2.3.4): «2026-12-17T16:46:45Z  INFO [Server]: Backed up 6 items» и «… [Server]: Restored 6 items».
+ * Имя коллекции в скобках стоит перед числом; если скобок перед числом нет, берётся последняя скобка после. Строка с «Backed up»/«Restored»,
+ * которую не удалось разобрать (нет числа или имени), попадает в unparsed: это предупреждение, а не сбой. Тот же разбор делает awk в
+ * controller-restore.sh; общая таблица вариантов в тестах.
  */
-export function normalizeKmCounts(lines: string[]): string[] {
-  const out: string[] = [];
+export function parseKmCounts(lines: string[]): { counts: KmCount[]; unparsed: string[] } {
+  const counts = new Map<string, number>();
+  const unparsed: string[] = [];
+  const lastName = (t: string) => [...t.matchAll(/\[([^\]]+)\]/g)].at(-1)?.[1];
   for (const raw of lines) {
     // eslint-disable-next-line no-control-regex
-    const m = raw.replace(/\x1b\[[0-9;]*m/g, '').match(/^.*(?:Restored|Backed up) (\d+) items?(.*)$/);
-    if (m) out.push(`${m[1]} ${m[2]}`.replace(/\s+/g, ' ').trim());
+    const line = raw.replace(/\x1b\[[0-9;]*m/g, '');
+    if (!/Backed up|Restored/.test(line)) continue;
+    const m = /(?:Backed up|Restored)[ \t]+(\d+)[ \t]+items?/.exec(line);
+    const name = m && (lastName(line.slice(0, m.index)) ?? lastName(line.slice(m.index + m[0].length)));
+    if (!m || !name) unparsed.push(line.trim().slice(0, 120));
+    else counts.set(name, Number(m[1]));
   }
-  return out.sort();
+  return { counts: [...counts].map(([name, count]) => ({ name, count })).sort((x, y) => x.name.localeCompare(y.name)), unparsed };
 }
 
 // ---------------------------------------------------------------- расшифровка и распаковка
@@ -102,8 +110,8 @@ export interface ArchiveInfo {
   hasCa: boolean;
   /** Стеки из архива: роль, каталог на хосте, имя в архиве. */
   entries: { role: 'ingress' | 'monitoring'; path: string; name: string }[];
-  /** Счётчики km из manifest.json в нормализованном виде. */
-  kmExpect: string[];
+  /** Счётчики km из manifest.json. */
+  kmExpect: KmCount[];
   komodoHostMatches: boolean;
   warnings: string[];
 }
@@ -175,7 +183,9 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
     }
   }
   if (!entries.some((e) => e.role === 'ingress')) warnings.push('В архиве нет стека ingress: ingress восстановленной топологии вернёт обычный план.');
-  const kmExpect = normalizeKmCounts(Array.isArray(manifest.km_backed_up) ? (manifest.km_backed_up as unknown[]).filter((x): x is string => typeof x === 'string') : []);
+  const km = parseKmCounts(Array.isArray(manifest.km_backed_up) ? (manifest.km_backed_up as unknown[]).filter((x): x is string => typeof x === 'string') : []);
+  const kmExpect = km.counts;
+  if (km.unparsed.length) warnings.push(`В manifest.json не удалось разобрать строки счётчиков km (${km.unparsed.length}): сверка по ним не выполняется.`);
   if (!kmExpect.length) warnings.push('В manifest.json нет счётчиков km: сверка числа восстановленных записей невозможна, проверяется только вывод km на ошибки.');
   return { file, komodoVersion: version, hasKeys, hasCa: existsSync(join(src, 'files/orbit.ca')), entries, kmExpect, komodoHostMatches, warnings };
 }
@@ -211,11 +221,30 @@ export function buildPlan(info: ArchiveInfo): RestorePlan {
 
 // ---------------------------------------------------------------- запуск на хосте
 export interface RestoreResult {
-  state: 'running' | 'ok' | 'failed';
+  /** prepared: маркер Orbit после загрузки и проверки (до apply), в нём имя файла копии для очистки. */
+  state: 'prepared' | 'running' | 'ok' | 'failed';
   started: string;
   updated: string;
   steps: { step: string; ok: boolean; at: string; error?: string }[];
   error: string | null;
+  warnings?: string[];
+  /** installer_restored: состояние установщика возвращено, можно повторить; installer_broken: нужен повторный install.sh. */
+  recovery?: 'installer_restored' | 'installer_broken' | null;
+  file?: string;
+}
+
+/** Маркер подготовленного восстановления: по нему сверка отличает каталог после проверки от брошенного (время жизни PREPARED_TTL_MS). */
+export const PREPARED_TTL_MS = 60 * 60_000;
+/** Итог running без обновлений дольше этого срока (или при неактивном юните и паузе UNIT_GRACE_MS) считается неизвестным исходом. */
+export const RUNNING_TIMEOUT_MS = 60 * 60_000;
+export const UNIT_GRACE_MS = 2 * 60_000;
+
+export async function writeMarker(config: Pick<Config, 'dataDir'>, file: string): Promise<void> {
+  const dir = restoreDir(config);
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await chmod(dir, 0o700);
+  const now = new Date().toISOString();
+  await writeFile(join(dir, 'result.json'), JSON.stringify({ state: 'prepared', started: now, updated: now, steps: [], error: null, file } satisfies RestoreResult), { mode: 0o644 });
 }
 
 export async function readResult(config: Pick<Config, 'dataDir'>): Promise<RestoreResult | null> {
@@ -241,10 +270,10 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
   await chmod(join(dir, 'controller-restore.sh'), 0o700);
   const w = (name: string, data: string) => writeFile(join(dir, name), data, { mode: 0o600 });
   await w('restore.env', `KM_IMAGE='${KM_IMAGE}'\nHAS_KEYS=${info.hasKeys ? 1 : 0}\n`);
-  await w('km-expect.txt', info.kmExpect.map((l) => `${l}\n`).join(''));
+  await w('km-expect.txt', info.kmExpect.map((c) => `${c.name}\t${c.count}\n`).join(''));
   await w('entries.tsv', info.entries.map((e) => `${e.role}\t${e.path}\t${e.name}\n`).join(''));
   const now = new Date().toISOString();
-  await w('result.json', JSON.stringify({ state: 'running', started: now, updated: now, steps: [], error: null }));
+  await w('result.json', JSON.stringify({ state: 'running', started: now, updated: now, steps: [], error: null, file: info.file } satisfies RestoreResult));
   await chmod(join(dir, 'result.json'), 0o644);
   // отдельный юнит: переживает остановку Core, periphery и Orbit (стенд S7)
   const script = [
@@ -255,21 +284,36 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
   if (r.exitCode !== 0) throw new RestoreRefusal('launch_failed', r.exitCode === null ? 'Исход запуска неизвестен: проверьте статус восстановления.' : `Не удалось запустить юнит восстановления (код ${r.exitCode}).`);
 }
 
-/** Удаляет каталог восстановления и загруженный файл копии (в них открытые секреты). */
-export async function cleanupRestore(config: Pick<Config, 'dataDir'>): Promise<void> {
-  await rm(restoreDir(config), { recursive: true, force: true });
-  const transfer = join(config.dataDir, 'transfer');
-  for (const f of await readdir(transfer).catch(() => [] as string[])) {
-    if (FILE_PATTERN.test(f) && f.includes('-ctl-')) await rm(join(transfer, f), { force: true });
+/**
+ * Активен ли юнит восстановления на хосте: true/false или null, если узнать нельзя (терминал недоступен, исход неизвестен).
+ * Тот же путь, что запуск (терминал агента + nsenter). Не проверено на стенде: вывод маркеров через nsenter в терминале Komodo.
+ */
+export async function unitActive(client: TerminalClient, server: string): Promise<boolean | null> {
+  try {
+    const r = await client.executeTerminal(server, hostCommand(`systemctl is-active --quiet ${RESTORE_UNIT} && echo ORBIT_UNIT_ACTIVE || echo ORBIT_UNIT_INACTIVE`, true), 'orbit-restore-check', 30_000);
+    const out = r.lines.join('\n');
+    return out.includes('ORBIT_UNIT_INACTIVE') ? false : out.includes('ORBIT_UNIT_ACTIVE') ? true : null;
+  } catch {
+    return null;
   }
+}
+
+/** Удаляет каталог восстановления и файл копии этого восстановления (имя в result.json): в них открытые секреты. */
+export async function cleanupRestore(config: Pick<Config, 'dataDir'>): Promise<void> {
+  const file = (await readResult(config))?.file;
+  await rm(restoreDir(config), { recursive: true, force: true });
+  if (file && FILE_PATTERN.test(file) && file.includes('-ctl-')) await rm(join(config.dataDir, 'transfer', file), { force: true });
 }
 
 export interface LastRestore {
   at: string;
-  state: 'ok' | 'failed';
+  /** unknown: юнит исчез или итог не обновлялся слишком долго, исход неизвестен. */
+  state: 'ok' | 'failed' | 'unknown';
   error: string | null;
   steps: RestoreResult['steps'];
   hasKeys: boolean;
+  warnings?: string[];
+  recovery?: RestoreResult['recovery'];
 }
 
 const getSetting = (db: Db, key: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
@@ -277,31 +321,48 @@ const setSetting = (db: Db, key: string, value: string) => db.prepare('INSERT IN
 
 /**
  * После перезапуска Orbit (а также по таймеру, пока юнит работает): итог из result.json в журнал и настройку restore.last, затем удаление
- * временных данных. state running оставляет всё как есть; каталог без result.json (мастер оборван до запуска) удаляется.
- * Возвращает true, пока восстановление ещё не завершено.
+ * временных данных. prepared (после проверки, до apply) живёт PREPARED_TTL_MS и не удаляется раньше; running оставляет всё как есть, пока
+ * юнит активен, а при неактивном юните или долгом молчании даёт итог «исход неизвестен». Каталог без result.json удаляется по возрасту.
+ * Возвращает true, пока восстановление ещё выполняется.
  */
-export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, hasKeys?: boolean): Promise<boolean> {
-  if (!existsSync(restoreDir(config))) return false;
-  const r = await readResult(config);
+export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, o: { hasKeys?: boolean; unitActive?: () => Promise<boolean | null>; now?: number } = {}): Promise<boolean> {
+  const dir = restoreDir(config);
+  if (!existsSync(dir)) return false;
+  const now = o.now ?? Date.now();
+  let r = await readResult(config);
   if (!r) {
-    await cleanupRestore(config);
+    if (now - statSync(dir).mtimeMs > PREPARED_TTL_MS) { prepared = null; await cleanupRestore(config); }
     return false;
   }
-  if (r.state === 'running') return true;
+  if (r.state === 'prepared') {
+    if (now - Date.parse(r.updated) > PREPARED_TTL_MS) { prepared = null; await cleanupRestore(config); }
+    return false;
+  }
+  if (r.state === 'running') {
+    const idle = now - Date.parse(r.updated);
+    const lost = idle > RUNNING_TIMEOUT_MS || (idle > UNIT_GRACE_MS && (await o.unitActive?.()) === false);
+    if (!lost) return true;
+    r = { ...r, state: 'failed', error: 'Исход восстановления неизвестен: юнит на хосте больше не работает или давно не отвечает. Проверьте контроллер: journalctl -u orbit-restore; состояние Komodo и Orbit могло измениться частично.' };
+    return finishRestore(db, config, r, 'unknown', o.hasKeys);
+  }
+  return finishRestore(db, config, r, r.state, o.hasKeys);
+}
+
+async function finishRestore(db: Db, config: Pick<Config, 'dataDir'>, r: RestoreResult, state: LastRestore['state'], hasKeys?: boolean): Promise<false> {
   prepared = null; // каталог будет удалён: повторный apply без новой проверки невозможен
   const env = await readFile(join(restoreDir(config), 'restore.env'), 'utf8').catch(() => '');
   const keys = hasKeys ?? /^HAS_KEYS=1$/m.test(env);
   const id = startProcedure(db, 'controller.restore', 'setup', { steps: r.steps, has_keys: keys });
-  finishProcedure(db, id, r.state === 'ok' ? 'succeeded' : 'failed', r.error ?? undefined);
-  addRevision(db, 'setup', r.state === 'ok' ? 'Контроллер восстановлен из бэкапа' : 'Восстановление контроллера из бэкапа не удалось', { state: r.state, error: r.error });
-  setSetting(db, 'restore.last', JSON.stringify({ at: r.updated, state: r.state, error: r.error, steps: r.steps, hasKeys: keys } satisfies LastRestore));
+  finishProcedure(db, id, state === 'ok' ? 'succeeded' : 'failed', r.error ?? undefined);
+  addRevision(db, 'setup', state === 'ok' ? 'Контроллер восстановлен из бэкапа' : state === 'unknown' ? 'Исход восстановления контроллера неизвестен' : 'Восстановление контроллера из бэкапа не удалось', { state, error: r.error });
+  setSetting(db, 'restore.last', JSON.stringify({ at: r.updated, state, error: r.error, steps: r.steps, hasKeys: keys, warnings: r.warnings ?? [], recovery: r.recovery ?? null } satisfies LastRestore));
   await cleanupRestore(config);
   return false;
 }
 
-/** Фоновая сверка: пока юнит работает, каждые 5 с проверяет итог. */
-export function startRestoreWatcher(db: Db, config: Pick<Config, 'dataDir'>, log: { warn(o: object, m: string): void }): { stop(): void } {
-  const tick = () => void finalizeRestore(db, config).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка восстановления контроллера'));
+/** Фоновая сверка: каждые 5 с проверяет итог; unitActive (если задан) отличает работающий юнит от исчезнувшего. */
+export function startRestoreWatcher(db: Db, config: Pick<Config, 'dataDir'>, log: { warn(o: object, m: string): void }, unitActive?: () => Promise<boolean | null>): { stop(): void } {
+  const tick = () => void finalizeRestore(db, config, { unitActive }).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка восстановления контроллера'));
   tick();
   const timer = setInterval(tick, 5000);
   timer.unref();
@@ -331,15 +392,21 @@ export function registerControllerRestore(app: FastifyInstance, d: RestoreRouteD
   };
 
   void app.register(async (sub) => {
+    // тело загрузки идёт потоком на диск: общие парсеры (в т.ч. JSON) снимаются, ворота мастера проверяются до чтения тела
+    sub.removeAllContentTypeParsers();
     sub.addContentTypeParser('*', (_req, payload, done) => done(null, payload));
+    sub.addHook('onRequest', async (_request, reply) => {
+      if (d.wizardStarted()) return err(reply, 409, 'wizard_started', 'Мастер уже создал администратора: восстановление возможно только на чистой установке.');
+    });
     // загрузка файла копии контроллера потоком на диск (предел и проверка как у receiveFile)
     sub.put<{ Querystring: { name?: string } }>('/api/setup/restore/upload', { bodyLimit: MAX_TRANSFER_BYTES }, async (request, reply) => {
       const name = request.query.name ?? '';
-      if (d.wizardStarted()) return err(reply, 409, 'wizard_started', 'Мастер уже создал администратора: восстановление возможно только на чистой установке.');
       if (!name.includes('-ctl-')) return err(reply, 422, 'wrong_scope', 'Нужна копия контроллера: в имени файла должно быть «-ctl-».');
       try {
+        if ((await readResult(d.config))?.state === 'running') return err(reply, 409, 'restore_running', 'Восстановление уже выполняется.');
         const row = await receiveFile({ db: d.db, config: d.config }, request.body as Readable, name, 'upload');
-        d.db.prepare('DELETE FROM transfers WHERE id = ?').run(row.id); // запись не нужна: файл удаляется после распаковки
+        d.db.prepare('DELETE FROM transfers WHERE id = ?').run(row.id); // записи нет: файл учтён маркером prepared и удаляется очисткой
+        await writeMarker(d.config, row.file);
         return reply.code(201).send({ file: row.file, bytes: row.bytes });
       } catch (e) {
         return refusal(reply, e);
@@ -360,8 +427,7 @@ export function registerControllerRestore(app: FastifyInstance, d: RestoreRouteD
       try {
         if ((await readResult(d.config))?.state === 'running') return err(reply, 409, 'restore_running', 'Восстановление уже выполняется.');
         await rm(restoreDir(d.config), { recursive: true, force: true }); // файл копии в каталоге передачи не трогаем
-        await mkdir(restoreDir(d.config), { recursive: true, mode: 0o700 });
-        await chmod(restoreDir(d.config), 0o700);
+        await writeMarker(d.config, file); // до распаковки: сверка не примет каталог за брошенный и не удалит архив до apply
         await extractArchive(src, key, restoreDir(d.config));
         await rm(src, { force: true, maxRetries: 5, retryDelay: 50 }); // зашифрованный файл больше не нужен
         // распаковка пишет backup/ прямо в каталог восстановления
@@ -370,7 +436,7 @@ export function registerControllerRestore(app: FastifyInstance, d: RestoreRouteD
         return reply.headers(noStore).send(buildPlan(info));
       } catch (e) {
         // неверный ключ: файл остаётся, чтобы не загружать сотни МБ заново; остальные сбои убирают всё
-        if (e instanceof RestoreRefusal && (e.code === 'wrong_key' || e.code === 'bad_key')) await rm(restoreDir(d.config), { recursive: true, force: true }).catch(() => undefined);
+        if (e instanceof RestoreRefusal && (e.code === 'wrong_key' || e.code === 'bad_key')) await rm(restoreDir(d.config), { recursive: true, force: true }).then(() => writeMarker(d.config, file)).catch(() => undefined);
         else await cleanupRestore(d.config).catch(() => undefined);
         if (!(e instanceof RestoreRefusal)) request.log.error({ err: (e as Error).name }, 'мастер: проверка копии контроллера');
         return refusal(reply, e);
@@ -384,6 +450,7 @@ export function registerControllerRestore(app: FastifyInstance, d: RestoreRouteD
     async (request, reply) => {
       if (request.body.confirm_dangerous !== true) return err(reply, 400, 'confirm_required', 'Нужно отдельное подтверждение замены текущей установки.');
       if (d.wizardStarted()) return err(reply, 409, 'wizard_started', 'Мастер уже создал администратора: восстановление возможно только на чистой установке.');
+      if ((await readResult(d.config))?.state === 'running') return err(reply, 409, 'restore_running', 'Восстановление уже выполняется.');
       if (!prepared) return err(reply, 409, 'not_inspected', 'Сначала загрузите копию и пройдите проверку.');
       try {
         await launchRestore(d.config, prepared, await d.terminal());

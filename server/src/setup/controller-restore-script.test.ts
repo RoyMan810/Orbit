@@ -12,7 +12,8 @@ const hasBash = spawnSync('bash', ['-c', 'true']).status === 0;
 // docker-заглушка: пишет аргументы в $STUB_LOG; STUB_FAIL = подстрока аргументов, при которой команда падает; km печатает $STUB_KM_OUT
 const DOCKER = `#!/bin/bash
 echo "$*" >>"$STUB_LOG"
-if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then echo "stub: сбой" >&2; exit 1; fi
+if [ -n "\${STUB_FAIL2:-}" ] && [ -e "$STUB_LOG.armed" ] && [[ "$*" == *"$STUB_FAIL2"* ]]; then exit 1; fi
+if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then : >"$STUB_LOG.armed"; echo "stub: сбой" >&2; exit 1; fi
 case "$*" in
   "volume inspect"*) exit "\${STUB_VOL_EXISTS:-1}" ;;
   *"km database restore"*) cat "$STUB_KM_OUT"; exit "\${STUB_KM_RC:-0}" ;;
@@ -37,14 +38,14 @@ function setup() {
   put(join(b, 'files/ingress-caddy.ingress/Caddyfile'), 'caddy');
   put(join(b, 'files/monitoring-gatus.monitoring/compose.yaml'), 'gatus');
   put(join(work, 'restore.env'), "KM_IMAGE='km:img'\nHAS_KEYS=1\n");
-  put(join(work, 'km-expect.txt'), '12 [Server]\n');
+  put(join(work, 'km-expect.txt'), 'Server\t12\n');
   const ingress = posix(join(root, 'ingress-caddy')), gatus = posix(join(root, 'gatus'));
   put(join(work, 'entries.tsv'), `ingress\t${ingress}\tingress-caddy.ingress\nmonitoring\t${gatus}\tmonitoring-gatus.monitoring\n`);
   // каталоги установщика
-  put(join(root, 'komodo/ferretdb.compose.yaml')); put(join(root, 'komodo/compose.env'), 'NEW=1\n');
+  put(join(root, 'komodo/ferretdb.compose.yaml')); put(join(root, 'komodo/compose.env'), 'NEW=1\n'); put(join(root, 'komodo/secrets/db-password'), 'installer-pw');
   put(join(root, 'orbit/compose.yaml')); put(join(root, 'orbit/data/orbit.db'), 'NEWDB'); put(join(root, 'orbit/secrets/wizard-code'), 'c');
   put(join(root, 'ingress/old.txt'));
-  put(join(dir, 'km.out'), 'INFO Restored 12 items [Server]\nFinished restoring database\n');
+  put(join(dir, 'km.out'), '2026-12-17T16:47:04Z  INFO [Server]: Restored 12 items\nFinished restoring database\n');
   put(join(stubs, 'docker'), DOCKER);
   chmodSync(join(stubs, 'docker'), 0o755);
 }
@@ -54,7 +55,7 @@ function run(env: Record<string, string> = {}) {
     env: { ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_RESTORE_ROOT: posix(root), ORBIT_RESTORE_SHM: posix(dir), STUB_LOG: posix(join(dir, 'docker.log')), STUB_KM_OUT: posix(join(dir, 'km.out')), ...env },
     encoding: 'utf8',
   });
-  const result = JSON.parse(readFileSync(join(work, 'result.json'), 'utf8')) as { state: string; error: string | null; steps: { step: string; ok: boolean }[] };
+  const result = JSON.parse(readFileSync(join(work, 'result.json'), 'utf8')) as { state: string; error: string | null; steps: { step: string; ok: boolean }[]; warnings: string[]; recovery: string | null };
   const log = existsSync(join(dir, 'docker.log')) ? readFileSync(join(dir, 'docker.log'), 'utf8') : '';
   return { r, result, log };
 }
@@ -109,12 +110,56 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
   });
 
   it.each([
-    ['счётчики не совпали с бэкапом при коде 0', 'Restored 11 items [Server]\nFinished restoring database\n', 'failed'],
-    ['ни одной строки Restored при ожидаемых счётчиках', 'Finished restoring database\n', 'failed'],
-    ['счётчики совпали при цветном выводе', '\x1b[32mRestored 12 items\x1b[0m [Server]\n', 'ok'],
-  ])('km, код 0: %s', (_n, out, state) => {
+    ['счётчики не совпали с бэкапом при коде 0', 'INFO [Server]: Restored 11 items\nFinished restoring database\n', 'failed', 0],
+    ['ни одной строки Restored при ожидаемых счётчиках', 'Finished restoring database\n', 'failed', 0],
+    ['цветной вывод, реальный формат', '\x1b[32m2026-12-17T16:47:04Z\x1b[0m  INFO [Server]: Restored 12 items\n', 'ok', 0],
+    ['лишняя коллекция с числом > 0, которой нет в бэкапе', 'INFO [Server]: Restored 12 items\nINFO [Tag]: Restored 2 items\n', 'failed', 0],
+    ['лишняя коллекция с 0 не мешает', 'INFO [Server]: Restored 12 items\nINFO [Tag]: Restored 0 items\n', 'ok', 0],
+    ['неразобранная строка: предупреждение, не сбой', 'INFO [Server]: Restored 12 items\nINFO: Restored 5 items\n', 'ok', 1],
+  ])('km, код 0: %s', (_n, out, state, warns) => {
     writeFileSync(join(dir, 'km.out'), out);
-    expect(run().result.state).toBe(state);
+    const { result } = run();
+    expect(result.state).toBe(state);
+    expect(result.warnings).toHaveLength(warns);
+  });
+
+  it('коллекция с 0 в бэкапе может отсутствовать в выводе restore', () => {
+    writeFileSync(join(work, 'km-expect.txt'), 'Server\t12\nTag\t0\n');
+    expect(run().result.state).toBe('ok');
+  });
+
+  it('сбой на шаге 1-6: состояние установщика возвращено (down -v, env и secrets установщика, up -d), recovery=installer_restored', () => {
+    const { result, log } = run({ STUB_FAIL: 'create core' });
+    expect(result).toMatchObject({ state: 'failed', recovery: 'installer_restored' });
+    expect(result.error).toContain('можно повторить');
+    expect(readFileSync(join(root, 'komodo/compose.env'), 'utf8')).toBe('NEW=1\n');
+    expect(readFileSync(join(root, 'komodo/secrets/db-password'), 'utf8')).toBe('installer-pw');
+    const lines = log.trim().split('\n');
+    const last = lines.filter((l) => l.includes('-p komodo'));
+    expect(last.at(-2)).toContain('down -v');
+    expect(last.at(-1)).toMatch(/ up -d$/);
+  });
+  it('повтор после сбоя берёт прежнее состояние установщика, а не архивное', () => {
+    run({ STUB_FAIL: 'create core' });
+    run({ STUB_FAIL: 'create core' });
+    expect(readFileSync(join(root, 'komodo/compose.env'), 'utf8')).toBe('NEW=1\n');
+  });
+  it('возврат установщика не удался (up -d падает): recovery=installer_broken, текст про install.sh', () => {
+    // create core падает, затем и откат: STUB_FAIL общий, поэтому сбой на «up -d» без "core" ловит только откат
+    const { result } = run({ STUB_FAIL: 'create core', STUB_FAIL2: 'up -d' });
+    expect(result).toMatchObject({ state: 'failed', recovery: 'installer_broken' });
+    expect(result.error).toContain('install.sh');
+  });
+  it('сбой на шаге 7+: возврата нет, recovery пуст', () => {
+    const { result } = run({ STUB_FAIL: 'stop orbit' });
+    expect(result.recovery).toBeNull();
+    expect(readFileSync(join(root, 'komodo/compose.env'), 'utf8')).toContain('KOMODO_DATABASE_PASSWORD=pw');
+  });
+  it('в архиве нет ingress: nginx установщика остаётся', () => {
+    writeFileSync(join(work, 'entries.tsv'), '');
+    const { log, result } = run();
+    expect(result.state).toBe('ok');
+    expect(log).not.toContain('orbit-ingress down');
   });
 
   it('том БД остался после down -v: отказ (восстановление только в пустую БД)', () => {

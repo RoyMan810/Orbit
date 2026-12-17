@@ -28,7 +28,8 @@ import { registerRestore, startRestore } from './backup/restore.ts';
 import { startUpdateChecker } from './updates/scheduler.ts';
 import { reconcileInterrupted } from './backup/run.ts';
 import { reconcileKey } from './backup/key.ts';
-import { startRestoreWatcher } from './setup/controller-restore.ts';
+import { startRestoreWatcher, unitActive } from './setup/controller-restore.ts';
+import { serviceClient } from './backup/run.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -51,7 +52,10 @@ export async function buildApp(
 
   markInterruptedProcedures(db);
   // итог восстановления контроллера из бэкапа: журнал, удаление распакованного архива (после перезапуска Orbit уже с восстановленной БД)
-  const restoreWatcher = startRestoreWatcher(db, config, app.log);
+  const controllerServer = config.controller?.serverName;
+  const restoreWatcher = startRestoreWatcher(db, config, app.log, controllerServer
+    ? async () => { try { return await unitActive(await serviceClient({ config }), controllerServer); } catch { return null; } }
+    : undefined);
   app.addHook('onClose', async () => restoreWatcher.stop());
   // прерванная замена ключа бэкапов: файл и публичный ключ в настройках не должны расходиться
   await reconcileKey(db, config.secretsDir);
