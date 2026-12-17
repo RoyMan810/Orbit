@@ -7,7 +7,7 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { ctxFromDb } from '../incidents/routes.ts';
-import { reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
+import { pruneOrbit, reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
 import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
@@ -85,17 +85,21 @@ async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) 
   // без fallback на Variables: служебному пользователю они приходят маской, хук получил бы 401 и выдал ложный отказ
   const load = o.loadSecrets ?? ((_cl, m, r, sv) => readRoleSecrets(o.config.secretsDir, sv, m, r));
   const noSecrets: string[] = [];
+  // полный цикл: каждый хук checks выполнен и ответил ok; только тогда отсутствие сигнала значит, что проверки больше нет
+  let complete = true;
   for (const p of placedRoles(t, o.registry)) {
     const m = p.moduleId ? o.registry.get(p.moduleId) : undefined;
     if (!m?.hooks?.checks || !p.role.stack) continue;
     try {
       const secrets = await load(c, m.id, p.name, p.server.id);
       if (!secrets) {
+        complete = false;
         noSecrets.push(`service:${p.server.id}:${m.id}.${p.name}`);
         continue;
       }
       // служебный пользователь видит секреты маской: хук с ней получил бы 401 и выдал ложный отказ
       if (Object.values(secrets).includes(MASKED)) {
+        complete = false;
         o.log.warn({ module: m.id, role: p.name }, 'мониторинг: хук checks пропущен, секрет роли недоступен служебному пользователю (маска)');
         continue;
       }
@@ -104,13 +108,15 @@ async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) 
         { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, o.registry, p.server.id, p.name), secrets },
         hookRunOptions(m, o.hook),
       );
+      if (res.status === 'fail') complete = false;
       if (res.status === 'fail') o.log.warn({ module: m.id, role: p.name }, `мониторинг: хук checks отказал: ${res.message ?? ''}`);
       out.push(...(res.checks?.signals ?? []));
     } catch (e) {
+      complete = false;
       o.log.warn({ module: m.id, role: p.name, err: msg(e) }, 'мониторинг: хук checks не выполнен');
     }
   }
-  return { signals: out, noSecrets };
+  return { signals: out, noSecrets, complete };
 }
 
 /** Один цикл. Исключения наружу не выходят: сбой источника отражается в сигналах, остальное продолжается. */
@@ -154,6 +160,8 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
         o.log.warn({ check: s.id, err: msg(e) }, 'мониторинг: сигнал хука не записан');
       }
     }
+    // хук может отдать часть сигналов при сбое источника (панель недоступна: только panel.api): чистка лишь при всех успешных
+    if (hooks.complete && hooks.signals.every((s) => s.ok)) pruneOrbit(o.db, new Set(hooks.signals.map((s) => s.id)));
     // (г)
     tick(o.db, ctxFromDb(o.db, o.registry, now()));
   } catch (e) {

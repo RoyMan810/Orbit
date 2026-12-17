@@ -166,6 +166,15 @@ describe('хук checks', () => {
     await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: 'x' }) }));
     expect(sig('c3.l1', '')).toBe('ok');
   });
+  it('проверка, о которой полный успешный цикл хуков не сообщил, удаляется; при сбое хука остаётся (стенд: смена протокола связи)', async () => {
+    const run = (secrets: Record<string, string>) => monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => secrets }));
+    db.prepare("INSERT INTO checks (id, source, object, depends, title, location, updated_at) VALUES ('c3.gone', 'orbit', 'link:l1', '[]', 'старая', '', 'x')").run();
+    await run({ DUMMY_TOKEN: '#########' }); // хук пропущен: цикл неполный
+    expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.gone'").get()).toEqual({ n: 1 });
+    await run({ DUMMY_TOKEN: 'x' });
+    expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.gone'").get()).toEqual({ n: 0 });
+    expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.l1'").get()).toEqual({ n: 1 });
+  });
   it('секрет роли маской (служебный пользователь): хук пропускается, ложного отказа нет', async () => {
     await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: '#########' }) }));
     expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.l1'").get()).toEqual({ n: 0 });

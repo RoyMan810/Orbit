@@ -427,6 +427,18 @@ function orbitUnknownImpl(db: Db, ctx: Ctx, object: string, message: string): vo
     reevaluate(db, ctx, c.id);
   }
 }
+/** Проверки хуков, о которых полный цикл хуков больше не сообщает (сменился протокол связи, убран служебный пользователь,
+ *  удалена связь): удаляются, иначе экран навсегда показывает последний итог. Проверки открытых инцидентов остаются. */
+function pruneOrbitImpl(db: Db, keep: Set<string>): void {
+  for (const { id } of rows<{ id: string }>(db, "SELECT id FROM checks WHERE source = 'orbit'")) {
+    if (keep.has(id)) continue;
+    const held = row(db, "SELECT 1 AS x FROM incident_signals s JOIN incidents i ON i.id = s.incident_id WHERE s.check_id = ? AND i.state IN ('open', 'absorbed')", id);
+    if (held) continue;
+    db.prepare('DELETE FROM signals WHERE check_id = ?').run(id);
+    db.prepare('DELETE FROM checks WHERE id = ?').run(id);
+  }
+}
+export const pruneOrbit = (db: Db, keep: Set<string>) => atomic(db, () => pruneOrbitImpl(db, keep));
 export const recordOrbitUnknown = (db: Db, ctx: Ctx, object: string, message: string) => atomic(db, () => orbitUnknownImpl(db, ctx, object, message));
 export const recordOrbit = (db: Db, ctx: Ctx, s: OrbitSignal) => atomic(db, () => recordOrbitImpl(db, ctx, s));
 export const recordKomodo = (db: Db, ctx: Ctx, a: KomodoAlert) => atomic(db, () => recordKomodoImpl(db, ctx, a));
