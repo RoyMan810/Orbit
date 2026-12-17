@@ -463,6 +463,15 @@ describe('API', () => {
       expect(list.modules[0].last_update.rollback).toMatchObject({ status: 'failed', error: 'pg_restore' });
       expect((await post(a, id)).statusCode).toBe(202);
     });
+    it('needs_restore у предпоследней процедуры: она в pending, хотя последняя процедура модуля завершена иначе', async () => {
+      const id = await failed();
+      const later = startProcedure(db, 'module.update', 'auto-update', { module: 'test-upd', result: 'failed' });
+      finishProcedure(db, later, 'failed', 'позже');
+      const a = await app({ restore: restoreMock([]) });
+      const m = ((await a.inject('/api/updates')).json() as { modules: { last_update: { id: number }; pending: { id: number }[] }[] }).modules[0];
+      expect(m.last_update.id).toBe(later);
+      expect(m.pending.map((x) => x.id)).toEqual([id]);
+    });
     it('повторный rollback при идущем откате 409', async () => {
       const id = await failed();
       const gate: { release?: () => void } = {};

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { Diff } from './Plan.tsx';
-import { needsDecision, numOrUndef, patchMaintenance, shortDigest, type UpdateImage, type UpdateModule } from './lib.ts';
+import { numOrUndef, patchMaintenance, shortDigest, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
 import { Link, navigate } from './nav.tsx';
 import { Procedure } from './Procedure.tsx';
@@ -91,12 +91,12 @@ function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
   );
 }
 
-function Decision({ m, onDone }: { m: UpdateModule; onDone: () => void }) {
-  const id = m.last_update!.id;
-  const backup = m.last_update!.details.backup_id ?? null;
+function Decision({ m, u, onDone }: { m: UpdateModule; u: UpdateRow; onDone: () => void }) {
+  const id = u.id;
+  const backup = u.details.backup_id ?? null;
   const [ask, setAsk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const rb = m.last_update!.rollback ?? null;
+  const rb = u.rollback ?? null;
   // ход отката: свежезапущенный или уже идущий (после перезагрузки страницы); карточка остаётся, пока откат не завершился успехом
   const [askResolve, setAskResolve] = useState(false);
   const [procId, setProcId] = useState<number | null>(rb?.status === 'running' ? rb.procedure_id : null);
@@ -119,7 +119,7 @@ function Decision({ m, onDone }: { m: UpdateModule; onDone: () => void }) {
   };
   return (
     <div role="alert" style={{ border: '3px solid #b00020', padding: 12, margin: '8px 0' }}>
-      <strong>{t.decision}: {m.module}</strong>
+      <strong>{t.decision}: {m.module} (#{id})</strong>
       <p>{backup ? t.decisionText(backup) : t.noBackupId}</p>
       {err && <p role="alert">{err}</p>}
       {rb && rb.status !== 'running' && rb.status !== 'succeeded' && procId === null && <p role="alert">{t.rollbackFailed(rb.status === 'unknown', rb.error)} <Link href="/journal">{text.proc.journal}</Link></p>}
@@ -214,7 +214,7 @@ export function Updates() {
       {mods.map((m) => (
         <section key={m.module}>
           <h3>{m.module}{m.updating && <small> ({text.backups.running})</small>}</h3>
-          {needsDecision(m) && <Decision m={m} onDone={() => void load()} />}
+          {m.pending.map((u) => <Decision key={u.id} m={m} u={u} onDone={() => void load()} />)}
           <p>{t.auto}: {m.auto_update ? t.autoOn : t.autoOff}. <small>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></small></p>
           {m.roles.map((r) => (
             <div key={r.role}>
