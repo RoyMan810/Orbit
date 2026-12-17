@@ -73,6 +73,17 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       const b = payload as { server: string; level: string; file?: string; bytes?: number; seconds?: number };
       return [`🟢 Бэкап выполнен: ${esc(b.server)}, уровень ${esc(b.level)}`, ...(b.file ? [esc(b.file)] : []), ...(b.bytes !== undefined ? [`Размер: ${(b.bytes / 1048576).toFixed(1)} МиБ`] : []), ...(b.seconds !== undefined ? [`Длительность: ${formatDuration(b.seconds)}`] : [])].join('\n');
     }
+    case 'backup.verify': {
+      const b = payload as { server: string; file?: string; ok: boolean; unknown?: boolean; error?: string };
+      const head = b.unknown ? '🔴 <b>Исход проверки копии неизвестен</b>' : b.ok ? '🟢 Проверка копии пройдена' : '🔴 <b>Проверка копии не пройдена</b>';
+      return [head, `Сервер: ${esc(b.server)}`, ...(b.file ? [esc(b.file)] : []), ...(b.error ? [esc(b.error)] : [])].join('\n');
+    }
+    case 'backup.restore': {
+      const b = payload as { server: string; file?: string; ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[] };
+      const head = b.unknown ? '🔴 <b>Исход восстановления неизвестен</b>' : b.ok ? '🟢 Сервис восстановлен из копии' : '🔴 <b>Восстановление не выполнено</b>';
+      const diff = (b.files ?? []).filter((f) => !f.same).map((f) => `Файл ${f.name} в копии отличается от текущего (не перезаписан)`);
+      return [head, `Сервер: ${esc(b.server)}`, ...(b.file ? [esc(b.file)] : []), ...(b.error ? [esc(b.error)] : []), ...diff.map((x) => esc(x))].join('\n');
+    }
     case 'update.available': {
       const b = payload as { module: string; image: string; current: string; tag: string; verified?: boolean };
       return [`⬆️ <b>Доступно обновление</b>: ${esc(b.module)}`, `${esc(b.image)}: ${esc(b.current)} → ${esc(b.tag)}`, b.verified ? 'Версия проверена.' : 'Версия не проверена: для установки нужно явное подтверждение.'].join('\n');

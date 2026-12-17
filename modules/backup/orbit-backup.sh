@@ -1,7 +1,7 @@
 #!/bin/sh
-# Обёртка бэкапа Orbit (ADR 0007): orbit-backup <run|verify|restore> <задание base64 JSON>.
+# Обёртка бэкапа Orbit (ADR 0007): orbit-backup <run|verify|restore|put|get> <задание base64 JSON>.
 # Контракт задания и итога: job.schema.json. Последняя строка stdout: JSON итога. Код выхода 0, если ok.
-# Приватный ключ age (verify, restore) приходит только через stdin.
+# Приватный ключ age (verify, restore) забирается curl по одноразовой ссылке key_url сразу в /dev/shm: терминал Komodo это TTY, ключ в stdin и в команду не кладётся.
 set -u
 umask 077
 
@@ -39,12 +39,15 @@ emit() { # $1 ok(true|false) $2 JSON-объект с остальными пол
 }
 die() { emit false "$(jq -nc --arg e "$1" '{error:$e}')"; exit 1; }
 
-# Ключ age из stdin во временный файл (600) только в tmpfs: на диск сервера ключ не пишется (ТЗ 14.1); удаляется в trap
+# Ключ age по одноразовой ссылке контроллера (key_url) во временный файл (600) только в tmpfs: на диск сервера ключ не пишется (ТЗ 14.1); удаляется в trap.
+# Ссылку и ключ в сообщения не выводим: stderr curl отброшен.
 read_key() {
+  url=$(jget '.key_url // empty')
+  [ -n "$url" ] || die "не задан key_url"
   key_dir=$(mktemp -d -p /dev/shm 2>/dev/null) || { key_dir=; die "нет tmpfs /dev/shm: ключ не пишется на диск"; }
   key=$key_dir/key.txt
-  cat >"$key"
-  [ -s "$key" ] || die "приватный ключ не передан через stdin"
+  curl -fsS -m 30 -o "$key" "$url" 2>/dev/null || die "не удалось получить ключ у контроллера (ссылка просрочена, использована или контроллер недоступен)"
+  grep -q '^AGE-SECRET-KEY-1' "$key" 2>/dev/null || die "контроллер вернул не приватный ключ age"
 }
 
 # Расшифровать и распаковать копию в $tmp/x; $root = каталог с manifest.json
@@ -205,14 +208,36 @@ do_restore() {
     docker exec -i "$ct" pg_restore -U "$user" -d "$db" --clean --if-exists --no-owner --no-acl <"$root/dumps/$name.dump" >/dev/null 2>&1 || die "pg_restore $name завершился с ошибкой"
   done <"$tmp/pg.tsv"
   for v in $(jget '.volumes[]?'); do restore_dir "$root/volumes/$v" "$BDIR/volumes/$v" || die "не удалось восстановить том $v"; done
-  for f in $(jget '.files[]?'); do restore_dir "$root/files/$f" "$BDIR/files/$f" || die "не удалось восстановить файл $f"; done
+  # .env и прочие файлы стека не перезаписываются (секреты живут в Komodo, ТЗ 14.2): сравнение по хешу, значения не выводятся
+  diff='[]'
+  for f in $(jget '.files[]?'); do
+    a=$(sha256sum <"$root/files/$f" 2>/dev/null | cut -d' ' -f1); b=$(sha256sum <"$BDIR/files/$f" 2>/dev/null | cut -d' ' -f1)
+    if [ -n "$a" ] && [ "$a" = "$b" ]; then same=true; else same=false; fi
+    diff=$(printf %s "$diff" | jq -c --arg f "$f" --argjson s "$same" '. + [{name:$f,same:$s}]')
+  done
   for c in $stopped; do docker start "$c" >/dev/null 2>&1 || die "не удалось запустить $c"; done
   stopped=
-  emit true '{}'
+  emit true "$(jq -nc --argjson d "$diff" '{files:$d}')"
+}
+
+# --- put / get: перенос копии через контроллер (одноразовая ссылка transfer_url) -------------
+do_transfer() {
+  file=$(jget '.file // empty'); url=$(jget '.transfer_url // empty')
+  [ -n "$file" ] && [ -n "$url" ] || die "не заданы file и transfer_url"
+  if [ "$mode" = put ]; then
+    [ -f "$ARCHIVE/$file" ] || die "копия не найдена в /archive"
+    curl -fsS -m 1500 -T "$ARCHIVE/$file" "$url" >/dev/null 2>&1 || die "загрузка копии на контроллер не удалась (ссылка просрочена, использована или контроллер недоступен)"
+  else
+    # .part не подпадает под шаблон копий: недокачанный файл ротация и сверка не видят
+    curl -fsS -m 1500 -o "$ARCHIVE/$file.part" "$url" 2>/dev/null || { rm -f "$ARCHIVE/$file.part"; die "скачивание копии с контроллера не удалось (ссылка просрочена, использована или контроллер недоступен)"; }
+    mv "$ARCHIVE/$file.part" "$ARCHIVE/$file"
+  fi
+  emit true "$(jq -nc --arg f "$file" --argjson b "$(wc -c <"$ARCHIVE/$file" | tr -d ' ')" --arg s "$(sha256sum "$ARCHIVE/$file" | cut -d' ' -f1)" '{file:$f,bytes:$b,sha256:$s}')"
 }
 
 case $mode in
   run) do_run ;;
+  put|get) do_transfer ;;
   verify) do_verify ;;
   restore) do_restore ;;
   *) die "неизвестный режим" ;;

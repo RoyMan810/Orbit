@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { addRevision } from '../journal.ts';
 import type { ClientFactory } from '../servers.ts';
 import { appliedTopology } from '../backup/run.ts';
+import { BackupError } from '../backup/job.ts';
 import { currentOf, readPins, setPin, removePin } from './pins.ts';
 import { isUpdating, planUpdate, startUpdate, UpdateRefusal, type UpdateDeps, type UpdateRequest } from './module-update.ts';
 import { checkVersions, updatableModules } from './versions.ts';
@@ -106,7 +107,13 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       if (b) setPin(d.db, { module: det.module, role: b.role, image: det.image, tag: b.tag, digest: b.digest, prev: b.prev_tag ? { tag: b.prev_tag, digest: b.prev_digest ?? '' } : null, verified: !!b.verified, author });
       else removePin(d.db, det.module, det.image);
       addRevision(d.db, author, `Обновления: откат ${det.module} с восстановлением копии #${det.backup_id}`, { procedure: Number(request.params.id) });
-      const r = await d.restore(det.backup_id, author);
+      let r: Awaited<ReturnType<NonNullable<typeof d.restore>>>;
+      try {
+        r = await d.restore(det.backup_id, author);
+      } catch (e) {
+        if (!(e instanceof BackupError)) throw e;
+        return reply.code(409).send({ error: 'restore_refused', message: e.message });
+      }
       if (det.window_id) d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(det.window_id);
       return reply.code(202).send({ backup_id: det.backup_id, ...(r ?? {}) });
     },

@@ -4,7 +4,7 @@
 # Бэкап, проверка и восстановление запускает Orbit разовым контейнером сервиса backup-run: docker compose run --rm --entrypoint /usr/local/bin/orbit-backup backup-run <режим> <задание>
 # backup-run использует образ, собранный сервисом backup, и сам ничего не собирает: профиль run включается явным запуском сервиса
 x-backup: &backup
-  image: orbit-backup:aa561de0a325
+  image: orbit-backup:af45bbe7f25e
   init: true
   environment:
     - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
@@ -12,6 +12,8 @@ x-backup: &backup
     - BACKUP_STOP_DURING_BACKUP_LABEL=orbit-backup-never-main
   volumes:
     - /var/run/docker.sock:/var/run/docker.sock
+    # корни хоста (в том числе частного УЦ контроллера): curl забирает ключ и переносит копии по HTTPS контроллера (как у Komodo Core в installer, K1 стенда M5); только bundle файлом
+    - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
 services:
   backup:
@@ -20,7 +22,7 @@ services:
     build:
       context: .
       labels:
-        orbit.backup.sha256: aa561de0a3253d440247e7cb218fdf18f422ee923506688d203d189c034269f5
+        orbit.backup.sha256: af45bbe7f25e063b5e3eff54f19a8f6bedf03ccf79170d7a6739ef84ea2dfb85
     entrypoint: ["sleep", "infinity"]
     <<: *backup
     restart: unless-stopped

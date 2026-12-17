@@ -44,6 +44,12 @@ export interface BackupDeps {
 /** Серверы с запущенным бэкапом: два бэкапа одного сервера одновременно не запускаются. */
 const busy = new Set<string>();
 export const isBusy = (server: string) => busy.has(server);
+/** Общий замок сервера для проверки, восстановления и переноса копий (терминал orbit-backup один): null, если занят. */
+export function tryLock(server: string): (() => void) | null {
+  if (busy.has(server)) return null;
+  busy.add(server);
+  return () => void busy.delete(server);
+}
 
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -159,7 +165,7 @@ async function execute(d: BackupDeps, t: Topology, built: ReturnType<typeof buil
     const out = parseOutcome(run);
     if (out.state === 'unknown') return await unknownOutcome(out.detail);
     if (out.state === 'failed') return fail(out.result.error ?? 'бэкап завершился с ошибкой');
-    recordCopy(d, server, scope, level, out.result, built.localDir);
+    recordCopy(d, server, scope, level, out.result, built.localDir, rolesOf(built.job));
     finishProcedure(d.db, id, 'succeeded');
     if (out.result.telegram?.status === 'failed') enqueue(d.db, 'backup.no_external', { server, level, file: out.result.file, error: out.result.telegram.error ?? '' });
     else if (getSetting(d.db, 'backup.notify_success') === '1') enqueue(d.db, 'backup.ok', { server, level, file: out.result.file, bytes: out.result.bytes, seconds: out.result.seconds });
@@ -222,10 +228,14 @@ export async function reconcileInterrupted(d: BackupDeps): Promise<void> {
   }
 }
 
-function recordCopy(d: BackupDeps, server: string, scope: string, level: string, r: BackupResult, dir: string) {
+/** Роли в копии: первые два сегмента имён "модуль.роль.что" из задания. */
+export const rolesOf = (job: { postgres: { name: string }[]; volumes: string[]; files: string[] }): string[] =>
+  [...new Set([...job.postgres.map((x) => x.name), ...job.volumes, ...job.files].map((n) => n.split('.').slice(0, 2).join('.')))];
+
+function recordCopy(d: BackupDeps, server: string, scope: string, level: string, r: BackupResult, dir: string, roles: string[]) {
   const at = (d.now ?? (() => new Date()))().toISOString();
   d.db.prepare(
-    'INSERT INTO backups (server, scope, level, file, bytes, sha256, created_at, telegram_status, telegram_error, dir) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(server, scope, level, r.file ?? '', r.bytes ?? null, r.sha256 ?? null, at, r.telegram?.status ?? null, r.telegram?.error ?? null, dir.replace(/\/+$/, ''));
+    'INSERT INTO backups (server, scope, level, file, bytes, sha256, created_at, telegram_status, telegram_error, dir, roles) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(server, scope, level, r.file ?? '', r.bytes ?? null, r.sha256 ?? null, at, r.telegram?.status ?? null, r.telegram?.error ?? null, dir.replace(/\/+$/, ''), JSON.stringify(roles));
   for (const f of r.pruned ?? []) d.db.prepare('UPDATE backups SET deleted_at = ? WHERE server = ? AND file = ? AND deleted_at IS NULL').run(at, server, f);
 }
