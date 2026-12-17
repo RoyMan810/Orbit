@@ -4,7 +4,7 @@ import { addRevision } from '../journal.ts';
 import { getSetting } from '../setup/index.ts';
 import { DEFAULT_SCHEDULE, nextRun } from './cron.ts';
 import { BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN, type Level } from './job.ts';
-import { appliedTopology, BACKUP_TERMINAL, isBusy, serviceClient, startBackup, type BackupDeps } from './run.ts';
+import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, serviceClient, startBackup, type BackupDeps } from './run.ts';
 import { backupServers } from './scheduler.ts';
 
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -63,7 +63,7 @@ export function registerBackups(app: FastifyInstance, d: BackupDeps) {
       const dir = (row.dir ?? appliedTopology(d.db)?.backups?.local_dir ?? DEFAULT_LOCAL_DIR).replace(/\/+$/, '');
       const path = q(`${dir}/${row.file}`);
       try {
-        const r = await (await serviceClient(d)).executeTerminal(row.server, `[ -f ${path} ] || exit 3; rm -f -- ${path}`, BACKUP_TERMINAL);
+        const r = await (await serviceClient(d)).executeTerminal(row.server, `[ -f ${path} ] || exit 3; rm -f -- ${path}`, BACKUP_CHECK_TERMINAL);
         if (r.exitCode === 3) return reply.code(404).send({ error: 'file_missing', message: 'Файл не найден на сервере. Запись можно убрать без обращения к серверу: повторите с force=1.' });
         if (r.exitCode !== 0) return reply.code(502).send({ error: 'delete_failed', message: `Не удалось удалить файл на сервере (код ${r.exitCode ?? 'неизвестен'}).` });
       } catch (e) {

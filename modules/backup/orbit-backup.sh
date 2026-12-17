@@ -96,7 +96,7 @@ tg_send() { # $1 файл копии; печатает JSON telegram
   if [ "$(jget '.telegram.enabled // false')" != true ]; then echo '{"status":"disabled"}'; return; fi
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] || { echo '{"status":"failed","error":"токен бота не задан"}'; return; }
   mib=$(jget '.telegram.part_mib // 45'); base=$(basename "$1")
-  tg_deadline=$(($(date +%s) + TG_BUDGET))
+  tg_deadline=$((start + TG_BUDGET)) # от старта скрипта: весь запуск укладывается в таймаут терминала Orbit (30 мин)
   mkdir -p "$tmp/parts"
   split -b "${mib}M" -d -a 3 "$1" "$tmp/parts/$base.part."
   n=$(ls "$tmp/parts" | wc -l); i=0; tg_err=
