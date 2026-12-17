@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 
 interface Plan { file: string; komodoVersion: string; hasKeys: boolean; replaced: string[]; warnings: string[]; dangerous: string }
 interface Step { step: string; ok: boolean; error?: string }
-interface Result { state: 'running' | 'ok' | 'failed'; steps: Step[]; error: string | null }
+interface Result { state: 'running' | 'ok' | 'failed' | 'unknown'; steps: Step[]; error: string | null; warnings?: string[]; recovery?: 'installer_restored' | 'installer_broken' | null }
 type Json = Record<string, unknown>;
 
 const STEP_TITLES: Record<string, string> = {
@@ -23,6 +23,7 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
   const [result, setResult] = useState<Result | null>(null);
   const [started, setStarted] = useState(false);
   const [done, setDone] = useState(false);
+  const [reopened, setReopened] = useState(false);
   const [lost, setLost] = useState(0);
 
   async function check() {
@@ -50,20 +51,25 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
 
   async function apply() {
     setBusy(true); setMessage(null);
-    const r = await fetch('/api/setup/restore/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm_dangerous: true }) });
-    const d = (await r.json().catch(() => ({}))) as Json;
-    setBusy(false);
-    if (r.status !== 202) return setMessage(msg(d));
-    setStarted(true);
+    try {
+      const r = await fetch('/api/setup/restore/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm_dangerous: true }) });
+      const d = (await r.json().catch(() => ({}))) as Json;
+      if (r.status !== 202) return setMessage(msg(d));
+      setStarted(true);
+    } catch {
+      setMessage('Связь с Orbit прервана, исход запуска неизвестен. Подождите минуту и нажмите кнопку снова: если восстановление уже идёт, Orbit ответит об этом.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   // Ход: юнит на хосте работает независимо от Orbit. Пока Orbit и ingress перезапускаются, ответов нет: ждём.
-  // 410 = мастер завершён в восстановленной базе: восстановление прошло, дальше вход.
+  // 410 = мастер завершён в восстановленной базе: Orbit перезапущен с восстановленными данными; итог шагов 8-9 покажет RestoreNotice после входа.
   useEffect(() => {
     if (!started || done) return;
     const t = setInterval(() => {
       void fetch('/api/setup/restore/status').then(async (r) => {
-        if (r.status === 410) return setDone(true);
+        if (r.status === 410) { setReopened(true); return setDone(true); }
         if (r.status === 401) return setLost((n) => n + 1);
         setLost(0);
         if (r.status !== 200) return;
@@ -79,8 +85,8 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
   if (done && result?.state !== 'failed') {
     return (
       <main>
-        <h1>Восстановление завершено</h1>
-        <p>Orbit перезапущен с восстановленным хранилищем. Войдите прежней учётной записью: итог процедуры и команды переподключения серверов (если нужны) будут на главном экране.</p>
+        <h1>{reopened ? 'Orbit перезапущен с восстановленными данными' : 'Восстановление завершено'}</h1>
+        <p>{reopened ? 'Итог восстановления (в том числе ingress и Gatus) покажет главный экран после входа.' : 'Orbit перезапущен с восстановленным хранилищем.'} Войдите прежней учётной записью: итог процедуры и команды переподключения серверов (если нужны) будут на главном экране.</p>
         <p><button onClick={() => { location.href = '/login'; }}>Перейти ко входу</button></p>
       </main>
     );
@@ -125,14 +131,22 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
           <ul>
             {Object.entries(STEP_TITLES).map(([id, title]) => {
               const s = result?.steps.find((x) => x.step === id);
-              return <li key={id}>{title}: {s ? (s.ok ? 'готово' : `ошибка: ${s.error ?? ''}`) : result?.state === 'failed' ? 'не выполнялся' : '…'}</li>;
+              return <li key={id}>{title}: {s ? (s.ok ? 'готово' : `ошибка: ${s.error ?? ''}`) : (result?.state === 'failed' || result?.state === 'unknown') ? 'не выполнялся' : '…'}</li>;
             })}
           </ul>
+          {result?.state === 'unknown' && <p role="alert">Исход восстановления неизвестен: {result.error}</p>}
+          {result?.warnings?.map((w) => <p key={w} role="alert">Внимание: {w}</p>)}
           {result?.state === 'failed' && (
             <>
               <p role="alert">Восстановление остановилось: {result.error}</p>
-              <p>Распакованные данные удалены. Исправьте причину и повторите: загрузите файл и введите ключ заново (скрипт на хосте безопасно повторяется с первого шага).</p>
-              <p><button onClick={() => { setStarted(false); setPlan(null); setResult(null); setUploaded(null); setConfirm(false); setFile(null); }}>Начать заново</button></p>
+              {result.recovery === 'installer_restored' && (
+                <>
+                  <p>Контроллер возвращён в состояние после установки, данные копии не применены. Распакованные данные удалены. Исправьте причину и повторите: загрузите файл и введите ключ заново.</p>
+                  <p><button onClick={() => { setStarted(false); setPlan(null); setResult(null); setUploaded(null); setConfirm(false); setFile(null); }}>Начать заново</button></p>
+                </>
+              )}
+              {result.recovery === 'installer_broken' && <p>Вернуть состояние установщика не удалось: из мастера повторить нельзя. Выполните шаги из раздела «Если восстановление прервалось» в installer/README.md (down -v и повторный install.sh).</p>}
+              {!result.recovery && <p>Данные Komodo уже заменены на данные копии, возврата к состоянию установщика нет и из мастера повторить нельзя. Распакованные данные удалены. Состояние хоста и порядок ручного завершения: installer/README.md, раздел «Если восстановление прервалось».</p>}
             </>
           )}
           {lost >= 5 && <p role="alert">Сессия мастера потеряна (Orbit перезапущен). Если ход не обновляется, откройте адрес мастера с кодом установщика снова.</p>}
