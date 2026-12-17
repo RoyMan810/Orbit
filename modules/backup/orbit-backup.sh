@@ -110,7 +110,7 @@ tg_send() { # $1 файл копии; печатает JSON telegram
 do_run() {
   server=$(jget .server); level=$(jget .level); scope=$(jget '.scope // "svc"'); keep=$(jget '.keep // 7'); rcp=$(jget '.age_recipient // empty')
   [ -n "$rcp" ] || die "не задан age_recipient"
-  rm -rf $BDIR/dumps $BDIR/pre.log $BDIR/manifest.json; mkdir -p $BDIR/dumps
+  rm -rf $BDIR/dumps $BDIR/km $BDIR/pre.log $BDIR/manifest.json; mkdir -p $BDIR/dumps
   : >$BDIR/pre.log
   printf %s "$job" | jq -r '.pre[]?' | while IFS= read -r cmd; do sh -c "$cmd" >>$BDIR/pre.log 2>&1 </dev/null || exit 1; done || die "команда pre завершилась с ошибкой"
   printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' | {
@@ -118,7 +118,10 @@ do_run() {
       docker exec "$ct" pg_dump -U "$user" -d "$db" -Fc >"$BDIR/dumps/$name.dump" || exit 1
     done
   } || die "pg_dump завершился с ошибкой"
-  printf %s "$job" | jq 'del(.pre, .telegram)' >$BDIR/manifest.json
+  # счётчики km («Backed up N items» по коллекциям): km restore возвращает 0 и при испорченной коллекции, сверка по ним (T8)
+  esc=$(printf '\033')
+  counts=$(sed "s/$esc\[[0-9;]*m//g" $BDIR/pre.log | jq -Rn '[inputs | select(test("Backed up [0-9]+"))]')
+  printf %s "$job" | jq --argjson c "${counts:-[]}" 'del(.pre, .telegram) + (if ($c | length) > 0 then {km_backed_up: $c} else {} end)' >$BDIR/manifest.json
   fn="$server-$scope-$level-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
   BACKUP_FILENAME=$fn AGE_PUBLIC_KEYS=$rcp BACKUP_RETENTION_DAYS=-1 backup >"$tmp/offen.log" 2>&1 || { tail -n 5 "$tmp/offen.log" >&2; die "backup (offen) завершился с ошибкой"; }
   out=$ARCHIVE/$fn.age

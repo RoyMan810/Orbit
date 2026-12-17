@@ -59,6 +59,19 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')).telegram).toBeUndefined();
   });
 
+  it('pre (контроллер): вывод в pre.log, счётчики km в manifest, scope ctl в имени файла', () => {
+    const { result } = run({ scope: 'ctl', postgres: [], pre: ['echo "\x1b[32mBacked up 12 items\x1b[0m [Server]"; echo other'] });
+    expect(result.file).toMatch(/^main-ctl-daily-/);
+    expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8'))).toMatchObject({ scope: 'ctl', km_backed_up: ['Backed up 12 items [Server]'] });
+    expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')).pre).toBeUndefined();
+  });
+  it('pre завершился с ошибкой: копии нет', () => {
+    const { result, r } = run({ scope: 'ctl', postgres: [], pre: ['exit 1'] });
+    expect(r.status).toBe(1);
+    expect(result).toMatchObject({ ok: false, error: 'команда pre завершилась с ошибкой' });
+    expect(readdirSync(archive)).toEqual([]);
+  });
+
   it('Telegram: части по part_mib с номерами, токен не в выводе', () => {
     const { result, r } = run({ telegram: { enabled: true, chat_id: '-100', thread_id: 7, part_mib: 1 } }, { STUB_BYTES: String(Math.floor(2.5 * 1024 * 1024)) }, ['200|{}', '200|{}', '200|{}']);
     expect(result.telegram).toEqual({ status: 'sent', parts: 3 });
@@ -119,5 +132,13 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     const { r, result } = run({});
     expect(r.status).toBe(1);
     expect(result).toMatchObject({ ok: false, error: expect.stringContaining('pg_dump') });
+  });
+});
+
+describe('orbit-backup.sh: синтаксис', () => {
+  it('sh -n проходит', () => {
+    const r = spawnSync('sh', ['-n', script], { encoding: 'utf8' });
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
   });
 });

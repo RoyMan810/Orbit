@@ -1,5 +1,5 @@
 // Планировщик бэкапов (ADR 0007): по cron из topology.backups.schedule запускает бэкап на каждом сервере с ролью backup.
-import { placedRoles } from '../render/context.ts';
+import { hasServiceBackup, placedRoles } from '../render/context.ts';
 import { BackupError, levelFor } from './job.ts';
 import { DEFAULT_SCHEDULE, parseCron } from './cron.ts';
 import { appliedTopology, recordRefusal, startBackup, type BackupDeps } from './run.ts';
@@ -19,13 +19,19 @@ export function backupServers(d: Pick<BackupDeps, 'db' | 'registry'>): string[] 
 export async function runScheduledBackups(d: BackupDeps, now: Date): Promise<void> {
   const level = levelFor(now);
   await Promise.all(backupServers(d).map(async (server) => {
-    try {
-      await startBackup(d, server, level, 'scheduler').done;
-    } catch (e) {
-      if (!(e instanceof BackupError)) throw e;
-      d.log.warn({ server, reason: e.message }, 'бэкап по расписанию не запущен');
-      // «уже выполняется» не ошибка расписания; остальное (нет ключа и т.п.) видно администратору
-      if (!/уже выполняется/.test(e.message)) recordRefusal(d.db, server, level, 'scheduler', e.message);
+    // сначала копия сервисов, потом контроллера (один терминал и одна блокировка на сервер)
+    const t = appliedTopology(d.db);
+    const s = t?.servers.find((x) => x.id === server);
+    const scopes = [...(t && s && hasServiceBackup(t, d.registry, s) ? ['service' as const] : []), ...(s?.roles.includes('controller') ? ['controller' as const] : [])];
+    for (const scope of scopes) {
+      try {
+        await startBackup(d, server, level, 'scheduler', { scope }).done;
+      } catch (e) {
+        if (!(e instanceof BackupError)) throw e;
+        d.log.warn({ server, scope, reason: e.message }, 'бэкап по расписанию не запущен');
+        // «уже выполняется» не ошибка расписания; остальное (нет ключа и т.п.) видно администратору
+        if (!/уже выполняется/.test(e.message)) recordRefusal(d.db, server, level, 'scheduler', e.message);
+      }
     }
   }));
 }
