@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { KeyReveal } from './Settings.tsx';
+import { SetupRestore } from './SetupRestore.tsx';
 import { text } from './text.ts';
 
 interface State {
@@ -36,6 +37,8 @@ export function Setup() {
   const [relogin, setRelogin] = useState(false);
   const [rlCode, setRlCode] = useState('');
   const [rlTotp, setRlTotp] = useState(false);
+  // первый экран: новая установка или восстановление из бэкапа (ТЗ 14.2); если шаги уже начаты, выбора нет
+  const [mode, setMode] = useState<'new' | 'restore' | null>(null);
 
   async function load() {
     const { status, data } = await api('/api/setup/state');
@@ -70,6 +73,18 @@ export function Setup() {
   if (fatal) return <p role="alert">{fatal}</p>;
   if (!state) return <p>Загрузка…</p>;
   const { steps } = state;
+  const started = steps.addresses || steps.admin || steps.telegram || steps.backupKey;
+  if (!started && mode === null) {
+    return (
+      <main>
+        <h1>Первый запуск Orbit</h1>
+        <p><button onClick={() => setMode('new')}>Новая установка</button></p>
+        <p><button onClick={() => setMode('restore')}>Восстановить из бэкапа</button></p>
+        <p><small>Восстановление: копия контроллера и приватный ключ age. Текущая установка будет заменена.</small></p>
+      </main>
+    );
+  }
+  if (!started && mode === 'restore') return <SetupRestore onBack={() => setMode(null)} />;
   const submit = (f: () => Promise<void>) => (e: FormEvent) => { e.preventDefault(); void f(); };
 
   return (

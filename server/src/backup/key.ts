@@ -11,7 +11,7 @@ import { getSetting, setSetting } from '../setup/index.ts';
 
 export const KEY_FILE = 'backup-age.key';
 export const RECIPIENT_RE = /^age1[0-9a-z]{58}$/;
-const SECRET_RE = /^AGE-SECRET-KEY-1[0-9A-Z]{58}$/;
+export const SECRET_RE = /^AGE-SECRET-KEY-1[0-9A-Z]{58}$/;
 
 export interface BackupKey {
   /** AGE-SECRET-KEY-1...: только для показа и файла секретов. */

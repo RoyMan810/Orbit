@@ -14,11 +14,13 @@ import * as komodoAuth from '../komodo/auth.ts';
 import { routeOf } from '../auth/index.ts';
 import { writeToken } from '../notifier/token.ts';
 import { controllerOptions, ensureControllerDraft } from '../topology/controller.ts';
+import type { ModuleRegistry } from '../modules/registry.ts';
+import { registerControllerRestore } from './controller-restore.ts';
 
 type WizardClient = Pick<
   KomodoClient,
   | 'listUsers' | 'listUserGroups' | 'createUserGroup' | 'addUserToUserGroup' | 'updatePermissionOnResourceType'
-  | 'createServiceUser' | 'createApiKeyForServiceUser' | 'createVariable' | 'getVariable' | 'updateVariableValue'
+  | 'createServiceUser' | 'createApiKeyForServiceUser' | 'createVariable' | 'getVariable' | 'updateVariableValue' | 'executeTerminal'
 >;
 
 /** Внешние вызовы мастера, подменяемые в тестах. */
@@ -87,7 +89,7 @@ interface SetupSession {
   telegram?: { token: string; chat_id: string; topic_id?: number };
 }
 
-export async function registerSetup(app: FastifyInstance, config: Config, db: Db, deps: WizardDeps) {
+export async function registerSetup(app: FastifyInstance, config: Config, db: Db, deps: WizardDeps, registry?: ModuleRegistry) {
   const sessions = new Map<string, SetupSession>();
   const fails = new Map<string, number[]>();
   const url = config.komodoUrl;
@@ -458,6 +460,22 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     addRevision(db, 'setup', 'Мастер: администратор подтвердил, что сохранил ключ бэкапов вне контроллера');
     return { ok: true };
   });
+
+  // Восстановление контроллера из бэкапа (ТЗ 14.2): те же ворота, что у остальных /api/setup (мастер не пройден, сессия по коду)
+  if (registry) {
+    registerControllerRestore(app, {
+      config, db, registry,
+      wizardStarted: () => getSetting(db, 'setup.step2') === '1' || !!getSetting(db, 'setup.admin_username_pending'),
+      // терминалу нужен вход: временная учётная запись установщика, пока мастер не сменил её имя и пароль
+      terminal: async () => {
+        const pass = await readFile(bootstrapFile, 'utf8').then((t) => t.trim(), () => '');
+        if (!pass) throw new Error('нет файла bootstrap-admin: временная учётная запись установщика недоступна');
+        const res = await deps.loginLocalUser(url, BOOTSTRAP_USER, pass);
+        if (res.type !== 'jwt') throw new Error('у временной учётной записи включён TOTP');
+        return deps.client(url, res.jwt);
+      },
+    });
+  }
 
   app.post('/api/setup/complete', async (request, reply) => {
     const state = ['setup.step1', 'setup.step2', 'setup.step3', 'setup.step4'].map((k) => getSetting(db, k) === '1');

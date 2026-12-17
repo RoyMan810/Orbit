@@ -28,6 +28,7 @@ import { registerRestore, startRestore } from './backup/restore.ts';
 import { startUpdateChecker } from './updates/scheduler.ts';
 import { reconcileInterrupted } from './backup/run.ts';
 import { reconcileKey } from './backup/key.ts';
+import { startRestoreWatcher } from './setup/controller-restore.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -49,6 +50,9 @@ export async function buildApp(
   const registry = loadModules(config.modulesDir);
 
   markInterruptedProcedures(db);
+  // итог восстановления контроллера из бэкапа: журнал, удаление распакованного архива (после перезапуска Orbit уже с восстановленной БД)
+  const restoreWatcher = startRestoreWatcher(db, config, app.log);
+  app.addHook('onClose', async () => restoreWatcher.stop());
   // прерванная замена ключа бэкапов: файл и публичный ключ в настройках не должны расходиться
   await reconcileKey(db, config.secretsDir);
   // сверка каталогов копий серверов, где бэкап прервал рестарт (фоном: Komodo может быть ещё недоступен)
@@ -78,7 +82,7 @@ export async function buildApp(
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
   const auth = await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain);
 
-  await registerSetup(app, config, db, wizard);
+  await registerSetup(app, config, db, wizard, registry);
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
