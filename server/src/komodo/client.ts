@@ -359,6 +359,7 @@ export class KomodoClient {
       init: { command: 'bash', recreate: 'Always' },
     }, timeoutMs);
     // TODO(не подтверждено): потоковое чтение по мере прихода; здесь читаем тело целиком
+    // shortcut: встроенный fetch (undici) рвёт ответ после 300 с без вывода (bodyTimeout, UND_ERR_BODY_TIMEOUT), timeoutMs больше этого не спасает; долгие молчаливые команды выводят пустую строку раз в минуту (orbit-backup.sh). Если такая команда появится ещё, нужен свой dispatcher с bodyTimeout: 0 или node:https
     return parseTerminalStream(await res.text());
   }
 }

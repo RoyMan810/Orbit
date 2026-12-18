@@ -1,6 +1,6 @@
 #!/bin/sh
 # Обёртка бэкапа Orbit (ADR 0007): orbit-backup <run|verify|restore|put|get> <задание base64 JSON>.
-# Контракт задания и итога: job.schema.json. Последняя строка stdout: JSON итога. Код выхода 0, если ok.
+# Контракт задания и итога: job.schema.json. Последняя непустая строка stdout: JSON итога (выше бывают пустые строки, см. heartbeat). Код выхода 0, если ok.
 # Приватный ключ age (verify, restore) забирается curl по одноразовой ссылке key_url сразу в /dev/shm: терминал Komodo это TTY, ключ в stdin и в команду не кладётся.
 set -u
 umask 077
@@ -39,6 +39,7 @@ trap 'cleanup; exit 1' HUP INT TERM
 
 # итог: $1 ok, $2 JSON-объект с остальными полями; к ним добавляются ok, mode, seconds
 emit() { # $1 ok(true|false) $2 JSON-объект с остальными полями
+  kill "$heartbeat" 2>/dev/null # пустая строка не должна попасть внутрь итога, если jq пишет его в несколько приёмов
   printf %s "$2" | jq -c --argjson ok "$1" --arg mode "$mode" --argjson s "$(( $(date +%s) - start ))" '{ok:$ok,mode:$mode,seconds:$s} + .'
   [ "$1" = true ]
 }
