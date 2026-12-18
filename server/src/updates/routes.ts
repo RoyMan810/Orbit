@@ -69,7 +69,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
     };
   });
 
-  app.post('/api/updates/check', async () => checkVersions({ db: d.db, registry: d.registry, log: d.log, fetch: d.fetch, now: d.now }));
+  app.post('/api/updates/check', async (request) => checkVersions({ db: d.db, registry: d.registry, log: d.log, fetch: d.fetch, now: d.now, komodoVersion: async () => (await d.clientFor(request.session!.jwt).getVersion()).version }));
 
   type Body = UpdateRequest & { role?: string; confirm?: boolean; hash?: string; confirm_dangerous?: boolean };
   /** План, затем (при confirm) запуск: общий путь для обновления и снятия закрепления. */

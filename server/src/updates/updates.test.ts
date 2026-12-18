@@ -620,6 +620,18 @@ describe('релиз Komodo для контроллера', () => {
     expect(await checkController({ db, registry, log }, '2.3.4', (async () => { throw new Error('down'); }) as never)).toEqual({ error: true });
     expect(row()).toMatchObject({ available_tag: '2.4.0', error: expect.stringContaining('down') });
   });
+  it('checkVersions: текущая версия из GetVersion (Komodo обновлён не через Orbit); не ответил — записанная', async () => {
+    const f = (async (url: string) => {
+      if (url.includes('/releases?')) return new Response(JSON.stringify(rel));
+      if (url.includes('/token')) return new Response(JSON.stringify({ token: 'T' }));
+      return new Response('', { headers: { 'docker-content-digest': D1 } });
+    }) as never;
+    const row = () => db.prepare("SELECT current_tag, available_tag FROM versions WHERE module = 'controller'").get();
+    await checkVersions({ db, registry, log, fetch: f, komodoVersion: async () => 'v2.3.3' });
+    expect(row()).toEqual({ current_tag: '2.3.3', available_tag: '2.3.4' });
+    await checkVersions({ db, registry, log, fetch: f, komodoVersion: async () => { throw new Error('down'); } });
+    expect(row()).toEqual({ current_tag: '2.3.4', available_tag: '2.4.0' });
+  });
 });
 
 describe('источник по тегам и совпадение digest', () => {

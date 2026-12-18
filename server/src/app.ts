@@ -75,7 +75,7 @@ export async function buildApp(
   const transferCleanup = startTransferCleanup(ops);
   const verifier = startVerifyScheduler(ops);
   app.addHook('onClose', async () => { transferCleanup.stop(); verifier.stop(); });
-  const updates = startUpdateChecker({ db, config, registry, log: app.log });
+  const updates = startUpdateChecker({ db, config, registry, log: app.log, komodoVersion: async () => (await (await serviceClient({ config })).getVersion()).version });
   app.addHook('onClose', async () => updates.stop());
   const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
   const deadman = startDeadman({ db, log: app.log });

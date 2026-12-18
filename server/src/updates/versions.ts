@@ -18,6 +18,8 @@ export interface VersionDeps {
   log: { warn(o: object, m: string): void };
   fetch?: Fetch;
   now?: () => Date;
+  /** Фактическая версия Core (GetVersion); не ответил или не задан: записанная Orbit (controllerKomodoTag). */
+  komodoVersion?: () => Promise<string>;
 }
 
 /** Ошибка источника: проверка не удалась, это «неизвестно», а не «обновлений нет». */
@@ -187,7 +189,9 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
     }
   }
   if (!sum.rate_limited) {
-    if ((await checkController(d, controllerKomodoTag(d.db), f)).error) sum.errors++;
+    // Komodo могли обновить не через Orbit: записанная версия тогда устарела бы и предложила не тот релиз
+    const live = d.komodoVersion ? await d.komodoVersion().then(stripV, () => null) : null;
+    if ((await checkController(d, live ?? controllerKomodoTag(d.db), f)).error) sum.errors++;
   }
   return sum;
 }
