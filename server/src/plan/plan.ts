@@ -490,7 +490,7 @@ export function buildPlan(input: PlanInput): Plan {
       server: serverIds.find((id) => name.startsWith(`${id}-`)) ?? serverFromName(name) ?? String(komodo.stacks[name].config.server_id ?? ''),
       stack: name,
       kind: 'stack.remove',
-      summary: `Удалить стек ${name}: создан Orbit при неполном применении, в топологии его нет`,
+      summary: `Удалить стек ${name}: стек Orbit, которого нет ни в топологии, ни в применённой (неполное применение или сервер был недоступен)`,
       restarts: [],
       dangerous: true,
     });
