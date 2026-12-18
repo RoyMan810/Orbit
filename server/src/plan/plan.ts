@@ -116,10 +116,13 @@ function orderStacks(stacks: RenderedStack[], registry: ModuleRegistry): Rendere
     };
   };
   const info = new Map(stacks.map((s) => [s, caps(s)]));
+  const roleCaps = (st: RenderedStack, k: 'provides' | 'requires') => (roleOf(st, registry)[k] ?? []).map((x) => x.capability);
   const deps = (s: RenderedStack) =>
     stacks.filter((t) => {
-      if (t === s || t.module === s.module) return false;
-      if (s.role === 'ingress') return t.server === s.server && t.role !== 'ingress' && info.get(t)!.exposes;
+      if (t === s) return false;
+      if (s.role === 'ingress') return t.module !== s.module && t.server === s.server && t.role !== 'ingress' && info.get(t)!.exposes;
+      // внутри модуля только возможности ролей (возможности модуля общие для всех его ролей): страница подписки ждёт панель и на другом сервере
+      if (t.module === s.module) return roleCaps(s, 'requires').some((c) => roleCaps(t, 'provides').includes(c));
       return info.get(s)!.requires.some((c) => info.get(t)!.provides.includes(c));
     });
   const out: RenderedStack[] = [];
