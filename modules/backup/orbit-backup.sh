@@ -20,10 +20,15 @@ stopped=
 key_dir=$tmp
 
 cleaned=
+# пустая строка раз в минуту: fetch Orbit (undici) рвёт ответ терминала после 300 с без данных (bodyTimeout), а отправка в Telegram и pg_restore молчат дольше
+# command -p: системный sleep, а не заглушка тестов; его вывод отвязан, чтобы после kill он не держал stdout открытым
+( while command -p sleep 60 </dev/null >/dev/null 2>&1; do echo; done ) &
+heartbeat=$!
 # restore: снова запускает остановленные контейнеры приложения; verify: удаляет временный postgres; ключ и tmp удаляются всегда
 cleanup() {
   [ -n "$cleaned" ] && return
   cleaned=1
+  kill "$heartbeat" 2>/dev/null
   [ -n "$verify_ct" ] && docker rm -f "$verify_ct" >/dev/null 2>&1
   for c in $stopped; do docker start "$c" >/dev/null 2>&1; done
   rm -rf "$tmp" "$key_dir"
