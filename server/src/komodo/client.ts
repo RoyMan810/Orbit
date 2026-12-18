@@ -218,7 +218,7 @@ export class KomodoClient {
     return this.call<{ name: string; value: string; is_secret?: boolean }>('read', 'GetVariable', { name });
   }
 
-  // TODO(не проверено на стенде): форма ответа ListVariables (ожидается [{name, value, is_secret}]).
+  // ListVariables: [{name, value, is_secret}], значения секретных открытым текстом: берётся только name (docs/m2/stand-results.md).
   listVariables() {
     return this.call<{ name: string; is_secret?: boolean }[]>('read', 'ListVariables');
   }
@@ -260,7 +260,7 @@ export class KomodoClient {
     return this.call<KomodoUpdate>('execute', 'DeployStack', { stack });
   }
 
-  // TODO(не проверено на стенде): форма ответа, когда изменений нет (Update не создаётся).
+  // без изменений: тело как у Update, но без _id и записи в ListUpdates (docs/m2/stand-results.md).
   deployStackIfChanged(stack: string) {
     return this.call<KomodoUpdate | undefined>('execute', 'DeployStackIfChanged', { stack });
   }
@@ -278,7 +278,6 @@ export class KomodoClient {
    * success:false -> UpdateFailedError (отказ определённый); таймаут и сетевой сбой -> обычная Error (исход неизвестен).
    */
   async waitUpdate(update: KomodoUpdate | undefined, { intervalMs = 1000, timeoutMs = 10 * 60_000 } = {}): Promise<KomodoUpdate | undefined> {
-    // TODO(не проверено на стенде): поле id Update (ожидается _id.$oid)
     let u = update;
     const id = u?._id?.$oid ?? u?.id;
     if (!u || !id) return u;
@@ -310,7 +309,7 @@ export class KomodoClient {
     return this.call('write', 'AddUserToUserGroup', p);
   }
 
-  /** Права группы на все ресурсы типа, в том числе будущие. `group`: _id группы. TODO(стенд): подтверждён ли id вместо имени для этого запроса (проверены только имена в UpdatePermissionOnTarget). */
+  /** Права группы на все ресурсы типа, в том числе будущие. `group`: _id группы (по _id действует, docs/m2 и m6 stand-results.md). */
   updatePermissionOnResourceType(p: { group: string; resource_type: 'Server' | 'Stack'; level: 'Read' | 'Write'; specific?: string[] }) {
     return this.call('write', 'UpdatePermissionOnResourceType', {
       user_target: { type: 'UserGroup', id: p.group },
@@ -329,18 +328,18 @@ export class KomodoClient {
     return this.call('write', 'UpdateVariableValue', p);
   }
 
-  // Alerters (T6a). Формы запросов из исходников Komodo 2.3.4 (docs/m5/research-gatus-komodo-telegram.md, 2.1), на стенде не проверялись.
-  // TODO(не проверено на стенде): ListAlerters без параметров отвечает [{id, name, ...}].
+  // Alerters (T6a). Формы запросов из исходников Komodo 2.3.4 (docs/m5/research-gatus-komodo-telegram.md, 2.1); List, Get и Create проверены на стенде (A7, docs/m5/stand-results.md).
+  // ListAlerters без параметров отвечает [{id, name, ...}].
   listAlerters() {
     return this.call<{ id: string; name: string }[]>('read', 'ListAlerters');
   }
 
-  // TODO(не проверено на стенде): GetAlerter {alerter: имя или id} отвечает {name, config: {enabled, endpoint: {type, params: {url}}, alert_types}}.
+  // GetAlerter {alerter: имя или id} отвечает {name, config: {enabled, endpoint: {type, params: {url}}, alert_types}}.
   getAlerter(alerter: string) {
     return this.call<{ name: string; config?: AlerterConfig }>('read', 'GetAlerter', { alerter });
   }
 
-  // TODO(не проверено на стенде): CreateAlerter {name, config}; PartialAlerterConfig с теми же полями, что AlerterConfig. Создавать может только администратор.
+  // CreateAlerter {name, config}; PartialAlerterConfig с теми же полями, что AlerterConfig. Создавать может только администратор.
   createAlerter(name: string, config: AlerterConfig) {
     return this.call('write', 'CreateAlerter', { name, config });
   }
@@ -364,10 +363,11 @@ export class KomodoClient {
   }
 }
 
-/** Проверка сессии: 200 = пользователь, любой другой ответ (в т.ч. 500) = сессия закончена. */
+/** Проверка сессии: 200 = пользователь; 502–504 (Core перезапускается за nginx) = ошибка, сессия остаётся; прочие ответы (в т.ч. 500 на неверный JWT) = сессия закончена. */
 export async function getUser(baseUrl: string, jwt: string): Promise<KomodoUser | null> {
   assertHttps(baseUrl);
   const res = await komodoFetch(`${baseUrl}/user`, { headers: authHeaders({ type: 'jwt', jwt }) });
+  if ([502, 503, 504].includes(res.status)) throw new KomodoError('/user', res.status, await res.text());
   if (res.status !== 200) return null;
   return (await res.json()) as KomodoUser;
 }

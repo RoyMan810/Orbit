@@ -3,7 +3,8 @@ import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
-import { runApply } from '../apply/apply.ts';
+import { applyLock, runApply } from '../apply/apply.ts';
+import { registerPlan } from '../plan/routes.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { BackupError } from '../backup/job.ts';
 import { finishProcedure, startProcedure } from '../journal.ts';
@@ -12,7 +13,7 @@ import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
 import { applyPins, renderRole } from '../render/render.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
-import { planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type BackupOutcome, type RollbackRestore, type UpdateDeps } from './module-update.ts';
+import { anyUpdating, planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type BackupOutcome, type RollbackRestore, type UpdateDeps } from './module-update.ts';
 import { currentOf, readLock, readPins, setPin } from './pins.ts';
 import { setSetting } from '../setup/index.ts';
 import { registerUpdates } from './routes.ts';
@@ -319,6 +320,51 @@ describe('процедура обновления', () => {
     const a = startUpdate(d, plan, 'admin');
     expect(() => startUpdate(d, plan, 'admin')).toThrow(/уже обновляется/);
     await a.done;
+  });
+  it('аудит п. 1: применение, закончившееся во время обновления, не затирается снимком обновления', async () => {
+    const revisions = () => db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE 'Применено%'").get();
+    const before = revisions();
+    const t1 = topo();
+    t1.domains.controller = 'after-apply.example.com';
+    const deploy = k.api.deployStackIfChanged.getMockImplementation()!;
+    k.api.deployStackIfChanged.mockImplementationOnce(async (...a: Parameters<typeof deploy>) => {
+      setApplied(t1); // применение черновика закончилось, пока идёт выкатка обновления
+      return deploy(...a);
+    });
+    const { result } = await update();
+    expect(result).toBe('succeeded');
+    const applied = JSON.parse((db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string }).body) as Topology;
+    expect(applied.domains.controller).toBe('after-apply.example.com');
+    expect(revisions()).toEqual(before);
+    expect(notified('config.applied')).toEqual([]);
+  });
+  it('аудит п. 1: обновление не начинается во время применения, применение во время обновления 409', async () => {
+    const d = deps();
+    const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
+    applyLock.running = true;
+    try {
+      expect(() => startUpdate(d, plan, 'admin')).toThrow(UpdateRefusal);
+    } finally {
+      applyLock.running = false;
+    }
+    const app = Fastify();
+    registerPlan(app, db, registry, () => k.api as never);
+    let release!: () => void;
+    const deploy = k.api.deployStackIfChanged.getMockImplementation()!;
+    k.api.deployStackIfChanged.mockImplementationOnce(async (...x: Parameters<typeof deploy>) => {
+      await new Promise<void>((r) => (release = r));
+      return deploy(...x);
+    });
+    const a = startUpdate(d, plan, 'admin');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    expect(anyUpdating()).toBe(true);
+    const res = await app.inject({ method: 'POST', url: '/api/apply', payload: { hash: 'x' } });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error).toBe('update_running');
+    release();
+    await a.done;
+    expect(anyUpdating()).toBe(false);
+    await app.close();
   });
 });
 

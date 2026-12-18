@@ -4,7 +4,7 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { PlanError } from '../plan/plan.ts';
 import type { ClientFactory } from '../servers.ts';
-import { emptyTopology, type Topology } from '../topology/types.ts';
+import { emptyTopology, storedTopology, type Topology } from '../topology/types.ts';
 import type { RunOptions } from '../hooks/runner.ts';
 import { readChecks, runCheck } from './check.ts';
 import { diffRules, ORBIT_PREFIX } from './desired.ts';
@@ -13,8 +13,7 @@ import { collectFirewall, observe } from './observe.ts';
 export function registerFirewall(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: { hook?: RunOptions; secretsDir?: string } = {}) {
   /** Топология сохранённого черновика: экран отражает manage, который администратор уже сохранил. */
   const draft = (): Topology => {
-    const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get('topology') as { body: string } | undefined;
-    return row ? (JSON.parse(row.body) as Topology) : emptyTopology();
+    return storedTopology(db, 'topology') ?? emptyTopology();
   };
 
   async function respond(jwt: string, check: boolean) {

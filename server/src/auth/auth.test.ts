@@ -124,6 +124,15 @@ describe('защита /api/*', () => {
     komodo.getUser.mockResolvedValue({ username: 'admin' });
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
   });
+
+  it('Komodo перезапускается (getUser бросает): запрос не проходит, но сессия остаётся (аудит п. 10)', async () => {
+    const cookies = { orbit_session: cookieOf(await post('/api/auth/login', body), 'orbit_session')! };
+    vi.advanceTimersByTime(31_000);
+    komodo.getUser.mockRejectedValueOnce(new KomodoError('/user', 502, 'Bad Gateway'));
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).not.toBe(200);
+    komodo.getUser.mockResolvedValue({ username: 'admin' });
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(200);
+  });
 });
 
 describe('лимит и ошибки Komodo', () => {

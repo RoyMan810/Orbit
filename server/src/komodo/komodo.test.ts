@@ -61,6 +61,17 @@ describe('KomodoClient', () => {
   });
 });
 
+describe('getUser (аудит п. 10)', () => {
+  it('200: пользователь; 401 и 500: null; 502, 503, 504: ошибка', async () => {
+    for (const [status, want] of [[200, 'user'], [401, null], [500, null], [502, 'throw'], [503, 'throw'], [504, 'throw']] as const) {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(status === 200 ? '{"username":"a"}' : 'x', { status })));
+      const r = getUser(base, 'J');
+      if (want === 'throw') await expect(r, String(status)).rejects.toBeInstanceOf(KomodoError);
+      else expect(await r, String(status)).toEqual(want === 'user' ? { username: 'a' } : null);
+    }
+  });
+});
+
 describe('безопасность запросов', () => {
   it('redirect: error и таймаут во всех запросах', async () => {
     const f = vi.fn().mockRejectedValue(new TypeError('unexpected redirect'));

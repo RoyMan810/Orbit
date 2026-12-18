@@ -160,7 +160,7 @@ export class PanelClient {
   authStatus() {
     return this.call<{ isRegisterAllowed?: boolean }>('GET', '/api/auth/status', null);
   }
-  // TODO(не проверено на стенде): имена полей тела register и login (username, password) взяты из контракта; ответ {accessToken}
+  // login {username, password} -> {response: {accessToken}} подтверждён (docs/m2/stand-results.md); TODO(не проверено на стенде): поля тела register взяты из контракта
   async register(username: string, password: string): Promise<string> {
     return (await this.call<{ accessToken: string }>('POST', '/api/auth/register', null, { username, password })).accessToken;
   }
@@ -203,16 +203,18 @@ export class PanelClient {
     const r = await this.call<{ configProfiles: { uuid: string; name: string; config: unknown }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name, config: p.config }));
   }
-  /** Имена всех пользователей панели (для options). Форма ответа {users, total} подтверждена на стенде (M5, R4). */
-  async listUsernames(token: string): Promise<string[]> {
+  /** Имена пользователей панели (для options), не больше 100 тысяч; complete: false, если в панели их больше. Форма ответа {users, total} подтверждена на стенде (M5, R4). */
+  async listUsernames(token: string): Promise<{ names: string[]; complete: boolean }> {
     const out: string[] = [];
     const size = 500;
+    let total: number | undefined;
     for (let start = 0; start < 100_000; start += size) {
       const r = await this.call<{ users: { username: string }[]; total?: number }>('GET', `/api/users?start=${start}&size=${size}`, { token });
       out.push(...r.users.map((u) => u.username));
-      if (r.users.length < size || (r.total !== undefined && out.length >= r.total)) break;
+      total = r.total;
+      if (r.users.length < size || (r.total !== undefined && out.length >= r.total)) return { names: out, complete: true };
     }
-    return out;
+    return { names: out, complete: total !== undefined && out.length >= total };
   }
   /** uuid inbound профиля (ответ /api/config-profiles/inbounds, С-П3-4); rawInbound с секретами отбрасывается сразу. */
   async profileInbounds(token: string, profileUuid: string): Promise<string[]> {

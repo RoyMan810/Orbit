@@ -46,6 +46,9 @@ describe('runHook', () => {
   it('вывод больше лимита: ошибка', async () => {
     await expect(runHook(hook('echo-keys.ts'), input, { maxOutputBytes: 5 })).rejects.toThrow('вывод больше');
   });
+  it('буква UTF-8 на границе блоков данных не портится (аудит п. 3)', async () => {
+    expect((await runHook(hook('utf8-split.ts'), input)).message).toBe('ж'.repeat(40_000));
+  });
 });
 
 describe('runHook: окружение и маскирование', () => {

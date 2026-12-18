@@ -223,7 +223,7 @@ export function Backups() {
       {notice && <p role="status">{notice}</p>}
       <h3>{t.policy}</h3>
       <ul>
-        <li>{t.schedule}: <code>{data.schedule}</code>; {t.nextRun}: {data.next_run ?? t.unknownNext}</li>
+        <li>{t.schedule}: <code>{data.schedule}</code>; {t.nextRun}: {data.next_run ? new Date(data.next_run).toLocaleString('ru-RU') : t.unknownNext}</li>
         <li>{t.dir}: <code>{data.local_dir}</code></li>
         <li>Telegram: {data.telegram ? t.telegramOn : t.telegramOff}</li>
         <li>{t.key}: {data.key_set ? t.keySet : t.keyNone} <Link href="/settings">{t.toSettings}</Link></li>

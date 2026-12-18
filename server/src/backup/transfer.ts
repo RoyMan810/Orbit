@@ -14,6 +14,7 @@ import { readPrivateKey } from './key.ts';
 import { runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, onHost, serviceClient } from './run.ts';
 import { issueToken, redeemToken, tokenUrl, type TokenInfo } from './tokens.ts';
+import { msg, shellQuote as q } from '../util.ts';
 
 /** Предел размера копии при передаче (защита диска контроллера); копия сервиса сотни МБ. */
 export const MAX_TRANSFER_BYTES = 4 * 1024 ** 3;
@@ -25,7 +26,6 @@ export interface TransferRow { id: number; file: string; scope: 'service' | 'con
 export const transferDir = (d: Pick<OpsDeps, 'config'>) => join(d.config.dataDir, 'transfer');
 // scope по шаблону имени, а не по подстроке: сервер может называться хоть my-ctl-1
 const scopeOf = (file: string): 'service' | 'controller' => (/-(svc|ctl)-[a-z_]+-\d{8}T\d{6}Z\.tar\.gz\.age$/.exec(file)?.[1] === 'ctl' ? 'controller' : 'service');
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const getTransfer = (d: Pick<OpsDeps, 'db'>, id: number) => d.db.prepare('SELECT * FROM transfers WHERE id = ?').get(id) as TransferRow | undefined;
 
 /**
@@ -81,7 +81,6 @@ export async function pullFromServer(d: OpsDeps, copy: { server: string; file: s
   return row;
 }
 
-const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** Удаляет файл копии в каталоге копий сервера (на контроллере через пространства имён хоста). Бросает при сбое терминала. */
 export async function removeFromTarget(d: OpsDeps, server: string, file: string): Promise<void> {

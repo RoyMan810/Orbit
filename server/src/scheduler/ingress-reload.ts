@@ -10,11 +10,11 @@ import { finishProcedure, startProcedure } from '../journal.ts';
 import { KomodoClient } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { placedRoles } from '../render/context.ts';
-import type { Topology } from '../topology/types.ts';
+import { appliedTopology } from '../topology/types.ts';
+import { msg, shellQuote as q } from '../util.ts';
 
 export const DAY_MS = 24 * 60 * 60_000;
 const FIRST_RUN_MS = 5 * 60_000;
-const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 interface TerminalClient {
   executeTerminal: KomodoClient['executeTerminal'];
@@ -35,14 +35,12 @@ export interface IngressReloadOptions {
   intervalMs?: number;
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Один проход: по ролям applied-топологии с stack.scheduled_reload; ошибки в лог и журнал, наружу не выбрасываются. */
 export async function reloadIngressOnce(o: IngressReloadOptions): Promise<void> {
   try {
-    const row = o.db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
-    if (!row) return;
-    const applied = JSON.parse(row.body) as Topology;
+    const applied = appliedTopology(o.db);
+    if (!applied) return;
     const targets = placedRoles(applied, o.registry).flatMap((p) =>
       p.role.stack?.scheduled_reload ? [{ id: p.server.id, dir: p.role.stack.run_directory, command: p.role.stack.scheduled_reload.host_command }] : [],
     );

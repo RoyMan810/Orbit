@@ -126,7 +126,8 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
 
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { env: hookEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
-    let out = '';
+    // буфер целиком: буква UTF-8 на границе блока, декодированная по частям, превратилась бы в «�» (аудит п. 3)
+    const out: Buffer[] = [];
     let err = '';
     let size = 0;
     let settled = false;
@@ -148,10 +149,11 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         done(() => reject(new HookError(`${label}: вывод больше ${maxOutputBytes} байт`)));
         return;
       }
-      out += d.toString('utf8');
+      out.push(d);
     });
-    child.stderr.on('data', (d: Buffer) => {
-      if (err.length < 4000) err += d.toString('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d: string) => {
+      if (err.length < 4000) err += d;
     });
     child.on('error', (e) => done(() => reject(new HookError(`${label}: не запущен: ${e.message}`))));
     child.on('close', (code) =>
@@ -163,7 +165,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         if (code !== 0) return reject(new HookError(`${label}: код выхода ${code}${tail ? `: ${tail}` : ''}`));
         let parsed: HookOutput;
         try {
-          parsed = JSON.parse(out) as HookOutput;
+          parsed = JSON.parse(Buffer.concat(out).toString('utf8')) as HookOutput;
         } catch {
           return reject(new HookError(`${label}: вывод не JSON`));
         }

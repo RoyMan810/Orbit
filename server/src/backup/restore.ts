@@ -18,8 +18,8 @@ import { buildOp, runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology, isBusy, startBackup, tryLock } from './run.ts';
 import { backupServers } from './scheduler.ts';
 import { getTransfer, pullFromServer, pushToServer, removeFromTarget, type TransferRow } from './transfer.ts';
+import { msg } from '../util.ts';
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Терминал проверки health после восстановления: свой, чтобы не пересекаться с orbit-update. */
 export const RESTORE_TERMINAL = 'orbit-restore';
 

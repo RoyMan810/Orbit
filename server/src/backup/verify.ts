@@ -9,10 +9,10 @@ import { hasKey } from './key.ts';
 import { runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology } from './run.ts';
 import { backupServers } from './scheduler.ts';
+import { msg } from '../util.ts';
 
 export const UNVERIFIED_AFTER_DAYS = 35;
 const DAY = 86_400_000;
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const nowOf = (d: Pick<OpsDeps, 'now'>) => (d.now ?? (() => new Date()))();
 
 interface Copy { id: number; server: string; file: string; dir: string | null; roles: string | null; created_at: string; verified_at: string | null; verify_ok: number | null }

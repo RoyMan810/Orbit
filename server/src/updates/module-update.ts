@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
-import { runApply } from '../apply/apply.ts';
+import { applyLock, runApply } from '../apply/apply.ts';
 import { MASKED, readRoleSecrets } from '../monitoring/role-secrets.ts';
 import type { Db } from '../db/index.ts';
 import type { RunOptions } from '../hooks/runner.ts';
@@ -17,13 +17,12 @@ import type { Topology } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { currentOf, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
 import { fetchDigest, isVerified } from './versions.ts';
+import { msg, shellQuote as q } from '../util.ts';
 
 export const UPDATE_TERMINAL = 'orbit-update';
 export const DEFAULT_WINDOW_MIN = 30;
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
-const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export type BackupOutcome = { ok: true; backupId: number } | { ok: false; error: string };
 export interface UpdateDeps extends BackupDeps {
@@ -181,6 +180,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
 
 const running = new Set<string>();
 export const isUpdating = (module: string) => running.has(module);
+export const anyUpdating = () => running.size > 0;
 
 export interface StackOutcomeRow { stack: string; server: string; state: string }
 
@@ -190,6 +190,7 @@ interface StackOutcome { stack: string; server: string; state: 'updated' | 'roll
 /** Запуск процедуры. Бросает UpdateRefusal, если модуль уже обновляется; возвращает id и промис завершения (не отклоняется). */
 export function startUpdate(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>, author: string): { id: number; done: Promise<UpdateResult> } {
   if (running.has(p.module)) throw new UpdateRefusal('busy', `Модуль ${p.module} уже обновляется.`);
+  if (applyLock.running) throw new UpdateRefusal('busy', 'Идёт применение черновика: обновление можно начать после него.');
   running.add(p.module);
   const details: Record<string, unknown> = { module: p.module, image: p.image, from: p.from, to: p.to, unpin: p.unpin, before_pin: p._pins.before, stacks: [] };
   const id = startProcedure(d.db, 'module.update', author, details);
@@ -379,7 +380,8 @@ async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks
     if (!plan.steps.length) return 'succeeded' as const;
     const t = appliedTopology(d.db)!;
     const procedure = startProcedure(d.db, 'update.deploy', author, { stack: st.stack, parent });
-    return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, emit: () => {}, hookOptions: d.hook, poll: d.poll, ...(d.background ? { roleSecretsDir: d.config.secretsDir } : {}) });
+    // топологию обновление не меняет: applied не пишется, иначе снимок t затрёт применение, закончившееся раньше (аудит п. 1)
+    return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, recordApplied: false, emit: () => {}, hookOptions: d.hook, poll: d.poll, ...(d.background ? { roleSecretsDir: d.config.secretsDir } : {}) });
   };
   let plan: Plan;
   try {

@@ -158,10 +158,10 @@ function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>, 
       .map<StackConfig['config_files'][number]>((f) => ({
         path: f.path,
         services: f.on_change === 'restart' ? (f.services ?? []) : [],
-        // TODO(не проверено на стенде): "None" для on_change: reload (проверены только Redeploy и Restart)
+        // "None" Komodo принимает и хранит как значение по умолчанию (docs/m2/stand-results.md)
         requires: f.on_change === 'restart' ? 'Restart' : f.on_change === 'reload' ? 'None' : 'Redeploy',
       }))
-      // TODO(не проверено на стенде): requires "None" у файла без перезапуска (Gatus сам перечитывает каталог)
+      // requires "None" у файла без перезапуска: Gatus сам перечитывает каталог
       .concat(extra.map((f) => ({ path: f.path, services: [] as string[], requires: 'None' }))),
     environment: st.environment,
     pre_deploy: { path: '', command: st.pre_deploy, shell_mode: true },

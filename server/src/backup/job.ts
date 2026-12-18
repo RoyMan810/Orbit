@@ -11,6 +11,7 @@ import { controllerParts } from './controller.ts';
 import { getSetting } from '../setup/index.ts';
 import type { Topology } from '../topology/types.ts';
 import jobSchema from '../../../modules/backup/job.schema.json' with { type: 'json' };
+import { shellQuote as q } from '../util.ts';
 
 export type Level = 'daily' | 'weekly' | 'monthly' | 'pre_update' | 'pre_restore' | 'manual';
 export const DEFAULT_LOCAL_DIR = '/var/backups/orbit';
@@ -80,7 +81,6 @@ function postgresImage(registry: ModuleRegistry, moduleId: string, role: string)
   return e ? `${e.image}:${e.tag}@${e.digest}` : undefined;
 }
 
-const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 const fileName = (p: string) => p.replace(/^\.+/, '').replace(/[^A-Za-z0-9._-]+/g, '_').toLowerCase();
 
 /** Задание `run`: scope service из манифестов ролей сервера, scope controller (ctl) из состава контроллера (controller.ts). ca: у Orbit свой корневой сертификат. */

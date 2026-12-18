@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { shellQuote } from '../util.ts';
 import Handlebars from 'handlebars';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
@@ -69,7 +70,7 @@ const hbs = Handlebars.create();
 // кавычки для shell: значение остаётся одним словом, что бы в нём ни было
 // base64 для многострочных значений в pre_deploy: команда сворачивается в одну строку
 hbs.registerHelper('b64', (v: unknown) => Buffer.from(String(v), 'utf8').toString('base64'));
-hbs.registerHelper('sh', (v: unknown) => `'${String(v).replaceAll("'", `'\\''`)}'`);
+hbs.registerHelper('sh', (v: unknown) => shellQuote(String(v)));
 // sha256 содержимого файлов модуля (пути от каталога модуля, между файлами байт 0): метка и тег образа, собираемого на сервере
 hbs.registerHelper('file_sha256', (...args: unknown[]) => {
   const opts = args.pop() as { data: { root: { module: { dir: string } } } };

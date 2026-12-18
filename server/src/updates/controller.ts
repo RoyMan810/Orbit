@@ -25,6 +25,7 @@ import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVeri
 import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
 import { fetchDigest } from './versions.ts';
+import { msg, shellQuote as q } from '../util.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
 export const HOST_UPGRADE_DIR = '/opt/orbit/orbit/data/upgrade';
@@ -37,7 +38,6 @@ export const MAX_IMAGE_BYTES = 3 * 1024 ** 3;
 const RUNNING_PROBE = `C=$(docker ps -q --filter label=com.docker.compose.project=orbit --filter label=com.docker.compose.service=orbit | head -n1); docker inspect -f 'ORBIT_RUNNING={{.Config.Image}} {{.Image}}' "$C"`;
 const SCRIPT = resolve(import.meta.dirname, 'controller-upgrade.sh');
 const STALE_RUNNING_MS = 60 * 60_000;
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const stripV = (t: string) => t.replace(/^v/, '');
 
 export class ControllerRefusal extends Error {
@@ -293,7 +293,6 @@ export async function launchUpgrade(d: Pick<ControllerDeps, 'config' | 'client'>
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await copyFile(SCRIPT, join(dir, 'controller-upgrade.sh'));
   await chmod(join(dir, 'controller-upgrade.sh'), 0o700);
-  const q = (s: string) => `'${s}'`;
   const env = [
     `DO_KOMODO=${plan.komodo ? 1 : 0}`, `DO_ORBIT=${plan.orbit ? 1 : 0}`,
     ...(plan.komodo ? [`KM_IMAGE=${q(plan.komodo.km_image)}`, `CORE_VERSION=${q(plan.komodo.to.tag)}`, `FROM_VERSION=${q(plan.komodo.from)}`, `CORE_IMAGE=${q(`${loadControllerCompat().sources.komodo.images.core}:${plan.komodo.to.tag}@${plan.komodo.to.core}`)}`, `PERIPHERY_IMAGE=${q(`${loadControllerCompat().sources.komodo.images.periphery}:${plan.komodo.to.tag}@${plan.komodo.to.periphery}`)}`] : []),

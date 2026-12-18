@@ -7,9 +7,8 @@ import { BackupError, DEFAULT_KEEP, DEFAULT_LOCAL_DIR, FILE_PATTERN, type Level 
 import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, onHost, serviceClient, startBackup, type BackupDeps } from './run.ts';
 import { backupServers } from './scheduler.ts';
 import { verifyState } from './verify.ts';
+import { msg, shellQuote as q } from '../util.ts';
 
-const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function registerBackups(app: FastifyInstance, d: BackupDeps) {
   app.get('/api/backups', async () => {

@@ -24,6 +24,7 @@ import { hostCommand } from '../firewall/host.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
+import { msg } from '../util.ts';
 
 /** Каталог восстановления внутри dataDir Orbit; на хосте это HOST_RESTORE_DIR (dataDir смонтирован на /opt/orbit/orbit/data). */
 export const RESTORE_SUBDIR = 'restore';
@@ -41,7 +42,6 @@ export class RestoreRefusal extends BackupError {
   }
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const restoreDir = (config: Pick<Config, 'dataDir'>) => join(config.dataDir, RESTORE_SUBDIR);
 
 // ---------------------------------------------------------------- счётчики km
