@@ -78,6 +78,7 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(log).toContain('-v ' + posix(join(work, 'backup/km')) + ':/backups:ro');
+    expect(log).toContain('KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017'); // цель restore, не KOMODO_DATABASE_* (стенд A12)
     expect(log).toContain('orbit-ingress down'); // nginx установщика снят до запуска восстановленного
     expect(log).toContain('-p orbit-ingress-caddy up -d');
     expect(log).toContain('-p orbit-gatus up -d');

@@ -288,7 +288,15 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
     `systemctl is-active --quiet ${RESTORE_UNIT} && { echo "юнит ${RESTORE_UNIT} уже работает"; exit 0; }`,
     `systemd-run --unit ${RESTORE_UNIT} --collect /bin/bash ${HOST_RESTORE_DIR}/controller-restore.sh ${HOST_RESTORE_DIR}`,
   ].join('\n');
-  const r = await client.executeTerminal(config.controller.serverName, hostCommand(script, true), 'orbit-restore', 60_000);
+  let r;
+  try {
+    r = await client.executeTerminal(config.controller.serverName, hostCommand(script, true), 'orbit-restore', 60_000);
+  } catch (e) {
+    // обрыв потока (fetch: TypeError): скрипт уже остановил Core, через который шёл ответ (стенд A12). result.json running уже лежит,
+    // исход решает сверка: юнит работает, пишет итог или исчез (finalizeRestore)
+    if (e instanceof TypeError) return;
+    throw e;
+  }
   if (r.exitCode !== 0) throw new RestoreRefusal('launch_failed', r.exitCode === null ? 'Исход запуска неизвестен: проверьте статус восстановления.' : `Не удалось запустить юнит восстановления (код ${r.exitCode}).`);
 }
 

@@ -72,6 +72,7 @@ SAVED=$DIR/installer-state
 if [ ! -e "$SAVED/.saved" ]; then
   { mkdir -p "$SAVED/secrets" && cp -a "$KOMODO/compose.env" "$SAVED/compose.env" && cp -a "$KOMODO/secrets/." "$SAVED/secrets/" && : >"$SAVED/.saved"; } \
     || { write_result failed "не удалось сохранить состояние установщика: ничего не изменено"; exit 1; }
+  own "$SAVED" # каталог восстановления убирает Orbit (uid 10001), иначе EACCES (стенд A12)
 fi
 rollback_installer() {
   mkdir -p "$KOMODO/secrets" && install -m 600 "$SAVED/compose.env" "$KOMODO/compose.env" \
@@ -100,9 +101,11 @@ ok_step db
 # 4. km database restore образом той же версии, что Core. Код выхода сбоя не отражает (стенд S3): разбираем вывод.
 envf=$(mktemp -p "$SHM") || fail km "нет tmpfs для пароля БД"
 trap 'rm -rf "$TMP"; rm -f "$envf"' EXIT
-grep -E '^KOMODO_DATABASE_(USERNAME|PASSWORD)=' "$KOMODO/compose.env" >"$envf" || fail km "в compose.env нет данных БД"
+# restore берёт цель из KOMODO_CLI_DATABASE_TARGET_* (komo.do/docs/setup/backup, research-komodo.md), KOMODO_DATABASE_* не видит (стенд A12)
+sed -n 's/^KOMODO_DATABASE_\(USERNAME\|PASSWORD\)=/KOMODO_CLI_DATABASE_TARGET_\1=/p' "$KOMODO/compose.env" >"$envf"
+[ "$(grep -c . "$envf")" -eq 2 ] || fail km "в compose.env нет данных БД"
 log=$TMP/km-restore.log
-docker run --rm --network komodo_default --env-file "$envf" -e KOMODO_DATABASE_ADDRESS=ferretdb:27017 \
+docker run --rm --network komodo_default --env-file "$envf" -e KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017 -e KOMODO_CLI_DATABASE_TARGET_DB_NAME=komodo \
   -v "$SRC/km:/backups:ro" "$KM_IMAGE" km database restore -y >"$log" 2>&1
 rc=$?
 rm -f "$envf"

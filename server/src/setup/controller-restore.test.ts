@@ -294,6 +294,14 @@ describe('маршруты мастера', () => {
     expect(term).toHaveBeenCalledOnce();
   });
 
+  it('обрыв потока терминала после запуска (Core остановлен скриптом): 202, итог за сверкой', async () => {
+    const { key } = await upload();
+    expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key })).statusCode).toBe(200);
+    term.mockRejectedValueOnce(new TypeError('terminated'));
+    expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(202);
+    expect((await req('GET', '/api/setup/restore/status')).json().result.state).toBe('running');
+  });
+
   it('apply без проверки: 409; чужой scope и неверный ключ: 422, каталог убран', async () => {
     expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(409);
     expect((await req('PUT', '/api/setup/restore/upload?name=main-svc-daily-20261217T060000Z.tar.gz.age', Buffer.from('x'))).statusCode).toBe(422);
