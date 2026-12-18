@@ -110,13 +110,14 @@ export async function pushToServer(d: OpsDeps, server: string, row: TransferRow,
   return { created: true };
 }
 
-/** Удаляет записи и файлы старше 24 часов, а также брошенные .part. Возвращает число удалённых записей. */
+/** Удаляет записи и файлы старше 24 часов, записи без файла (каталог передачи не входит в копию контроллера), а также брошенные .part. Возвращает число удалённых записей. */
 export async function cleanupTransfers(d: Pick<OpsDeps, 'db' | 'config' | 'now'>): Promise<number> {
   const now = (d.now ?? (() => new Date()))().getTime();
   const rows = d.db.prepare('SELECT * FROM transfers').all() as unknown as TransferRow[];
   let n = 0;
   for (const r of rows) {
-    if (now - Date.parse(r.created_at) <= TRANSFER_MAX_AGE_MS) continue;
+    const missing = !(await stat(join(transferDir(d), r.file)).catch(() => null));
+    if (!missing && now - Date.parse(r.created_at) <= TRANSFER_MAX_AGE_MS) continue;
     await rm(join(transferDir(d), r.file), { force: true });
     d.db.prepare('DELETE FROM transfers WHERE id = ?').run(r.id);
     n++;

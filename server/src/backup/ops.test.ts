@@ -226,6 +226,12 @@ describe('потоковая запись и очистка', () => {
     expect(existsSync(join(dir, 'transfer', f2))).toBe(false);
     expect(existsSync(join(dir, 'transfer', FILE))).toBe(true);
   });
+  it('автоочистка: свежая запись без файла (после восстановления контроллера) удаляется', async () => {
+    await receiveFile(deps(), Readable.from([DATA]), FILE, 'main');
+    rmSync(join(dir, 'transfer', FILE));
+    expect(await cleanupTransfers(deps())).toBe(1);
+    expect(db.prepare('SELECT count(*) n FROM transfers').get()).toEqual({ n: 0 });
+  });
 });
 
 describe('ключ в задании и командах', () => {
