@@ -17,7 +17,7 @@ import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.t
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
-import { buildContext, variableName } from '../render/context.ts';
+import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
 
 export type ApplyEvent =
@@ -49,6 +49,26 @@ export interface ApplyDeps {
   secretsDir?: string;
   /** Фон (автообновление, CR-30): секреты хуков берутся из файла роли в этом каталоге, а не из Variables Komodo (служебному пользователю они приходят маской). */
   roleSecretsDir?: string;
+  /** false: applied не пишется и config.applied не отправляется (служебный прогон хуков, например после восстановления). По умолчанию true. */
+  recordApplied?: boolean;
+}
+
+/**
+ * Топология для записи в applied: пропущенные (недоступные) серверы остаются как были в прежнем applied (нет там, нет и здесь),
+ * а модули, стоящие на них, берутся из прежнего applied целиком, чтобы K1/D1/I3 и remove вернулись в план, когда сервер ответит.
+ * shortcut: модуль общий для серверов, поэтому его остальные стеки при следующем плане получат лишний K1/D1 (идемпотентно).
+ */
+export function appliedAfter(topology: Topology, prev: Topology | null, skipped: string[], registry: ModuleRegistry): Topology {
+  if (!skipped.length) return topology;
+  const out: Topology = { ...topology, servers: topology.servers.filter((x) => !skipped.includes(x.id)), modules: { ...topology.modules } };
+  for (const id of skipped) {
+    const old = prev?.servers.find((x) => x.id === id);
+    if (old) out.servers.push(old);
+  }
+  for (const m of new Set(placedRoles(topology, registry).filter((p) => skipped.includes(p.server.id) && p.moduleId).map((p) => p.moduleId!))) {
+    if (prev?.modules[m]) out.modules[m] = prev.modules[m];
+  }
+  return out;
 }
 
 /**
@@ -442,7 +462,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       if (unknown && (RECONCILABLE.has(s.kind) || (s.kind === 'hook' && s.data?.hook === 'grant'))) {
         try {
           const fresh = await d.replan();
-          if (!fresh.steps.some((x) => x.id === s.id)) {
+          // шаг сервера, который сейчас недоступен, в свежем плане отфильтрован: это не «применено»
+          if (!fresh.steps.some((x) => x.id === s.id) && !fresh.skipped_servers?.includes(s.server)) {
             track(s);
             if (s.kind === 'file.write') written.push(writtenOf(s)); // подтверждено сверкой: откат должен знать и об этой записи
             emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
@@ -483,18 +504,20 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
   }
 
-  if (status === 'succeeded') {
+  const record = d.recordApplied !== false;
+  if (status === 'succeeded' && record) {
     // роли нет в топологии: запись о проверке не нужна
     const names = orbitStackNames(d.topology, null, registry);
     for (const r of db.prepare('SELECT stack FROM health_state').all() as { stack: string }[]) {
       if (!names.includes(r.stack)) db.prepare('DELETE FROM health_state WHERE stack = ?').run(r.stack);
     }
     // прежде всего фиксируем применённое состояние: оно нужно следующему плану
+    const next = appliedAfter(d.topology, d.applied, plan.skipped_servers ?? [], registry);
     const before = d.applied ? JSON.stringify(d.applied, null, 2) : '';
-    const after = JSON.stringify(d.topology, null, 2);
+    const after = JSON.stringify(next, null, 2);
     db.prepare(
       'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-    ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
+    ).run('applied', JSON.stringify(next), d.author, new Date().toISOString());
     addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
   }
   // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
@@ -512,7 +535,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   if (softFail && status === 'succeeded') status = 'failed';
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
-  if (status === 'succeeded' && plan.steps.length) {
+  if (status === 'succeeded' && record && plan.steps.length) {
     const shown = plan.steps.slice(0, 8).map((s) => s.summary);
     if (plan.steps.length > 8) shown.push(`и ещё ${plan.steps.length - 8}`);
     enqueue(db, 'config.applied', { summary: shown.join('; ') });

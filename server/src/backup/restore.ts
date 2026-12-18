@@ -149,7 +149,7 @@ async function defaultHealth(d: RestoreDeps, server: string, roles: string[]): P
     if (steps.length) {
       const plan = { steps, hash: '' };
       const proc = startProcedure(d.db, 'restore.health', 'restore', { stack: steps[0].stack });
-      const r = await runApply({ db: d.db, client: client as StackApi, registry: d.registry, topology: t, applied: t, plan, replan: async () => plan, author: 'restore', procedure: proc, emit: () => {}, roleSecretsDir: d.config.secretsDir });
+      const r = await runApply({ db: d.db, client: client as StackApi, registry: d.registry, topology: t, applied: t, plan, replan: async () => plan, author: 'restore', procedure: proc, emit: () => {}, roleSecretsDir: d.config.secretsDir, recordApplied: false });
       if (r !== 'succeeded') return { ok: false, detail: `${p.moduleId}.${p.name}: хук ${steps.map((x) => x.data!.hook).join(' и ')} не прошёл` };
     }
   }

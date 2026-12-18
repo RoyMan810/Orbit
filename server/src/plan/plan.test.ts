@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer, twoServers } from '../../test/topology-fixtures.ts';
+import { appliedAfter } from '../apply/apply.ts';
 import { buildPlan } from './plan.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 
@@ -158,5 +159,24 @@ describe('недоступный сервер', () => {
     expect(p.steps.length).toBe(full.steps.filter((s) => s.server !== 'sub').length);
     expect(p.warnings?.join(' ')).toContain('Сервер sub недоступен (NotOk)');
     expect(p.hash).not.toBe(full.hash);
+  });
+});
+
+describe('applied после применения с пропущенным сервером', () => {
+  const stack = { config: { server_id: 'k1' } } as never;
+  it('удалённая с недоступного сервера роль возвращается в план, когда сервер ответил', () => {
+    const registry = fixtureRegistry();
+    const before = twoServers();
+    const draft = twoServers();
+    draft.servers[1].roles = ['ingress'];
+    draft.servers[1].role_config = { 'test-sub': { x: 1 } };
+    const komodo = { stacks: { 'sub-test-sub': stack }, variables: [] };
+    const first = buildPlan({ topology: draft, applied: before, registry, unreachable: { sub: 'NotOk' }, komodo });
+    expect(first.skipped_servers).toEqual(['sub']);
+    const next = appliedAfter(draft, before, first.skipped_servers!, registry);
+    expect(next.servers.find((x) => x.id === 'sub')).toEqual(before.servers[1]);
+    const again = buildPlan({ topology: draft, applied: next, registry, orbitStacks: ['sub-test-sub'], komodo });
+    expect(again.steps.some((s) => s.id === 'sub-test-sub:stack.remove')).toBe(true);
+    expect(appliedAfter(draft, null, ['sub'], registry).servers.map((x) => x.id)).toEqual(['main']);
   });
 });
