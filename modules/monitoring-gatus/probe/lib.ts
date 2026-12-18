@@ -342,7 +342,7 @@ export async function checkC2(t: Target, o: ProbeOptions): Promise<CheckResult> 
 // ---------------------------------------------------------------- сервис
 
 export interface ProbeHandle {
-  /** Один цикл проверок (для тестов и первого запуска). */
+  /** Один цикл проверок (для тестов и первого запуска); если цикл уже идёт, ждёт его, а не запускает второй. */
   runOnce(): Promise<void>;
   status(): StatusDoc;
   statusPort: number;
@@ -379,7 +379,10 @@ export async function startProbe(env: Record<string, string | undefined>, log: (
   const doc: StatusDoc = {};
   for (const t of targets) doc[t.link] = { [key]: result('skipped', 'ожидание первого цикла') };
 
-  const cycle = async () => {
+  // циклы не перекрываются: иначе два набора Xray на одних целях и гонка записи в doc
+  let running: Promise<void> | null = null;
+  const cycle = () => (running ??= runCycle().finally(() => { running = null; }));
+  const runCycle = async () => {
     await Promise.all(targets.map(async (t) => {
       let r: CheckResult;
       try {

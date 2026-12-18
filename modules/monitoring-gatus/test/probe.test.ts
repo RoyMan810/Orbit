@@ -210,6 +210,8 @@ describe('сервис пробы', () => {
     closers.push(() => probe.close());
     await probe.runOnce();
     expect(seen.at(-1)).toBe('/tok/json Xray-core');
+    // runOnce во время первого цикла ждёт его, а не запускает второй параллельно
+    expect(seen).toHaveLength(1);
   });
   it('до первого цикла статус skipped «ожидание»; ни URL подписки, ни секрет не попадают в статус и лог', async () => {
     const p = await base(() => ({ status: 403, body: {} }));
