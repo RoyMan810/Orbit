@@ -135,7 +135,8 @@ function orderStacks(stacks: RenderedStack[], registry: ModuleRegistry): Rendere
     deps(s).forEach(visit);
     out.push(s);
   };
-  stacks.forEach(visit);
+  // стеки бэкапа первыми: им не нужны другие роли, а восстановление нужно и тогда, когда health роли не проходит на пустой БД (A11)
+  [...stacks.filter((s) => s.role === 'backup'), ...stacks].forEach(visit);
   return out;
 }
 

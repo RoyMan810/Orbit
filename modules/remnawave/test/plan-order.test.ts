@@ -29,9 +29,14 @@ describe('панель на сервере, который в топологии
     const t = t1(true);
     t.servers[0].roles = t.servers[0].roles.filter((r) => r !== 'panel');
     t.servers.push({ id: 'zz', address: '203.0.113.13', roles: ['ingress', 'panel'], ingress: 'nginx' });
+    t.modules.backup = { config: {} };
     const ids = idsOf(t).map((s) => s.id);
     const deploy = ids.indexOf('zz-panel:stack.deploy');
     expect(deploy).toBeGreaterThanOrEqual(0);
+    // стек бэкапа раньше хуков ролей с данными: восстановление нужно и тогда, когда health роли не проходит на пустой БД (A11)
+    const backup = ids.indexOf('zz-backup:stack.deploy');
+    expect(backup).toBeGreaterThanOrEqual(0);
+    expect(backup).toBeLessThan(ids.indexOf('zz-panel:hook:health'));
     for (const s of ['main-subscription-page', 'main-node']) {
       const first = ids.findIndex((id) => id.startsWith(`${s}:`));
       expect(first, s).toBeGreaterThan(deploy);
