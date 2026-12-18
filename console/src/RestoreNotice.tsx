@@ -29,7 +29,6 @@ export function RestoreNotice() {
       {last.state === 'ok' && !last.hasKeys && reconnect.length > 0 && (
         <>
           <p>В копии не было ключей Komodo: подключите серверы заново. Выполните команду на сервере от root.</p>
-          {error && <p role="alert">{error}</p>}
           <ul>
             {reconnect.map((n) => (
               <li key={n}>{n}: <button onClick={() => void command(n)}>Показать команду подключения</button>{commands[n] && <pre>{commands[n]}</pre>}</li>
@@ -38,7 +37,8 @@ export function RestoreNotice() {
         </>
       )}
       {last.state === 'ok' && last.hasKeys && <p>Серверы переподключаются сами (до двух минут). UFW хоста в копию не входит: проверьте план на экране «План».</p>}
-      <p><button onClick={() => void api('/api/restore/last', 'DELETE').then(() => setData(null))}>Скрыть</button></p>
+      <p><button onClick={() => void api('/api/restore/last', 'DELETE').then(() => setData(null), (e: Error) => setError(e.message))}>Скрыть</button></p>
+      {error && <p role="alert">{error}</p>}
     </section>
   );
 }

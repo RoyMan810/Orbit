@@ -38,7 +38,7 @@ function Upload({ onDone }: { onDone: () => void }) {
       setMsg(m);
     };
     x.onerror = () => { setProgress(null); setMsg(text.error); };
-    x.onabort = () => { setProgress(null); setMsg(text.updates.ctl.upload); };
+    x.onabort = () => { setProgress(null); setMsg(text.backups.uploadCancelled); };
     x.send(f);
   };
   return (
@@ -73,7 +73,8 @@ export function ControllerUpdates() {
         const r = await api<CtlState>('/api/updates/controller');
         if (stop) return;
         setS(r); setLost(false);
-        if (!r.running && r.last?.procedure_id === watching) { setWatching(null); return; }
+        // >=: итог мог записать уже следующую процедуру; меньший номер значит, что наша ещё не записана
+        if (!r.running && r.last && r.last.procedure_id >= watching) { setWatching(null); return; }
       } catch {
         if (!stop) setLost(true);
       }
