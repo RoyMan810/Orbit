@@ -223,7 +223,7 @@ export function buildPlan(info: ArchiveInfo): RestorePlan {
       ...(names('monitoring').length ? [`Gatus: ${names('monitoring').join(', ')}`] : []),
     ],
     warnings: info.warnings,
-    dangerous: 'Текущая установка будет заменена данными из копии. Откат невозможен.',
+    dangerous: 'Текущая установка будет заменена данными из копии. При сбое установка вернётся в состояние сразу после установщика.',
   };
 }
 
