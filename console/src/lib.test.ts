@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, type Issue, type Topology } from './lib.ts';
+import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -183,6 +183,18 @@ describe('связи и настройки в черновике', () => {
     const t2 = patchMonitoring(patchMonitoring(t, { points: [], interval_seconds: undefined }), { thresholds: { failure: undefined } });
     expect('monitoring' in t2).toBe(false);
   });
+  it('patchBackups: пустое убирает ключ, пустые retention и раздел исчезают', () => {
+    const t = patchBackups(base, { schedule: '0 4 * * *', retention: { daily: 5 }, telegram: false });
+    expect(t.backups).toEqual({ schedule: '0 4 * * *', retention: { daily: 5 }, telegram: false });
+    const t2 = patchBackups(patchBackups(t, { schedule: ' ', telegram: undefined }), { retention: { daily: undefined } });
+    expect('backups' in t2).toBe(false);
+    expect(patchBackups(base, { local_dir: '/srv/b', retention: { daily: 0 } }).backups).toEqual({ local_dir: '/srv/b', retention: { daily: 0 } });
+  });
+  it('patchMaintenance задаёт и убирает окно', () => {
+    expect(patchMaintenance(base, 45).maintenance).toEqual({ update_window_minutes: 45 });
+    expect(patchMaintenance(base, 0).maintenance).toEqual({ update_window_minutes: 0 });
+    expect('maintenance' in patchMaintenance(patchMaintenance(base, 45), undefined)).toBe(false);
+  });
   it('setDeadman задаёт и очищает, пустой notifications уходит', () => {
     const t = setDeadman(base, ' https://hc.example/p ');
     expect(t.notifications).toEqual({ deadman_url: 'https://hc.example/p' });
@@ -192,5 +204,41 @@ describe('связи и настройки в черновике', () => {
   it('r8Issues отбирает только R8', () => {
     const mk = (rule: string) => ({ rule, severity: 'warning', path: 'p', message: 'm', hint: '' }) as Issue;
     expect(r8Issues([mk('R1'), mk('R8')])).toHaveLength(1);
+  });
+});
+
+describe('бэкапы и обновления', () => {
+  it('missingTables: таблицы из missing_tables всех проверок, мусор даёт пустой список', () => {
+    expect(missingTables(JSON.stringify([{ name: 'a', ok: true, missing_tables: ['x', 'y'] }, { name: 'b', ok: true }]))).toEqual(['x', 'y']);
+    expect(missingTables('не json')).toEqual([]);
+    expect(missingTables(null)).toEqual([]);
+  });
+  it('fmtBytes', () => {
+    expect(fmtBytes(null)).toBe('—');
+    expect(fmtBytes(512)).toBe('512 Б');
+    expect(fmtBytes(1536)).toBe('1.5 КБ');
+    expect(fmtBytes(5 * 1024 ** 3)).toBe('5.0 ГБ');
+  });
+  it('shortDigest, pct', () => {
+    expect(shortDigest(`sha256:${'a'.repeat(64)}`)).toBe('a'.repeat(12));
+    expect(shortDigest(null)).toBe('—');
+    expect(pct(50, 200)).toBe(25);
+    expect(pct(5, 0)).toBe(0);
+  });
+  it('needsDecision и countUpdates', () => {
+    const img = (status: UpdateImage['status']): UpdateImage => ({ image: 'i', role: 'r', current_tag: '1', current_digest: null, pin_id: null, available_tag: '2', available_digest: null, verified: true, checked_at: null, error: null, status });
+    const m = { module: 'm', auto_update: false, updating: false, roles: [{ role: 'r', migrates_on_start: true, auto_update_risk: false, images: [img('update_available'), img('unknown'), img('current')] }], last_update: null, pending: [{ id: 1, status: 'failed', error: null, details: { needs_restore: true, backup_id: 4 } }] } satisfies UpdateModule;
+    expect(needsDecision(m)).toBe(true);
+    expect(needsDecision({ ...m, pending: [] })).toBe(false);
+    expect(countUpdates([m])).toBe(1);
+  });
+});
+
+describe('updateResultKey', () => {
+  it('снятый needs_restore: откат или отметка вручную; прочие итоги как есть', () => {
+    expect(updateResultKey({ result: 'needs_restore', needs_restore: false })).toBe('restored');
+    expect(updateResultKey({ result: 'needs_restore', needs_restore: false, resolved_manually: true })).toBe('resolved_manually');
+    expect(updateResultKey({ result: 'needs_restore', needs_restore: true })).toBe('needs_restore');
+    expect(updateResultKey({ result: 'succeeded' })).toBe('succeeded');
   });
 });

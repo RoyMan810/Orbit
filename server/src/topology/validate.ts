@@ -122,6 +122,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
         role = owner?.role;
         moduleId = owner?.module.id;
       }
+      if (role?.placement === 'has-backup') return add('R1', path, `Роль "${name}" ставится ядром автоматически на серверы с данными для бэкапа и на контроллер; вручную её назначить нельзя.`, 'Уберите роль с сервера: она появится сама, когда модуль backup включён.');
       if (role?.placement === 'link-from') return add('R1', path, `Роль "${name}" ставится ядром автоматически на серверы, стоящие входом связи (links[].from); вручную её назначить нельзя.`, 'Уберите роль с сервера: добавьте связь с этим сервером в поле from.');
       if (!role) return add('R1', path, `Роль "${name}" неизвестна: её не объявляет ни ядро, ни один модуль.`, 'Выберите роль из списка модулей.');
       // ingress включается полем сервера, остальные модули должны быть в modules

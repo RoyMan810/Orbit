@@ -12,13 +12,11 @@ import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { parseStoredTopology, type Topology } from '../topology/types.ts';
-import { readRoleSecrets } from './role-secrets.ts';
+import { MASKED, readRoleSecrets } from './role-secrets.ts';
 import { fetchStatuses, setPointStatuses } from './statuses.ts';
 
 const FIRST_RUN_MS = 5_000;
 const MAX_ALERT_PAGES = 50;
-/** Значение секретной Variable для служебного пользователя Komodo (стенд M2): настоящего секрета в нём нет. */
-const MASKED = '#########';
 
 export type MonitorClient = Pick<KomodoClient, 'executeTerminal' | 'listStacks' | 'listAlerts'> & Pick<StackApi, 'getVariable'>;
 interface Logger {
@@ -83,7 +81,7 @@ async function stackStates(c: MonitorClient, o: MonitoringOptions): Promise<Stac
 async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) {
   const out: NonNullable<NonNullable<HookOutput['checks']>['signals']> = [];
   // без fallback на Variables: служебному пользователю они приходят маской, хук получил бы 401 и выдал ложный отказ
-  const load = o.loadSecrets ?? ((_cl, m, r, sv) => readRoleSecrets(o.config.secretsDir, sv, m, r));
+  const load = o.loadSecrets ?? ((_cl, m, r, sv) => readRoleSecrets(o.config.secretsDir, sv, m, r, o.registry.get(m)?.roles[r]?.checks_secrets ?? []));
   const noSecrets: string[] = [];
   // полный цикл: каждый хук checks выполнен и ответил ok; только тогда отсутствие сигнала значит, что проверки больше нет
   let complete = true;

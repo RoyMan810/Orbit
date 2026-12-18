@@ -1,0 +1,64 @@
+// Восстановление панели перевыпускает ключи потребителей (решение заказчика): фон ставит пометку, Variable не пишется.
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fakeKomodo } from '../../test/fake-komodo.ts';
+import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
+import { openDb, type Db } from '../db/index.ts';
+import { formatMessage } from '../notifier/texts.ts';
+import { readRegrant, readRotated } from '../monitoring/role-secrets.ts';
+import { defaultHealth, type RestoreDeps } from './restore.ts';
+
+let db: Db;
+let dir: string;
+let k: ReturnType<typeof fakeKomodo>;
+const topo = () => {
+  const t = singleServer();
+  t.servers[0].roles.push('test-consumer');
+  t.modules['test-consumer'] = {};
+  return t;
+};
+const deps = (registry = fixtureRegistry()): RestoreDeps => ({
+  db, registry, log: { warn: vi.fn(), error: vi.fn() }, config: { secretsDir: dir, dataDir: dir, komodoUrl: 'https://k', orbitDomain: 'o.example.com' },
+  client: { ...k.api, executeTerminal: async () => ({ lines: ['/test-panel running 0'], exitCode: 0 }) } as never, healthWatchMs: 0, sleep: async () => {},
+} as never);
+
+beforeEach(() => {
+  db = openDb(':memory:');
+  k = fakeKomodo();
+  dir = mkdtempSync(join(tmpdir(), 'orbit-restore-grant-'));
+  db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(topo()));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+
+describe('пометка перевыпуска ключей потребителей при восстановлении поставщика', () => {
+  it('после wire и health пометка записана, grant не вызывается, Variable и файл роли не пишутся', async () => {
+    const r = await defaultHealth(deps(), 'main', ['test-panel.test-panel']);
+    expect(r).toMatchObject({ ok: true, regrant: ['test-consumer.test-consumer на main (API_TOKEN)'] });
+    expect(readRegrant(db)).toEqual([{ variable: 'TEST_CONSUMER_API_TOKEN', phase: 'grant' }]);
+    expect(k.variables.has('TEST_CONSUMER_API_TOKEN')).toBe(false);
+    expect(existsSync(join(dir, 'roles', 'main.test-consumer.test-consumer.json'))).toBe(false);
+    expect(readRotated(db)).toEqual([]);
+  });
+
+  it('хук grant поставщика не нужен: он в восстановлении не вызывается', async () => {
+    const registry = fixtureRegistry();
+    registry.get('test-panel')!.hooks!.grant = 'hooks/missing.ts';
+    expect(await defaultHealth(deps(registry), 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, regrant: ['test-consumer.test-consumer на main (API_TOKEN)'] });
+  });
+
+  it('потребителей нет: пометок нет', async () => {
+    db.prepare("UPDATE drafts SET body = ? WHERE id = 'applied'").run(JSON.stringify(singleServer()));
+    expect(await defaultHealth(deps(), 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, regrant: [] });
+    expect(readRegrant(db)).toEqual([]);
+  });
+});
+
+describe('итог восстановления', () => {
+  it('говорит, какие ключи будут перевыпущены и что нужен план', () => {
+    const text = formatMessage('backup.restore', { server: 'main', ok: true, regrant: ['bot.web на main (REMNAWAVE_API_KEY)'] });
+    expect(text).toContain('Ключи будут перевыпущены: bot.web на main (REMNAWAVE_API_KEY)');
+    expect(text).toContain('Примените план');
+  });
+});

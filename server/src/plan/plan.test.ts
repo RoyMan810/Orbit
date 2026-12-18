@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer, twoServers } from '../../test/topology-fixtures.ts';
+import { appliedAfter } from '../apply/apply.ts';
 import { buildPlan } from './plan.ts';
+import { emptyTopology, type Topology } from '../topology/types.ts';
 
 const plan = (t = singleServer()) => {
   const registry = fixtureRegistry();
@@ -122,5 +124,59 @@ describe('D1: параметры роли, которые читает толь�
   });
   it('без изменений план роли пуст', () => {
     expect(make(topo('a'), topo('a')).filter((id) => id.startsWith('main-dummy-web:'))).toEqual([]);
+  });
+});
+
+describe('шаг topology.save: правка без стеков и файлов', () => {
+  const base = { ...emptyTopology(['198.51.100.7']), domains: { controller: 'orbit.example.com' } };
+  const build = (topology: Topology, applied: Topology | null) => buildPlan({ topology, applied, registry: fixtureRegistry(), komodo: { stacks: {}, variables: [] } });
+  const ids = (p: { steps: { kind: string }[] }) => p.steps.map((s) => s.kind);
+
+  it('auto_update и backups.schedule дают один шаг с путями и diff; hash стабилен', () => {
+    const draft = { ...base, modules: { remnawave: { auto_update: true } }, backups: { schedule: '0 3 * * *' } } as Topology;
+    const p = build(draft, base);
+    expect(ids(p)).toEqual(['topology.save']);
+    expect(p.steps[0]).toMatchObject({ dangerous: false, summary: 'Сохранить настройки Orbit: backups.schedule, modules.remnawave.auto_update' });
+    expect(p.steps[0].diff).toContain('+      "auto_update": true');
+    expect(build(structuredClone(draft), structuredClone(base)).hash).toBe(p.hash);
+  });
+
+  it('первое применение (applied = null) тоже сохраняет; после применения план пуст', () => {
+    const draft = { ...base, backups: { schedule: '0 3 * * *' } } as Topology;
+    expect(ids(build(draft, null))).toEqual(['topology.save']);
+    expect(build(draft, draft).steps).toEqual([]);
+    expect(build(emptyTopology(), null).steps).toEqual([]);
+  });
+});
+
+describe('недоступный сервер', () => {
+  it('шаги сервера не в состоянии Ok пропущены с предупреждением, остальные остаются', () => {
+    const registry = fixtureRegistry();
+    const full = buildPlan({ topology: twoServers(), applied: null, registry, komodo: { stacks: {}, variables: [] } });
+    const p = buildPlan({ topology: twoServers(), applied: null, registry, unreachable: { sub: 'NotOk' }, komodo: { stacks: {}, variables: [] } });
+    expect(full.steps.some((s) => s.server === 'sub')).toBe(true);
+    expect(p.steps.some((s) => s.server === 'sub')).toBe(false);
+    expect(p.steps.length).toBe(full.steps.filter((s) => s.server !== 'sub').length);
+    expect(p.warnings?.join(' ')).toContain('Сервер sub недоступен (NotOk)');
+    expect(p.hash).not.toBe(full.hash);
+  });
+});
+
+describe('applied после применения с пропущенным сервером', () => {
+  const stack = { config: { server_id: 'k1' } } as never;
+  it('удалённая с недоступного сервера роль возвращается в план, когда сервер ответил', () => {
+    const registry = fixtureRegistry();
+    const before = twoServers();
+    const draft = twoServers();
+    draft.servers[1].roles = ['ingress'];
+    draft.servers[1].role_config = { 'test-sub': { x: 1 } };
+    const komodo = { stacks: { 'sub-test-sub': stack }, variables: [] };
+    const first = buildPlan({ topology: draft, applied: before, registry, unreachable: { sub: 'NotOk' }, komodo });
+    expect(first.skipped_servers).toEqual(['sub']);
+    const next = appliedAfter(draft, before, first.skipped_servers!, registry);
+    expect(next.servers.find((x) => x.id === 'sub')).toEqual(before.servers[1]);
+    const again = buildPlan({ topology: draft, applied: next, registry, orbitStacks: ['sub-test-sub'], komodo });
+    expect(again.steps.some((s) => s.id === 'sub-test-sub:stack.remove')).toBe(true);
+    expect(appliedAfter(draft, null, ['sub'], registry).servers.map((x) => x.id)).toEqual(['main']);
   });
 });

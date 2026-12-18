@@ -1,0 +1,109 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "orbit-backup-job",
+  "title": "Задание и итог контейнера бэкапа Orbit (ADR 0007)",
+  "description": "Задание передаётся последним аргументом `orbit-backup <mode> <base64 JSON>`. Тома и файлы подключает Orbit ключами `-v` команды `docker compose run`: том `<volume>` в `/backup/volumes/<name>:ro`, файл хоста `<path>` в `/backup/files/<name>:ro` (для restore без `:ro`), каталог `local_dir` в `/archive`. Приватный ключ age (verify, restore) контейнер забирает curl по одноразовой ссылке key_url в /dev/shm; в stdin и команду ключ не передаётся. Последняя строка stdout контейнера: JSON по `#/definitions/result`.",
+  "definitions": {
+    "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$", "description": "Имя элемента в архиве: <модуль>.<роль>[.<что>]" },
+    "postgres": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "container", "database", "user"],
+      "properties": {
+        "name": { "$ref": "#/definitions/name" },
+        "container": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", "description": "Имя контейнера БД (docker exec)" },
+        "database": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
+        "user": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
+        "verify_image": { "type": "string", "description": "verify: образ postgres того же digest для временного восстановления" },
+        "verify_tables": { "type": "array", "items": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$" }, "description": "verify: таблицы, которые должны быть непустыми" },
+        "migrations_table": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$", "description": "verify: таблица ревизии миграций (_prisma_migrations, alembic_version)" }
+      }
+    },
+    "job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "mode", "server", "level", "postgres", "volumes", "files"],
+      "properties": {
+        "version": { "const": 1 },
+        "mode": { "enum": ["run", "verify", "restore", "put", "get"], "description": "put: отправить копию из /archive на контроллер (PUT на transfer_url); get: забрать копию с контроллера в /archive" },
+        "server": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "scope": { "enum": ["svc", "ctl"], "default": "svc", "description": "run: svc = данные сервисов сервера, ctl = контроллер; входит в имя файла, чтобы ротации не пересекались" },
+        "level": { "enum": ["daily", "weekly", "monthly", "pre_update", "pre_restore", "manual"] },
+        "keep": { "type": "integer", "minimum": 1, "description": "run: сколько копий этого уровня хранить в /archive (ротация по префиксу <server>-<scope>-<level>-); последняя удачная не удаляется" },
+        "age_recipient": { "type": "string", "pattern": "^age1[0-9a-z]{58}$", "description": "run: публичный ключ X25519" },
+        "key_url": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/api/backup/key/[A-Za-z0-9_-]{43,}$", "description": "verify, restore: одноразовая ссылка на приватный ключ age (живёт до 10 минут, одно использование)" },
+        "transfer_url": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/api/backup/(upload|transfer)/[A-Za-z0-9_-]{43,}$", "description": "put: ссылка загрузки (upload), get: ссылка скачивания (transfer); одноразовые" },
+        "file": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*-(svc|ctl)-[a-z_]+-[0-9]{8}T[0-9]{6}Z\\.tar\\.gz\\.age$", "description": "verify, restore, put, get: имя копии в /archive: <server>-<scope>-<level>-<UTC>.tar.gz.age" },
+        "postgres": { "type": "array", "items": { "$ref": "#/definitions/postgres" } },
+        "volumes": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/volumes/<name>" },
+        "files": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/files/<name>: данные, которые restore заменяет целиком (каталоги data, uploads)" },
+        "compare_files": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/files/<name>, которые restore не перезаписывает, а сравнивает по хешу (.env: секреты живут в Komodo)" },
+        "no_start": { "type": "boolean", "description": "restore: остановленные контейнеры stop не запускать (ни при успехе, ни при сбое): их поднимет выкатка стека (откат обновления с прежним образом)" },
+        "stop": { "type": "array", "items": { "type": "string" }, "description": "restore: контейнеры приложения, остановить до и запустить после" },
+        "pre": {
+          "type": "array",
+          "description": "run: команды до архивации (только задание контроллера: km database backup). Строки собирает ядро, не модуль",
+          "items": { "type": "string" }
+        },
+        "telegram": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "chat_id": { "type": "string" },
+            "thread_id": { "type": "integer" },
+            "part_mib": { "type": "integer", "minimum": 1, "maximum": 45, "default": 45 },
+            "attempts": { "type": "integer", "minimum": 1, "maximum": 10, "default": 5 }
+          },
+          "description": "Токен бота берётся из env TELEGRAM_BOT_TOKEN стека ([[ORBIT_TELEGRAM_BOT_TOKEN]]), в задании его нет"
+        }
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["ok", "mode"],
+      "properties": {
+        "ok": { "type": "boolean", "description": "run: файл копии появился в /archive; verify, restore: все проверки прошли" },
+        "mode": { "enum": ["run", "verify", "restore", "put", "get"] },
+        "file": { "type": "string" },
+        "bytes": { "type": "integer" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "seconds": { "type": "integer" },
+        "pruned": { "type": "array", "items": { "type": "string" } },
+        "telegram": {
+          "type": "object",
+          "properties": {
+            "status": { "enum": ["sent", "failed", "disabled"] },
+            "parts": { "type": "integer" },
+            "error": { "type": "string", "description": "Без токена и без полного ответа Telegram (в ответе имя чата)" }
+          }
+        },
+        "checks": {
+          "type": "array",
+          "description": "verify: по каждому postgres",
+          "items": {
+            "type": "object",
+            "required": ["name", "ok"],
+            "properties": {
+              "name": { "type": "string" },
+              "ok": { "type": "boolean" },
+              "rows": { "type": "object", "additionalProperties": { "type": "integer" } },
+              "migration": { "type": "string" },
+              "missing_tables": { "type": "array", "items": { "type": "string" }, "description": "таблиц verify_tables не было уже на момент копии" },
+              "error": { "type": "string" }
+            }
+          }
+        },
+        "files": {
+          "type": "array",
+          "description": "restore: сравнение compare_files из копии с текущими по хешу; эти файлы не перезаписываются",
+          "items": { "type": "object", "required": ["name", "same"], "properties": { "name": { "type": "string" }, "same": { "type": "boolean" } } }
+        },
+        "error": { "type": "string" },
+        "exists": { "type": "boolean", "description": "get: файл с таким именем уже есть в /archive и не перезаписан; sha256 в итоге его, а не скачанного" }
+      }
+    }
+  },
+  "$ref": "#/definitions/job"
+}

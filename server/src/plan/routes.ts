@@ -10,7 +10,11 @@ import { RenderError } from '../render/render.ts';
 import { emptyTopology, parseStoredTopology, type Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { join } from 'node:path';
+import { collectBackupToken } from '../backup/token.ts';
 import { collectFirewall } from '../firewall/observe.ts';
+import { readPins } from '../updates/pins.ts';
+import { collectServicePermissions } from './service-permissions.ts';
+import { collectRoleSecrets, readRegrant } from '../monitoring/role-secrets.ts';
 import { collectMonitoring, type MonitoringInfo } from '../monitoring/collect.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
 
@@ -49,9 +53,11 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       let monitoring: MonitoringInfo | null | undefined = null;
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
-        const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook });
+        const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook, fresh: opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined });
         monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
-        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, monitoring, komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+        const roleSecrets = await collectRoleSecrets({ db, client, registry, topology, secretsDir: opts.secretsDir });
+        const unreachable = Object.fromEntries((await client.listServers()).filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
+        return buildPlan({ topology, applied, registry, unreachable, orbitStacks, health: readHealth(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
@@ -101,7 +107,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
           running = false;
           return reply.code(400).send({ error: 'confirm_dangerous', message: 'В плане есть опасные шаги, нужно отдельное подтверждение' });
         }
-        const checked = await checkOptions(r.topology, request.session!.jwt);
+        const checked = await checkOptions(r.topology, readTopology('applied'), request.session!.jwt);
         if (checked.errors.length) {
           running = false;
           return reply.code(400).send({ error: 'option_invalid', message: checked.errors.join('; ') });
@@ -187,12 +193,15 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         // эта роль не размещена или без стека: пробуем следующую
       }
     }
-    const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role) : {};
+    const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role, undefined, opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined) : {};
     return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, hookRunOptions(manifest, opts.hook));
   }
 
-  /** CR-18: «перед применением значение проверяется снова». Ошибки значений; хук недоступен: предупреждение, не отказ. */
-  async function checkOptions(topology: Topology, jwt: string): Promise<{ errors: string[]; warnings: string[] }> {
+  /**
+   * CR-18: «перед применением значение проверяется снова». Отказ только для значения, выбранного после прошлого применения;
+   * уже применённое значение, которого нет в списке (панель перенесена и ещё пуста, A11), и недоступный хук дают предупреждение.
+   */
+  async function checkOptions(topology: Topology, applied: Topology | null, jwt: string): Promise<{ errors: string[]; warnings: string[] }> {
     const errors: string[] = [];
     const warnings: string[] = [];
     for (const p of placedRoles(topology, registry)) {
@@ -205,8 +214,14 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         for (const [field, list] of Object.entries(out.options ?? {})) {
           if (!Array.isArray(list) || !list.length) continue;
           const allowed = list.map((x) => (x && typeof x === 'object' ? (x as { const?: unknown }).const : x));
-          const value = p.server.role_config?.[p.name]?.[field] ?? topology.modules[manifest.id]?.config?.[field];
-          if (value !== undefined && !allowed.includes(value)) errors.push(`Сервер ${p.server.id}, роль ${p.name}: значение ${field}=${JSON.stringify(value)} нет в списке допустимых (${allowed.map(String).join(', ')})`);
+          const valueIn = (t: Topology | null) => {
+            const srv = t?.servers.find((x) => x.id === p.server.id);
+            return srv?.roles.includes(p.name) ? (srv.role_config?.[p.name]?.[field] ?? t!.modules[manifest.id]?.config?.[field]) : undefined;
+          };
+          const value = valueIn(topology);
+          if (value === undefined || allowed.some((a) => JSON.stringify(a) === JSON.stringify(value))) continue;
+          if (JSON.stringify(value) === JSON.stringify(valueIn(applied))) warnings.push(`Сервер ${p.server.id}, роль ${p.name}: применённого значения ${field}=${JSON.stringify(value)} нет в списке допустимых (${allowed.map(String).join(', ')})`);
+          else errors.push(`Сервер ${p.server.id}, роль ${p.name}: значение ${field}=${JSON.stringify(value)} нет в списке допустимых (${allowed.map(String).join(', ')})`);
         }
       } catch (e) {
         warnings.push(`Сервер ${p.server.id}, роль ${p.name}: допустимые значения не проверены (хук options недоступен: ${msg(e)})`);

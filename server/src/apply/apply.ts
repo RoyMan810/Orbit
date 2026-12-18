@@ -7,15 +7,17 @@ import { runCheck } from '../firewall/check.ts';
 import { collectFirewall } from '../firewall/observe.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure } from '../journal.ts';
+import { applyBackupToken } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
-import { syncRoleSecrets } from '../monitoring/role-secrets.ts';
+import { applyServicePermissions } from '../plan/service-permissions.ts';
+import { clearRotated, MASKED, readRoleSecrets, readRegrant, readRotated, recordRotation, syncRoleSecrets, writeRegrant, type Rotated } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
-import { buildContext, variableName } from '../render/context.ts';
+import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
 
 export type ApplyEvent =
@@ -45,6 +47,28 @@ export interface ApplyDeps {
   monitoring?: MonitoringInfo | null;
   /** Каталог секретов контроллера: сюда пишутся секреты ролей для хука checks в фоне (CR-28 п. 1). */
   secretsDir?: string;
+  /** Фон (автообновление, CR-30): секреты хуков берутся из файла роли в этом каталоге, а не из Variables Komodo (служебному пользователю они приходят маской). */
+  roleSecretsDir?: string;
+  /** false: applied не пишется и config.applied не отправляется (служебный прогон хуков, например после восстановления). По умолчанию true. */
+  recordApplied?: boolean;
+}
+
+/**
+ * Топология для записи в applied: пропущенные (недоступные) серверы остаются как были в прежнем applied (нет там, нет и здесь),
+ * а модули, стоящие на них, берутся из прежнего applied целиком, чтобы K1/D1/I3 и remove вернулись в план, когда сервер ответит.
+ * shortcut: модуль общий для серверов, поэтому его остальные стеки при следующем плане получат лишний K1/D1 (идемпотентно).
+ */
+export function appliedAfter(topology: Topology, prev: Topology | null, skipped: string[], registry: ModuleRegistry): Topology {
+  if (!skipped.length) return topology;
+  const out: Topology = { ...topology, servers: topology.servers.filter((x) => !skipped.includes(x.id)), modules: { ...topology.modules } };
+  for (const id of skipped) {
+    const old = prev?.servers.find((x) => x.id === id);
+    if (old) out.servers.push(old);
+  }
+  for (const m of new Set(placedRoles(topology, registry).filter((p) => skipped.includes(p.server.id) && p.moduleId).map((p) => p.moduleId!))) {
+    if (prev?.modules[m]) out.modules[m] = prev.modules[m];
+  }
+  return out;
 }
 
 /**
@@ -66,7 +90,7 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
-const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets']);
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions', 'backup.token']);
 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
 const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
@@ -80,18 +104,34 @@ export function reloadCommand(d: { run_directory: string; project_name: string; 
   return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service!)} sh -c ${q(d.command!)}`;
 }
 
-/** Секреты роли для хука: только объявленные в stack.secrets; значения по getVariable от имени администратора. */
-export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string): Promise<Record<string, string>> {
+/**
+ * Секреты роли для хука: только объявленные в stack.secrets и hook_secrets; значения по getVariable от имени администратора.
+ * background (CR-30): значения из файла роли, только update_secrets. Значение-маска Komodo хуку не отдаётся никогда.
+ * fresh (сеанс администратора): ключи с пометкой rotated берутся из файла роли, Variable в Komodo ещё старая (токен после восстановления, A11).
+ */
+export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string, background?: { secretsDir: string; server: string }, fresh?: { db: Db; secretsDir: string }): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  const stack = registry.get(moduleId)?.roles[role]?.stack;
-  for (const s of [...(stack?.secrets ?? []), ...(stack?.hook_secrets ?? [])]) {
-    try {
-      out[s] = (await client.getVariable(variableName(moduleId, s))).value;
-    } catch (e) {
-      // Variable ещё нет (до install): хук получает только существующие секреты
-      if (!(e instanceof KomodoError)) throw e;
+  const r = registry.get(moduleId)?.roles[role];
+  if (background) {
+    Object.assign(out, await readRoleSecrets(background.secretsDir, background.server, moduleId, role, r?.update_secrets ?? []));
+  } else {
+    for (const s of [...(r?.stack?.secrets ?? []), ...(r?.stack?.hook_secrets ?? [])]) {
+      try {
+        out[s] = (await client.getVariable(variableName(moduleId, s))).value;
+      } catch (e) {
+        // Variable ещё нет (до install): хук получает только существующие секреты
+        if (!(e instanceof KomodoError)) throw e;
+      }
+    }
+    const keys = [...(r?.stack?.secrets ?? []), ...(r?.stack?.hook_secrets ?? [])];
+    if (fresh) {
+      for (const x of readRotated(fresh.db).filter((y) => y.module === moduleId && y.role === role && keys.includes(y.key))) {
+        const v = (await readRoleSecrets(fresh.secretsDir, x.server, moduleId, role, [x.key]))?.[x.key];
+        if (v) out[x.key] = v;
+      }
     }
   }
+  for (const [k, v] of Object.entries(out)) if (v === MASKED) delete out[k];
   return out;
 }
 
@@ -212,6 +252,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   let roleSecretsDone = false;
+  let flushedRotated = false;
+  const deployedOk = new Set<string>();
+  // сеанс администратора: секреты, выпущенные хуками в фоне, переносятся из файла роли в Variables; пометки снимаются после успеха
+  const syncRoles = async (secretsDir: string) => {
+    const synced: Rotated[] = [];
+    const hidden = await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir, rotated: readRotated(db), save: (n, v) => saveVariable(client, n, v), onSynced: (r) => synced.push(r) });
+    clearRotated(db, synced);
+    return hidden;
+  };
   const exec = async (s: Step): Promise<string | undefined> => {
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
@@ -280,7 +329,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         db.prepare('INSERT INTO firewall_apply (server, started_at) VALUES (?, ?) ON CONFLICT (server) DO UPDATE SET started_at = excluded.started_at').run(s.server, new Date(Date.now() + 30_000).toISOString());
         // проверка снаружи исход шага не меняет
         try {
-          await runCheck({ db, client, registry, topology: d.topology }, await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions }, [s.server]));
+          await runCheck({ db, client, registry, topology: d.topology }, await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions, fresh: d.secretsDir ? { db, secretsDir: d.secretsDir } : undefined }, [s.server]));
         } catch {
           // результат прошлой проверки остаётся, экран покажет его время
         }
@@ -291,8 +340,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         return;
       case 'monitoring.role-secrets':
         if (!d.secretsDir) throw new PlanError('Каталог секретов контроллера не задан');
-        (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
+        (await syncRoles(d.secretsDir)).forEach((v) => known.add(v));
         roleSecretsDone = true;
+        return;
+      case 'backup.token':
+        if (!d.secretsDir) throw new PlanError('Каталог секретов контроллера не задан');
+        (await applyBackupToken(s, { db, client, secretsDir: d.secretsDir, save: (n, v) => saveVariable(client, n, v) })).forEach((v) => known.add(v));
+        return;
+      case 'service.permissions':
+        await applyServicePermissions(s, client);
         return;
       case 'monitoring.alerter':
         await applyAlerter(s, client);
@@ -308,7 +364,12 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         // хук remove работает с ролью, которой уже нет в черновике: контекст из применённой топологии
         const topo = data.applied ? d.applied! : d.topology;
         const server = (data.server as string | undefined) ?? s.server;
-        const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role);
+        // токен, выпущенный фоном, действует только в файле роли: до хуков переносим его в Variable, иначе wire увидит отозванный токен и выпустит лишний
+        if (d.secretsDir && !d.roleSecretsDir && !flushedRotated) {
+          flushedRotated = true;
+          if (readRotated(db).length) (await syncRoles(d.secretsDir)).forEach((v) => known.add(v));
+        }
+        const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role, d.roleSecretsDir ? { secretsDir: d.roleSecretsDir, server } : undefined);
         Object.values(roleSecrets).forEach((v) => known.add(v));
         const out: HookOutput = await runHook(
           file,
@@ -330,12 +391,20 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         if (data.hook === 'grant') {
           if (!out.secret) throw new HookError(`Хук grant (${moduleId}) не вернул secret`);
           await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
+          // перевыпуск после восстановления: ключ записан, осталось перезапустить потребителей (повторный grant выпустил бы лишний токен)
+          const marks = readRegrant(db);
+          if (marks.some((x) => x.variable === data.variable)) writeRegrant(db, marks.map((x) => (x.variable === data.variable ? { ...x, phase: 'deploy' as const } : x)));
         }
         const stack = registry.get(moduleId)!.roles[role].stack;
         for (const [k, v] of Object.entries(out.secrets ?? {})) {
           if (stack?.secrets?.includes(k)) { if (!produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v); }
           // hook_secrets (например, токен, выпущенный в wire) нельзя отложить до variable.create: сохраняем сразу
-          else if (stack?.hook_secrets?.includes(k)) await saveVariable(client, variableName(moduleId, k), v);
+          else if (stack?.hook_secrets?.includes(k)) {
+            const r = registry.get(moduleId)!.roles[role];
+            // фон (автообновление): Variable не пишем (права служебного ключа на запись не проверены), значение идёт в файл роли и помечается для плана администратора
+            if (d.roleSecretsDir && [...(r.update_secrets ?? []), ...(r.checks_secrets ?? [])].includes(k)) await recordRotation(db, d.roleSecretsDir, { server, module: moduleId, role, key: k }, v);
+            else await saveVariable(client, variableName(moduleId, k), v);
+          }
         }
         return out.status === 'degraded' ? out.message : undefined;
       }
@@ -395,6 +464,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
     try {
       const note = await exec(s);
+      // только принудительный деплой перезапускает контейнер с новым значением Variable (K1); обычный DeployStackIfChanged пометку regrant не снимает
+      if (s.kind === 'stack.deploy' && s.data?.force) deployedOk.add(s.stack);
       track(s);
       if (isHealth(s)) writeHealth(db, s.stack, note ? 'degraded' : 'ok', note ? scrub(String(note)) : undefined);
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
@@ -405,7 +476,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       if (unknown && (RECONCILABLE.has(s.kind) || (s.kind === 'hook' && s.data?.hook === 'grant'))) {
         try {
           const fresh = await d.replan();
-          if (!fresh.steps.some((x) => x.id === s.id)) {
+          // шаг сервера, который сейчас недоступен, в свежем плане отфильтрован: это не «применено»
+          if (!fresh.steps.some((x) => x.id === s.id) && !fresh.skipped_servers?.includes(s.server)) {
             track(s);
             if (s.kind === 'file.write') written.push(writtenOf(s)); // подтверждено сверкой: откат должен знать и об этой записи
             emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
@@ -446,18 +518,31 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
   }
 
-  if (status === 'succeeded') {
+  // перевыпуск после восстановления панели: пометка снимается, когда стеки всех потребителей Variable передеплоены (сбой, неизвестный исход, недоступный сервер оставляют её)
+  const marks = readRegrant(db);
+  if (marks.length) {
+    const all = placedRoles(d.topology, registry);
+    const left = marks.filter((m) => {
+      const stacks = all.filter((p) => p.moduleId && p.role.stack?.secrets?.some((k) => variableName(p.moduleId!, k) === m.variable)).map((p) => `${p.server.id}-${p.name}`);
+      return stacks.length > 0 && (m.phase === 'grant' || !stacks.every((n) => deployedOk.has(n))); // потребителей больше нет: пометка не нужна
+    });
+    if (left.length !== marks.length) writeRegrant(db, left);
+  }
+
+  const record = d.recordApplied !== false;
+  if (status === 'succeeded' && record) {
     // роли нет в топологии: запись о проверке не нужна
     const names = orbitStackNames(d.topology, null, registry);
     for (const r of db.prepare('SELECT stack FROM health_state').all() as { stack: string }[]) {
       if (!names.includes(r.stack)) db.prepare('DELETE FROM health_state WHERE stack = ?').run(r.stack);
     }
     // прежде всего фиксируем применённое состояние: оно нужно следующему плану
+    const next = appliedAfter(d.topology, d.applied, plan.skipped_servers ?? [], registry);
     const before = d.applied ? JSON.stringify(d.applied, null, 2) : '';
-    const after = JSON.stringify(d.topology, null, 2);
+    const after = JSON.stringify(next, null, 2);
     db.prepare(
       'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-    ).run('applied', JSON.stringify(d.topology), d.author, new Date().toISOString());
+    ).run('applied', JSON.stringify(next), d.author, new Date().toISOString());
     addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
   }
   // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
@@ -465,7 +550,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   if (status === 'succeeded' && d.monitoring !== undefined) syncChecks(db, d.monitoring?.catalog.checks ?? []);
   if (status === 'succeeded' && d.secretsDir && !roleSecretsDone) {
     try {
-      (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
+      (await syncRoles(d.secretsDir)).forEach((v) => known.add(v));
     } catch (e) {
       // применение выполнено, но фоновые проверки без секретов будут пропускаться: статус failed с понятной причиной
       softFail = true;
@@ -475,7 +560,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   if (softFail && status === 'succeeded') status = 'failed';
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
-  if (status === 'succeeded' && plan.steps.length) {
+  if (status === 'succeeded' && record && plan.steps.length) {
     const shown = plan.steps.slice(0, 8).map((s) => s.summary);
     if (plan.steps.length > 8) shown.push(`и ещё ${plan.steps.length - 8}`);
     enqueue(db, 'config.applied', { summary: shown.join('; ') });

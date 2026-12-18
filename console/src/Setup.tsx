@@ -1,7 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { KeyReveal } from './Settings.tsx';
+import { SetupRestore } from './SetupRestore.tsx';
+import { text } from './text.ts';
 
 interface State {
-  steps: { addresses: boolean; admin: boolean; telegram: boolean };
+  steps: { addresses: boolean; admin: boolean; telegram: boolean; backupKey: boolean };
+  backupKeyCreated: boolean;
   orbitDomain: string;
   komodoHost: string;
   adminAllow: string[];
@@ -29,9 +33,12 @@ export function Setup() {
   const [saved, setSaved] = useState(false);
   const [tg, setTg] = useState({ token: '', chat_id: '', topic_id: '' });
   const [tgSent, setTgSent] = useState(false);
+  const [backupKey, setBackupKey] = useState<string | null>(null);
   const [relogin, setRelogin] = useState(false);
   const [rlCode, setRlCode] = useState('');
   const [rlTotp, setRlTotp] = useState(false);
+  // первый экран: новая установка или восстановление из бэкапа (ТЗ 14.2); если шаги уже начаты, выбора нет
+  const [mode, setMode] = useState<'new' | 'restore' | null>(null);
 
   async function load() {
     const { status, data } = await api('/api/setup/state');
@@ -66,6 +73,18 @@ export function Setup() {
   if (fatal) return <p role="alert">{fatal}</p>;
   if (!state) return <p>Загрузка…</p>;
   const { steps } = state;
+  const started = steps.addresses || steps.admin || steps.telegram || steps.backupKey;
+  if (!started && mode === null) {
+    return (
+      <main>
+        <h1>Первый запуск Orbit</h1>
+        <p><button onClick={() => setMode('new')}>Новая установка</button></p>
+        <p><button onClick={() => setMode('restore')}>Восстановить из бэкапа</button></p>
+        <p><small>Восстановление: копия контроллера и приватный ключ age. Текущая установка будет заменена.</small></p>
+      </main>
+    );
+  }
+  if (!started && mode === 'restore') return <SetupRestore onBack={() => setMode(null)} />;
   const submit = (f: () => Promise<void>) => (e: FormEvent) => { e.preventDefault(); void f(); };
 
   return (
@@ -131,6 +150,21 @@ export function Setup() {
         </section>
       )}
 
+      {steps.telegram && !codes && (
+        <section>
+          <h2>4. {text.backupKey.title} {steps.backupKey && '(готово)'}</h2>
+          {!steps.backupKey && !backupKey && (
+            <>
+              <p>{text.backupKey.warning}</p>
+              <button onClick={() => void run('/api/setup/backup-key', state.backupKeyCreated ? { regenerate: true } : {}, (d) => { setBackupKey(d.privateKey as string); return load(); })}>
+                {state.backupKeyCreated ? text.backupKey.regenerate : text.backupKey.create}
+              </button>
+            </>
+          )}
+          {!steps.backupKey && backupKey && <KeyReveal privateKey={backupKey} onDone={() => void run('/api/setup/backup-key/confirm', {}, () => { setBackupKey(null); return load(); })} />}
+        </section>
+      )}
+
       {relogin && (
         <section>
                 <form onSubmit={submit(() => run('/api/setup/relogin', { username: state.adminUsername ?? '', password, code: rlCode }, (d) => { if (d.totp) setRlTotp(true); else { setRelogin(false); setMessage('Вход выполнен.'); if (!steps.admin && !rlTotp) return load(); if (!steps.admin) return run('/api/setup/admin/totp', { code: '-' }, (r) => { const c = r.recoveryCodes as string[]; setCodes(c.length ? c : null); return load(); }); setMessage('Вход выполнен, повторите последнее действие.'); return load(); } }))}>
@@ -142,7 +176,7 @@ export function Setup() {
         </section>
       )}
 
-      {steps.addresses && steps.admin && steps.telegram && (
+      {steps.addresses && steps.admin && steps.telegram && steps.backupKey && (
         <p><button onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/login'; })}>Завершить</button></p>
       )}
     </main>

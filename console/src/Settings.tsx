@@ -6,6 +6,71 @@ import { Link, navigate } from './nav.tsx';
 import { text } from './text.ts';
 
 const t = text.settings;
+const k = text.backupKey;
+
+/** Показ приватного ключа один раз: копирование, файл, обязательное подтверждение. Общий с шагом 4 мастера. */
+export function KeyReveal({ privateKey, onDone }: { privateKey: string; onDone: () => void }) {
+  const [saved, setSaved] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const download = () => {
+    const url = URL.createObjectURL(new Blob([`${privateKey}\n`], { type: 'text/plain' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'age-key.txt';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  return (
+    <div>
+      <p role="alert">{k.warning}</p>
+      <pre>{privateKey}</pre>
+      <button onClick={() => void navigator.clipboard.writeText(privateKey).then(() => setCopied(true))}>{copied ? k.copied : k.copy}</button>{' '}
+      <button onClick={download}>{k.download}</button>
+      <p><label><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> {k.saved}</label></p>
+      <button disabled={!saved} onClick={onDone}>{k.done}</button>
+    </div>
+  );
+}
+
+function BackupKey() {
+  const [cfg, setCfg] = useState<{ age_public: string | null; age_created_at: string | null; notify_success: boolean } | null>(null);
+  const [shown, setShown] = useState<string | null>(null);
+  const [msg, setMsg] = useState<string | null>(null);
+  const load = () => api<NonNullable<typeof cfg>>('/api/settings/backup').then(setCfg, (e: Error) => setMsg(e.message));
+  useEffect(() => void load(), []);
+  const create = async (replace: boolean) => {
+    if (replace && !window.confirm(`${k.replaceConfirm}\n\n${k.replaceWarning}`)) return;
+    setMsg(null);
+    try {
+      setShown((await api<{ privateKey: string }>('/api/settings/backup-key', 'POST', { replace })).privateKey);
+    } catch (e) {
+      setMsg((e as Error).message);
+    }
+    void load();
+  };
+  const notify = (on: boolean) => api('/api/settings/backup-notify', 'PUT', { notify_success: on }).then(load, (e: Error) => setMsg(e.message));
+  return (
+    <>
+      <h3>{k.title}</h3>
+      {shown ? <KeyReveal privateKey={shown} onDone={() => setShown(null)} /> : cfg && (
+        cfg.age_public ? (
+          <>
+            <p>{k.publicKey}: <code>{cfg.age_public}</code>, {k.createdAt.toLowerCase()}: {cfg.age_created_at}</p>
+            <p><small>{k.replaceWarning}</small></p>
+            <button onClick={() => void create(true)}>{k.replace}</button>
+          </>
+        ) : (
+          <>
+            <p>{k.none}</p>
+            <button onClick={() => void create(false)}>{k.create}</button>
+          </>
+        )
+      )}
+      {cfg && <p><label><input type="checkbox" checked={cfg.notify_success} onChange={(e) => void notify(e.target.checked)} /> {k.notify}</label> <small>{k.notifyHint}</small></p>}
+      {msg && <p role="alert">{msg}</p>}
+    </>
+  );
+}
 // Токен в Orbit уже сохранён, а секрет Komodo не обновлён: предупреждение, не отказ
 const SAVED_WITH_WARNING = ['komodo_failed', 'variable_not_secret'];
 
@@ -74,6 +139,7 @@ export function Settings() {
     <>
       <h2>{text.nav.settings}</h2>
       <Telegram />
+      <BackupKey />
       <h3>{t.monitoring}</h3>
       <p>{t.monitoringHint}</p>
       <IssueList issues={d.issues} />

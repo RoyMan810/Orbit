@@ -117,3 +117,32 @@ describe('откат файлов', () => {
     expect(events[0]).toContain('НЕ возвращено');
   });
 });
+
+describe('topology.save', () => {
+  it('единственный шаг: applied записан, ревизия создана, серверы не тронуты', async () => {
+    const step: Step = { id: 'orbit:topology.save', server: 'main', stack: 'orbit', kind: 'topology.save', summary: 'Сохранить настройки Orbit: modules.x', restarts: [], dangerous: false };
+    const { k, run, db } = setup([step], {});
+    expect(await run()).toBe('succeeded');
+    expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeTruthy();
+    expect(db.prepare('SELECT count(*) AS n FROM revisions').get()).toMatchObject({ n: 1 });
+    expect(k.stacks.get('x')!.files.size).toBe(0);
+  });
+});
+
+describe('недоступный сервер и applied', () => {
+  it('сверка: шаг недоступного сервера остаётся «исход неизвестен», applied не пишется', async () => {
+    const { k, run, db } = setup([write('a', 'b', null)], {});
+    k.api.writeStackFileContents.mockRejectedValue(new KomodoError('/write', 504, 'нет ответа'));
+    expect(await run(async () => ({ steps: [], hash: '', skipped_servers: ['main'] }))).toBe('unknown');
+    expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeUndefined();
+  });
+  it('recordApplied: false не пишет applied и не шлёт config.applied', async () => {
+    const k = fakeKomodo();
+    const db = openDb(':memory:');
+    const plan = { steps: [write('a', 'b', null)], hash: '' };
+    k.stacks.set('x', { config: { run_directory: '/opt/x' }, files: new Map() });
+    const r = await runApply({ db, client: k.api as never, registry: fixtureRegistry(), topology: singleServer(), applied: null, plan, replan: async () => plan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 }, recordApplied: false });
+    expect(r).toBe('succeeded');
+    expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeUndefined();
+  });
+});

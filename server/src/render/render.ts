@@ -32,6 +32,21 @@ export interface RenderedStack {
   post_deploy: string;
 }
 
+/** Закреплённая версия образа (таблица image_pins): подменяет строку образа из images.lock в отрисованном compose. */
+export interface ImagePin {
+  module: string;
+  image: string;
+  tag: string;
+  digest: string;
+}
+
+const escRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, (c) => `\\${c}`);
+
+/** Строки `image: repo:tag@sha256:...` с тем же repo заменяются закреплением. */
+export function applyPins(contents: string, pins: ImagePin[]): string {
+  return pins.reduce((acc, p) => acc.replace(new RegExp(`(\\bimage:\\s*)${escRe(p.image)}:[^\\s@]+@sha256:[0-9a-f]{64}`, 'g'), `$1${p.image}:${p.tag}@${p.digest}`), contents);
+}
+
 export interface DesiredState {
   servers: Record<string, { stacks: RenderedStack[] }>;
 }
@@ -66,16 +81,18 @@ hbs.registerHelper('slice', (v: unknown, from: number, to: number) => String(v).
 hbs.registerHelper('eq', (a: unknown, b: unknown) => a === b);
 
 /** null: у роли нет стека (встроенные роли и роли без stack). */
-export function renderRole(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string): RenderedStack | null {
+export function renderRole(topology: Topology, registry: ModuleRegistry, serverId: string, roleName: string, pins: ImagePin[] = []): RenderedStack | null {
   const p = placedRoles(topology, registry).find((x) => x.server.id === serverId && x.name === roleName);
   const spec = p?.role.stack;
   if (!p?.moduleId || !spec) return null;
   const ctx = buildContext(topology, registry, serverId, roleName);
+  const modulePins = pins.filter((x) => x.module === p.moduleId);
   const dir = registry.dirOf(p.moduleId);
   const files = spec.files.map((f) => {
     try {
       const src = readFileSync(join(dir, f.template), 'utf8');
-      return { path: f.path, contents: hbs.compile(src, { strict: true, noEscape: true })(ctx) };
+      const contents = hbs.compile(src, { strict: true, noEscape: true })(ctx);
+      return { path: f.path, contents: modulePins.length ? applyPins(contents, modulePins) : contents };
     } catch (e) {
       throw new RenderError(p.moduleId!, roleName, f.template, (e as Error).message);
     }
@@ -123,12 +140,12 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
   };
 }
 
-export function renderTopology(topology: Topology, registry: ModuleRegistry): DesiredState {
+export function renderTopology(topology: Topology, registry: ModuleRegistry, pins: ImagePin[] = []): DesiredState {
   const servers: DesiredState['servers'] = {};
   for (const s of topology.servers) {
     const stacks: RenderedStack[] = [];
     for (const r of effectiveRoles(topology, registry, s)) {
-      const st = renderRole(topology, registry, s.id, r);
+      const st = renderRole(topology, registry, s.id, r, pins);
       if (st) stacks.push(st);
     }
     servers[s.id] = { stacks };

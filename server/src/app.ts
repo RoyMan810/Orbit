@@ -17,6 +17,20 @@ import { startMonitoring } from './monitoring/scheduler.ts';
 import { startNotifier } from './notifier/queue.ts';
 import { startDeadman } from './notifier/deadman.ts';
 import { registerNotifierRoutes } from './notifier/routes.ts';
+import { registerBackupSettings } from './setup/backup-settings.ts';
+import { registerBackups } from './backup/routes.ts';
+import { startBackupScheduler } from './backup/scheduler.ts';
+import { registerUpdates } from './updates/routes.ts';
+import { registerControllerUpdates, startUpgradeWatcher } from './updates/controller.ts';
+import { maskBackupUrl } from './backup/tokens.ts';
+import { registerTransfer, startTransferCleanup } from './backup/transfer.ts';
+import { registerVerify, startVerifyScheduler } from './backup/verify.ts';
+import { registerRestore, startRestore } from './backup/restore.ts';
+import { startUpdateChecker } from './updates/scheduler.ts';
+import { reconcileInterrupted } from './backup/run.ts';
+import { reconcileKey } from './backup/key.ts';
+import { startRestoreWatcher, unitActive } from './setup/controller-restore.ts';
+import { serviceClient } from './backup/run.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -30,7 +44,7 @@ export async function buildApp(
   const app = Fastify({
     trustProxy: '127.0.0.1',
     // тела запросов и cookie не логируются: в них пароли, токены и сессии
-    logger: { level: config.logLevel, serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: maskHookUrl(r.url), host: r.hostname, remoteAddress: r.ip }) },
+    logger: { level: config.logLevel, serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: maskBackupUrl(maskHookUrl(r.url)), host: r.hostname, remoteAddress: r.ip }) },
      redact: ['req.body', 'req.headers.cookie', 'req.headers.authorization', 'res.headers["set-cookie"]'] },
   });
 
@@ -38,10 +52,31 @@ export async function buildApp(
   const registry = loadModules(config.modulesDir);
 
   markInterruptedProcedures(db);
+  // итог восстановления контроллера из бэкапа: журнал, удаление распакованного архива (после перезапуска Orbit уже с восстановленной БД)
+  const controllerServer = config.controller?.serverName;
+  const restoreWatcher = startRestoreWatcher(db, config, app.log, controllerServer
+    ? async () => { try { return await unitActive(await serviceClient({ config }), controllerServer); } catch { return null; } }
+    : undefined);
+  app.addHook('onClose', async () => restoreWatcher.stop());
+  // итог обновления контроллера (скрипт на хосте пережил перезапуск Orbit): журнал, Telegram, закрытие окна
+  const upgradeWatcher = startUpgradeWatcher(db, config, app.log, async () => (await (await serviceClient({ config })).getVersion()).version);
+  app.addHook('onClose', async () => upgradeWatcher.stop());
+  // прерванная замена ключа бэкапов: файл и публичный ключ в настройках не должны расходиться
+  await reconcileKey(db, config.secretsDir);
+  // сверка каталогов копий серверов, где бэкап прервал рестарт (фоном: Komodo может быть ещё недоступен)
+  void reconcileInterrupted({ db, config, registry, log: app.log }).catch((e: unknown) => app.log.warn({ err: String(e) }, 'сверка прерванных бэкапов'));
   const reload = startIngressReload({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => reload.stop());
   const monitoring = startMonitoring({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => monitoring.stop());
+  const backups = startBackupScheduler({ db, config, registry, log: app.log });
+  app.addHook('onClose', async () => backups.stop());
+  const ops = { db, config, registry, log: app.log };
+  const transferCleanup = startTransferCleanup(ops);
+  const verifier = startVerifyScheduler(ops);
+  app.addHook('onClose', async () => { transferCleanup.stop(); verifier.stop(); });
+  const updates = startUpdateChecker({ db, config, registry, log: app.log, komodoVersion: async () => (await (await serviceClient({ config })).getVersion()).version });
+  app.addHook('onClose', async () => updates.stop());
   const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
   const deadman = startDeadman({ db, log: app.log });
   app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
@@ -55,16 +90,36 @@ export async function buildApp(
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
   const auth = await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain);
 
-  await registerSetup(app, config, db, wizard);
+  await registerSetup(app, config, db, wizard, registry);
 
   app.get('/api/health', async () => ({ status: 'ok' }));
   app.get('/api/journal', async () => listJournal(db));
+  app.get<{ Params: { id: string } }>('/api/procedures/:id', async (request, reply) => {
+    const row = db.prepare('SELECT * FROM procedures WHERE id = ?').get(Number(request.params.id));
+    return row ?? reply.code(404).send({ error: 'not_found', message: 'Процедура не найдена.' });
+  });
   registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
+  registerBackupSettings(app, config, db);
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });
-  registerFirewall(app, db, registry, makeClient);
+  registerFirewall(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerIncidents(app, db, registry);
+  registerBackups(app, { db, config, registry, log: app.log });
+  registerTransfer(app, ops);
+  registerVerify(app, ops);
+  registerRestore(app, ops);
+  // откат обновления: восстановление копии pre_update на том же сервере только для ролей модуля, приложение не стартует до выкатки прежнего образа
+  // (confirm_dangerous уже получен маршрутом rollback); сбой pre_restore не блокирует откат
+  registerUpdates(app, {
+    db, config, registry, log: app.log, clientFor: makeClient,
+    restore: async (a) => {
+      const { id, done } = await startRestore(ops, { kind: 'backup', id: a.backupId }, { preRestore: 'try', roles: a.roles, noStart: true, finish: a.finish }, a.author);
+      return { procedure_id: id, done };
+    },
+  });
+
+  registerControllerUpdates(app, { db, config, registry, log: app.log, clientFor: makeClient });
 
   await app.register(fastifyStatic, { root: config.consoleDir });
   // SPA-fallback: любой не-/api путь без файла отдаёт index.html.

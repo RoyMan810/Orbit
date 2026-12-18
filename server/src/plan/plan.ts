@@ -5,17 +5,20 @@ import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
-import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
-import { renderTopology, type RenderedStack } from '../render/render.ts';
+import { capabilityProvider, grantNeeds, grantScopes, placedRoles, variableName } from '../render/context.ts';
+import { renderTopology, type ImagePin, type RenderedStack } from '../render/render.ts';
 import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
-import type { Topology } from '../topology/types.ts';
+import { emptyTopology, type Topology } from '../topology/types.ts';
 import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
+import type { BackupTokenInfo } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
-import { monitoringSteps } from '../monitoring/step.ts';
+import { monitoringSteps, roleSecretsStep } from '../monitoring/step.ts';
+import type { Regrant } from '../monitoring/role-secrets.ts';
+import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token' | 'topology.save';
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -38,6 +41,8 @@ export interface Plan {
   hash: string;
   /** Замечания к плану (например, пропущенный шаг файрвола); в хеш не входят. */
   warnings?: string[];
+  /** Серверы, шаги которых отброшены как недоступные; apply не переносит их в applied. В хеш не входит. */
+  skipped_servers?: string[];
 }
 
 /** Фактическое состояние Komodo для плана: стеки Orbit (по имени) и имена Variables. */
@@ -51,6 +56,8 @@ export interface PlanInput {
   /** Последняя применённая топология; null при первом развёртывании. */
   applied: Topology | null;
   registry: ModuleRegistry;
+  /** Серверы, которые Komodo не видит (имя → состояние): их шаги не планируются, план остальных идёт. */
+  unreachable?: Record<string, string>;
   komodo: KomodoState;
   /** Стеки, созданные Orbit, но ещё не попавшие в applied (частичное применение). */
   orbitStacks?: string[];
@@ -60,6 +67,18 @@ export interface PlanInput {
   firewall?: Record<string, FirewallInfo>;
   /** Мониторинг (T6a): каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
   monitoring?: MonitoringInfo | null;
+  /** Файлы секретов ролей, которые нужно (пере)записать (CR-30); независимо от точек мониторинга. */
+  roleSecrets?: string[];
+  /** Пометки перевыпуска ключей после восстановления панели (roles.regrant): grant как будто Variable нет, перезапуск потребителей. */
+  regrant?: Regrant[];
+  /** Токен бота для модуля backup (шаг записи Variable без значения). Нет: роли backup с core_secret токена нет. */
+  backupToken?: BackupTokenInfo | null;
+  /** Права группы orbit-service (CR-29 п. 2); нет: шаг не нужен. */
+  servicePermissions?: ServicePermissions;
+  /** Закреплённые версии образов (image_pins); подменяют строки из images.lock. */
+  pins?: ImagePin[];
+  /** План строит процедура обновления модуля: версия из закрепления выкатывается с бэкапом pre_update, предупреждения о закреплении не нужны. */
+  viaUpdate?: boolean;
 }
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
@@ -70,8 +89,8 @@ export class PlanError extends Error {
   }
 }
 
-const stacksOf = (t: Topology, registry: ModuleRegistry): RenderedStack[] =>
-  Object.values(renderTopology(t, registry).servers).flatMap((s) => s.stacks);
+const stacksOf = (t: Topology, registry: ModuleRegistry, pins: ImagePin[] = []): RenderedStack[] =>
+  Object.values(renderTopology(t, registry, pins).servers).flatMap((s) => s.stacks);
 
 /** Стеки Orbit = стеки желаемого и применённого состояния; чужие стеки Komodo не читаются и не трогаются. */
 export function orbitStackNames(topology: Topology, applied: Topology | null, registry: ModuleRegistry, extra: string[] = []): string[] {
@@ -85,7 +104,7 @@ export async function fetchKomodoState(client: StackApi, names: string[]): Promi
   const stacks: Record<string, KomodoStack> = {};
   for (const n of names) {
     const item = existing.get(n);
-    if (item) stacks[n] = { ...(await client.getStack(n)), running: item.info?.state === 'running' && item.info.project_missing === false };
+    if (item) stacks[n] = { ...(await client.getStack(n)), state: item.info?.state, running: item.info?.state === 'running' && item.info.project_missing === false };
   }
   return { stacks, variables: (await client.listVariables()).map((v) => v.name) };
 }
@@ -104,10 +123,13 @@ function orderStacks(stacks: RenderedStack[], registry: ModuleRegistry): Rendere
     };
   };
   const info = new Map(stacks.map((s) => [s, caps(s)]));
+  const roleCaps = (st: RenderedStack, k: 'provides' | 'requires') => (roleOf(st, registry)[k] ?? []).map((x) => x.capability);
   const deps = (s: RenderedStack) =>
     stacks.filter((t) => {
-      if (t === s || t.module === s.module) return false;
-      if (s.role === 'ingress') return t.server === s.server && t.role !== 'ingress' && info.get(t)!.exposes;
+      if (t === s) return false;
+      if (s.role === 'ingress') return t.module !== s.module && t.server === s.server && t.role !== 'ingress' && info.get(t)!.exposes;
+      // внутри модуля только возможности ролей (возможности модуля общие для всех его ролей): страница подписки ждёт панель и на другом сервере
+      if (t.module === s.module) return roleCaps(s, 'requires').some((c) => roleCaps(t, 'provides').includes(c));
       return info.get(s)!.requires.some((c) => info.get(t)!.provides.includes(c));
     });
   const out: RenderedStack[] = [];
@@ -118,7 +140,8 @@ function orderStacks(stacks: RenderedStack[], registry: ModuleRegistry): Rendere
     deps(s).forEach(visit);
     out.push(s);
   };
-  stacks.forEach(visit);
+  // стеки бэкапа первыми: им не нужны другие роли, а восстановление нужно и тогда, когда health роли не проходит на пустой БД (A11)
+  [...stacks.filter((s) => s.role === 'backup'), ...stacks].forEach(visit);
   return out;
 }
 
@@ -192,22 +215,23 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // CR-22: секреты потребителя возможности выдаёт хук grant поставщика: тоже без install и variable.create
   const adminSecrets = adminSecretNames(input.topology, st.module, registry);
   const needs = grantNeeds(registry, st.module, role);
+  const regrant = new Map((input.regrant ?? []).map((x) => [x.variable, x.phase]));
   const granted = new Set(needs.map((n) => n.secret));
   const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !granted.has(s) && !spec.core_secrets?.includes(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
   // grant: Variable потребителя ещё нет; поставщик раньше по orderStacks, его wire уже в плане выше
   const all = placedRoles(input.topology, registry);
   for (const n of needs) {
     const variable = variableName(st.module, n.secret);
-    if (komodo.variables.includes(variable) || scheduled.has(variable)) continue;
+    if ((komodo.variables.includes(variable) && regrant.get(variable) !== 'grant') || scheduled.has(variable)) continue;
     const prov = capabilityProvider(all, registry, n.capability, st.server);
     if (!prov?.moduleId) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но возможность "${n.capability}" никто не предоставляет`);
     if (!registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
     scheduled.add(variable);
     // Variable одна на модуль: scopes объединяются по всем размещённым ролям модуля с тем же секретом
-    const scopes = [...new Set(all.filter((p) => p.moduleId === st.module).flatMap((p) => grantNeeds(registry, st.module, p.role).filter((x) => x.secret === n.secret && x.capability === n.capability).flatMap((x) => x.scopes)))].sort();
+    const scopes = grantScopes(all, registry, st.module, n);
     steps.push(
       mk('hook', `grant:${n.secret}`, `Хук grant (${prov.moduleId}): выдать секрет ${n.secret} роли ${st.role} на сервере ${st.server} (Variable ${variable})`, {
-        data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability: n.capability, scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable },
+        data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability: n.capability, scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable, secret: n.secret },
       }),
     );
   }
@@ -257,8 +281,11 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // модуль ещё ни разу не применён успешно: это первый деплой, а не смена секрета
   const rotated = input.applied?.modules?.[st.module] ? (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotated.length) force = restartAll = changed = true;
+  // ключ перевыпускается после восстановления панели: контейнер читает env только при старте (шаг grant этой роли или другого потребителя Variable идёт раньше деплоя)
+  const regranted = exists ? (spec.secrets ?? []).filter((s) => regrant.has(variableName(st.module, s))) : [];
+  if (regranted.length) force = restartAll = changed = true;
   // смена core-секрета (цели пробы, секрет приёмника) шагом мониторинга: Variable DeployStackIfChanged не виден, контейнер читает env только при старте
-  const monRedeploy = exists && !!input.monitoring?.redeploy.includes(st.name);
+  const monRedeploy = exists && !!(input.monitoring?.redeploy.includes(st.name) || input.backupToken?.redeploy.includes(st.name));
   if (monRedeploy) force = restartAll = changed = true;
   // D1: параметры роли и модуля, которые читает только хук (например, config_profile ноды), меняют роль без правки стека: шаги wire и health без перезапуска
   const wasServer = input.applied?.servers.find((x) => x.id === st.server);
@@ -274,10 +301,13 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     if (spec.reload) needReload = true;
   }
 
+  // Komodo обновляет кэш remote_contents раз в resource_poll_interval: у остановленного стека он устарел, а каталог на хосте может быть пуст
+  const stopped = exists && have.state === 'down';
+  if (stopped) force = changed = true;
   const remote = have?.info?.remote_contents ?? [];
   for (const f of [...st.files, ...extra]) {
     const cur = remote.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents;
-    if (cur === f.contents) continue;
+    if (cur === f.contents && !stopped) continue;
     const file = spec.files.find((x) => x.path === f.path);
     // файл ядра (каталог Gatus): перезапуск не нужен, Gatus перечитывает каталог сам
     const mode = !file ? 'none' : f.path === st.compose_path ? 'redeploy' : (file.on_change ?? 'redeploy');
@@ -315,9 +345,9 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   if (changed && (force || restartAll || restartSvc.size || !exists)) {
     // ingress на сервере контроллера: проект там уже поднят установщиком (захват)
     const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
-    const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
+    const restarts = !exists || stopped ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} перевыпускается после восстановления панели)` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
         data: { force, ...(afterSwitch ? { verify: true } : {}) },
@@ -372,6 +402,16 @@ function removeSteps(st: RenderedStack, registry: ModuleRegistry): Step[] {
 }
 
 /** JSON с отсортированными ключами: хеш не зависит от порядка полей. */
+/** Пути (до глубины 3) значений, различающихся в a и b; массивы и скаляры сравниваются целиком. */
+function changedPaths(a: unknown, b: unknown, path = '', depth = 0): string[] {
+  const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+  if (canonical(a) === canonical(b)) return [];
+  if (a === undefined && obj(b)) a = {};
+  if (b === undefined && obj(a)) b = {};
+  if (!obj(a) || !obj(b) || depth >= 3) return [path];
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].sort().flatMap((k) => changedPaths(a[k], b[k], path ? `${path}.${k}` : k, depth + 1));
+}
+
 function canonical(x: unknown): string {
   return JSON.stringify(x, (_k, v: unknown) =>
     v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v,
@@ -380,7 +420,7 @@ function canonical(x: unknown): string {
 
 export function buildPlan(input: PlanInput): Plan {
   const { topology, applied, registry, komodo } = input;
-  const want = orderStacks(stacksOf(topology, registry), registry);
+  const want = orderStacks(stacksOf(topology, registry, input.pins), registry);
   const appliedStacks = applied ? stacksOf(applied, registry) : [];
   const scheduled = new Set<string>();
   const steps: Step[] = [];
@@ -462,7 +502,7 @@ export function buildPlan(input: PlanInput): Plan {
       server: serverIds.find((id) => name.startsWith(`${id}-`)) ?? serverFromName(name) ?? String(komodo.stacks[name].config.server_id ?? ''),
       stack: name,
       kind: 'stack.remove',
-      summary: `Удалить стек ${name}: создан Orbit при неполном применении, в топологии его нет`,
+      summary: `Удалить стек ${name}: стек Orbit, которого нет ни в топологии, ни в применённой (неполное применение или сервер был недоступен)`,
       restarts: [],
       dangerous: true,
     });
@@ -478,7 +518,48 @@ export function buildPlan(input: PlanInput): Plan {
   }
   const mon = input.monitoring ? monitoringSteps(input.monitoring) : { head: [], tail: [] };
   steps.unshift(...mon.head);
+  if (input.backupToken?.step) steps.unshift(input.backupToken.step);
   steps.push(...mon.tail);
-  warnings.push(...(input.monitoring?.warnings ?? []));
-  return { steps, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(steps)).digest('hex') };
+  if (input.roleSecrets?.length) steps.push(roleSecretsStep(input.roleSecrets, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? ''));
+  const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
+  if (sp) steps.unshift(sp);
+  // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его
+  if (!steps.length) {
+    const before = applied ?? emptyTopology(topology.firewall?.admin_allow_from);
+    const paths = changedPaths(before, topology);
+    if (paths.length) {
+      const pretty = (t: Topology) => JSON.stringify(JSON.parse(canonical(t)), null, 2);
+      steps.push({
+        id: 'orbit:topology.save',
+        server: (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '',
+        stack: 'orbit',
+        kind: 'topology.save',
+        summary: `Сохранить настройки Orbit: ${paths.join(', ')}`,
+        diff: unifiedDiff(pretty(before), pretty(topology), 'применено', 'черновик'),
+        restarts: [],
+        dangerous: false,
+      });
+    }
+  }
+  warnings.push(...(input.monitoring?.warnings ?? []), ...(input.backupToken?.warnings ?? []));
+  // закрепление осталось после частичного обновления, а этот стек пропущен или откатан: обычный план доведёт его до закреплённой версии
+  // без процедуры обновления (без бэкапа pre_update); для роли с миграциями при старте такой шаг опасен
+  if (input.pins?.length && !input.viaUpdate) {
+    for (const st of want) {
+      const hit = steps.find((s) => s.stack === st.name && s.kind === 'file.write' && s.data?.path === st.compose_path && input.pins!.some((x) => x.module === st.module && typeof s.data?.contents === 'string' && s.data.contents.includes(x.digest) && typeof s.data.previous === 'string' && !s.data.previous.includes(x.digest)));
+      if (!hit) continue;
+      warnings.push(`Стек ${st.name} получит версию из закрепления без процедуры обновления (без бэкапа pre_update)`);
+      if (roleOf(st, registry).migrates_on_start) for (const s of steps) if (s.stack === st.name && (s === hit || s.kind === 'stack.deploy')) s.dangerous = true;
+    }
+  }
+  // недоступный сервер не останавливает план остальных; план сверяется с Komodo, поэтому шаги вернутся, когда сервер ответит
+  const down = input.unreachable ?? {};
+  const kept = steps.filter((x) => !Object.hasOwn(down, x.server));
+  const skipped: string[] = [];
+  for (const [server, state] of Object.entries(down)) {
+    const n = steps.filter((x) => x.server === server).length;
+    if (n) skipped.push(server);
+    if (n) warnings.push(`Сервер ${server} недоступен (${state}): его шаги пропущены (${n}), они вернутся в план, когда сервер ответит`);
+  }
+  return { steps: kept, ...(warnings.length ? { warnings } : {}), ...(skipped.length ? { skipped_servers: skipped } : {}), hash: createHash('sha256').update(canonical(kept)).digest('hex') };
 }

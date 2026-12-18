@@ -138,6 +138,11 @@ server {
     ssl_certificate /etc/nginx/certs/{{domain}}/fullchain.pem;
     ssl_certificate_key /etc/nginx/certs/{{domain}}/privkey.pem;
 
+{{#if large_uploads}}
+    # Копии бэкапов в сотни МБ: без предела nginx (по умолчанию 1m) и потоком; предел и sha256 проверяет приложение
+    client_max_body_size 0;
+    proxy_request_buffering off;
+{{/if}}
     {{> (lookup . 'kind')}}
 {{#if (lookup @root.module.config.extra_config domain)}}
 {{#unless restricted}}

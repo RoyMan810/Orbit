@@ -22,6 +22,8 @@ export interface Topology {
   links: TLink[];
   firewall: { admin_allow_from: string[]; [k: string]: unknown };
   monitoring?: TMonitoring;
+  backups?: TBackups;
+  maintenance?: { update_window_minutes?: number };
   notifications?: { panel_notifications?: boolean; deadman_url?: string | null };
   [k: string]: unknown;
 }
@@ -312,3 +314,85 @@ export function setDeadman(t: Topology, url: string): Topology {
 
 /** Предупреждения R8 из валидации для блока на Обзоре. */
 export const r8Issues = (issues: Issue[]): Issue[] => issues.filter((i) => i.rule === 'R8');
+
+// --- Бэкапы и обновления (M6) ---
+export interface BackupCopy {
+  id: number; server: string; scope: 'service' | 'controller'; level: string; file: string; created_at: string; bytes: number | null;
+  telegram_status: string | null; verify_detail?: string | null; verify: 'ok' | 'failed' | 'stale' | 'never'; unverified: boolean;
+}
+/** Таблицы, которых не было уже в копии (verify_detail успешной проверки хранит JSON checks); не сбой проверки. */
+export function missingTables(detail: string | null | undefined): string[] {
+  try {
+    const v = JSON.parse(detail ?? '[]') as { missing_tables?: string[] }[];
+    return Array.isArray(v) ? v.flatMap((c) => c.missing_tables ?? []) : [];
+  } catch {
+    return [];
+  }
+}
+export interface BackupsDefaults { schedule: string; local_dir: string; telegram: boolean; retention: Required<NonNullable<TBackups["retention"]>> }
+export interface BackupsData {
+  defaults: BackupsDefaults;
+  schedule: string; next_run: string | null; key_set: boolean; local_dir: string; telegram: boolean;
+  servers: { server: string; running: boolean; controller: boolean; backups: BackupCopy[] }[]; orphans: BackupCopy[];
+}
+export interface TransferItem { id: number; file: string; source: string; bytes: number; created_at: string }
+export interface UpdateImage {
+  image: string; role: string; current_tag: string | null; current_digest: string | null; pin_id: number | null;
+  available_tag: string | null; available_digest: string | null; verified: boolean; checked_at: string | null; error: string | null;
+  status: 'current' | 'update_available' | 'unknown' | 'unused';
+}
+export interface UpdateModule {
+  module: string; auto_update: boolean; updating: boolean;
+  roles: { role: string; migrates_on_start: boolean; auto_update_risk: boolean; images: UpdateImage[] }[];
+  last_update: UpdateRow | null;
+  /** Последний отказ автообновления (причина); null: отказов не было или автообновление потом запустилось. */
+  auto_refusal?: { at: string; code: string; message: string; image: string; tag: string } | null;
+  /** Все процедуры обновления модуля, ждущие решения (needs_restore), не только последняя. */
+  pending: UpdateRow[];
+}
+export interface UpdateRow { id: number; status: string; error: string | null; details: { result?: string; needs_restore?: boolean; resolved_manually?: boolean; backup_id?: number | null }; rollback?: { procedure_id: number; status: string; error: string | null } | null }
+
+/** Размер файла для человека: двоичные единицы, неизвестный размер показывается как «—», а не «0». */
+export function fmtBytes(n: number | null | undefined): string {
+  if (n === null || n === undefined || !Number.isFinite(n) || n < 0) return '—';
+  const u = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+  let i = 0;
+  let v = n;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${i === 0 ? v : v.toFixed(1)} ${u[i]}`;
+}
+
+export const shortDigest = (d: string | null | undefined): string => (d ? d.replace(/^sha256:/, '').slice(0, 12) : '—');
+
+/** Итог последнего обновления для показа: снятый needs_restore это либо откат с восстановлением, либо отметка «решено вручную» (данные Orbit не восстанавливал). */
+export function updateResultKey(d: UpdateRow['details']): string | undefined {
+  if (d.result === 'needs_restore' && !d.needs_restore) return d.resolved_manually ? 'resolved_manually' : 'restored';
+  return d.result;
+}
+
+/** Процедура ждёт решения администратора: сбой обновления с миграцией и записанная копия pre_update (backup_id может быть null). */
+export const needsDecision = (m: UpdateModule): boolean => m.pending.length > 0;
+
+/** Число образов, для которых известно, что есть обновление (ошибка проверки сюда не входит). */
+export const countUpdates = (mods: UpdateModule[]): number => mods.reduce((n, m) => n + m.roles.reduce((k, r) => k + r.images.filter((i) => i.status === 'update_available').length, 0), 0);
+
+/** Процент загрузки 0..100; неизвестный total даёт 0. */
+export const pct = (loaded: number, total: number): number => (total > 0 ? Math.min(100, Math.floor((loaded / total) * 100)) : 0);
+
+export interface TBackups { schedule?: string; retention?: { daily?: number; weekly?: number; monthly?: number; pre_update?: number }; local_dir?: string; telegram?: boolean }
+
+/** Копия топологии с правкой backups; пустое (undefined, пустая строка) убирает ключ = значение по умолчанию сервера, пустой раздел исчезает. */
+export function patchBackups(t: Topology, p: Partial<TBackups>): Topology {
+  const b: Record<string, unknown> = { ...(t.backups as TBackups | undefined), ...p };
+  for (const k of Object.keys(b)) if (b[k] === undefined || (typeof b[k] === 'string' && !(b[k] as string).trim())) delete b[k];
+  const r = b.retention as TBackups['retention'];
+  if (r && !Object.values(r).some((v) => v !== undefined)) delete b.retention;
+  const rest = omit(t, 'backups') as unknown as Topology;
+  return Object.keys(b).length ? { ...rest, backups: b as TBackups } : rest;
+}
+
+/** Копия топологии с maintenance.update_window_minutes; undefined убирает ключ и пустой раздел. */
+export function patchMaintenance(t: Topology, minutes: number | undefined): Topology {
+  const rest = omit(t, 'maintenance') as unknown as Topology;
+  return minutes === undefined ? rest : { ...rest, maintenance: { update_window_minutes: minutes } };
+}

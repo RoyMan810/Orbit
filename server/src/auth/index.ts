@@ -39,9 +39,12 @@ declare module 'fastify' {
 
 /** Открытые без сессии маршруты (шаблоны Fastify, не сырой URL: путь раскодируется роутером). */
 const PUBLIC_ROUTES = new Set(['/api/health', '/api/auth/login', '/api/auth/totp', '/api/auth/logout', '/api/auth/me']);
+/** Одноразовые ссылки бэкапов (T4a): без сессии, но только по действующему токену из пути (server/src/backup/tokens.ts). */
+const TOKEN_ROUTES = new Set(['/api/backup/key/:token', '/api/backup/upload/:token', '/api/backup/transfer/:token', '/api/backup/download/:token']);
 const SETUP_ROUTES = new Set([
   '/api/setup/start', '/api/setup/state', '/api/setup/addresses', '/api/setup/admin', '/api/setup/admin/totp',
-  '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/complete',
+  '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/backup-key', '/api/setup/backup-key/confirm', '/api/setup/complete',
+  '/api/setup/restore/upload', '/api/setup/restore/inspect', '/api/setup/restore/apply', '/api/setup/restore/status',
 ]);
 /** Шаблон маршрута ('' для неизвестных; для SPA/статики это шаблон-подстановка). */
 export const routeOf = (request: FastifyRequest): string => request.routeOptions?.url ?? '';
@@ -132,13 +135,13 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   app.addHook('onRequest', async (request, reply) => {
     // CSRF: изменяющие запросы к /api/* только со страницы Orbit
     if (orbitDomain && isApi(request) && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)
-      && request.headers.origin !== `https://${orbitDomain}`) {
+      && !TOKEN_ROUTES.has(routeOf(request)) && request.headers.origin !== `https://${orbitDomain}`) {
       return reply.code(403).send({ error: 'bad_origin' });
     }
   });
   app.addHook('onRequest', async (request, reply) => {
     const route = routeOf(request);
-    if (!isApi(request) || PUBLIC_ROUTES.has(route) || SETUP_ROUTES.has(route)) return;
+    if (!isApi(request) || PUBLIC_ROUTES.has(route) || TOKEN_ROUTES.has(route) || SETUP_ROUTES.has(route)) return;
     const session = await authenticate(request);
     if (!session) return reply.code(401).send({ error: 'unauthorized' });
     request.session = session;

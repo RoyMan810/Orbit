@@ -13,7 +13,6 @@ import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedFile } from '../render/render.ts';
 import type { Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
-import { staleRoleSecrets } from './role-secrets.ts';
 import { buildCatalog, monitoringPoints, type Catalog } from './gatus.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 
@@ -40,8 +39,6 @@ export interface MonitoringInfo {
   values: Record<string, string>;
   /** Стеки, которым нужен принудительный деплой после записи Variables (смена целей пробы или секрета приёмника). */
   redeploy: string[];
-  /** Файлы секретов ролей для фоновых проверок, которые нужно (пере)записать (только имена). */
-  roleSecrets: string[];
   alerter: { action: 'create' | 'update' | null; config: AlerterConfig; before?: AlerterConfig };
 }
 
@@ -64,6 +61,7 @@ interface ProbeTarget { link: string; subscription_url: string; entry_address: s
 
 export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo | null | undefined> {
   const { db, client, registry, topology: t } = d;
+  const fresh = d.secretsDir ? { db, secretsDir: d.secretsDir } : undefined;
   const points = monitoringPoints(t, registry);
   const placed = placedRoles(t, registry);
   // роль monitoring без стека (фикстуры, модуль не подключён): мониторинга Orbit нет
@@ -86,7 +84,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
     const known = d.firewall?.[sid]?.hook_rules;
     if (known) hookRules[sid] = known;
     else {
-      const r = await hookRulesOf({ client, registry, topology: t, hookOptions: d.hookOptions }, sid);
+      const r = await hookRulesOf({ client, registry, topology: t, hookOptions: d.hookOptions, fresh }, sid);
       hookRules[sid] = r.rules;
       if (r.skip) warnings.push(`проверки портов сервера ${sid} могут быть неполными: ${r.skip}`);
     }
@@ -102,7 +100,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
       try {
         const out = await runHook(
           join(registry.dirOf(m.id), m.hooks!.checks!),
-          { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, registry, p.server.id, p.name), secrets: await loadRoleSecrets(client, registry, m.id, p.name) },
+          { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, registry, p.server.id, p.name), secrets: await loadRoleSecrets(client, registry, m.id, p.name, undefined, fresh) },
           hookRunOptions(m, d.hookOptions),
         );
         if (out.status !== 'fail' && out.checks?.probe_targets) fromHook = [...(fromHook ?? []), ...out.checks.probe_targets];
@@ -217,8 +215,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
     }
   }
 
-  const roleSecrets = d.secretsDir ? await staleRoleSecrets({ registry, topology: t, secretsDir: d.secretsDir, variables: (await client.listVariables()).map((v) => v.name) }) : [];
   const files = Object.fromEntries(points.map((p) => [`${p}-monitoring`, catalog.files[p]]));
   const server = t.servers.find((s) => s.roles.includes('controller'))?.id ?? points[0];
-  return { catalog, files, warnings, server, secrets: { hooks, targets, notes }, values, alerter, redeploy: [...redeploy], roleSecrets };
+  return { catalog, files, warnings, server, secrets: { hooks, targets, notes }, values, alerter, redeploy: [...redeploy] };
 }

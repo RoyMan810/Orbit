@@ -31,6 +31,8 @@ export interface IngressSite {
   routes: { path: string; upstream: string; strip_prefix: boolean }[];
   /** Пути без allow/deny к тому же upstream (приёмники); остаток пути в журнале доступа маскируется. */
   open_paths: string[];
+  /** expose.large_uploads: ingress не ограничивает и не буферизует тело запроса. */
+  large_uploads: boolean;
 }
 
 /** Всё, что видит шаблон роли. Логику топологии считает ядро, шаблон только подставляет и перебирает. */
@@ -77,10 +79,27 @@ export function variableName(moduleId: string, secret: string): string {
   return `${moduleId}_${secret}`.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
 }
 
-/** Роли с placement: link-from, которые ядро ставит на сервер само (сервер стоит from связи, модуль включён). */
+/** Роль данных для бэкапа: непустой раздел backup в манифесте роли (ADR 0007). */
+const hasBackupData = (r: RoleSpec | undefined) => !!r?.backup && !!(r.backup.postgres?.length || r.backup.volumes?.length || r.backup.files?.length);
+
+/** У сервера есть роль включённого модуля с данными для бэкапа сервисов (scope svc). */
+export function hasServiceBackup(t: Topology, registry: ModuleRegistry, server: TopologyServer): boolean {
+  return server.roles.some((name) => {
+    const owner = registry.roleOwner(name);
+    return !!owner && Object.hasOwn(t.modules, owner.module.id) && hasBackupData(owner.role);
+  });
+}
+
+/** Сервер, которому нужна роль has-backup: данные сервисов или роль controller (бэкап контроллера, scope ctl). */
+const needsBackupRole = (t: Topology, registry: ModuleRegistry, server: TopologyServer) => server.roles.includes('controller') || hasServiceBackup(t, registry, server);
+
+/** Роли, которые ядро ставит на сервер само: link-from (сервер стоит from связи) и has-backup (на сервере есть данные для бэкапа). Модуль должен быть включён. */
 export function autoRoles(t: Topology, registry: ModuleRegistry, serverId: string): string[] {
-  if (!t.links.some((l) => l.from === serverId)) return [];
-  return Object.keys(t.modules).flatMap((id) => Object.entries(registry.get(id)?.roles ?? {}).filter(([, r]) => r.placement === 'link-from').map(([n]) => n));
+  const server = t.servers.find((s) => s.id === serverId);
+  const isLinkFrom = t.links.some((l) => l.from === serverId);
+  const hasBackup = !!server && needsBackupRole(t, registry, server);
+  return Object.keys(t.modules).flatMap((id) =>
+    Object.entries(registry.get(id)?.roles ?? {}).filter(([, r]) => (r.placement === 'link-from' && isLinkFrom) || (r.placement === 'has-backup' && hasBackup)).map(([n]) => n));
 }
 
 /** Действующие роли сервера: назначенные администратором плюс автоматические (link-from). Единое место для рендера, плана, файрвола и проверок. */
@@ -117,6 +136,11 @@ export function grantNeeds(registry: ModuleRegistry, moduleId: string, role: Rol
     else out.push({ capability: r.capability, secret: r.secret, scopes: [...new Set(r.scopes ?? [])].sort() });
   }
   return out;
+}
+
+/** Scopes grant: Variable одна на модуль, поэтому scopes объединяются по всем размещённым ролям модуля с тем же секретом и возможностью. */
+export function grantScopes(all: PlacedRole[], registry: ModuleRegistry, moduleId: string, need: { capability: string; secret: string }): string[] {
+  return [...new Set(all.filter((p) => p.moduleId === moduleId).flatMap((p) => grantNeeds(registry, moduleId, p.role).filter((x) => x.secret === need.secret && x.capability === need.capability).flatMap((x) => x.scopes)))].sort();
 }
 
 /** Поставщик возможности: размещённая роль, которая её provides (expose не нужен: R6 считает поставщиком любую такую роль); локальная (на сервере потребителя) выигрывает, как в endpoints. */
@@ -199,7 +223,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
           return port === undefined ? [] : [{ path: r.path, upstream: `http://127.0.0.1:${port}`, strip_prefix: r.strip_prefix ?? false }];
         });
         routes.sort((a, b) => b.path.length - a.path.length);
-        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted, routes, open_paths: e.open_paths ?? [] });
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted, routes, open_paths: e.open_paths ?? [], large_uploads: !!e.large_uploads });
       }
     }
     sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));

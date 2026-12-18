@@ -10,8 +10,18 @@ roles:
     restart_dangerous: true
     avoid_monitoring_point: true
     link_options: true
-    # хук checks читает только токен Orbit (hooks/lib/checks.ts); пароль администратора в фоновый файл не попадает
+    # Панель мигрирует БД (Prisma) при старте, пути отката нет (ADR 0007)
+    migrates_on_start: true
+    # Официальной инструкции бэкапа нет: pg_dump -Fc БД панели + .env (APP_SECRET подписывает токены API). Valkey не бэкапится (README)
+    backup:
+      postgres:
+        - {name: db, container: remnawave-db, database: postgres, user: postgres, verify_tables: [users, nodes], migrations_table: _prisma_migrations}
+      compare_files: [.env]
+      stop: [remnawave]
+    # хук checks читает только токен Orbit (hooks/lib/checks.ts) и получает только checks_secrets; пароль администратора лежит в файле роли (roles/*.json, CR-30) ради update_secrets, checks его не видит
     checks_secrets: [API_TOKEN]
+    # хуки wire и health при автообновлении (CR-30): wire входит в панель паролем администратора, если токен Orbit отклонён
+    update_secrets: [ADMIN_PASSWORD, API_TOKEN]
     expose: {port: 3000, kind: http, domain_key: panel}
     checks: templates/checks/panel.yaml.hbs
     provides:
@@ -30,6 +40,8 @@ roles:
     description: Нода remnawave/node в host-сети; порт управления и профиль задаются для каждого сервера отдельно
     network_mode: host
     checks: templates/checks/node.yaml.hbs
+    # wire и health ноды ходят в панель токеном Orbit (CR-30)
+    update_secrets: [API_TOKEN]
     avoid_monitoring_point: true
     # Панель подключается к ноде по адресу сервера, без него нода не зарегистрируется (хук wire)
     requires_address: true
@@ -55,6 +67,8 @@ roles:
     config_schema: subscription-page.config_schema.json
     expose: {port: 3010, kind: http, domain_key: subscription}
     checks: templates/checks/subscription-page.yaml.hbs
+    # wire и health страницы ходят в панель токеном Orbit (CR-30)
+    update_secrets: [API_TOKEN]
     requires:
       - {capability: remnawave.api}
     stack:
@@ -77,3 +91,10 @@ hooks:
   options: hooks/options.ts
   firewall: hooks/firewall.ts
   checks: hooks/checks.ts
+# Источники новых версий (ТЗ 13). Теги релизов remnawave/backend без v (3.4.11) совпадают с тегом образа;
+# для node и subscription-page форма тега релиза не проверена на стенде (TODO: сверить при первой проверке версий)
+updates:
+  sources:
+    - {image: remnawave/backend, github: remnawave/backend, compat_key: panel}
+    - {image: remnawave/node, github: remnawave/node, compat_key: node}
+    - {image: remnawave/subscription-page, github: remnawave/subscription-page, version_from: tags, compat_key: subscription-page}

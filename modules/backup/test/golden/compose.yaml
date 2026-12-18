@@ -1,0 +1,32 @@
+# Бэкап Orbit на main. Создаётся Orbit, правки вручную будут перезаписаны.
+# Файл .env пишет Komodo из environment стека.
+# Постоянный контейнер ничего не делает: Komodo не выкатывает стек, где все сервисы под profiles (стенд M6, S1).
+# Бэкап, проверка и восстановление запускает Orbit разовым контейнером сервиса backup-run: docker compose run --rm --entrypoint /usr/local/bin/orbit-backup backup-run <режим> <задание>
+# backup-run использует образ, собранный сервисом backup, и сам ничего не собирает: профиль run включается явным запуском сервиса
+x-backup: &backup
+  image: orbit-backup:ed4b6fd3d744
+  init: true
+  environment:
+    - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+    # уникальная метка: offen с docker.sock не останавливает чужие контейнеры с меткой по умолчанию (принятые серверы); Orbit сам останавливает нужное только при restore
+    - BACKUP_STOP_DURING_BACKUP_LABEL=orbit-backup-never-main
+  volumes:
+    - /var/run/docker.sock:/var/run/docker.sock
+    # корни хоста (в том числе частного УЦ контроллера): curl забирает ключ и переносит копии по HTTPS контроллера (как у Komodo Core в installer, K1 стенда M5); только bundle файлом
+    - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+
+services:
+  backup:
+    # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов образа.
+    pull_policy: build
+    build:
+      context: .
+      labels:
+        orbit.backup.sha256: ed4b6fd3d744c15586343e425abb182ad78fb7f7fe1a001b13c6d24832b43d45
+    entrypoint: ["sleep", "infinity"]
+    <<: *backup
+    restart: unless-stopped
+  backup-run:
+    <<: *backup
+    pull_policy: never
+    profiles: [run]

@@ -28,6 +28,8 @@ export interface ExposeSpec {
   open_paths?: string[];
   /** Сайт только с адресов администратора и серверов топологии (allow-список ТЗ 17), как интерфейсы контроллера. */
   admin_only?: boolean;
+  /** Тело запроса без предела ingress и без буферизации (копии бэкапов в сотни МБ); предел проверяет само приложение. */
+  large_uploads?: boolean;
 }
 /** Фактический порт expose по параметрам роли и модуля (те же правила, что у ports[] с config_key). */
 export function exposePort(e: ExposeSpec, roleConfig?: Record<string, unknown>, moduleConfig?: Record<string, unknown>): number {
@@ -100,16 +102,34 @@ export interface RoleSpec {
   requires_role?: string;
   /** Правила файрвола роли (CR-25); сервер с manage получает их автоматически. */
   firewall?: FirewallDecl[];
-  /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается. */
-  placement?: 'link-from';
+  /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается.
+   *  has-backup (ADR 0007): на серверы, где есть роль с непустым backup, и на контроллер. */
+  placement?: 'link-from' | 'has-backup';
+  /** Что бэкапить у роли (ADR 0007, modules/backup/job.schema.json). Имена контейнеров и томов из шаблонов модуля. */
+  backup?: RoleBackup;
+  /** Роль мигрирует БД при старте: откат образа без восстановления БД невозможен (ADR 0007, этап 0 S5). */
+  migrates_on_start?: boolean;
   /** Роль, чей сбой должен быть видимым: сервер с ней не стоит делать точкой наблюдения (R8, предупреждение). */
   avoid_monitoring_point?: boolean;
   /** Хук options роли отдаёт options.service_user для экрана Каскады (CR-28 п. 5). */
   link_options?: boolean;
   /** Секреты, которые хук checks получает в фоне из файла секретов контроллера. */
   checks_secrets?: string[];
+  /** Секреты, которые хуки обновления получают в фоне из файла секретов контроллера (CR-30); подмножество secrets и hook_secrets. */
+  update_secrets?: string[];
   /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
   checks?: string;
+}
+export interface RoleBackup {
+  postgres?: { name: string; container: string; database: string; user: string; verify_tables?: string[]; migrations_table?: string }[];
+  /** Имена томов Docker (как в шаблоне стека). */
+  volumes?: string[];
+  /** Данные для восстановления: пути файлов и каталогов относительно run_directory стека (например data, uploads); каталоги заменяются целиком. */
+  files?: string[];
+  /** Файлы только для сравнения по хешу при восстановлении (например .env: секреты живут в Komodo, не перезаписываются). */
+  compare_files?: string[];
+  /** Контейнеры приложения, которые останавливаются на время восстановления. */
+  stop?: string[];
 }
 export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options' | 'checks';
 export interface ModuleManifest {
@@ -119,7 +139,6 @@ export interface ModuleManifest {
   requires?: Requirement[];
   provides?: Provision[];
   config_schema?: string;
-  backup?: Record<string, unknown>;
   checks?: string;
   detect?: Record<string, unknown>;
   hooks?: Partial<Record<HookName, string>>;
@@ -128,6 +147,8 @@ export interface ModuleManifest {
   monitoring?: { hook_secret?: string; probe_targets?: string[]; web_role?: string; web_port_key?: string };
   images?: string;
   compatibility?: string;
+  /** Источники новых версий образов (ТЗ 13): ядро не знает имён проектов, всё объявляет модуль. */
+  updates?: { sources: { image: string; github: string; tag_prefix?: string; release_prefix?: string; version_from?: 'releases' | 'tags'; compat_key?: string }[] };
 }
 
 export interface ModuleRegistry {
@@ -221,6 +242,10 @@ export function loadModules(dir: string): ModuleRegistry {
         for (const s of role.stack?.secrets ?? []) {
           if (!granted.has(s)) err(`roles.${rn}.stack.secrets`, `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);
         }
+      }
+      const own = new Set([...(role.stack?.secrets ?? []), ...(role.stack?.hook_secrets ?? [])]);
+      for (const f of ['checks_secrets', 'update_secrets'] as const) {
+        for (const s of role[f] ?? []) if (!own.has(s)) err(`roles.${rn}.${f}`, `секрет "${s}" не объявлен в stack.secrets или stack.hook_secrets роли`);
       }
       if (files.filter((f) => f.compose).length > 1) err(`roles.${rn}.stack.files`, 'compose: true указан у нескольких файлов, нужен не более чем один');
       const paths = new Set<string>();

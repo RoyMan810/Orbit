@@ -1,0 +1,13 @@
+# Фикстура: роль backup, которую ядро ставит само (has-backup)
+id: test-backup
+version: 0.1.0
+roles:
+  backup:
+    placement: has-backup
+    stack:
+      run_directory: /opt/orbit/backup
+      project_name: orbit-backup
+      secrets: [TELEGRAM_BOT_TOKEN]
+      core_secrets: [TELEGRAM_BOT_TOKEN]
+      files:
+        - {template: templates/compose.yaml.hbs, path: docker-compose.yml, compose: true}

@@ -13,9 +13,9 @@ const version = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() a
 describe('migrate', () => {
   it('применяет миграции на чистой БД и повторный запуск ничего не делает', () => {
     const db = openDb(':memory:');
-    expect(version(db)).toBe(8);
+    expect(version(db)).toBe(12);
     migrate(db);
-    expect(version(db)).toBe(8);
+    expect(version(db)).toBe(12);
     expect(listJournal(db)).toEqual({ revisions: [], procedures: [] });
   });
 
@@ -41,7 +41,7 @@ describe('migrate: база версии 6', () => {
     const has = (t: string) => db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(t);
     expect(has('point_status')).toBeUndefined();
     migrate(db);
-    expect(version(db)).toBe(8);
+    expect(version(db)).toBe(12);
     expect(has('point_status')).toBeTruthy();
     expect(has('firewall_apply')).toBeTruthy();
   });
@@ -50,7 +50,7 @@ describe('migrate: база версии 6', () => {
 describe('migrate: защита версий', () => {
   it('user_version новее миграций -> ошибка', () => {
     const db = new DatabaseSync(':memory:');
-    db.exec('PRAGMA user_version = 9');
+    db.exec('PRAGMA user_version = 99');
     expect(() => migrate(db)).toThrow(/новее/);
   });
   it('повтор и пропуск номеров -> ошибка', () => {
@@ -98,6 +98,9 @@ describe('journal', () => {
     expect(res.json().revisions[0].summary).toBe('first');
     // процедура была running до buildApp, теперь исход неизвестен
     expect(res.json().procedures[0].status).toBe('unknown');
+    const one = await app.inject({ url: `/api/procedures/${res.json().procedures[0].id}`, cookies });
+    expect(one.json()).toMatchObject({ status: 'unknown' });
+    expect((await app.inject({ url: '/api/procedures/99999', cookies })).statusCode).toBe(404);
     await app.close();
   });
 });

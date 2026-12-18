@@ -206,8 +206,37 @@
         "network_mode": { "type": "string", "description": "Например host" },
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
         "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
-        "placement": { "enum": ["link-from"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; вручную не назначается" },
+        "placement": { "enum": ["link-from", "has-backup"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; has-backup (ADR 0007): на серверы, где у роли есть backup, и на контроллер; вручную не назначается" },
+        "migrates_on_start": { "type": "boolean", "description": "Роль мигрирует БД при старте: откат образа без восстановления БД невозможен (ADR 0007)" },
+        "backup": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Что бэкапить у роли (ADR 0007; контракт задания modules/backup/job.schema.json)",
+          "properties": {
+            "postgres": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "container", "database", "user"],
+                "properties": {
+                  "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+                  "container": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" },
+                  "database": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
+                  "user": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
+                  "verify_tables": { "type": "array", "items": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$" } },
+                  "migrations_table": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$" }
+                }
+              }
+            },
+            "volumes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Имена томов Docker (как в шаблоне стека)" },
+            "files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Данные для восстановления: пути файлов и каталогов относительно run_directory стека роли (каталог заменяется целиком)" },
+            "compare_files": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Файлы только для сравнения по хешу при восстановлении (.env: секреты живут в Komodo, не перезаписываются)" },
+            "stop": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Контейнеры приложения, которые останавливаются на время восстановления" }
+          }
+        },
         "checks_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хуку checks в фоне: только они попадают в файл секретов контроллера (CR-28 п. 1)" },
+        "update_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хукам wire, health, upgrade_pre и upgrade_post при обновлении в фоне: кладутся в файл секретов контроллера вместе с checks_secrets (CR-30)" },
         "link_options": { "type": "boolean", "description": "Хук options этой роли отдаёт options.service_user (имена пользователей для links[].service_user, экран Каскады)" },
         "avoid_monitoring_point": { "type": "boolean", "description": "R8: сервер с этой ролью не стоит делать точкой наблюдения (предупреждение)" },
         "checks": { "$ref": "#/definitions/relPath", "description": "Шаблон Handlebars проверок мониторинга роли" },
@@ -230,7 +259,6 @@
     "requires": { "$ref": "#/definitions/requires" },
     "provides": { "$ref": "#/definitions/provides" },
     "config_schema": { "$ref": "#/definitions/relPath", "description": "JSON Schema параметров; из неё строятся формы" },
-    "backup": { "type": "object", "description": "Что бэкапить (форма уточняется в задаче о бэкапах)" },
     "checks": { "$ref": "#/definitions/relPath", "description": "Файл проверок Gatus (только endpoints)" },
     "detect": { "type": "object", "description": "Признаки для принятия существующей установки" },
     "hooks": {
@@ -265,6 +293,30 @@
     },
     "hooks_timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Таймаут одного запуска хука модуля, секунды (по умолчанию 60)" },
     "images": { "$ref": "#/definitions/relPath", "description": "Файл образов, закреплённых по digest" },
-    "compatibility": { "$ref": "#/definitions/relPath", "description": "Проверенные версии зависимостей" }
+    "compatibility": { "$ref": "#/definitions/relPath", "description": "Проверенные версии зависимостей" },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sources"],
+      "description": "Где искать новые версии образов из images.lock; образа без источника проверка не касается",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["image", "github"],
+            "properties": {
+              "image": { "type": "string", "description": "Образ как в images.lock (без тега)" },
+              "github": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", "description": "Репозиторий GitHub owner/repo: Releases задают последнюю версию" },
+              "tag_prefix": { "type": "string", "description": "Префикс тега образа относительно тега релиза без ведущего v (например v)" },
+              "release_prefix": { "type": "string", "description": "Префикс тега релиза GitHub, который отбрасывается (например release- у nginx/nginx)" },
+              "version_from": { "enum": ["releases", "tags"], "description": "Откуда брать последнюю версию: releases (по умолчанию, GitHub Releases) или tags (старший семвер-тег репозитория, если релизы не публикуются)" },
+              "compat_key": { "type": "string", "description": "Ключ записи verified в compat.yaml модуля, по значению которого проверяется тег этого образа (например node, panel)" }
+            }
+          }
+        }
+      }
+    }
   }
 }

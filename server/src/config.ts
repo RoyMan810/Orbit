@@ -19,6 +19,8 @@ export interface Config {
   adminAllow: string[];
   /** Сведения об ingress контроллера, поставленном установщиком (ТЗ 4.1); null: установщик свой nginx не ставил. */
   controller: { serverName: string; certMode: 'acme_http01' | 'custom'; acmeEmail?: string; acmeServer?: 'letsencrypt' | 'letsencrypt_test'; ipv6?: boolean } | null;
+  /** Полное имя образа Orbit (ORBIT_IMAGE из compose установщика); null: установка старше этой переменной. */
+  orbitImage: string | null;
   logLevel: string;
 }
 
@@ -49,6 +51,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     controller: certMode && serverName ? { serverName, certMode, acmeEmail: env.ORBIT_ACME_EMAIL?.trim() || undefined, acmeServer: (acmeServer || undefined) as 'letsencrypt' | 'letsencrypt_test' | undefined, ipv6: env.ORBIT_IPV6?.trim() !== '0' } : null,
     orbitDomain,
+    orbitImage: env.ORBIT_IMAGE?.trim() || null,
     komodoUrl,
     komodoPublicUrl,
     secretsDir: resolve(env.ORBIT_SECRETS_DIR || './secrets'),

@@ -29,6 +29,12 @@
       "default": 8080,
       "description": "WEB_API_PORT: порт веб-сервера бота на 127.0.0.1. На сервере контроллера 8080 занят Orbit: задайте другой (например 8088). Значение по умолчанию совпадает с expose.port.default в module.yaml"
     },
+    "builtin_backup": {
+      "type": "boolean",
+      "default": false,
+      "title": "Встроенный бэкап бота",
+      "description": "BACKUP_AUTO_ENABLED и BACKUP_SEND_ENABLED. Внимание: бот шлёт в Telegram архив с данными, в том числе платёжными, без шифрования. Бэкап Orbit (шифрование age) от этого не зависит. Рекомендуется оставить выключенным"
+    },
     "cabinet_port": {
       "type": "integer",
       "minimum": 1024,

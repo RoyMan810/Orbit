@@ -291,14 +291,14 @@ describe('права служебного пользователя (ТЗ 17)', (
     return post('/api/setup/admin/totp', { code: '123456' });
   };
 
-  it('группа orbit-service: создана, пользователь добавлен, права на тип Server (Read+Terminal) и Stack (Read)', async () => {
+  it('группа orbit-service: создана, пользователь добавлен, права на тип Server (Read+Terminal) и Stack (Write, CR-29)', async () => {
     expect((await finish()).statusCode).toBe(200);
     expect(client.createUserGroup).toHaveBeenCalledWith('orbit-service');
     expect(client.updatePermissionOnResourceType.mock.calls.every((c) => c[0].group === 'g1')).toBe(true); // _id, а не имя
     expect(client.addUserToUserGroup).toHaveBeenCalledWith({ user_group: 'orbit-service', user: 'orbit-service' });
     expect(client.updatePermissionOnResourceType.mock.calls.map((c) => c[0])).toEqual([
       { group: 'g1', resource_type: 'Server', level: 'Read', specific: ['Terminal'] },
-      { group: 'g1', resource_type: 'Stack', level: 'Read', specific: [] },
+      { group: 'g1', resource_type: 'Stack', level: 'Write' },
     ]);
   });
 
@@ -354,6 +354,11 @@ describe('шаг 3 и завершение', () => {
     expect(dump).not.toContain(TOKEN);
     expect(dump).toContain('-1001');
 
+    // без шага 4 (ключ бэкапов) мастер не завершается
+    expect((await post('/api/setup/complete')).statusCode).toBe(409);
+    await post('/api/setup/backup-key');
+    expect((await post('/api/setup/complete')).statusCode).toBe(409);
+    expect((await post('/api/setup/backup-key/confirm')).statusCode).toBe(200);
     expect((await post('/api/setup/complete')).statusCode).toBe(200);
     expect(existsSync(join(dir, 'wizard-code'))).toBe(false);
     for (const [m, u] of [['GET', '/api/setup/state'], ['POST', '/api/setup/start'], ['POST', '/api/setup/admin']] as const) {
@@ -379,5 +384,32 @@ describe('шаг 3 и завершение', () => {
     client.createVariable.mockRejectedValue(new KomodoError('/write', 409, 'exists'));
     expect((await post('/api/setup/telegram/confirm')).statusCode).toBe(200);
     expect(client.updateVariableValue).toHaveBeenCalledWith({ name: 'ORBIT_TELEGRAM_BOT_TOKEN', value: TOKEN });
+  });
+});
+
+describe('шаг 4: ключ бэкапов', () => {
+  it('создаётся один раз: повтор 409 без ключа, regenerate допустим до подтверждения, confirm без ключа 409', async () => {
+    await start();
+    expect((await post('/api/setup/backup-key/confirm')).statusCode).toBe(409);
+    const first = await post('/api/setup/backup-key');
+    expect(first.statusCode).toBe(200);
+    const { privateKey, publicKey } = first.json();
+    expect(privateKey).toMatch(/^AGE-SECRET-KEY-1/);
+    expect(publicKey).toMatch(/^age1[0-9a-z]{58}$/);
+    expect(readFileSync(join(dir, 'backup-age.key'), 'utf8').trim()).toBe(privateKey);
+    if (process.platform !== 'win32') expect(statSync(join(dir, 'backup-age.key')).mode & 0o777).toBe(0o600);
+    const again = await post('/api/setup/backup-key');
+    expect(again.statusCode).toBe(409);
+    expect(again.body).not.toContain(privateKey);
+    const state = (await get('/api/setup/state')).json();
+    expect(state).toMatchObject({ backupKeyCreated: true, steps: { backupKey: false } });
+    expect(JSON.stringify(state)).not.toContain(privateKey);
+    const next = await post('/api/setup/backup-key', { regenerate: true });
+    expect(next.statusCode).toBe(200);
+    expect(next.json().publicKey).not.toBe(publicKey);
+    expect((await post('/api/setup/backup-key/confirm')).statusCode).toBe(200);
+    expect(getSettingRow('setup.step4')).toEqual({ value: '1' });
+    expect((await post('/api/setup/backup-key', { regenerate: true })).statusCode).toBe(409);
+    expect(JSON.stringify(db.prepare('SELECT * FROM revisions').all())).not.toMatch(/AGE-SECRET-KEY/);
   });
 });

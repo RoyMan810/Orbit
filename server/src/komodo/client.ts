@@ -131,6 +131,8 @@ export interface KomodoStack {
   name?: string;
   /** Из ListStacks (info.state === 'running' и project_missing false): проект compose запущен, даже если Komodo его не деплоил. */
   running?: boolean;
+  /** info.state из ListStacks (running, down, unhealthy, ...). */
+  state?: string;
   config: Partial<StackConfig>;
   info?: {
     remote_contents?: { path: string; contents: string }[] | null;
@@ -297,7 +299,7 @@ export class KomodoClient {
 
   // Права через группу (стенд M2, docs/m2/stand-results.md): имена группы и пользователя принимаются вместо id.
   listUserGroups() {
-    return this.call<{ _id: { $oid: string }; name: string; users?: string[] }[]>('read', 'ListUserGroups');
+    return this.call<{ _id: { $oid: string }; name: string; users?: string[]; all?: Record<string, unknown> }[]>('read', 'ListUserGroups');
   }
 
   createUserGroup(name: string) {
@@ -309,11 +311,12 @@ export class KomodoClient {
   }
 
   /** Права группы на все ресурсы типа, в том числе будущие. `group`: _id группы. TODO(стенд): подтверждён ли id вместо имени для этого запроса (проверены только имена в UpdatePermissionOnTarget). */
-  updatePermissionOnResourceType(p: { group: string; resource_type: 'Server' | 'Stack'; level: 'Read'; specific: string[] }) {
+  updatePermissionOnResourceType(p: { group: string; resource_type: 'Server' | 'Stack'; level: 'Read' | 'Write'; specific?: string[] }) {
     return this.call('write', 'UpdatePermissionOnResourceType', {
       user_target: { type: 'UserGroup', id: p.group },
       resource_type: p.resource_type,
-      permission: { level: p.level, specific: p.specific },
+      // Write передаётся строкой (стенд M6, S6); Read с набором specific, как в мастере (стенд M2)
+      permission: p.level === 'Write' ? 'Write' : { level: p.level, specific: p.specific ?? [] },
     });
   }
 
@@ -356,6 +359,7 @@ export class KomodoClient {
       init: { command: 'bash', recreate: 'Always' },
     }, timeoutMs);
     // TODO(не подтверждено): потоковое чтение по мере прихода; здесь читаем тело целиком
+    // shortcut: встроенный fetch (undici) рвёт ответ после 300 с без вывода (bodyTimeout, UND_ERR_BODY_TIMEOUT), timeoutMs больше этого не спасает; долгие молчаливые команды выводят пустую строку раз в минуту (orbit-backup.sh). Если такая команда появится ещё, нужен свой dispatcher с bodyTimeout: 0 или node:https
     return parseTerminalStream(await res.text());
   }
 }
@@ -375,7 +379,7 @@ export interface AlerterConfig {
 }
 
 /** Часть клиента, нужная плану и применению; подменяется в тестах. Методы alerter необязательны: нужны только мониторингу. */
-export type StackApi = Partial<Pick<KomodoClient, 'listAlerters' | 'getAlerter' | 'createAlerter' | 'updateAlerter'>> & Pick<
+export type StackApi = Partial<Pick<KomodoClient, 'listAlerters' | 'getAlerter' | 'createAlerter' | 'updateAlerter' | 'listUserGroups' | 'updatePermissionOnResourceType'>> & Pick<
   KomodoClient,
   | 'listStacks' | 'getStack' | 'createStack' | 'updateStack' | 'deleteStack' | 'writeStackFileContents'
   | 'deployStack' | 'deployStackIfChanged' | 'destroyStack' | 'waitUpdate'

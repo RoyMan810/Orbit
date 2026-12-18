@@ -1,0 +1,26 @@
+# Проверенные версии компонентов контроллера (ТЗ 13, ADR 0007). Обновляется вручную при релизе Orbit.
+# Komodo: пара Core и periphery одной версии на стенде M0 (2.3.4); Komodo 2.4 вне M6 (шифрование БД и ключей, нужен отдельный CR).
+# images: digest образов этой версии (core, periphery, cli). Копия и восстановление контроллера идут утилитой km (cli) той же версии, что
+# работающий Core; версия без images.cli копию контроллера не делает (отказ с причиной). Digest 2.3.4 проверены на стенде.
+# Образ Orbit в этот список не входит: релиз Orbit сам является проверенной сборкой (до M8 загружается файлом, ТЗ 13).
+verified:
+  - komodo: 2.3.4
+    stand: M0
+    images:
+      core: sha256:91b2afd7b3bb2abea0ebd3046d65ec457eb1f3d505868d1d60cb0f8562490ef9
+      periphery: sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
+      cli: sha256:921c88c4b3cb935459ac700efcb495e477ee619f299740ea1c802b0c2b23677a
+  # 2.3.3 нужна для проверки шага komodo в A13 (2.3.3 -> 2.3.4).
+  - komodo: 2.3.3
+    stand: M6
+    images:
+      core: sha256:bca73d0eee143066228fb9b80c38a5a2726e573ad2758f7aa92b5c91a8aef1c7
+      periphery: sha256:fa3f1a641a265216066676950d5eecdf506955a7bafe2f01996135ae93115cd5
+      cli: sha256:7aa643e9563f666782b0debfce66e878169f73c032dbe3335d7d539405ecb3eb
+# Версия Komodo, которую ставит установщик (installer/templates/komodo.compose.yaml, тест сверяет): текущая, пока обновлений не было.
+installer_komodo: 2.3.4
+# Источник версий раз в сутки: GitHub Releases и digest тегов по HEAD манифеста ghcr.io (как у модулей, versions.ts).
+sources:
+  komodo:
+    github: moghtech/komodo
+    images: {core: ghcr.io/moghtech/komodo-core, periphery: ghcr.io/moghtech/komodo-periphery, cli: ghcr.io/moghtech/komodo-cli}

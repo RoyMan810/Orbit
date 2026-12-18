@@ -1,0 +1,18 @@
+# Модуль backup: образ бэкапа Orbit на каждом сервере с данными и на контроллере (ADR 0007). Документация и отклонения: README.md
+id: backup
+version: 0.1.0
+roles:
+  backup:
+    description: "Контейнер бэкапа Orbit (offen/docker-volume-backup + age): ставится ядром на серверы, где у ролей есть backup, и на контроллер"
+    placement: has-backup
+    stack:
+      run_directory: /opt/orbit/backup
+      project_name: orbit-backup
+      # токен бота Telegram: значение (копию ORBIT_TELEGRAM_BOT_TOKEN) пишет ядро Orbit; модулю чужая Variable недоступна
+      secrets: [TELEGRAM_BOT_TOKEN]
+      core_secrets: [TELEGRAM_BOT_TOKEN]
+      env_template: templates/backup.env.hbs
+      files:
+        - {template: templates/backup.compose.yaml.hbs, path: compose.yaml, compose: true}
+        - {template: Dockerfile, path: Dockerfile}
+        - {template: orbit-backup.sh, path: orbit-backup.sh}
