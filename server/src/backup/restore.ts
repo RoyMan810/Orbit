@@ -64,7 +64,10 @@ function loadCopy(d: OpsDeps, src: RestoreSource): Copy {
   }
   const t = getTransfer(d, src.id);
   if (!t) throw new RestoreRefusal('not_found', 'Файл в каталоге передачи не найден (мог быть удалён автоочисткой через 24 часа).');
-  return { file: t.file, scope: t.scope, server: t.source === 'upload' ? null : t.source, dir: null, sha256: t.sha256, bytes: t.bytes, created_at: t.created_at, roles: null, backupId: null };
+  const server = t.source === 'upload' ? null : t.source;
+  // файл забран в Orbit из копии сервера: роли берутся из её записи (сервер-источник мог уже потерять роли, перенос A11)
+  const rec = server ? (d.db.prepare('SELECT roles FROM backups WHERE server = ? AND file = ?').get(server, t.file) as { roles: string | null } | undefined) : undefined;
+  return { file: t.file, scope: t.scope, server, dir: null, sha256: t.sha256, bytes: t.bytes, created_at: t.created_at, roles: rec?.roles ? (JSON.parse(rec.roles) as string[]) : null, backupId: null };
 }
 
 /** План восстановления. Бросает RestoreRefusal: контроллер, нет ключа, нет роли backup или ролей копии на цели. */
