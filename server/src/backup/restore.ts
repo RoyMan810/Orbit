@@ -143,12 +143,14 @@ async function defaultHealth(d: RestoreDeps, server: string, roles: string[]): P
       const dh = await dockerHealth({ client, healthWatchMs: d.healthWatchMs, sleep: d.sleep, terminal: RESTORE_TERMINAL }, server, project);
       if (!dh.ok) return { ok: false, detail: `${p.moduleId}.${p.name}: ${dh.detail}` };
     }
-    if (d.registry.get(p.moduleId!)?.hooks?.health) {
-      const step: Step = { id: `${server}-${p.name}:hook:health`, server, stack: `${server}-${p.name}`, kind: 'hook', summary: `Хук health роли ${p.name}`, restarts: [], dangerous: false, data: { hook: 'health', module: p.moduleId, role: p.name } };
-      const plan = { steps: [step], hash: '' };
-      const proc = startProcedure(d.db, 'restore.health', 'restore', { stack: step.stack });
-      const r = await runApply({ db: d.db, client: client as StackApi, registry: d.registry, topology: t, applied: t, plan, replan: async () => plan, author: 'restore', procedure: proc, emit: () => {} });
-      if (r !== 'succeeded') return { ok: false, detail: `${p.moduleId}.${p.name}: хук health не прошёл` };
+    const hooks = d.registry.get(p.moduleId!)?.hooks;
+    // восстановленная БД не знает токен, выпущенный после копии (перенос A11, ротация): сначала wire, затем health; секреты из файлов ролей (CR-30)
+    const steps: Step[] = (['wire', 'health'] as const).filter((h) => hooks?.[h]).map((h) => ({ id: `${server}-${p.name}:hook:${h}`, server, stack: `${server}-${p.name}`, kind: 'hook', summary: `Хук ${h} роли ${p.name}`, restarts: [], dangerous: false, data: { hook: h, module: p.moduleId, role: p.name } }));
+    if (steps.length) {
+      const plan = { steps, hash: '' };
+      const proc = startProcedure(d.db, 'restore.health', 'restore', { stack: steps[0].stack });
+      const r = await runApply({ db: d.db, client: client as StackApi, registry: d.registry, topology: t, applied: t, plan, replan: async () => plan, author: 'restore', procedure: proc, emit: () => {}, roleSecretsDir: d.config.secretsDir });
+      if (r !== 'succeeded') return { ok: false, detail: `${p.moduleId}.${p.name}: хук ${steps.map((x) => x.data!.hook).join(' и ')} не прошёл` };
     }
   }
   return { ok: true, detail: '' };
