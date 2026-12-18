@@ -131,6 +131,8 @@ export interface KomodoStack {
   name?: string;
   /** Из ListStacks (info.state === 'running' и project_missing false): проект compose запущен, даже если Komodo его не деплоил. */
   running?: boolean;
+  /** info.state из ListStacks (running, down, unhealthy, ...). */
+  state?: string;
   config: Partial<StackConfig>;
   info?: {
     remote_contents?: { path: string; contents: string }[] | null;
