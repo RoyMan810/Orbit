@@ -54,7 +54,7 @@
 
 ## Хуки
 
-Один исполняемый файл на хук, роль берётся из входа; `node <файл>`, JSON на stdin и stdout. Общий клиент: `hooks/lib/panel.ts` (на основе `prototypes/m0/remnawave.ts`), логика: `hooks/lib/handlers.ts`.
+Один исполняемый файл на хук, роль берётся из входа; `node <файл>`, JSON на stdin и stdout. Общий клиент: `hooks/lib/panel.ts`, логика: `hooks/lib/handlers.ts`.
 
 - Адрес панели: кандидаты по порядку, первый ответивший на `GET /api/auth/status`: адрес по R2 из контекста (на том же сервере `http://127.0.0.1:3000`, Orbit в host-сети) и `https://<домен панели>` (TLS: `NODE_EXTRA_CA_CERTS` окружения Orbit, оно передаётся хукам).
 - Все запросы идут с `X-Forwarded-For: 127.0.0.1` и `X-Forwarded-Proto: https`. JWT администратора: с `x-remnawave-client-type: browser`. Секреты в stderr и сообщения не попадают; профили конфигурации читаются без тела (`config` содержит ключи Reality), для inbound берутся только uuid; `redactInbound` оставлена для любого вывода сырого inbound.

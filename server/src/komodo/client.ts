@@ -1,5 +1,5 @@
 // Клиент API Komodo 2.3.4 на встроенном fetch (ADR 0002: npm-пакет komodo_client не используем, он под GPL).
-// Образец: prototypes/m0/komodo.ts. Справочник запросов: https://docs.rs/komodo_client/latest/komodo_client/api/index.html
+// Справочник запросов: https://docs.rs/komodo_client/latest/komodo_client/api/index.html
 
 /** Ключ служебного пользователя или JWT вошедшего пользователя. */
 export type KomodoAuth =

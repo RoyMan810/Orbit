@@ -22,7 +22,6 @@ server/        Orbit: API (Fastify), хранилище (SQLite), рендере
 console/       Orbit Console (React, формы RJSF)
 modules/       remnawave, bedolaga, ingress-nginx, ingress-caddy
 installer/     установка контроллера
-prototypes/m0/ прототип вызовов API Komodo и Remnawave
 docs/          ТЗ, ход работ, ADR, итоги этапов, стенд
 ```
 

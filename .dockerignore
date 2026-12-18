@@ -5,7 +5,6 @@ node_modules
 **/dist
 coverage
 docs
-prototypes
 installer/*
 !installer/compat.yaml
 .env

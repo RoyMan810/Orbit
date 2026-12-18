@@ -23,7 +23,6 @@ console/       Orbit Console (React)
 modules/       remnawave/, bedolaga/, ingress-nginx/, ingress-caddy/,
                monitoring-gatus/, firewall-ufw/, backup/
 installer/     установка контроллера
-prototypes/m0/ прототип вызовов API Komodo и Remnawave (образец для клиентов)
 docs/          ТЗ, progress.md, stand.md, adr/, m0/ (архив проверок)
 ```
 Отдельный приватный репозиторий администратора orbit-config/ (topology.yaml, komodo/) заполняется автоматически.

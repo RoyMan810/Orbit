@@ -1,4 +1,4 @@
-// Клиент API панели Remnawave 3.4.11 для хуков. Основа: prototypes/m0/remnawave.ts; формы запросов: docs/m0/stand-results.md, фаза D.
+// Клиент API панели Remnawave 3.4.11 для хуков. Формы запросов: docs/m0/stand-results.md, фаза D.
 // Всё, что не подтверждено на стенде, помечено TODO(не проверено).
 
 export interface Deps {
@@ -35,7 +35,7 @@ export class UnknownOutcomeError extends Error {
 }
 
 const SECRET_KEYS = new Set(['privateKey', 'keyFile', 'key', 'certificate', 'certificateFile', 'password', 'secretKey']);
-/** Убирает закрытые ключи Reality и TLS из rawInbound (как prototypes/m0/remnawave.ts: redactInbound). */
+/** Убирает закрытые ключи Reality и TLS из rawInbound. */
 export function redactInbound<T>(value: T): T {
   if (Array.isArray(value)) return value.map(redactInbound) as T;
   if (value && typeof value === 'object') {
