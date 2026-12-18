@@ -80,6 +80,43 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(result).toMatchObject({ ok: false, error: 'команда pre завершилась с ошибкой' });
     expect(readdirSync(archive)).toEqual([]);
   });
+  it('pre: сбой с выводом: хвост лога в ошибке, значения password=… замаскированы', () => {
+    const { result } = run({ scope: 'ctl', postgres: [], pre: ['echo boom password=hunter2\nexit 1'] });
+    expect(result.error).toContain('команда pre завершилась с ошибкой: boom');
+    expect(result.error).toContain('password=***');
+    expect(result.error).not.toContain('hunter2');
+  });
+  it('pre многострочная целиком в одном sh -c', () => {
+    const { result } = run({ scope: 'ctl', postgres: [], pre: ['x=3\necho "Backed up $x items"'] });
+    expect(result.ok).toBe(true);
+    expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')).km_backed_up).toEqual(['Backed up 3 items']);
+  });
+
+  describe('verify_tables в run (pg_rows)', () => {
+    const pg = [{ name: 'a.b', container: 'db1', database: 'd', user: 'u', verify_tables: ['users'] }];
+    const psql = (exists: string, count: string) =>
+      writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh\ncase "$*" in *to_regclass*) echo '${exists}';; *'count(*)'*) echo '${count}';; *pg_dump*) echo dump;; esac\nexit 0\n`);
+    const rowsOf = () => (JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')) as { pg_rows: object }).pg_rows;
+    it('число строк пишется в pg_rows', () => {
+      psql('t', '7');
+      expect(run({ postgres: pg }).result.ok).toBe(true);
+      expect(rowsOf()).toEqual({ 'a.b': { users: 7 } });
+    });
+    it('таблицы нет: копия делается, в pg_rows null', () => {
+      psql('f', '');
+      expect(run({ postgres: pg }).result.ok).toBe(true);
+      expect(rowsOf()).toEqual({ 'a.b': { users: null } });
+    });
+    it('нечисловой или пустой счётчик существующей таблицы: ошибка, копии нет', () => {
+      for (const c of ['', 'oops']) {
+        psql('t', c);
+        const { r, result } = run({ postgres: pg });
+        expect(r.status).toBe(1);
+        expect(result.error).toContain('a.b.users');
+      }
+      expect(readdirSync(archive)).toEqual([]);
+    });
+  });
 
   it('Telegram: части по part_mib с номерами, токен не в выводе', () => {
     const { result, r } = run({ telegram: { enabled: true, chat_id: '-100', thread_id: 7, part_mib: 1 } }, { STUB_BYTES: String(Math.floor(2.5 * 1024 * 1024)) }, ['200|{}', '200|{}', '200|{}']);
@@ -271,6 +308,42 @@ describe.skipIf(restoreSkip)(`orbit-backup.sh restore (${restoreSkip || 'заг�
     const wide = restore();
     expect(wide.result.error).toContain('a.b.vol');
     expect(wide.docker).not.toContain('stop');
+  });
+});
+
+describe.skipIf(restoreSkip)(`orbit-backup.sh verify таблиц (${restoreSkip || 'заглушки docker, curl, age'})`, () => {
+  const file = 'main-svc-daily-20261217T030000Z.tar.gz.age';
+  const verify = (pgRows: object | undefined, exists: string, count: string) => {
+    const root = join(dir, 'pack/backup');
+    mkdirSync(join(root, 'dumps'), { recursive: true });
+    writeFileSync(join(root, 'manifest.json'), JSON.stringify(pgRows ? { pg_rows: pgRows } : {}));
+    writeFileSync(join(root, 'dumps/a.b.dump'), 'DUMP');
+    spawnSync('tar', ['-czf', join(archive, file), '-C', join(dir, 'pack'), 'backup']);
+    writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh\ncase "$*" in *to_regclass*) echo "$STUB_EX";; *'count(*)'*) echo "$STUB_COUNT";; esac\nexit 0\n`);
+    writeFileSync(join(dir, 'curl.codes'), '200|AGE-SECRET-KEY-1TESTTESTTEST\n');
+    const job = { version: 1, mode: 'verify', server: 'main', level: 'manual', file, key_url: 'https://c.example.com/api/backup/key/' + 'A'.repeat(43), volumes: [], files: [],
+      postgres: [{ name: 'a.b', container: 'db1', database: 'd', user: 'u', verify_image: 'postgres:17', verify_tables: ['users'] }] };
+    const r = spawnSync('sh', [script, 'verify', Buffer.from(JSON.stringify(job)).toString('base64')], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, ORBIT_ARCHIVE_DIR: archive, ORBIT_BACKUP_DIR: bdir, STUB_DIR: dir, STUB_EX: exists, STUB_COUNT: count },
+    });
+    return JSON.parse(r.stdout.trim().split('\n').pop()!).checks[0];
+  };
+  it('таблица с данными: ok, число строк', () => {
+    expect(verify({ 'a.b': { users: 3 } }, 't', '3')).toMatchObject({ ok: true, rows: { users: 3 } });
+  });
+  it('таблицы не было при копии: ok, сообщается missing_tables', () => {
+    expect(verify({ 'a.b': { users: null } }, 'f', '')).toMatchObject({ ok: true, rows: {}, missing_tables: ['users'] });
+  });
+  it('таблица была, в копии её нет: ошибка «таблицы … нет»', () => {
+    expect(verify({ 'a.b': { users: 3 } }, 'f', '')).toMatchObject({ ok: false, error: 'таблицы users нет' });
+  });
+  it('пустая при копии допустима, пустая при ненулевом при копии нет', () => {
+    expect(verify({ 'a.b': { users: 0 } }, 't', '0').ok).toBe(true);
+    expect(verify({ 'a.b': { users: 3 } }, 't', '0')).toMatchObject({ ok: false, error: 'таблица users пуста' });
+  });
+  it('сбой запроса (пустой вывод) не равен пустой таблице', () => {
+    expect(verify({ 'a.b': { users: 0 } }, 't', '')).toMatchObject({ ok: false, error: expect.stringContaining('не удалось посчитать') });
   });
 });
 

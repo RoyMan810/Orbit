@@ -10,7 +10,7 @@ import { addRevision, finishProcedure } from '../journal.ts';
 import { applyBackupToken } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
-import { MASKED, readRoleSecrets, syncRoleSecrets } from '../monitoring/role-secrets.ts';
+import { clearRotated, MASKED, readRoleSecrets, readRotated, recordRotation, syncRoleSecrets } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
@@ -224,6 +224,12 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   let roleSecretsDone = false;
+  // сеанс администратора: секреты, выпущенные хуками в фоне, переносятся из файла роли в Variables; пометки снимаются после успеха
+  const syncRoles = async (secretsDir: string) => {
+    const hidden = await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir, rotated: readRotated(db), save: (n, v) => saveVariable(client, n, v) });
+    clearRotated(db);
+    return hidden;
+  };
   const exec = async (s: Step): Promise<string | undefined> => {
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
@@ -303,7 +309,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         return;
       case 'monitoring.role-secrets':
         if (!d.secretsDir) throw new PlanError('Каталог секретов контроллера не задан');
-        (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
+        (await syncRoles(d.secretsDir)).forEach((v) => known.add(v));
         roleSecretsDone = true;
         return;
       case 'backup.token':
@@ -354,7 +360,12 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         for (const [k, v] of Object.entries(out.secrets ?? {})) {
           if (stack?.secrets?.includes(k)) { if (!produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v); }
           // hook_secrets (например, токен, выпущенный в wire) нельзя отложить до variable.create: сохраняем сразу
-          else if (stack?.hook_secrets?.includes(k)) await saveVariable(client, variableName(moduleId, k), v);
+          else if (stack?.hook_secrets?.includes(k)) {
+            const r = registry.get(moduleId)!.roles[role];
+            // фон (автообновление): Variable не пишем (права служебного ключа на запись не проверены), значение идёт в файл роли и помечается для плана администратора
+            if (d.roleSecretsDir && [...(r.update_secrets ?? []), ...(r.checks_secrets ?? [])].includes(k)) await recordRotation(db, d.roleSecretsDir, { server, module: moduleId, role, key: k }, v);
+            else await saveVariable(client, variableName(moduleId, k), v);
+          }
         }
         return out.status === 'degraded' ? out.message : undefined;
       }
@@ -484,7 +495,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   if (status === 'succeeded' && d.monitoring !== undefined) syncChecks(db, d.monitoring?.catalog.checks ?? []);
   if (status === 'succeeded' && d.secretsDir && !roleSecretsDone) {
     try {
-      (await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir: d.secretsDir })).forEach((v) => known.add(v));
+      (await syncRoles(d.secretsDir)).forEach((v) => known.add(v));
     } catch (e) {
       // применение выполнено, но фоновые проверки без секретов будут пропускаться: статус failed с понятной причиной
       softFail = true;

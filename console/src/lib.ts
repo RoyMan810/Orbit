@@ -336,10 +336,12 @@ export interface UpdateModule {
   module: string; auto_update: boolean; updating: boolean;
   roles: { role: string; migrates_on_start: boolean; auto_update_risk: boolean; images: UpdateImage[] }[];
   last_update: UpdateRow | null;
+  /** Последний отказ автообновления (причина); null: отказов не было или автообновление потом запустилось. */
+  auto_refusal?: { at: string; code: string; message: string; image: string; tag: string } | null;
   /** Все процедуры обновления модуля, ждущие решения (needs_restore), не только последняя. */
   pending: UpdateRow[];
 }
-export interface UpdateRow { id: number; status: string; error: string | null; details: { result?: string; needs_restore?: boolean; backup_id?: number | null }; rollback?: { procedure_id: number; status: string; error: string | null } | null }
+export interface UpdateRow { id: number; status: string; error: string | null; details: { result?: string; needs_restore?: boolean; resolved_manually?: boolean; backup_id?: number | null }; rollback?: { procedure_id: number; status: string; error: string | null } | null }
 
 /** Размер файла для человека: двоичные единицы, неизвестный размер показывается как «—», а не «0». */
 export function fmtBytes(n: number | null | undefined): string {
@@ -352,6 +354,12 @@ export function fmtBytes(n: number | null | undefined): string {
 }
 
 export const shortDigest = (d: string | null | undefined): string => (d ? d.replace(/^sha256:/, '').slice(0, 12) : '—');
+
+/** Итог последнего обновления для показа: снятый needs_restore это либо откат с восстановлением, либо отметка «решено вручную» (данные Orbit не восстанавливал). */
+export function updateResultKey(d: UpdateRow['details']): string | undefined {
+  if (d.result === 'needs_restore' && !d.needs_restore) return d.resolved_manually ? 'resolved_manually' : 'restored';
+  return d.result;
+}
 
 /** Процедура ждёт решения администратора: сбой обновления с миграцией и записанная копия pre_update (backup_id может быть null). */
 export const needsDecision = (m: UpdateModule): boolean => m.pending.length > 0;

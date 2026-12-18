@@ -13,7 +13,6 @@ import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedFile } from '../render/render.ts';
 import type { Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
-import { staleRoleSecrets } from './role-secrets.ts';
 import { buildCatalog, monitoringPoints, type Catalog } from './gatus.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 
@@ -40,8 +39,6 @@ export interface MonitoringInfo {
   values: Record<string, string>;
   /** Стеки, которым нужен принудительный деплой после записи Variables (смена целей пробы или секрета приёмника). */
   redeploy: string[];
-  /** Файлы секретов ролей для фоновых проверок, которые нужно (пере)записать (только имена). */
-  roleSecrets: string[];
   alerter: { action: 'create' | 'update' | null; config: AlerterConfig; before?: AlerterConfig };
 }
 
@@ -217,8 +214,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
     }
   }
 
-  const roleSecrets = d.secretsDir ? await staleRoleSecrets({ registry, topology: t, secretsDir: d.secretsDir, variables: (await client.listVariables()).map((v) => v.name) }) : [];
   const files = Object.fromEntries(points.map((p) => [`${p}-monitoring`, catalog.files[p]]));
   const server = t.servers.find((s) => s.roles.includes('controller'))?.id ?? points[0];
-  return { catalog, files, warnings, server, secrets: { hooks, targets, notes }, values, alerter, redeploy: [...redeploy], roleSecrets };
+  return { catalog, files, warnings, server, secrets: { hooks, targets, notes }, values, alerter, redeploy: [...redeploy] };
 }

@@ -90,6 +90,7 @@
               "ok": { "type": "boolean" },
               "rows": { "type": "object", "additionalProperties": { "type": "integer" } },
               "migration": { "type": "string" },
+              "missing_tables": { "type": "array", "items": { "type": "string" }, "description": "таблиц verify_tables не было уже на момент копии" },
               "error": { "type": "string" }
             }
           }

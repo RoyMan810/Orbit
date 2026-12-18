@@ -18,7 +18,7 @@ roles:
         - {name: db, container: remnawave-db, database: postgres, user: postgres, verify_tables: [users, nodes], migrations_table: _prisma_migrations}
       compare_files: [.env]
       stop: [remnawave]
-    # хук checks читает только токен Orbit (hooks/lib/checks.ts); пароль администратора в фоновый файл не попадает
+    # хук checks читает только токен Orbit (hooks/lib/checks.ts) и получает только checks_secrets; пароль администратора лежит в файле роли (roles/*.json, CR-30) ради update_secrets, checks его не видит
     checks_secrets: [API_TOKEN]
     # хуки wire и health при автообновлении (CR-30): wire входит в панель паролем администратора, если токен Orbit отклонён
     update_secrets: [ADMIN_PASSWORD, API_TOKEN]

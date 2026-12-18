@@ -13,7 +13,7 @@ import { emptyTopology, type Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
 import { collectMonitoring } from './collect.ts';
 import { buildCatalog, gatusKey } from './gatus.ts';
-import { readRoleSecrets, staleRoleSecrets, syncRoleSecrets } from './role-secrets.ts';
+import { collectRoleSecrets, readRoleSecrets, staleRoleSecrets, syncRoleSecrets } from './role-secrets.ts';
 import { syncChecks } from './step.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'orbit-gatus-'));
@@ -192,7 +192,8 @@ describe('связка с планом и применением', () => {
   async function plan(k: ReturnType<typeof fakeKomodo>, db: ReturnType<typeof openDb>, t: Topology, applied: Topology | null, reg = withHook(), secretsDir?: string): Promise<Plan & { monitoring: Awaited<ReturnType<typeof collectMonitoring>> }> {
     const monitoring = await collectMonitoring({ db, client: k.api as never, registry: reg, topology: t, secretsDir });
     const komodo = await fetchKomodoState(k.api as never, orbitStackNames(t, applied, reg));
-    return { ...buildPlan({ topology: t, applied, registry: reg, komodo, monitoring }), monitoring };
+    const roleSecrets = await collectRoleSecrets({ db, client: k.api as never, registry: reg, topology: t, secretsDir });
+    return { ...buildPlan({ topology: t, applied, registry: reg, komodo, monitoring, roleSecrets }), monitoring };
   }
 
   it('первое применение, затем повторный план пуст; подписка нигде кроме Variable не встречается', async () => {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { Diff } from './Plan.tsx';
-import { numOrUndef, patchMaintenance, shortDigest, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
+import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
 import { Link, navigate } from './nav.tsx';
 import { Procedure } from './Procedure.tsx';
@@ -216,6 +216,7 @@ export function Updates() {
           <h3>{m.module}{m.updating && <small> ({text.backups.running})</small>}</h3>
           {m.pending.map((u) => <Decision key={u.id} m={m} u={u} onDone={() => void load()} />)}
           <p>{t.auto}: {m.auto_update ? t.autoOn : t.autoOff}. <small>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></small></p>
+          {m.auto_refusal && <p role="alert" style={{ color: '#8a6d00' }}>{t.autoRefused(m.auto_refusal.at, m.auto_refusal.tag, m.auto_refusal.message)}</p>}
           {m.roles.map((r) => (
             <div key={r.role}>
               <h4>{r.role}{r.migrates_on_start && <small> ({t.migrates})</small>}</h4>
@@ -228,9 +229,9 @@ export function Updates() {
           ))}
           {m.last_update && (() => {
             const lu = m.last_update;
-            // после успешного отката needs_restore снят, а result остаётся needs_restore: показываем итог отката, не «нужно решение»
-            const restored = lu.details.result === 'needs_restore' && !lu.details.needs_restore;
-            const res = restored ? 'restored' : lu.details.result;
+            // после отката или отметки «решено вручную» needs_restore снят, а result остаётся needs_restore: показываем итог, не «нужно решение»
+            const res = updateResultKey(lu.details);
+            const restored = res === 'restored' || res === 'resolved_manually';
             return <p>{t.result}: {res ? t.res[res as keyof typeof t.res] ?? res : lu.status}{!restored && lu.error ? ` (${lu.error})` : ''}</p>;
           })()}
         </section>

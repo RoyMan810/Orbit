@@ -88,6 +88,11 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       const b = payload as { module: string; image: string; current: string; tag: string; verified?: boolean };
       return [`⬆️ <b>Доступно обновление</b>: ${esc(b.module)}`, `${esc(b.image)}: ${esc(b.current)} → ${esc(b.tag)}`, b.verified ? 'Версия проверена.' : 'Версия не проверена: для установки нужно явное подтверждение.'].join('\n');
     }
+    case 'update.refused': {
+      const b = payload as { module: string; image: string; tag: string; reason: string };
+      const link = controllerDomain ? `\n<a href="${esc(`https://${controllerDomain}/updates`).replaceAll('"', '&quot;')}">Открыть в Orbit</a>` : '';
+      return [`⚠️ <b>Автообновление не запущено</b>: ${esc(b.module)}`, `${esc(b.image)} → ${esc(b.tag)}`, esc(b.reason)].join('\n') + link;
+    }
     case 'update.result': {
       const b = payload as { module: string; image: string; from: string; to: string; result: string; error?: string; warnings?: string[]; procedure_id?: number; backup_id?: number | null };
       const head: Record<string, string> = {

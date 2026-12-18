@@ -11,7 +11,7 @@ export interface BackupResult {
   pruned?: string[];
   telegram?: { status?: 'sent' | 'failed' | 'disabled'; parts?: number; error?: string };
   files?: { name: string; same: boolean }[];
-  checks?: { name: string; ok: boolean; rows?: Record<string, number>; migration?: string; error?: string }[];
+  checks?: { name: string; ok: boolean; rows?: Record<string, number>; migration?: string; missing_tables?: string[]; error?: string }[];
   error?: string;
   /** get: файл с таким именем уже был в /archive и не перезаписан (sha256 его). */
   exists?: boolean;

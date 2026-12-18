@@ -6,6 +6,8 @@ import { appliedTopology } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
 import { currentOf, readPins, type PinRow } from './pins.ts';
 import { DEFAULT_WINDOW_MIN, isUpdating, planUpdate, rollbackDeploy, startUpdate, stacksUsing, UpdateRefusal, type StackOutcomeRow, type UpdateDeps, type UpdateRequest } from './module-update.ts';
+import { getSetting } from '../setup/index.ts';
+import { refusalKey } from './scheduler.ts';
 import { checkVersions, sameDigest, updatableModules } from './versions.ts';
 
 export type UpdateRouteDeps = Omit<UpdateDeps, 'client'> & {
@@ -55,6 +57,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
             auto_update_risk: !!top?.modules[module]?.auto_update && !!m.roles[role]?.migrates_on_start,
             images: images.filter((i) => i.role === role),
           })),
+          auto_refusal: JSON.parse(getSetting(d.db, refusalKey(module)) ?? 'null') as unknown,
           last_update: last ? { ...last, details, rollback: rollbackOf(details) } : null,
           // все процедуры, ждущие решения (needs_restore, откат не завершён успехом), а не только последняя: следующая процедура модуля их не скрывает
           pending: (d.db.prepare("SELECT id, status, error, started_at, finished_at, details FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? AND json_extract(details, '$.needs_restore') = 1 ORDER BY id").all(module) as { details: string }[])
