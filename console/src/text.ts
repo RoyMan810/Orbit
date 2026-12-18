@@ -228,7 +228,7 @@ export const text = {
       servers: 'Серверы (periphery)', serversHint: 'После обновления контроллера обновите periphery серверов: по одному, скриптом setup-periphery.py через терминал Komodo; серверу нужен доступ к github.com. Недоступный сервер пропускается.',
       incompatible: (tag: string) => `Версия ${tag}: несовместима (другая minor, чем проверенные; обновление через Orbit недоступно)`,
       serversUnknown: (e: string) => `Состояние серверов неизвестно: ${e}. Это не значит, что все серверы актуальны.`,
-      behind: 'устарел', actual: 'актуален', updateServers: 'Обновить серверы', window: (m: number) => `Окно обслуживания: ${m} мин`,
+      behind: 'отличается от Core', actual: 'как у Core', updateServers: 'Обновить серверы', window: (m: number) => `Окно обслуживания: ${m} мин`,
     },
   },
 } as const;
