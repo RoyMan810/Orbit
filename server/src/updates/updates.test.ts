@@ -603,6 +603,9 @@ describe('релиз Komodo для контроллера', () => {
     expect(await latestControllerRelease(list(noise), 'o/r', '2.3.3')).toBe('v2.3.4');
     await expect(latestControllerRelease(list([]), 'o/r', '2.3.3')).rejects.toThrow(/нет опубликованных/);
   });
+  it('current не вида X.Y.Z: самый новый релиз, без NaN', async () => {
+    for (const cur of ['2.3', '2.3.4-rc1', 'abc', '']) expect(await latestControllerRelease(list(rel), 'o/r', cur)).toBe('v2.4.0');
+  });
   it('checkController: 2.3.3 -> доступна проверенная 2.3.4; 2.3.4 -> 2.4.0 не проверена; сеть = ошибка', async () => {
     const f = (async (url: string) => {
       if (url.includes('/releases?')) return new Response(JSON.stringify(rel));

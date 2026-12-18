@@ -1,12 +1,13 @@
-// Восстановление панели перевыпускает ключи потребителей (решение заказчика): значение уходит в файл роли с пометкой, Variable не пишется.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+// Восстановление панели перевыпускает ключи потребителей (решение заказчика): фон ставит пометку, Variable не пишется.
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { openDb, type Db } from '../db/index.ts';
-import { readRotated } from '../monitoring/role-secrets.ts';
+import { formatMessage } from '../notifier/texts.ts';
+import { readRegrant, readRotated } from '../monitoring/role-secrets.ts';
 import { defaultHealth, type RestoreDeps } from './restore.ts';
 
 let db: Db;
@@ -31,29 +32,33 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 
-describe('перевыпуск ключей потребителей при восстановлении поставщика', () => {
-  it('grant вызван для потребителя: значение в файле роли и пометке, Variable не пишется', async () => {
+describe('пометка перевыпуска ключей потребителей при восстановлении поставщика', () => {
+  it('после wire и health пометка записана, grant не вызывается, Variable и файл роли не пишутся', async () => {
     const r = await defaultHealth(deps(), 'main', ['test-panel.test-panel']);
-    expect(r).toMatchObject({ ok: true, rotated: ['test-consumer.test-consumer на main (API_TOKEN)'] });
-    const secret = 'tok-test-consumer-a:read+b:read';
-    expect(JSON.parse(readFileSync(join(dir, 'roles', 'main.test-consumer.test-consumer.json'), 'utf8'))).toEqual({ API_TOKEN: secret });
-    expect(readRotated(db)).toEqual([{ server: 'main', module: 'test-consumer', role: 'test-consumer', key: 'API_TOKEN' }]);
+    expect(r).toMatchObject({ ok: true, regrant: ['test-consumer.test-consumer на main (API_TOKEN)'] });
+    expect(readRegrant(db)).toEqual([{ variable: 'TEST_CONSUMER_API_TOKEN', phase: 'grant' }]);
     expect(k.variables.has('TEST_CONSUMER_API_TOKEN')).toBe(false);
-    expect(JSON.stringify(db.prepare('SELECT * FROM revisions').all())).not.toContain(secret);
-  });
-
-  it('сбой grant: неуспех, текст говорит что ключ не перевыпущен и нужно применить план', async () => {
-    const registry = fixtureRegistry();
-    registry.get('test-panel')!.hooks!.grant = 'hooks/missing.ts';
-    const r = await defaultHealth(deps(registry), 'main', ['test-panel.test-panel']);
-    expect(r.ok).toBe(false);
-    expect(r.final).toBe(true);
-    expect(r.detail).toMatch(/данные восстановлены, но ключ API_TOKEN.*не перевыпущен.*примените план/);
+    expect(existsSync(join(dir, 'roles', 'main.test-consumer.test-consumer.json'))).toBe(false);
     expect(readRotated(db)).toEqual([]);
   });
 
-  it('потребителей нет: ничего не перевыпускается', async () => {
+  it('хук grant поставщика не нужен: он в восстановлении не вызывается', async () => {
+    const registry = fixtureRegistry();
+    registry.get('test-panel')!.hooks!.grant = 'hooks/missing.ts';
+    expect(await defaultHealth(deps(registry), 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, regrant: ['test-consumer.test-consumer на main (API_TOKEN)'] });
+  });
+
+  it('потребителей нет: пометок нет', async () => {
     db.prepare("UPDATE drafts SET body = ? WHERE id = 'applied'").run(JSON.stringify(singleServer()));
-    expect(await defaultHealth(deps(), 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, rotated: [] });
+    expect(await defaultHealth(deps(), 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, regrant: [] });
+    expect(readRegrant(db)).toEqual([]);
+  });
+});
+
+describe('итог восстановления', () => {
+  it('говорит, какие ключи будут перевыпущены и что нужен план', () => {
+    const text = formatMessage('backup.restore', { server: 'main', ok: true, regrant: ['bot.web на main (REMNAWAVE_API_KEY)'] });
+    expect(text).toContain('Ключи будут перевыпущены: bot.web на main (REMNAWAVE_API_KEY)');
+    expect(text).toContain('Примените план');
   });
 });

@@ -10,7 +10,7 @@ import { addRevision, finishProcedure } from '../journal.ts';
 import { applyBackupToken } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
-import { clearRotated, MASKED, readRoleSecrets, readRotated, recordRotation, syncRoleSecrets, type Rotated } from '../monitoring/role-secrets.ts';
+import { clearRotated, MASKED, readRoleSecrets, readRegrant, readRotated, recordRotation, syncRoleSecrets, writeRegrant, type Rotated } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
@@ -253,6 +253,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   let roleSecretsDone = false;
   let flushedRotated = false;
+  const deployedOk = new Set<string>();
   // сеанс администратора: секреты, выпущенные хуками в фоне, переносятся из файла роли в Variables; пометки снимаются после успеха
   const syncRoles = async (secretsDir: string) => {
     const synced: Rotated[] = [];
@@ -389,10 +390,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
         if (data.hook === 'grant') {
           if (!out.secret) throw new HookError(`Хук grant (${moduleId}) не вернул secret`);
-          // фон (восстановление): Variable не пишем, значение идёт в файл роли-потребителя с пометкой для плана администратора
-          const c = data.consumer as { module: string; role: string; server: string };
-          if (d.roleSecretsDir) await recordRotation(db, d.roleSecretsDir, { server: c.server, module: c.module, role: c.role, key: data.secret as string }, out.secret);
-          else await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
+          await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
+          // перевыпуск после восстановления: ключ записан, осталось перезапустить потребителей (повторный grant выпустил бы лишний токен)
+          const marks = readRegrant(db);
+          if (marks.some((x) => x.variable === data.variable)) writeRegrant(db, marks.map((x) => (x.variable === data.variable ? { ...x, phase: 'deploy' as const } : x)));
         }
         const stack = registry.get(moduleId)!.roles[role].stack;
         for (const [k, v] of Object.entries(out.secrets ?? {})) {
@@ -463,6 +464,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
     try {
       const note = await exec(s);
+      if (s.kind === 'stack.deploy') deployedOk.add(s.stack);
       track(s);
       if (isHealth(s)) writeHealth(db, s.stack, note ? 'degraded' : 'ok', note ? scrub(String(note)) : undefined);
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
@@ -513,6 +515,17 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       error = error ? `${error}; ${line}` : line; // после мягкого отказа его текст не теряется
       break;
     }
+  }
+
+  // перевыпуск после восстановления панели: пометка снимается, когда стеки всех потребителей Variable передеплоены (сбой, неизвестный исход, недоступный сервер оставляют её)
+  const marks = readRegrant(db);
+  if (marks.length) {
+    const all = placedRoles(d.topology, registry);
+    const left = marks.filter((m) => {
+      const stacks = all.filter((p) => p.moduleId && p.role.stack?.secrets?.some((k) => variableName(p.moduleId!, k) === m.variable)).map((p) => `${p.server.id}-${p.name}`);
+      return stacks.length > 0 && (m.phase === 'grant' || !stacks.every((n) => deployedOk.has(n))); // потребителей больше нет: пометка не нужна
+    });
+    if (left.length !== marks.length) writeRegrant(db, left);
   }
 
   const record = d.recordApplied !== false;

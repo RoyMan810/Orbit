@@ -68,6 +68,8 @@ export async function latestControllerRelease(f: Fetch, repo: string, current: s
     .map((x) => x.tag_name as string)
     .sort((a, b) => { const [x, y] = [key(a), key(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); });
   if (!tags.length) throw new VersionCheckError(`GitHub ${repo}: нет опубликованных релизов`);
+  // current не вида X.Y.Z (например 2.3 или 2.3.4-rc1): сравнивать не с чем, возвращается самый новый релиз
+  if (!/^v?\d+\.\d+\.\d+$/.test(current)) return tags[0];
   const [cj, cn, cp] = key(current);
   const same = tags.find((t) => { const [j, n] = key(t); return j === cj && n === cn; });
   return same && key(same)[2] > cp ? same : tags[0];

@@ -180,36 +180,3 @@ describe('applied после применения с пропущенным се
     expect(appliedAfter(draft, null, ['sub'], registry).servers.map((x) => x.id)).toEqual(['main']);
   });
 });
-
-describe('секрет, перевыпущенный хуком в фоне (roles.rotated)', () => {
-  const t = () => {
-    const x = singleServer();
-    x.servers[0].roles.push('test-secret');
-    x.modules['test-secret'] = { config: { certs: { 'panel.example.com': { key: { $secret: 'set', rev: 1 } } }, bot_token: { $secret: 'set', rev: 1 } } };
-    return x;
-  };
-  const make = (rotated: { server: string; module: string; role: string; key: string }[]) => {
-    const registry = fixtureRegistry();
-    const first = buildPlan({ topology: t(), applied: null, registry, komodo: { stacks: {}, variables: [] } });
-    const create = first.steps.find((s) => s.id === 'main-test-secret:stack.create')!;
-    const file = first.steps.find((s) => s.id === 'main-test-secret:file.write:docker-compose.yml')!;
-    const files = [{ path: 'docker-compose.yml', contents: file.data!.contents as string }];
-    const stack = { config: create.data!.config as never, info: { remote_contents: files, deployed_contents: files }, running: true };
-    const variables = ['TEST_SECRET_BOT_TOKEN', 'TEST_SECRET_API_KEY', 'TEST_SECRET_CERTS_PANEL_EXAMPLE_COM_KEY'];
-    return buildPlan({ topology: t(), applied: t(), registry, rotated, roleSecrets: rotated.length ? ['main.test-secret.test-secret.json'] : [], komodo: { stacks: { 'main-test-secret': stack }, variables } });
-  };
-  it('секрет окружения стека: перезапуск стека, перенос в Variable раньше деплоя', () => {
-    const p = make([{ server: 'main', module: 'test-secret', role: 'test-secret', key: 'API_KEY' }]);
-    const ids = p.steps.map((s) => s.id);
-    expect(ids.indexOf('monitoring:monitoring.role-secrets')).toBeGreaterThanOrEqual(0);
-    expect(ids.indexOf('monitoring:monitoring.role-secrets')).toBeLessThan(ids.indexOf('main-test-secret:stack.deploy'));
-    const d = p.steps.find((s) => s.id === 'main-test-secret:stack.deploy')!;
-    expect(d.summary).toContain('API_KEY перевыпущен в фоне');
-    expect(d.restarts).toEqual(['main-test-secret']);
-    expect(d.data).toEqual({ force: true });
-  });
-  it('без пометки или с ключом вне окружения стека перезапуска нет', () => {
-    expect(make([]).steps.some((s) => s.id === 'main-test-secret:stack.deploy')).toBe(false);
-    expect(make([{ server: 'main', module: 'test-secret', role: 'test-secret', key: 'NOT_IN_STACK' }]).steps.some((s) => s.id === 'main-test-secret:stack.deploy')).toBe(false);
-  });
-});

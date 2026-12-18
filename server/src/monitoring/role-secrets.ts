@@ -87,29 +87,14 @@ function wanted(registry: ModuleRegistry, topology: Topology) {
 export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>; registry: ModuleRegistry; topology: Topology; secretsDir: string; rotated?: Rotated[]; save?: (name: string, value: string) => Promise<void>; onSynced?: (r: Rotated) => void }): Promise<string[]> {
   const hidden: string[] = [];
   const want = new Set<string>();
-  const transfer = async (x: Rotated, value: string) => {
-    await d.save!(variableName(x.module, x.key), value);
-    d.onSynced?.(x);
-    hidden.push(value);
-  };
-  const list = wanted(d.registry, d.topology);
-  // роль без файла в топологии (нет checks и update_secrets): файл роли нужен только как носитель значения, после переноса он удаляется ниже
-  for (const x of d.rotated ?? []) {
-    if (!d.save || list.some((r) => r.server === x.server && r.module === x.module && r.role === x.role)) continue;
-    const v = (await readRoleSecrets(d.secretsDir, x.server, x.module, x.role, [x.key]))?.[x.key];
-    if (v) await transfer(x, v);
-  }
-  for (const r of list) {
+  for (const r of wanted(d.registry, d.topology)) {
     const secrets: Record<string, string> = {};
     const fromFile = d.save && d.rotated?.length ? await readRoleSecrets(d.secretsDir, r.server, r.module, r.role) : null;
-    // ключи с пометкой вне declared (секрет окружения стека, выпущенный grant) переносятся в Variable, но в файл не попадают
-    for (const x of d.rotated ?? []) {
-      if (x.server === r.server && x.module === r.module && x.role === r.role && !r.declared.includes(x.key) && fromFile?.[x.key]) await transfer(x, fromFile[x.key]);
-    }
     for (const key of r.declared) {
       // секрет, выпущенный хуком в фоне: истина в файле, Variable догоняет его в этом сеансе администратора
       if (fromFile?.[key] && d.rotated!.some((x) => sameRot(x, { server: r.server, module: r.module, role: r.role, key }))) {
-        await transfer({ server: r.server, module: r.module, role: r.role, key }, fromFile[key]);
+        await d.save!(variableName(r.module, key), fromFile[key]);
+        d.onSynced?.({ server: r.server, module: r.module, role: r.role, key });
         secrets[key] = fromFile[key];
         continue;
       }
@@ -153,11 +138,6 @@ export async function staleRoleSecrets(d: { registry: ModuleRegistry; topology: 
     if (!keys || JSON.stringify(keys) !== JSON.stringify(expected) || d.rotated?.some((x) => x.server === r.server && x.module === r.module && x.role === r.role)) stale.push(r.file);
   }
   for (const f of files) if ((f.endsWith('.json') && !names.has(f)) || f.endsWith('.tmp')) stale.push(f);
-  // пометка у роли без файла в топологии (секрет окружения от grant): значение ещё надо перенести в Variable
-  for (const x of d.rotated ?? []) {
-    const f = nameOf(x.server, x.module, x.role);
-    if (!names.has(f) && !stale.includes(f)) stale.push(f);
-  }
   return stale;
 }
 
@@ -166,3 +146,23 @@ export async function collectRoleSecrets(d: { db: Db; client: Pick<StackApi, 'li
   if (!d.secretsDir) return [];
   return staleRoleSecrets({ registry: d.registry, topology: d.topology, secretsDir: d.secretsDir, variables: (await d.client.listVariables()).map((v) => v.name), rotated: readRotated(d.db) });
 }
+
+/**
+ * Перевыпуск ключа потребителя после восстановления копии панели (A13): фон только ставит пометку, Variable пишет сеанс администратора.
+ * grant: план ставит шаг grant, как будто Variable нет; deploy: ключ уже в Variable, осталось перезапустить потребителей.
+ * Пометка снимается, когда деплой стеков всех потребителей Variable прошёл успешно.
+ */
+export interface Regrant { variable: string; phase: 'grant' | 'deploy' }
+const REGRANT = 'roles.regrant';
+export function readRegrant(db: Db): Regrant[] {
+  try {
+    const v = JSON.parse(getSetting(db, REGRANT) ?? '[]') as unknown;
+    return Array.isArray(v) ? (v as Regrant[]) : [];
+  } catch {
+    return [];
+  }
+}
+/** Заменяет пометки с теми же Variable на новые (фаза grant сбрасывается и у уже стоящих). */
+export const markRegrant = (db: Db, variables: string[]) =>
+  setSetting(db, REGRANT, JSON.stringify([...readRegrant(db).filter((x) => !variables.includes(x.variable)), ...variables.map((variable) => ({ variable, phase: 'grant' as const }))]));
+export const writeRegrant = (db: Db, list: Regrant[]) => setSetting(db, REGRANT, JSON.stringify(list));

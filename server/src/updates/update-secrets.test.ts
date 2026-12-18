@@ -207,33 +207,6 @@ describe('перенос токена, выпущенного фоном, до �
   });
 });
 
-describe('пометка rotated для ключа вне declared и для роли без файла', () => {
-  const save = async (name: string, value: string) => void (await k.api.updateVariableValue({ name, value }));
-  it('ключ вне declared переносится в Variable и снимается; в файле роли остаются только объявленные', async () => {
-    for (const n of ['ADMIN_PASSWORD', 'API_TOKEN', 'OTHER']) await k.api.createVariable({ name: `TEST_UPD_${n}`, value: `old-${n}` });
-    await recordRotation(db, dir, { server: 'main', module: 'test-upd', role: 'web', key: 'OTHER' }, 'NEW-OTHER');
-    expect(await readRoleSecrets(dir, 'main', 'test-upd', 'web')).toMatchObject({ OTHER: 'NEW-OTHER' });
-    const synced: ReturnType<typeof readRotated> = [];
-    await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir, rotated: readRotated(db), save, onSynced: (r) => synced.push(r) });
-    clearRotated(db, synced);
-    expect((await k.api.getVariable('TEST_UPD_OTHER')).value).toBe('NEW-OTHER');
-    expect(Object.keys((await readRoleSecrets(dir, 'main', 'test-upd', 'web'))!).sort()).toEqual(['ADMIN_PASSWORD', 'API_TOKEN']);
-    expect(readRotated(db)).toEqual([]);
-  });
-  it('роль без файла в топологии: значение переносится, файл удаляется, повторный план пуст', async () => {
-    const r = { server: 'main', module: 'test-upd', role: 'core', key: 'API_TOKEN' };
-    await recordRotation(db, dir, r, 'NEW-CORE');
-    const args = { db, client: k.api as never, registry, topology: topo(), secretsDir: dir };
-    expect(await collectRoleSecrets(args)).toContain('main.test-upd.core.json');
-    const synced: typeof r[] = [];
-    await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir, rotated: readRotated(db), save, onSynced: (x) => synced.push(x) });
-    clearRotated(db, synced);
-    expect((await k.api.getVariable('TEST_UPD_API_TOKEN')).value).toBe('NEW-CORE');
-    expect(existsSync(join(rolesDir(), 'main.test-upd.core.json'))).toBe(false);
-    expect(readRotated(db)).toEqual([]);
-  });
-});
-
 describe('loadRoleSecrets: ключи с пометкой rotated берутся из файла роли', () => {
   it('перекрывают Variable; без пометки значение из Variable', async () => {
     await k.api.createVariable({ name: 'TEST_UPD_API_TOKEN', value: 'old' });

@@ -14,7 +14,7 @@ import type { FirewallInfo } from '../firewall/observe.ts';
 import type { BackupTokenInfo } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { monitoringSteps, roleSecretsStep } from '../monitoring/step.ts';
-import type { Rotated } from '../monitoring/role-secrets.ts';
+import type { Regrant } from '../monitoring/role-secrets.ts';
 import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
 
@@ -69,8 +69,8 @@ export interface PlanInput {
   monitoring?: MonitoringInfo | null;
   /** Файлы секретов ролей, которые нужно (пере)записать (CR-30); независимо от точек мониторинга. */
   roleSecrets?: string[];
-  /** Секреты, выпущенные хуком в фоне (roles.rotated): Variable догоняет файл роли; секрет окружения стека = перезапуск стека. */
-  rotated?: Rotated[];
+  /** Пометки перевыпуска ключей после восстановления панели (roles.regrant): grant как будто Variable нет, перезапуск потребителей. */
+  regrant?: Regrant[];
   /** Токен бота для модуля backup (шаг записи Variable без значения). Нет: роли backup с core_secret токена нет. */
   backupToken?: BackupTokenInfo | null;
   /** Права группы orbit-service (CR-29 п. 2); нет: шаг не нужен. */
@@ -215,13 +215,14 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // CR-22: секреты потребителя возможности выдаёт хук grant поставщика: тоже без install и variable.create
   const adminSecrets = adminSecretNames(input.topology, st.module, registry);
   const needs = grantNeeds(registry, st.module, role);
+  const regrant = new Map((input.regrant ?? []).map((x) => [x.variable, x.phase]));
   const granted = new Set(needs.map((n) => n.secret));
   const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !granted.has(s) && !spec.core_secrets?.includes(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
   // grant: Variable потребителя ещё нет; поставщик раньше по orderStacks, его wire уже в плане выше
   const all = placedRoles(input.topology, registry);
   for (const n of needs) {
     const variable = variableName(st.module, n.secret);
-    if (komodo.variables.includes(variable) || scheduled.has(variable)) continue;
+    if ((komodo.variables.includes(variable) && regrant.get(variable) !== 'grant') || scheduled.has(variable)) continue;
     const prov = capabilityProvider(all, registry, n.capability, st.server);
     if (!prov?.moduleId) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но возможность "${n.capability}" никто не предоставляет`);
     if (!registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
@@ -280,9 +281,9 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // модуль ещё ни разу не применён успешно: это первый деплой, а не смена секрета
   const rotated = input.applied?.modules?.[st.module] ? (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotated.length) force = restartAll = changed = true;
-  // секрет выпущен хуком в фоне (восстановление панели): контейнер читает env только при старте; перенос в Variable идёт раньше деплоя (шаг в начале плана)
-  const rotatedBg = exists ? [...new Set((input.rotated ?? []).filter((x) => x.module === st.module && spec.secrets?.includes(x.key)).map((x) => x.key))] : [];
-  if (rotatedBg.length) force = restartAll = changed = true;
+  // ключ перевыпускается после восстановления панели: контейнер читает env только при старте (шаг grant этой роли или другого потребителя Variable идёт раньше деплоя)
+  const regranted = exists ? (spec.secrets ?? []).filter((s) => regrant.has(variableName(st.module, s))) : [];
+  if (regranted.length) force = restartAll = changed = true;
   // смена core-секрета (цели пробы, секрет приёмника) шагом мониторинга: Variable DeployStackIfChanged не виден, контейнер читает env только при старте
   const monRedeploy = exists && !!(input.monitoring?.redeploy.includes(st.name) || input.backupToken?.redeploy.includes(st.name));
   if (monRedeploy) force = restartAll = changed = true;
@@ -343,7 +344,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
     const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : rotatedBg.length ? ` (перезапуск: секрет ${rotatedBg.join(', ')} перевыпущен в фоне, например после восстановления)` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} перевыпускается после восстановления панели)` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
         data: { force, ...(afterSwitch ? { verify: true } : {}) },
@@ -516,12 +517,7 @@ export function buildPlan(input: PlanInput): Plan {
   steps.unshift(...mon.head);
   if (input.backupToken?.step) steps.unshift(input.backupToken.step);
   steps.push(...mon.tail);
-  if (input.roleSecrets?.length) {
-    const rs = roleSecretsStep(input.roleSecrets, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
-    // перевыпущенный секрет окружения стека должен лежать в Variable до его деплоя
-    if (steps.some((x) => x.kind === 'stack.deploy' && x.summary.includes('перевыпущен в фоне'))) steps.unshift(rs);
-    else steps.push(rs);
-  }
+  if (input.roleSecrets?.length) steps.push(roleSecretsStep(input.roleSecrets, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? ''));
   const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
   if (sp) steps.unshift(sp);
   // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его

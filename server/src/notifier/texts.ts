@@ -79,10 +79,10 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       return [head, `Сервер: ${esc(b.server)}`, ...(b.file ? [esc(b.file)] : []), ...(b.error ? [esc(b.error)] : [])].join('\n');
     }
     case 'backup.restore': {
-      const b = payload as { server: string; file?: string; ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[]; rotated?: string[] };
+      const b = payload as { server: string; file?: string; ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[]; regrant?: string[] };
       const head = b.unknown ? '🔴 <b>Исход восстановления неизвестен</b>' : b.ok ? '🟢 Сервис восстановлен из копии' : '🔴 <b>Восстановление не выполнено</b>';
       const diff = (b.files ?? []).filter((f) => !f.same).map((f) => `Файл ${f.name} в копии отличается от текущего (не перезаписан)`);
-      return [head, `Сервер: ${esc(b.server)}`, ...(b.file ? [esc(b.file)] : []), ...(b.error ? [esc(b.error)] : []), ...diff.map((x) => esc(x)), ...(b.rotated?.length ? [esc(`Перевыпущены ключи: ${b.rotated.join(', ')}. План администратора перенесёт их в Komodo и перезапустит эти роли.`)] : [])].join('\n');
+      return [head, `Сервер: ${esc(b.server)}`, ...(b.file ? [esc(b.file)] : []), ...(b.error ? [esc(b.error)] : []), ...diff.map((x) => esc(x)), ...(b.regrant?.length ? [esc(`Ключи будут перевыпущены: ${b.regrant.join(', ')}. Примените план: до этого роль может не иметь доступа к панели.`)] : [])].join('\n');
     }
     case 'update.available': {
       const b = payload as { module: string; image: string; current: string; tag: string; verified?: boolean };
