@@ -307,8 +307,11 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
   details.backup_ids = backupIds;
   if (result === 'needs_restore') Object.assign(details, { needs_restore: true, backup_id: backupId ?? null });
   save();
-  if (result === 'succeeded') finishProcedure(d.db, id, 'succeeded');
-  else finishProcedure(d.db, id, result === 'unknown' ? 'unknown' : 'failed', [error, ...warnings].filter(Boolean).join('; '));
+  if (result === 'succeeded') {
+    finishProcedure(d.db, id, 'succeeded');
+    // модуль обновлён (вручную или автоматически): отказ автообновления устарел
+    d.db.prepare('DELETE FROM settings WHERE key = ?').run(`updates.auto_refusal.${p.module}`);
+  } else finishProcedure(d.db, id, result === 'unknown' ? 'unknown' : 'failed', [error, ...warnings].filter(Boolean).join('; '));
   enqueue(d.db, 'update.result', { module: p.module, image: p.image, from: p.from.tag, to: p.to.tag, result, error: error ?? '', warnings, procedure_id: id, backup_id: backupId ?? null });
   return result;
 }
