@@ -1,12 +1,27 @@
 // Ежесуточная проверка версий и автообновление (ТЗ 13, A9): та же процедура, от имени служебного пользователя Komodo.
 import { appliedTopology, serviceClient } from '../backup/run.ts';
+import { addRevision } from '../journal.ts';
+import { enqueue } from '../notifier/queue.ts';
 import type { StackApi } from '../komodo/client.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { planUpdate, startUpdate, UpdateRefusal, type UpdateDeps } from './module-update.ts';
-import { checkVersions, updatableModules, type VersionDeps } from './versions.ts';
+import { checkVersions, sameDigest, updatableModules, type VersionDeps } from './versions.ts';
 
 export type AutoDeps = Omit<UpdateDeps, 'client'> & { fetch?: typeof fetch; client?: () => Promise<StackApi> };
 const DAY_MS = 86_400_000;
+export const refusalKey = (module: string) => `updates.auto_refusal.${module}`;
+const notifiedKey = (module: string) => `updates.auto_refusal_notified.${module}`;
+
+/** Отказ автообновления: событие в журнале, статус для экрана Обновления и сообщение в Telegram не чаще раза в сутки на модуль. */
+function recordRefusal(d: AutoDeps, module: string, v: { image: string; available_tag: string }, e: UpdateRefusal): void {
+  const at = new Date().toISOString();
+  setSetting(d.db, refusalKey(module), JSON.stringify({ at, code: e.code, message: e.message, image: v.image, tag: v.available_tag }));
+  addRevision(d.db, 'auto-update', `Автообновление ${module} ${v.available_tag} не запущено: ${e.message}`, { module, image: v.image, tag: v.available_tag, code: e.code });
+  const last = Date.parse(getSetting(d.db, notifiedKey(module)) ?? '');
+  if (Number.isFinite(last) && Date.parse(at) - last < DAY_MS) return;
+  setSetting(d.db, notifiedKey(module), at);
+  enqueue(d.db, 'update.refused', { module, image: v.image, tag: v.available_tag, reason: e.message });
+}
 
 /** Клиент служебного пользователя; в процессе это KomodoClient (serviceClient сужает тип до терминала). */
 const serviceStack = async (d: AutoDeps): Promise<StackApi> => (d.client ? d.client() : ((await serviceClient(d)) as unknown as StackApi));
@@ -16,17 +31,21 @@ export async function runAutoUpdates(d: AutoDeps): Promise<void> {
   const t = appliedTopology(d.db);
   for (const module of updatableModules(d.db, d.registry)) {
     if (!t?.modules[module]?.auto_update) continue;
-    const rows = d.db.prepare("SELECT * FROM versions WHERE module = ? AND error IS NULL AND available_tag IS NOT NULL AND available_tag != current_tag AND verified = 1 AND (auto_tried_tag IS NULL OR auto_tried_tag != available_tag)").all(module) as { image: string; available_tag: string; available_digest: string }[];
-    for (const v of rows) {
+    const rows = d.db.prepare("SELECT * FROM versions WHERE module = ? AND error IS NULL AND available_tag IS NOT NULL AND available_tag != current_tag AND verified = 1 AND (auto_tried_tag IS NULL OR auto_tried_tag != available_tag)").all(module) as { image: string; current_digest: string | null; available_tag: string; available_digest: string }[];
+    // тот же образ под другим тегом (stable = v5.38.0): обновления нет, процедура не запускается
+    const todo = rows.filter((r) => !sameDigest(r.current_digest, r.available_digest));
+    for (const v of todo) {
       // тег помечается до запуска: упавшая версия не ставится заново каждые сутки
       d.db.prepare('UPDATE versions SET auto_tried_tag = ? WHERE module = ? AND image = ?').run(v.available_tag, module, v.image);
       try {
         const deps: UpdateDeps = { ...d, client: await serviceStack(d), background: true };
         const plan = await planUpdate(deps, { module, image: v.image, tag: v.available_tag, digest: v.available_digest, auto: true });
+        d.db.prepare('DELETE FROM settings WHERE key = ?').run(refusalKey(module));
         await startUpdate(deps, plan, 'auto-update').done;
       } catch (e) {
         if (!(e instanceof UpdateRefusal)) throw e;
         d.log.warn({ module, image: v.image, reason: e.message }, 'автообновление не запущено');
+        recordRefusal(d, module, v, e);
         // секреты появятся после применения плана администратором: тег снова доступен для суточной попытки
         if (e.code === 'role_secrets_missing') d.db.prepare('UPDATE versions SET auto_tried_tag = NULL WHERE module = ? AND image = ?').run(module, v.image);
       }

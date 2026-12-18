@@ -17,7 +17,6 @@ import { fetchStatuses, setPointStatuses } from './statuses.ts';
 
 const FIRST_RUN_MS = 5_000;
 const MAX_ALERT_PAGES = 50;
-/** Значение секретной Variable для служебного пользователя Komodo (стенд M2): настоящего секрета в нём нет. */
 
 export type MonitorClient = Pick<KomodoClient, 'executeTerminal' | 'listStacks' | 'listAlerts'> & Pick<StackApi, 'getVariable'>;
 interface Logger {

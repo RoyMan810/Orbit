@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, shortDigest, pct, needsDecision, countUpdates, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
+import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -226,5 +226,14 @@ describe('бэкапы и обновления', () => {
     expect(needsDecision(m)).toBe(true);
     expect(needsDecision({ ...m, pending: [] })).toBe(false);
     expect(countUpdates([m])).toBe(1);
+  });
+});
+
+describe('updateResultKey', () => {
+  it('снятый needs_restore: откат или отметка вручную; прочие итоги как есть', () => {
+    expect(updateResultKey({ result: 'needs_restore', needs_restore: false })).toBe('restored');
+    expect(updateResultKey({ result: 'needs_restore', needs_restore: false, resolved_manually: true })).toBe('resolved_manually');
+    expect(updateResultKey({ result: 'needs_restore', needs_restore: true })).toBe('needs_restore');
+    expect(updateResultKey({ result: 'succeeded' })).toBe('succeeded');
   });
 });
