@@ -14,7 +14,7 @@ import { collectBackupToken } from '../backup/token.ts';
 import { collectFirewall } from '../firewall/observe.ts';
 import { readPins } from '../updates/pins.ts';
 import { collectServicePermissions } from './service-permissions.ts';
-import { collectRoleSecrets } from '../monitoring/role-secrets.ts';
+import { collectRoleSecrets, readRotated } from '../monitoring/role-secrets.ts';
 import { collectMonitoring, type MonitoringInfo } from '../monitoring/collect.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
 
@@ -53,11 +53,11 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       let monitoring: MonitoringInfo | null | undefined = null;
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
-        const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook });
+        const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook, fresh: opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined });
         monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
         const roleSecrets = await collectRoleSecrets({ db, client, registry, topology, secretsDir: opts.secretsDir });
         const unreachable = Object.fromEntries((await client.listServers()).filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
-        return buildPlan({ topology, applied, registry, unreachable, orbitStacks, health: readHealth(db), firewall, monitoring, roleSecrets, backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+        return buildPlan({ topology, applied, registry, unreachable, orbitStacks, health: readHealth(db), firewall, monitoring, roleSecrets, rotated: readRotated(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
@@ -193,7 +193,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         // эта роль не размещена или без стека: пробуем следующую
       }
     }
-    const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role) : {};
+    const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role, undefined, opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined) : {};
     return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, hookRunOptions(manifest, opts.hook));
   }
 

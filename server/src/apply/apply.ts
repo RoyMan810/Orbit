@@ -107,8 +107,9 @@ export function reloadCommand(d: { run_directory: string; project_name: string; 
 /**
  * Секреты роли для хука: только объявленные в stack.secrets и hook_secrets; значения по getVariable от имени администратора.
  * background (CR-30): значения из файла роли, только update_secrets. Значение-маска Komodo хуку не отдаётся никогда.
+ * fresh (сеанс администратора): ключи с пометкой rotated берутся из файла роли, Variable в Komodo ещё старая (токен после восстановления, A11).
  */
-export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string, background?: { secretsDir: string; server: string }): Promise<Record<string, string>> {
+export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string, background?: { secretsDir: string; server: string }, fresh?: { db: Db; secretsDir: string }): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   const r = registry.get(moduleId)?.roles[role];
   if (background) {
@@ -120,6 +121,13 @@ export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry
       } catch (e) {
         // Variable ещё нет (до install): хук получает только существующие секреты
         if (!(e instanceof KomodoError)) throw e;
+      }
+    }
+    const keys = [...(r?.stack?.secrets ?? []), ...(r?.stack?.hook_secrets ?? [])];
+    if (fresh) {
+      for (const x of readRotated(fresh.db).filter((y) => y.module === moduleId && y.role === role && keys.includes(y.key))) {
+        const v = (await readRoleSecrets(fresh.secretsDir, x.server, moduleId, role, [x.key]))?.[x.key];
+        if (v) out[x.key] = v;
       }
     }
   }
@@ -320,7 +328,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         db.prepare('INSERT INTO firewall_apply (server, started_at) VALUES (?, ?) ON CONFLICT (server) DO UPDATE SET started_at = excluded.started_at').run(s.server, new Date(Date.now() + 30_000).toISOString());
         // проверка снаружи исход шага не меняет
         try {
-          await runCheck({ db, client, registry, topology: d.topology }, await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions }, [s.server]));
+          await runCheck({ db, client, registry, topology: d.topology }, await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions, fresh: d.secretsDir ? { db, secretsDir: d.secretsDir } : undefined }, [s.server]));
         } catch {
           // результат прошлой проверки остаётся, экран покажет его время
         }
@@ -381,7 +389,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
         if (data.hook === 'grant') {
           if (!out.secret) throw new HookError(`Хук grant (${moduleId}) не вернул secret`);
-          await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
+          // фон (восстановление): Variable не пишем, значение идёт в файл роли-потребителя с пометкой для плана администратора
+          const c = data.consumer as { module: string; role: string; server: string };
+          if (d.roleSecretsDir) await recordRotation(db, d.roleSecretsDir, { server: c.server, module: c.module, role: c.role, key: data.secret as string }, out.secret);
+          else await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
         }
         const stack = registry.get(moduleId)!.roles[role].stack;
         for (const [k, v] of Object.entries(out.secrets ?? {})) {

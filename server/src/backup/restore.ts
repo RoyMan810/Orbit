@@ -8,7 +8,7 @@ import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import type { Step } from '../plan/plan.ts';
-import { placedRoles } from '../render/context.ts';
+import { capabilityProvider, grantNeeds, grantScopes, placedRoles, variableName } from '../render/context.ts';
 import { dockerHealth } from '../updates/module-update.ts';
 import { readFile } from 'node:fs/promises';
 import { BackupError, FILE_PATTERN } from './job.ts';
@@ -114,10 +114,15 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   return { ...plan, hash: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
 }
 
+/** rotated: роли-потребители ("сервер модуль.роль"), чей ключ перевыпущен grant. final: detail уже полный текст ошибки, префикс про health не нужен. */
+export interface HealthResult { ok: boolean; detail: string; rotated?: string[]; final?: boolean }
+
 export interface RestoreDeps extends OpsDeps {
   /** Подмена проверки health в тестах: по умолчанию хук health роли и RestartCount через Docker. */
-  health?: (server: string, roles: string[]) => Promise<{ ok: boolean; detail: string }>;
+  health?: (server: string, roles: string[]) => Promise<HealthResult>;
   healthWatchMs?: number;
+  /** Подмена клиента Komodo в тестах defaultHealth: по умолчанию служебный ключ из секретов. */
+  client?: StackApi;
   sleep?: (ms: number) => Promise<void>;
 }
 /** Дополнения запуска для отката обновления (updates/routes.ts). */
@@ -133,11 +138,16 @@ export interface RestoreOptions {
 }
 
 /** Health модуля: хук health стека (через runApply) и Docker (running, RestartCount не растёт). */
-async function defaultHealth(d: RestoreDeps, server: string, roles: string[]): Promise<{ ok: boolean; detail: string }> {
+export async function defaultHealth(d: RestoreDeps, server: string, roles: string[]): Promise<HealthResult> {
   const t = appliedTopology(d.db)!;
-  const key = await readFile(join(d.config.secretsDir, 'komodo-service.json'), 'utf8').then((x) => JSON.parse(x) as { key: string; secret: string });
-  const client = new KomodoClient({ baseUrl: d.config.komodoUrl, auth: { type: 'apiKey', apiKey: key.key, apiSecret: key.secret } });
-  for (const p of placedRoles(t, d.registry).filter((x) => x.server.id === server && x.moduleId && roles.includes(`${x.moduleId}.${x.name}`))) {
+  let client = d.client;
+  if (!client) {
+    const key = await readFile(join(d.config.secretsDir, 'komodo-service.json'), 'utf8').then((x) => JSON.parse(x) as { key: string; secret: string });
+    client = new KomodoClient({ baseUrl: d.config.komodoUrl, auth: { type: 'apiKey', apiKey: key.key, apiSecret: key.secret } }) as unknown as StackApi;
+  }
+  const all = placedRoles(t, d.registry);
+  const rotated: string[] = [];
+  for (const p of all.filter((x) => x.server.id === server && x.moduleId && roles.includes(`${x.moduleId}.${x.name}`))) {
     const project = p.role.stack?.project_name;
     if (project) {
       const dh = await dockerHealth({ client, healthWatchMs: d.healthWatchMs, sleep: d.sleep, terminal: RESTORE_TERMINAL }, server, project);
@@ -152,8 +162,36 @@ async function defaultHealth(d: RestoreDeps, server: string, roles: string[]): P
       const r = await runApply({ db: d.db, client: client as StackApi, registry: d.registry, topology: t, applied: t, plan, replan: async () => plan, author: 'restore', procedure: proc, emit: () => {}, roleSecretsDir: d.config.secretsDir, recordApplied: false });
       if (r !== 'succeeded') return { ok: false, detail: `${p.moduleId}.${p.name}: хук ${steps.map((x) => x.data!.hook).join(' и ')} не прошёл` };
     }
+    // копия панели может быть старше ключа потребителя (бот): в восстановленной БД этого токена нет, поэтому перевыпускаем его (решение заказчика)
+    const grants = grantSteps(d, all, p);
+    for (const g of grants) {
+      const plan = { steps: [g], hash: '' };
+      const proc = startProcedure(d.db, 'restore.grant', 'restore', { stack: g.stack });
+      const r = await runApply({ db: d.db, client: client as StackApi, registry: d.registry, topology: t, applied: t, plan, replan: async () => plan, author: 'restore', procedure: proc, emit: () => {}, roleSecretsDir: d.config.secretsDir, recordApplied: false });
+      const c = g.data!.consumer as { module: string; role: string; server: string };
+      const who = `${c.module}.${c.role} на ${c.server}`;
+      if (r !== 'succeeded') return { ok: false, final: true, detail: `данные восстановлены, но ключ ${String(g.data!.secret)} роли ${who} не перевыпущен (хук grant не прошёл): бот не получит доступ к панели, примените план в разделе применения` };
+      rotated.push(`${who} (${String(g.data!.secret)})`);
+    }
   }
-  return { ok: true, detail: '' };
+  return { ok: true, detail: '', rotated };
+}
+
+/** Шаги grant для потребителей возможностей, которые предоставляет роль p: те же данные, что у шага плана (plan.ts), по одному на Variable. */
+function grantSteps(d: RestoreDeps, all: ReturnType<typeof placedRoles>, p: ReturnType<typeof placedRoles>[number]): Step[] {
+  const seen = new Set<string>();
+  const out: Step[] = [];
+  if (!d.registry.get(p.moduleId!)?.hooks?.grant) return out;
+  for (const c of all.filter((x) => x.moduleId)) {
+    for (const n of grantNeeds(d.registry, c.moduleId!, c.role)) {
+      const prov = capabilityProvider(all, d.registry, n.capability, c.server.id);
+      const variable = variableName(c.moduleId!, n.secret);
+      if (prov?.moduleId !== p.moduleId || prov.name !== p.name || prov.server.id !== p.server.id || seen.has(variable)) continue;
+      seen.add(variable);
+      out.push({ id: `${c.server.id}-${c.name}:hook:grant:${n.secret}`, server: c.server.id, stack: `${c.server.id}-${c.name}`, kind: 'hook', summary: `Хук grant (${p.moduleId}): ключ ${n.secret} роли ${c.name}`, restarts: [], dangerous: false, data: { hook: 'grant', module: p.moduleId, role: p.name, server: p.server.id, capability: n.capability, scopes: grantScopes(all, d.registry, c.moduleId!, n), consumer: { module: c.moduleId, role: c.name, server: c.server.id }, variable, secret: n.secret } });
+    }
+  }
+  return out;
 }
 
 /** Запуск восстановления; синхронно бросает RestoreRefusal (то же, что план) или BackupError (сервер занят). */
@@ -178,8 +216,8 @@ export async function startRestore(d: RestoreDeps, src: RestoreSource, opts: Res
 
 async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number, author: string, opts: RestoreOptions): Promise<void> {
   const target = plan.target;
-  const notify = (o: { ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[] }) =>
-    enqueue(d.db, 'backup.restore', { server: target, file: plan.file, ok: o.ok, unknown: !!o.unknown, error: o.error ?? '', files: o.files ?? [], procedure_id: id });
+  const notify = (o: { ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[]; rotated?: string[] }) =>
+    enqueue(d.db, 'backup.restore', { server: target, file: plan.file, ok: o.ok, unknown: !!o.unknown, error: o.error ?? '', files: o.files ?? [], rotated: o.rotated ?? [], procedure_id: id });
   const fail = (error: string, unknown = false) => {
     finishProcedure(d.db, id, unknown ? 'unknown' : 'failed', error);
     notify({ ok: false, unknown, error });
@@ -216,12 +254,12 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
     if (out.state === 'unknown') return fail(`исход неизвестен: ${out.detail}. Состояние сервиса на ${target} неизвестно: проверьте контейнеры и данные до повторного запуска`, true);
     if (out.state === 'failed') return fail(out.result.error ?? 'восстановление не удалось');
     // 4. health
-    const h = await (opts.finish ?? (() => (d.health ?? ((s, r) => defaultHealth(d, s, r)))(target, plan.roles)))();
-    if (!h.ok) return fail(`данные восстановлены, но health не прошёл: ${h.detail}`);
-    d.db.prepare('UPDATE procedures SET details = json_set(details, \'$.files\', json(?)) WHERE id = ?').run(JSON.stringify(out.result.files ?? []), id);
+    const h: HealthResult = await (opts.finish ?? (() => (d.health ?? ((s, r) => defaultHealth(d, s, r)))(target, plan.roles)))();
+    if (!h.ok) return fail(h.final ? h.detail : `данные восстановлены, но health не прошёл: ${h.detail}`);
+    d.db.prepare('UPDATE procedures SET details = json_set(details, \'$.files\', json(?), \'$.rotated\', json(?)) WHERE id = ?').run(JSON.stringify(out.result.files ?? []), JSON.stringify(h.rotated ?? []), id);
     finishProcedure(d.db, id, 'succeeded');
     succeeded = true;
-    notify({ ok: true, files: out.result.files });
+    notify({ ok: true, files: out.result.files, rotated: h.rotated });
   } catch (e) {
     fail(msg(e), /исход неизвестен/.test(msg(e)));
   } finally {

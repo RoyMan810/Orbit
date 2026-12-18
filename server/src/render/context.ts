@@ -138,6 +138,11 @@ export function grantNeeds(registry: ModuleRegistry, moduleId: string, role: Rol
   return out;
 }
 
+/** Scopes grant: Variable одна на модуль, поэтому scopes объединяются по всем размещённым ролям модуля с тем же секретом и возможностью. */
+export function grantScopes(all: PlacedRole[], registry: ModuleRegistry, moduleId: string, need: { capability: string; secret: string }): string[] {
+  return [...new Set(all.filter((p) => p.moduleId === moduleId).flatMap((p) => grantNeeds(registry, moduleId, p.role).filter((x) => x.secret === need.secret && x.capability === need.capability).flatMap((x) => x.scopes)))].sort();
+}
+
 /** Поставщик возможности: размещённая роль, которая её provides (expose не нужен: R6 считает поставщиком любую такую роль); локальная (на сервере потребителя) выигрывает, как в endpoints. */
 export function capabilityProvider(placed: PlacedRole[], registry: ModuleRegistry, capability: string, serverId: string): PlacedRole | undefined {
   const ordered = [...placed.filter((p) => p.server.id === serverId), ...placed.filter((p) => p.server.id !== serverId)];

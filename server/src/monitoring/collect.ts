@@ -61,6 +61,7 @@ interface ProbeTarget { link: string; subscription_url: string; entry_address: s
 
 export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo | null | undefined> {
   const { db, client, registry, topology: t } = d;
+  const fresh = d.secretsDir ? { db, secretsDir: d.secretsDir } : undefined;
   const points = monitoringPoints(t, registry);
   const placed = placedRoles(t, registry);
   // роль monitoring без стека (фикстуры, модуль не подключён): мониторинга Orbit нет
@@ -83,7 +84,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
     const known = d.firewall?.[sid]?.hook_rules;
     if (known) hookRules[sid] = known;
     else {
-      const r = await hookRulesOf({ client, registry, topology: t, hookOptions: d.hookOptions }, sid);
+      const r = await hookRulesOf({ client, registry, topology: t, hookOptions: d.hookOptions, fresh }, sid);
       hookRules[sid] = r.rules;
       if (r.skip) warnings.push(`проверки портов сервера ${sid} могут быть неполными: ${r.skip}`);
     }
@@ -99,7 +100,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
       try {
         const out = await runHook(
           join(registry.dirOf(m.id), m.hooks!.checks!),
-          { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, registry, p.server.id, p.name), secrets: await loadRoleSecrets(client, registry, m.id, p.name) },
+          { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, registry, p.server.id, p.name), secrets: await loadRoleSecrets(client, registry, m.id, p.name, undefined, fresh) },
           hookRunOptions(m, d.hookOptions),
         );
         if (out.status !== 'fail' && out.checks?.probe_targets) fromHook = [...(fromHook ?? []), ...out.checks.probe_targets];
