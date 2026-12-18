@@ -10,7 +10,7 @@ import { addRevision, finishProcedure } from '../journal.ts';
 import { applyBackupToken } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
-import { clearRotated, MASKED, readRoleSecrets, readRotated, recordRotation, syncRoleSecrets } from '../monitoring/role-secrets.ts';
+import { clearRotated, MASKED, readRoleSecrets, readRotated, recordRotation, syncRoleSecrets, type Rotated } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
@@ -224,10 +224,12 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
 
   const writtenOf = (s: Step) => ({ stack: s.stack, path: s.data!.path as string, previous: (s.data!.previous as string | null) ?? null, contents: s.data!.contents as string });
   let roleSecretsDone = false;
+  let flushedRotated = false;
   // сеанс администратора: секреты, выпущенные хуками в фоне, переносятся из файла роли в Variables; пометки снимаются после успеха
   const syncRoles = async (secretsDir: string) => {
-    const hidden = await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir, rotated: readRotated(db), save: (n, v) => saveVariable(client, n, v) });
-    clearRotated(db);
+    const synced: Rotated[] = [];
+    const hidden = await syncRoleSecrets({ client, registry, topology: d.topology, secretsDir, rotated: readRotated(db), save: (n, v) => saveVariable(client, n, v), onSynced: (r) => synced.push(r) });
+    clearRotated(db, synced);
     return hidden;
   };
   const exec = async (s: Step): Promise<string | undefined> => {
@@ -333,6 +335,11 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         // хук remove работает с ролью, которой уже нет в черновике: контекст из применённой топологии
         const topo = data.applied ? d.applied! : d.topology;
         const server = (data.server as string | undefined) ?? s.server;
+        // токен, выпущенный фоном, действует только в файле роли: до хуков переносим его в Variable, иначе wire увидит отозванный токен и выпустит лишний
+        if (d.secretsDir && !d.roleSecretsDir && !flushedRotated) {
+          flushedRotated = true;
+          if (readRotated(db).length) (await syncRoles(d.secretsDir)).forEach((v) => known.add(v));
+        }
         const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role, d.roleSecretsDir ? { secretsDir: d.roleSecretsDir, server } : undefined);
         Object.values(roleSecrets).forEach((v) => known.add(v));
         const out: HookOutput = await runHook(

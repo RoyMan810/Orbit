@@ -318,7 +318,16 @@ export const r8Issues = (issues: Issue[]): Issue[] => issues.filter((i) => i.rul
 // --- Бэкапы и обновления (M6) ---
 export interface BackupCopy {
   id: number; server: string; scope: 'service' | 'controller'; level: string; file: string; created_at: string; bytes: number | null;
-  telegram_status: string | null; verify: 'ok' | 'failed' | 'stale' | 'never'; unverified: boolean;
+  telegram_status: string | null; verify_detail?: string | null; verify: 'ok' | 'failed' | 'stale' | 'never'; unverified: boolean;
+}
+/** Таблицы, которых не было уже в копии (verify_detail успешной проверки хранит JSON checks); не сбой проверки. */
+export function missingTables(detail: string | null | undefined): string[] {
+  try {
+    const v = JSON.parse(detail ?? '[]') as { missing_tables?: string[] }[];
+    return Array.isArray(v) ? v.flatMap((c) => c.missing_tables ?? []) : [];
+  } catch {
+    return [];
+  }
 }
 export interface BackupsDefaults { schedule: string; local_dir: string; telegram: boolean; retention: Required<NonNullable<TBackups["retention"]>> }
 export interface BackupsData {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { fmtBytes, numOrUndef, patchBackups, pct, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
+import { fmtBytes, missingTables, numOrUndef, patchBackups, pct, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
 import { Link, navigate } from './nav.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
@@ -207,7 +207,7 @@ export function Backups() {
   const row = (c: BackupCopy, orphan: boolean, running: boolean) => (
     <tr key={c.id}>
       <td>{c.id}</td><td>{c.level}</td><td>{t.scope[c.scope]}</td><td>{c.created_at}</td><td>{fmtBytes(c.bytes)}</td><td>{tgLabel(c.telegram_status)}</td>
-      <td style={c.verify === 'ok' ? undefined : { color: '#8a6d00' }}>{t.verify[c.verify]}</td>
+      <td style={c.verify === 'ok' ? undefined : { color: '#8a6d00' }}>{t.verify[c.verify]}{c.verify === 'ok' && missingTables(c.verify_detail).length > 0 && <small> ({t.missingTables}: {missingTables(c.verify_detail).join(', ')})</small>}</td>
       <td>
         {!orphan && c.scope === 'service' && <button disabled={running} onClick={() => setRestore({ kind: 'backups', id: c.id, file: c.file, server: c.server })}>{t.restore}</button>}{' '}
         {!orphan && <button disabled={running} onClick={() => void act(async () => { await api(`/api/backups/${c.id}/fetch`, 'POST'); }, t.fetched)}>{t.fetch}</button>}{' '}

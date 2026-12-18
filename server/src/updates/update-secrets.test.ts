@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
-import { loadRoleSecrets } from '../apply/apply.ts';
+import { loadRoleSecrets, runApply } from '../apply/apply.ts';
+import { startProcedure } from '../journal.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { loadModules, ModuleLoadError, type ModuleRegistry } from '../modules/registry.ts';
 import { clearRotated, collectRoleSecrets, readRotated, readRoleSecrets, recordRotation, staleRoleSecrets, syncRoleSecrets } from '../monitoring/role-secrets.ts';
@@ -176,5 +177,32 @@ describe('файлы ролей без мониторинга и ротация 
     expect(await readRoleSecrets(dir, 'main', 'test-upd', 'web')).toMatchObject({ API_TOKEN: 'NEW-TOKEN' });
     expect(await collectRoleSecrets(args)).toEqual([]);
     expect(await staleRoleSecrets({ registry, topology: topo(), secretsDir: dir, variables: ['TEST_UPD_API_TOKEN', 'TEST_UPD_ADMIN_PASSWORD'] })).toEqual([]);
+  });
+});
+
+describe('перенос токена, выпущенного фоном, до хуков администратора', () => {
+  it('хук в сеансе администратора видит токен из файла, а не отозванный из Variable; пометка снимается только у перенесённых', async () => {
+    for (const n of ['ADMIN_PASSWORD', 'API_TOKEN']) await k.api.createVariable({ name: `TEST_UPD_${n}`, value: `old-${n}` });
+    await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir });
+    await recordRotation(db, dir, { server: 'main', module: 'test-upd', role: 'web', key: 'API_TOKEN' }, 'NEW1');
+    registry.get('test-upd')!.hooks = { upgrade_pre: 'hooks/probe.ts' };
+    const step = { id: 'web:hook', server: 'main', stack: 'web', kind: 'hook' as const, summary: 'h', restarts: [], dangerous: false, data: { hook: 'upgrade_pre', module: 'test-upd', role: 'web' } };
+    const plan = { steps: [step], hash: '' };
+    const procedure = startProcedure(db, 'apply', 'a');
+    const status = await runApply({ db, client: k.api as never, registry, topology: topo(), applied: topo(), plan, replan: async () => plan, author: 'a', procedure, emit: () => {}, poll: { intervalMs: 1 }, secretsDir: dir });
+    expect(status).toBe('succeeded');
+    expect(JSON.parse(readFileSync(hookOut, 'utf8'))).toMatchObject({ API_TOKEN: 'NEW1' });
+    expect((await k.api.getVariable('TEST_UPD_API_TOKEN')).value).toBe('NEW1');
+    expect(await readRoleSecrets(dir, 'main', 'test-upd', 'web')).toMatchObject({ API_TOKEN: 'NEW1' });
+    expect(readRotated(db)).toEqual([]);
+  });
+
+  it('clearRotated со списком не трогает пометку, появившуюся позже', async () => {
+    const a = { server: 'main', module: 'test-upd', role: 'web', key: 'API_TOKEN' };
+    await recordRotation(db, dir, a, 't1');
+    const seen = readRotated(db);
+    await recordRotation(db, dir, { ...a, key: 'ADMIN_PASSWORD' }, 'p2');
+    clearRotated(db, seen);
+    expect(readRotated(db)).toEqual([{ ...a, key: 'ADMIN_PASSWORD' }]);
   });
 });

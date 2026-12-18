@@ -174,6 +174,7 @@ export const text = {
     cols: { id: '#', level: 'Уровень', scope: 'Что', time: 'Время', size: 'Размер', telegram: 'Telegram', verify: 'Проверка', actions: 'Действия' },
     scope: { service: 'сервис', controller: 'контроллер' },
     telegram: { sent: 'отправлено', failed: 'не отправлено', disabled: 'выключен', none: 'нет данных' },
+    missingTables: 'таблицы не было в копии',
     verify: { ok: 'ок', failed: 'сбой', stale: 'давно', never: 'никогда' },
     runSvc: 'Сделать копию сейчас', runCtl: 'Копия контроллера', verifyNow: 'Проверить', restore: 'Восстановить', fetch: 'Забрать в Orbit', remove: 'Удалить',
     removeConfirm: (file: string) => `Удалить копию ${file} с сервера? Файл будет стёрт.`,

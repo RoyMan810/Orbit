@@ -14,6 +14,7 @@ import { applyPins, renderRole } from '../render/render.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type BackupOutcome, type RollbackRestore, type UpdateDeps } from './module-update.ts';
 import { currentOf, readLock, readPins, setPin } from './pins.ts';
+import { setSetting } from '../setup/index.ts';
 import { registerUpdates } from './routes.ts';
 import { runAutoUpdates } from './scheduler.ts';
 import { checkVersions, fetchDigest, isVerified, latestRelease, latestTag, sameDigest, RateLimitError, VersionCheckError } from './versions.ts';
@@ -297,6 +298,11 @@ describe('процедура обновления', () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM procedures WHERE kind = 'update.deploy'").get()).toMatchObject({ n: 2 });
     expect(k.api.executeTerminal).toHaveBeenCalled();
   });
+  it('успешное обновление снимает пометку «Последний отказ» автообновления', async () => {
+    setSetting(db, 'updates.auto_refusal.test-upd', '{}');
+    expect((await update()).result).toBe('succeeded');
+    expect(db.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = 'updates.auto_refusal.test-upd'").get()).toMatchObject({ n: 0 });
+  });
   it('снятие закрепления возвращает images.lock той же процедурой', async () => {
     await update();
     const d = deps();
@@ -361,6 +367,15 @@ describe('API', () => {
     db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'core', 'ghcr.io/example/core', 'v1.0.0', '', 'v1.1.0', ?, 1, 'x')").run('sha256:' + 'b'.repeat(64));
     const r = (await (await app()).inject('/api/updates')).json() as { modules: { roles: { role: string; images: { status: string }[] }[] }[] };
     expect(r.modules[0].roles.find((x) => x.role === 'core')!.images[0].status).toBe('unused');
+  });
+  it('GET: у модуля без автообновления прежняя пометка отказа снимается, с автообновлением остаётся', async () => {
+    setSetting(db, 'updates.auto_refusal.test-upd', JSON.stringify({ code: 'x' }));
+    setApplied(topo({ auto_update: true }));
+    const on = (await (await app()).inject('/api/updates')).json() as { modules: { auto_refusal: unknown }[] };
+    expect(on.modules[0].auto_refusal).toMatchObject({ code: 'x' });
+    setApplied(topo({ auto_update: false }));
+    const off = (await (await app()).inject('/api/updates')).json() as { modules: { auto_refusal: unknown }[] };
+    expect(off.modules[0].auto_refusal).toBeNull();
   });
   it('GET: роли, проверена ли версия, признак миграций и риска автообновления', async () => {
     setApplied(topo({ auto_update: true }));

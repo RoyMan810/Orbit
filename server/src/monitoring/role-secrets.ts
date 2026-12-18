@@ -46,8 +46,9 @@ export function readRotated(db: Db): Rotated[] {
     return [];
   }
 }
-export const clearRotated = (db: Db) => setSetting(db, ROTATED, '[]');
 const sameRot = (a: Rotated, b: Rotated) => a.server === b.server && a.module === b.module && a.role === b.role && a.key === b.key;
+/** Снимает пометки только у перечисленных (пометка, записанная после чтения, сохраняется); без списка снимает все. */
+export const clearRotated = (db: Db, done?: Rotated[]) => setSetting(db, ROTATED, JSON.stringify(done ? readRotated(db).filter((x) => !done.some((y) => sameRot(x, y))) : []));
 
 /**
  * Фон (автообновление): хук выпустил новое значение секрета роли (перевыпуск API_TOKEN в wire). Значение пишется в файл роли,
@@ -56,8 +57,9 @@ const sameRot = (a: Rotated, b: Rotated) => a.server === b.server && a.module ==
  */
 export async function recordRotation(db: Db, secretsDir: string, r: Rotated, value: string): Promise<void> {
   const cur = (await readRoleSecrets(secretsDir, r.server, r.module, r.role)) ?? {};
-  await write(secretsDir, nameOf(r.server, r.module, r.role), { ...cur, [r.key]: value });
+  // сначала пометка, затем файл: падение между ними оставляет лишнюю пометку, а не потерянный токен
   setSetting(db, ROTATED, JSON.stringify([...readRotated(db).filter((x) => !sameRot(x, r)), r]));
+  await write(secretsDir, nameOf(r.server, r.module, r.role), { ...cur, [r.key]: value });
 }
 
 async function write(secretsDir: string, file: string, secrets: Record<string, string>): Promise<void> {
@@ -82,7 +84,7 @@ function wanted(registry: ModuleRegistry, topology: Topology) {
  * Записывает секреты ролей с хуком checks (только объявленные в checks_secrets, существующие в Komodo) и удаляет файлы
  * ролей, которых в топологии больше нет, и остатки .tmp. Возвращает записанные значения (для маскирования в ошибках).
  */
-export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>; registry: ModuleRegistry; topology: Topology; secretsDir: string; rotated?: Rotated[]; save?: (name: string, value: string) => Promise<void> }): Promise<string[]> {
+export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>; registry: ModuleRegistry; topology: Topology; secretsDir: string; rotated?: Rotated[]; save?: (name: string, value: string) => Promise<void>; onSynced?: (r: Rotated) => void }): Promise<string[]> {
   const hidden: string[] = [];
   const want = new Set<string>();
   for (const r of wanted(d.registry, d.topology)) {
@@ -92,6 +94,7 @@ export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>
       // секрет, выпущенный хуком в фоне: истина в файле, Variable догоняет его в этом сеансе администратора
       if (fromFile?.[key] && d.rotated!.some((x) => sameRot(x, { server: r.server, module: r.module, role: r.role, key }))) {
         await d.save!(variableName(r.module, key), fromFile[key]);
+        d.onSynced?.({ server: r.server, module: r.module, role: r.role, key });
         secrets[key] = fromFile[key];
         continue;
       }

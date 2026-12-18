@@ -30,6 +30,8 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       window_default: DEFAULT_WINDOW_MIN,
       modules: updatableModules(d.db, d.registry).map((module) => {
         const m = d.registry.get(module)!;
+        // автообновление выключено: прежний отказ не актуален и не должен висеть бессрочно
+        if (!top?.modules[module]?.auto_update) d.db.prepare('DELETE FROM settings WHERE key = ?').run(refusalKey(module));
         const images = m.updates!.sources.map((src) => {
           const cur = currentOf(d.db, d.registry, module, src.image);
           const v = d.db.prepare('SELECT * FROM versions WHERE module = ? AND image = ?').get(module, src.image) as Record<string, unknown> | undefined;
