@@ -13,7 +13,7 @@ import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 import type { BackupTokenInfo } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
-import { monitoringSteps } from '../monitoring/step.ts';
+import { monitoringSteps, roleSecretsStep } from '../monitoring/step.ts';
 import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
 
@@ -62,6 +62,8 @@ export interface PlanInput {
   firewall?: Record<string, FirewallInfo>;
   /** Мониторинг (T6a): каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
   monitoring?: MonitoringInfo | null;
+  /** Файлы секретов ролей, которые нужно (пере)записать (CR-30); независимо от точек мониторинга. */
+  roleSecrets?: string[];
   /** Токен бота для модуля backup (шаг записи Variable без значения). Нет: роли backup с core_secret токена нет. */
   backupToken?: BackupTokenInfo | null;
   /** Права группы orbit-service (CR-29 п. 2); нет: шаг не нужен. */
@@ -500,6 +502,7 @@ export function buildPlan(input: PlanInput): Plan {
   steps.unshift(...mon.head);
   if (input.backupToken?.step) steps.unshift(input.backupToken.step);
   steps.push(...mon.tail);
+  if (input.roleSecrets?.length) steps.push(roleSecretsStep(input.roleSecrets, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? ''));
   const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
   if (sp) steps.unshift(sp);
   // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его

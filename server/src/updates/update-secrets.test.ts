@@ -7,7 +7,7 @@ import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { loadRoleSecrets } from '../apply/apply.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { loadModules, ModuleLoadError, type ModuleRegistry } from '../modules/registry.ts';
-import { syncRoleSecrets } from '../monitoring/role-secrets.ts';
+import { clearRotated, collectRoleSecrets, readRotated, readRoleSecrets, recordRotation, staleRoleSecrets, syncRoleSecrets } from '../monitoring/role-secrets.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { planUpdate, UpdateRefusal, type UpdateDeps } from './module-update.ts';
 import { runAutoUpdates } from './scheduler.ts';
@@ -97,6 +97,9 @@ describe('автообновление', () => {
 
   it('без файла (и с маской в нём): отказ до изменений, тег остаётся доступным для повтора', async () => {
     seed();
+    // Variables секретов в Komodo нет вовсе: отказ называет секрет и что сделать, а не отправляет к пустому плану
+    await expect(planUpdate(deps(), req)).rejects.toThrow(/Секрета ADMIN_PASSWORD, API_TOKEN.*нет в Komodo.*TEST_UPD_ADMIN_PASSWORD/);
+    for (const n of ['ADMIN_PASSWORD', 'API_TOKEN']) await k.api.createVariable({ name: `TEST_UPD_${n}`, value: MASK });
     await expect(planUpdate(deps(), req)).rejects.toThrow(/примените план от имени администратора/);
     mkdirSync(rolesDir());
     writeFileSync(file(), JSON.stringify({ ADMIN_PASSWORD: 'pw', API_TOKEN: MASK }));
@@ -121,5 +124,57 @@ describe('автообновление', () => {
     await runAutoUpdates({ ...deps(), client: async () => k.api as never });
     expect(db.prepare("SELECT COUNT(*) AS n FROM procedures WHERE kind = 'module.update'").get()).toMatchObject({ n: 1 });
     expect(JSON.parse(readFileSync(hookOut, 'utf8'))).toEqual({ ADMIN_PASSWORD: 'from-file', API_TOKEN: 'tok' });
+  });
+
+  it('отказ виден: пометка для экрана, запись в журнале, одно сообщение в сутки на модуль', async () => {
+    seed();
+    const run = () => runAutoUpdates({ ...deps(), client: async () => k.api as never });
+    await run();
+    await run();
+    const r = JSON.parse((db.prepare("SELECT value FROM settings WHERE key = 'updates.auto_refusal.test-upd'").get() as { value: string }).value);
+    expect(r).toMatchObject({ code: 'role_secrets_missing', tag: '1.1.0', image: 'example/web' });
+    expect(r.message).toContain('ADMIN_PASSWORD');
+    expect(db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE 'Автообновление test-upd%'").get()).toMatchObject({ n: 2 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM notify_queue WHERE kind = 'update.refused'").get()).toMatchObject({ n: 1 });
+    // через сутки сообщение повторяется
+    db.prepare("UPDATE settings SET value = ? WHERE key = 'updates.auto_refusal_notified.test-upd'").run(new Date(Date.now() - 25 * 3_600_000).toISOString());
+    await run();
+    expect(db.prepare("SELECT COUNT(*) AS n FROM notify_queue WHERE kind = 'update.refused'").get()).toMatchObject({ n: 2 });
+  });
+
+  it('тот же digest под другим тегом: процедура не запускается, отказа нет', async () => {
+    db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'web', 'example/web', 'stable', ?, '1.1.0', ?, 1, 'x')").run(D1, D1);
+    await runAutoUpdates({ ...deps(), client: async () => k.api as never });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM procedures").get()).toMatchObject({ n: 0 });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE 'Автообновление%'").get()).toMatchObject({ n: 0 });
+    expect(db.prepare('SELECT auto_tried_tag AS t FROM versions').get()).toMatchObject({ t: null });
+  });
+});
+
+describe('файлы ролей без мониторинга и ротация токена', () => {
+  it('точек мониторинга нет, файла нет: план предлагает шаг записи (Variable есть)', async () => {
+    for (const n of ['ADMIN_PASSWORD', 'API_TOKEN']) await k.api.createVariable({ name: `TEST_UPD_${n}`, value: `v-${n}` });
+    const args = { db, client: k.api as never, registry, topology: topo(), secretsDir: dir };
+    expect(await collectRoleSecrets(args)).toEqual(['main.test-upd.web.json']);
+    await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir });
+    expect(await collectRoleSecrets(args)).toEqual([]);
+  });
+
+  it('токен, выпущенный в фоне: значение в файле, Variable не тронута; администратор переносит файл в Variable и снимает пометку', async () => {
+    for (const n of ['ADMIN_PASSWORD', 'API_TOKEN']) await k.api.createVariable({ name: `TEST_UPD_${n}`, value: `old-${n}` });
+    await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir });
+    await recordRotation(db, dir, { server: 'main', module: 'test-upd', role: 'web', key: 'API_TOKEN' }, 'NEW-TOKEN');
+    expect(await readRoleSecrets(dir, 'main', 'test-upd', 'web')).toEqual({ ADMIN_PASSWORD: 'old-ADMIN_PASSWORD', API_TOKEN: 'NEW-TOKEN' });
+    expect((await k.api.getVariable('TEST_UPD_API_TOKEN')).value).toBe('old-API_TOKEN');
+    // набор ключей прежний, но пометка делает файл устаревшим
+    const args = { db, client: k.api as never, registry, topology: topo(), secretsDir: dir };
+    expect(await collectRoleSecrets(args)).toEqual(['main.test-upd.web.json']);
+    const save = async (name: string, value: string) => void (await k.api.updateVariableValue({ name, value }));
+    await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir, rotated: readRotated(db), save });
+    clearRotated(db);
+    expect((await k.api.getVariable('TEST_UPD_API_TOKEN')).value).toBe('NEW-TOKEN');
+    expect(await readRoleSecrets(dir, 'main', 'test-upd', 'web')).toMatchObject({ API_TOKEN: 'NEW-TOKEN' });
+    expect(await collectRoleSecrets(args)).toEqual([]);
+    expect(await staleRoleSecrets({ registry, topology: topo(), secretsDir: dir, variables: ['TEST_UPD_API_TOKEN', 'TEST_UPD_ADMIN_PASSWORD'] })).toEqual([]);
   });
 });

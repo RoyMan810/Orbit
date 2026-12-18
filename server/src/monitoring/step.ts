@@ -8,6 +8,20 @@ import { setHookSecret } from '../incidents/routes.ts';
 import { ALERTER_NAME, type MonitoringInfo } from './collect.ts';
 import type { CheckRow } from './gatus.ts';
 
+/** Шаг записи файлов секретов ролей (фоновые проверки и автообновление); не зависит от точек мониторинга. */
+export function roleSecretsStep(files: string[], server: string): Step {
+  return {
+    server,
+    stack: 'monitoring',
+    restarts: [],
+    dangerous: false,
+    id: 'monitoring:monitoring.role-secrets',
+    kind: 'monitoring.role-secrets',
+    summary: `Секреты ролей для фоновых задач: записать файлы ролей (${files.length}) в каталог секретов контроллера (значения в плане не показываются)`,
+    diff: files.join('\n'),
+  };
+}
+
 /** Шаги мониторинга: секреты идут в начало плана (Variables нужны до деплоя стеков), alerter в конец (URL ссылается на секрет). */
 export function monitoringSteps(info: MonitoringInfo): { head: Step[]; tail: Step[] } {
   const base = { server: info.server, stack: 'monitoring', restarts: [] as string[], dangerous: false };
@@ -23,15 +37,6 @@ export function monitoringSteps(info: MonitoringInfo): { head: Step[]; tail: Ste
       // значения не входят ни в данные шага, ни в diff: цели пробы содержат подписку служебного пользователя (учётные данные VPN)
       diff: notes.join('\n'),
       data: { hooks, targets },
-    });
-  }
-  if (info.roleSecrets.length) {
-    tail.push({
-      ...base,
-      id: 'monitoring:monitoring.role-secrets',
-      kind: 'monitoring.role-secrets',
-      summary: `Секреты фоновых проверок: записать файлы ролей (${info.roleSecrets.length}) в каталог секретов контроллера (значения в плане не показываются)`,
-      diff: info.roleSecrets.join('\n'),
     });
   }
   const a = info.alerter;

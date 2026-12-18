@@ -11,7 +11,7 @@ import { finishProcedure, startProcedure } from '../journal.ts';
 import type { StackApi } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
-import { placedRoles } from '../render/context.ts';
+import { placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type ImagePin } from '../render/render.ts';
 import type { Topology } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -144,9 +144,15 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
       const need = d.registry.get(s.module)?.roles[s.role]?.update_secrets ?? [];
       if (!need.length) continue;
       const have = (await readRoleSecrets(d.config.secretsDir, s.server, s.module, s.role)) ?? {};
-      if (need.some((k) => !have[k] || have[k] === MASKED)) {
-        throw new UpdateRefusal('role_secrets_missing', `Секреты роли ${s.module}.${s.role} (сервер ${s.server}) для обновления в фоне не сохранены: примените план от имени администратора.`);
+      const lack = need.filter((k) => !have[k] || have[k] === MASKED);
+      if (!lack.length) continue;
+      // Variable нет вовсе: план администратора файл не заполнит, нужно создать секрет (у принятой установки ADMIN_PASSWORD в Orbit не задаётся: поля формы нет)
+      const known = await Promise.resolve().then(() => d.client.listVariables()).then((l) => new Set(l.map((v) => v.name)), () => null);
+      const absent = known ? lack.filter((k) => !known.has(variableName(s.module, k))) : [];
+      if (absent.length) {
+        throw new UpdateRefusal('role_secrets_missing', `Секрета ${absent.join(', ')} роли ${s.module}.${s.role} (сервер ${s.server}) нет в Komodo: Variable ${absent.map((k) => variableName(s.module, k)).join(', ')}. Пока её нет, обновление в фоне невозможно. В Orbit значение не задаётся: создайте секретную Variable в Komodo (у ADMIN_PASSWORD это пароль администратора панели) и примените план, он перенесёт значение в файл роли.`);
       }
+      throw new UpdateRefusal('role_secrets_missing', `Секреты роли ${s.module}.${s.role} (сервер ${s.server}) для обновления в фоне не сохранены (${lack.join(', ')}): примените план от имени администратора, шаг «записать файлы ролей» их сохранит.`);
     }
   }
   const names = new Set(stacks.map((s) => s.name));
