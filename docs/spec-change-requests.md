@@ -18,12 +18,7 @@
 
 ## Открытые
 
-### CR-30. Секреты для хуков обновления в фоне (согласован заказчиком 18.12.2026)
-
-- Сейчас (ТЗ 17, «Секреты»): «Секреты, которые нужны самому Orbit без сессии администратора (токен Telegram-бота, копия ключа бэкапов), лежат файлами с правами 600 в каталоге секретов контроллера…». Хуку checks в фоне по CR-28 п. 1 отдаются только секреты из `checks_secrets` роли.
-- Предлагается: роль объявляет в манифесте `update_secrets`: секреты (из `secrets` или `hook_secrets`), нужные её хукам `wire`, `health`, `upgrade_pre` и `upgrade_post` при обновлении в фоне. При применении плана администратором Orbit кладёт их в каталог секретов контроллера тем же способом, что `checks_secrets` (`roles/<сервер>.<модуль>.<роль>.json`, 600). Автообновление и автоматический откат берут секреты оттуда. Если файла нет или в нём не хватает объявленного секрета, автообновление отказывается до каких-либо изменений и сообщает «примените план от имени администратора». Хуки по-прежнему получают только объявленные секреты.
-- Основание: стенд M6, A9. Автообновление от имени служебного пользователя (CR-29 п. 2) упало посреди выкатки: хук wire Remnawave получил пароль администратора панели маской `#########`, вход отклонён, панель обновлена, но помечена «нужно решение». Решение заказчика 18.12.2026: вариант «каталог секретов».
-
+(нет)
 
 ## Внесённые в ТЗ
 
@@ -45,5 +40,6 @@
 | CR-27 | 443 контроллера открыт всем в UFW (агенты новых серверов), интерфейсы закрывает ingress | 1.7 (16.12.2026) |
 | CR-28 | Мониторинг M5: секреты Orbit в фоне, точки наблюдения, инциденты по объектам, сервис IP в пробе, service_user, хук checks, образ пробы без реестра, Gatus контроллера, /hooks/ открыт, окна и чат Telegram вне топологии | 1.8 (17.12.2026) |
 | CR-29 | Копия ключа бэкапов у Orbit, Stack Write служебному пользователю, образ Orbit файлом до M8, встроенный бэкап бота выключен | 1.9 (17.12.2026) |
+| CR-30 | Секреты для хуков обновления в фоне (`update_secrets`) в каталоге секретов контроллера | 1.10 (18.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. Следующий номер: CR-31.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. Следующий номер: CR-31.
