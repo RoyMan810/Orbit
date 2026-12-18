@@ -17,7 +17,7 @@ import { currentOf, readLock, readPins, setPin } from './pins.ts';
 import { setSetting } from '../setup/index.ts';
 import { registerUpdates } from './routes.ts';
 import { runAutoUpdates } from './scheduler.ts';
-import { checkVersions, fetchDigest, isVerified, latestRelease, latestTag, sameDigest, RateLimitError, VersionCheckError } from './versions.ts';
+import { checkController, checkVersions, fetchDigest, isVerified, latestControllerRelease, latestRelease, latestTag, sameDigest, RateLimitError, VersionCheckError } from './versions.ts';
 
 const fixtures = resolve(import.meta.dirname, '../../test/fixtures/update-modules');
 const D1 = `sha256:${'c'.repeat(64)}`;
@@ -149,6 +149,7 @@ describe('источники версий', () => {
     const f = (async (url: string) => {
       calls++;
       if (fail) return res(403, {}, { 'x-ratelimit-remaining': '0' });
+      if (url.includes('/releases?')) return res(200, [{ tag_name: 'v1.1.0' }]);
       if (url.includes('api.github.com')) return res(200, { tag_name: url.includes('example/core') ? 'v1.1.0' : '1.1.0' });
       return url.includes('/token') ? res(200, { token: 'T' }) : res(200, '', { 'docker-content-digest': D1 });
     }) as never;
@@ -589,6 +590,32 @@ describe('модули контроллера в процедуре обновл
     }) as never;
     await checkVersions({ db, registry: real, log, fetch: f });
     expect(db.prepare("SELECT available_tag FROM versions WHERE module = 'ingress-nginx' AND image = 'nginx'").get()).toEqual({ available_tag: '1.31.0' });
+  });
+});
+
+describe('релиз Komodo для контроллера', () => {
+  const list = (items: object[]) => (async () => new Response(JSON.stringify(items))) as never;
+  const rel = [{ tag_name: 'v2.4.0' }, { tag_name: 'v2.3.4' }, { tag_name: 'v2.3.3' }];
+  it('своя minor: патч новее текущего; иначе самый новый релиз; prerelease, draft и чужие теги пропускаются', async () => {
+    expect(await latestControllerRelease(list(rel), 'o/r', '2.3.3')).toBe('v2.3.4');
+    expect(await latestControllerRelease(list(rel), 'o/r', '2.3.4')).toBe('v2.4.0');
+    const noise = [{ tag_name: 'v2.5.0', prerelease: true }, { tag_name: 'v2.3.9', draft: true }, { tag_name: 'nightly' }, ...rel];
+    expect(await latestControllerRelease(list(noise), 'o/r', '2.3.3')).toBe('v2.3.4');
+    await expect(latestControllerRelease(list([]), 'o/r', '2.3.3')).rejects.toThrow(/нет опубликованных/);
+  });
+  it('checkController: 2.3.3 -> доступна проверенная 2.3.4; 2.3.4 -> 2.4.0 не проверена; сеть = ошибка', async () => {
+    const f = (async (url: string) => {
+      if (url.includes('/releases?')) return new Response(JSON.stringify(rel));
+      if (url.includes('/token')) return new Response(JSON.stringify({ token: 'T' }));
+      return new Response('', { headers: { 'docker-content-digest': D1 } });
+    }) as never;
+    const row = () => db.prepare("SELECT available_tag, verified, error FROM versions WHERE module = 'controller'").get();
+    await checkController({ db, registry, log }, '2.3.3', f);
+    expect(row()).toEqual({ available_tag: '2.3.4', verified: 1, error: null });
+    await checkController({ db, registry, log }, '2.3.4', f);
+    expect(row()).toEqual({ available_tag: '2.4.0', verified: 0, error: null });
+    expect(await checkController({ db, registry, log }, '2.3.4', (async () => { throw new Error('down'); }) as never)).toEqual({ error: true });
+    expect(row()).toMatchObject({ available_tag: '2.4.0', error: expect.stringContaining('down') });
   });
 });
 
