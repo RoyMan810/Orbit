@@ -56,7 +56,8 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook });
         monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
         const roleSecrets = await collectRoleSecrets({ db, client, registry, topology, secretsDir: opts.secretsDir });
-        return buildPlan({ topology, applied, registry, orbitStacks, health: readHealth(db), firewall, monitoring, roleSecrets, backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+        const unreachable = Object.fromEntries((await client.listServers()).filter((x) => x.info?.state !== 'Ok').map((x) => [x.name, x.info?.state ?? 'неизвестно']));
+        return buildPlan({ topology, applied, registry, unreachable, orbitStacks, health: readHealth(db), firewall, monitoring, roleSecrets, backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };

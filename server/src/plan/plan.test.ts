@@ -147,3 +147,16 @@ describe('шаг topology.save: правка без стеков и файлов
     expect(build(emptyTopology(), null).steps).toEqual([]);
   });
 });
+
+describe('недоступный сервер', () => {
+  it('шаги сервера не в состоянии Ok пропущены с предупреждением, остальные остаются', () => {
+    const registry = fixtureRegistry();
+    const full = buildPlan({ topology: twoServers(), applied: null, registry, komodo: { stacks: {}, variables: [] } });
+    const p = buildPlan({ topology: twoServers(), applied: null, registry, unreachable: { sub: 'NotOk' }, komodo: { stacks: {}, variables: [] } });
+    expect(full.steps.some((s) => s.server === 'sub')).toBe(true);
+    expect(p.steps.some((s) => s.server === 'sub')).toBe(false);
+    expect(p.steps.length).toBe(full.steps.filter((s) => s.server !== 'sub').length);
+    expect(p.warnings?.join(' ')).toContain('Сервер sub недоступен (NotOk)');
+    expect(p.hash).not.toBe(full.hash);
+  });
+});

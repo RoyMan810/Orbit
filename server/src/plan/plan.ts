@@ -53,6 +53,8 @@ export interface PlanInput {
   /** Последняя применённая топология; null при первом развёртывании. */
   applied: Topology | null;
   registry: ModuleRegistry;
+  /** Серверы, которые Komodo не видит (имя → состояние): их шаги не планируются, план остальных идёт. */
+  unreachable?: Record<string, string>;
   komodo: KomodoState;
   /** Стеки, созданные Orbit, но ещё не попавшие в applied (частичное применение). */
   orbitStacks?: string[];
@@ -537,5 +539,12 @@ export function buildPlan(input: PlanInput): Plan {
       if (roleOf(st, registry).migrates_on_start) for (const s of steps) if (s.stack === st.name && (s === hit || s.kind === 'stack.deploy')) s.dangerous = true;
     }
   }
-  return { steps, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(steps)).digest('hex') };
+  // недоступный сервер не останавливает план остальных; план сверяется с Komodo, поэтому шаги вернутся, когда сервер ответит
+  const down = input.unreachable ?? {};
+  const kept = steps.filter((x) => !(x.server in down));
+  for (const [server, state] of Object.entries(down)) {
+    const n = steps.filter((x) => x.server === server).length;
+    if (n) warnings.push(`Сервер ${server} недоступен (${state}): его шаги пропущены (${n}), они вернутся в план, когда сервер ответит`);
+  }
+  return { steps: kept, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(kept)).digest('hex') };
 }
