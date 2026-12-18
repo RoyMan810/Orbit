@@ -112,6 +112,15 @@ describe('применение: пометка снимается после д�
     expect(await run(t, again)).toBe('succeeded');
     expect(readRegrant(db)).toEqual([]);
   });
+  it('обычный деплой (без force, например обновление модуля) пометку не снимает', async () => {
+    const t = one();
+    await installed(t);
+    writeMark('deploy');
+    const p = await planOf(t);
+    const plain = { ...p, steps: p.steps.map((s) => (s.kind === 'stack.deploy' ? { ...s, data: {} } : s)) };
+    expect(await run(t, plain)).toBe('succeeded');
+    expect(readRegrant(db)).toEqual([{ variable: VAR, phase: 'deploy' }]);
+  });
   it('неизвестный исход деплоя пометку не снимает', async () => {
     const t = one();
     await installed(t);

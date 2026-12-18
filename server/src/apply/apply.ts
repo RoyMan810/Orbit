@@ -464,7 +464,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
     try {
       const note = await exec(s);
-      if (s.kind === 'stack.deploy') deployedOk.add(s.stack);
+      // только принудительный деплой перезапускает контейнер с новым значением Variable (K1); обычный DeployStackIfChanged пометку regrant не снимает
+      if (s.kind === 'stack.deploy' && s.data?.force) deployedOk.add(s.stack);
       track(s);
       if (isHealth(s)) writeHealth(db, s.stack, note ? 'degraded' : 'ok', note ? scrub(String(note)) : undefined);
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
