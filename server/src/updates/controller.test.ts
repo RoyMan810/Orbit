@@ -24,6 +24,7 @@ let terminal: ReturnType<typeof vi.fn>;
 let version: string;
 
 const fetchStub = (async (url: string) => {
+  if (url.includes('/releases?')) return new Response(JSON.stringify([{ tag_name: 'v2.3.5' }]));
   if (url.includes('api.github.com')) return new Response(JSON.stringify({ tag_name: 'v2.3.5' }));
   if (url.includes('/token')) return new Response(JSON.stringify({ token: 'T' }));
   return new Response('', { headers: { 'docker-content-digest': url.includes('periphery') ? D('b') : D('a') } });

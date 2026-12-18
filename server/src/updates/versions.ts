@@ -53,6 +53,27 @@ export async function latestRelease(f: Fetch, repo: string): Promise<string> {
 }
 
 /**
+ * Релиз Komodo для контроллера: самый новый релиз той же minor, что current, если он новее текущего; иначе самый новый релиз вообще
+ * (интерфейс покажет его несовместимым). Смотрятся первые 100 релизов; prerelease, черновики и теги не вида vX.Y.Z пропускаются.
+ */
+export async function latestControllerRelease(f: Fetch, repo: string, current: string): Promise<string> {
+  const res = await get(f, `https://api.github.com/repos/${repo}/releases?per_page=100`, { headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
+  if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))) {
+    throw new RateLimitError(`GitHub: лимит запросов исчерпан (${res.status})`);
+  }
+  if (!res.ok) throw new VersionCheckError(`GitHub ${repo}: ответ ${res.status}`);
+  const key = (n: string) => n.replace(/^v/, '').split('.').map(Number);
+  const tags = ((await res.json().catch(() => [])) as { tag_name?: unknown; prerelease?: unknown; draft?: unknown }[])
+    .filter((x) => !x.prerelease && !x.draft && typeof x.tag_name === 'string' && /^v\d+\.\d+\.\d+$/.test(x.tag_name))
+    .map((x) => x.tag_name as string)
+    .sort((a, b) => { const [x, y] = [key(a), key(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); });
+  if (!tags.length) throw new VersionCheckError(`GitHub ${repo}: нет опубликованных релизов`);
+  const [cj, cn, cp] = key(current);
+  const same = tags.find((t) => { const [j, n] = key(t); return j === cj && n === cn; });
+  return same && key(same)[2] > cp ? same : tags[0];
+}
+
+/**
  * Старший семвер-тег репозитория (X.Y.Z, с ведущим v или без; пре-релизы пропускаются). Для репозиториев без Releases
  * (remnawave/subscription-page публикует только теги, проверено по api.github.com). Смотрятся первые 100 тегов (GitHub отдаёт их от новых к старым).
  */
@@ -193,7 +214,7 @@ export async function checkController(d: VersionDeps, current: string, f: Fetch 
   let digest: string | null;
   let error: string | null = null;
   try {
-    tag = stripV(await latestRelease(f, c.sources.komodo.github));
+    tag = stripV(await latestControllerRelease(f, c.sources.komodo.github, current));
     digest = tag === current ? '' : await fetchDigest(f, image, tag);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
