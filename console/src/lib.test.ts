@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
+import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -208,6 +208,11 @@ describe('связи и настройки в черновике', () => {
 });
 
 describe('бэкапы и обновления', () => {
+  it('missingTables: таблицы из missing_tables всех проверок, мусор даёт пустой список', () => {
+    expect(missingTables(JSON.stringify([{ name: 'a', ok: true, missing_tables: ['x', 'y'] }, { name: 'b', ok: true }]))).toEqual(['x', 'y']);
+    expect(missingTables('не json')).toEqual([]);
+    expect(missingTables(null)).toEqual([]);
+  });
   it('fmtBytes', () => {
     expect(fmtBytes(null)).toBe('—');
     expect(fmtBytes(512)).toBe('512 Б');
