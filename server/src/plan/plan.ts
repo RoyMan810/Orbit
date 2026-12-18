@@ -40,6 +40,8 @@ export interface Plan {
   hash: string;
   /** Замечания к плану (например, пропущенный шаг файрвола); в хеш не входят. */
   warnings?: string[];
+  /** Серверы, шаги которых отброшены как недоступные; apply не переносит их в applied. В хеш не входит. */
+  skipped_servers?: string[];
 }
 
 /** Фактическое состояние Komodo для плана: стеки Orbit (по имени) и имена Variables. */
@@ -542,10 +544,12 @@ export function buildPlan(input: PlanInput): Plan {
   }
   // недоступный сервер не останавливает план остальных; план сверяется с Komodo, поэтому шаги вернутся, когда сервер ответит
   const down = input.unreachable ?? {};
-  const kept = steps.filter((x) => !(x.server in down));
+  const kept = steps.filter((x) => !Object.hasOwn(down, x.server));
+  const skipped: string[] = [];
   for (const [server, state] of Object.entries(down)) {
     const n = steps.filter((x) => x.server === server).length;
+    if (n) skipped.push(server);
     if (n) warnings.push(`Сервер ${server} недоступен (${state}): его шаги пропущены (${n}), они вернутся в план, когда сервер ответит`);
   }
-  return { steps: kept, ...(warnings.length ? { warnings } : {}), hash: createHash('sha256').update(canonical(kept)).digest('hex') };
+  return { steps: kept, ...(warnings.length ? { warnings } : {}), ...(skipped.length ? { skipped_servers: skipped } : {}), hash: createHash('sha256').update(canonical(kept)).digest('hex') };
 }
