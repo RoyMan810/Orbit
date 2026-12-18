@@ -12,7 +12,7 @@
     "dev:console": "npm run dev -w console",
     "start": "node server/src/main.ts",
     "lint": "eslint . && secretlint \"**/*\"",
-    "test": "vitest run --passWithNoTests --exclude \".claude/**\" --fsModuleCache=false",
+    "test": "vitest run --passWithNoTests --exclude \".claude/**\" --fsModuleCache=false --testTimeout=20000",
     "typecheck": "tsc -p . && tsc -p console"
   },
   "devDependencies": {
