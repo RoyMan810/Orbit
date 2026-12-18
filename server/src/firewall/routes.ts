@@ -10,7 +10,7 @@ import { readChecks, runCheck } from './check.ts';
 import { diffRules, ORBIT_PREFIX } from './desired.ts';
 import { collectFirewall, observe } from './observe.ts';
 
-export function registerFirewall(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: { hook?: RunOptions } = {}) {
+export function registerFirewall(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: { hook?: RunOptions; secretsDir?: string } = {}) {
   /** Топология сохранённого черновика: экран отражает manage, который администратор уже сохранил. */
   const draft = (): Topology => {
     const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get('topology') as { body: string } | undefined;
@@ -20,7 +20,7 @@ export function registerFirewall(app: FastifyInstance, db: Db, registry: ModuleR
   async function respond(jwt: string, check: boolean) {
     const topology = draft();
     const client = makeClient(jwt);
-    const deps = { client, registry, topology, hookOptions: opts.hook };
+    const deps = { client, registry, topology, hookOptions: opts.hook, fresh: opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined };
     const infos = await collectFirewall(deps);
     if (check) await runCheck({ db, client, registry, topology }, infos);
     const checks = readChecks(db);

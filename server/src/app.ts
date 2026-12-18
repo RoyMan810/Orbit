@@ -103,7 +103,7 @@ export async function buildApp(
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });
-  registerFirewall(app, db, registry, makeClient);
+  registerFirewall(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerIncidents(app, db, registry);
   registerBackups(app, { db, config, registry, log: app.log });
   registerTransfer(app, ops);

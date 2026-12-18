@@ -6,6 +6,7 @@ import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { PlanError } from '../plan/plan.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
+import type { Db } from '../db/index.ts';
 import type { Topology } from '../topology/types.ts';
 import { desiredRules, type RuleLine } from './desired.ts';
 import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
@@ -15,6 +16,8 @@ export interface FirewallDeps {
   registry: ModuleRegistry;
   topology: Topology;
   hookOptions?: RunOptions;
+  /** Сеанс администратора: ключи с пометкой rotated берутся из файла роли (loadRoleSecrets). */
+  fresh?: { db: Db; secretsDir: string };
 }
 
 /** Всё, что план и экран знают о файрволе сервера с manage. */
@@ -61,7 +64,7 @@ export async function hookRulesOf(d: FirewallDeps, server: string) {
     try {
       const out = await runHook(
         join(d.registry.dirOf(m.id), m.hooks.firewall),
-        { hook: 'firewall', module: m.id, role: p.name, server, context: buildContext(d.topology, d.registry, server, p.name), secrets: await loadRoleSecrets(d.client as StackApi, d.registry, m.id, p.name) },
+        { hook: 'firewall', module: m.id, role: p.name, server, context: buildContext(d.topology, d.registry, server, p.name), secrets: await loadRoleSecrets(d.client as StackApi, d.registry, m.id, p.name, undefined, d.fresh) },
         hookRunOptions(m, d.hookOptions),
       );
       if (out.status !== 'ok') return { rules, drift, skip: `хук firewall роли ${p.name} (${m.id}): ${out.message ?? out.status}` };
