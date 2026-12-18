@@ -86,6 +86,15 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(result.error).toContain('password=***');
     expect(result.error).not.toContain('hunter2');
   });
+  it('pre: сбой с выводом: JSON, URL с паролем, Authorization/Bearer, password = x, любой регистр', () => {
+    // в итог идут последние 3 строки лога: проверяем группами по три
+    const lines = ['{"Password":"s1","user":"u"}', 'postgres://u:s2@host:5432/db', 'Authorization: Bearer s3', 'curl -H "authorization: basic s4"', 'PASSWD = s5', 'API_KEY=s6', 'token: "s7"', 'Bearer s8', 'x'];
+    for (let n = 0; n < lines.length; n += 3) {
+      const grp = lines.slice(n, n + 3);
+      const { result } = run({ scope: 'ctl', postgres: [], pre: [`${grp.map((l) => `echo '${l}'`).join('; ')}; exit 1`] });
+      for (const l of grp) for (const sec of l.match(/s\d/g) ?? []) expect(result.error).not.toContain(sec);
+    }
+  });
   it('pre многострочная целиком в одном sh -c', () => {
     const { result } = run({ scope: 'ctl', postgres: [], pre: ['x=3\necho "Backed up $x items"'] });
     expect(result.ok).toBe(true);
@@ -106,6 +115,16 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
       psql('f', '');
       expect(run({ postgres: pg }).result.ok).toBe(true);
       expect(rowsOf()).toEqual({ 'a.b': { users: null } });
+    });
+    it('непонятный ответ о наличии таблицы: ошибка с причиной, копии нет', () => {
+      for (const e of ['', 'maybe']) {
+        psql(e, '7');
+        const { r, result } = run({ postgres: pg });
+        expect(r.status).toBe(1);
+        expect(result.error).toContain('a.b.users');
+        expect(result.error).toContain('не t и не f');
+      }
+      expect(readdirSync(archive)).toEqual([]);
     });
     it('нечисловой или пустой счётчик существующей таблицы: ошибка, копии нет', () => {
       for (const c of ['', 'oops']) {

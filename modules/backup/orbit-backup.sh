@@ -109,6 +109,16 @@ tg_send() { # $1 файл копии; печатает JSON telegram
   jq -nc --argjson n "$n" '{status:"sent",parts:$n}'
 }
 
+# Маскировка значений в тексте лога (хвост pre.log попадает в итог): ключи password/pass/pwd/token/secret/key в любом регистре
+# (KEY=v, "key": "v", key = v), userinfo в URL (scheme://user:pw@host), Authorization и Bearer. Классы вместо флага I: sed образа busybox.
+mask_secrets() {
+  sed -E \
+    -e 's#(://[^/@ :"'"'"']*):[^@/ "'"'"']*@#\1:***@#g' \
+    -e 's/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]["'"'"']?[=:] *)[^"'"'"',]+/\1***/g' \
+    -e 's/([Bb][Ee][Aa][Rr][Ee][Rr]) +[^ "'"'"',]+/\1 ***/g' \
+    -e 's/(([Pp][Aa][Ss][Ss]|[Pp][Ww][Dd]|[Tt][Oo][Kk][Ee][Nn]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Kk][Ee][Yy])[A-Za-z0-9_.-]*["'"'"']? *[=:] *["'"'"']?)[^ "'"'"',&;}]+/\1***/g'
+}
+
 # --- run ----------------------------------------------------------------------
 do_run() {
   server=$(jget .server); level=$(jget .level); scope=$(jget '.scope // "svc"'); keep=$(jget '.keep // 7'); rcp=$(jget '.age_recipient // empty')
@@ -120,7 +130,7 @@ do_run() {
   while [ "$i" -lt "$npre" ]; do
     sh -c "$(printf %s "$job" | jq -r ".pre[$i]")" >>$BDIR/pre.log 2>&1 </dev/null || {
       # хвост лога без значений вида password=…, token: … (в логе km и docker бывают секреты)
-      tailtxt=$(tail -n 3 $BDIR/pre.log | sed -E 's/((PASSWORD|password|Password|TOKEN|token|Token|SECRET|secret|Secret|KEY|key|Key)[A-Za-z_]*[=:] *)[^ ]+/\1***/g' | tr '\n' ' ' | cut -c1-300)
+      tailtxt=$(tail -n 3 $BDIR/pre.log | mask_secrets | tr '\n' ' ' | cut -c1-300)
       die "команда pre завершилась с ошибкой${tailtxt:+: $tailtxt}"
     }
     i=$((i + 1))
@@ -137,12 +147,13 @@ do_run() {
     ct=$(printf %s "$pg" | jq -r .container); user=$(printf %s "$pg" | jq -r .user); db=$(printf %s "$pg" | jq -r .database); name=$(printf %s "$pg" | jq -r .name)
     for t in $(printf %s "$pg" | jq -r '.verify_tables[]'); do
       ex=$(docker exec "$ct" psql -U "$user" -d "$db" -Atc "select to_regclass('$t') is not null" </dev/null 2>/dev/null) || die "не удалось проверить наличие таблицы $name.$t"
-      if [ "$ex" = t ]; then
-        c=$(docker exec "$ct" psql -U "$user" -d "$db" -Atc "select count(*) from $t" </dev/null 2>/dev/null) || die "не удалось посчитать строки $name.$t"
-        case $c in ''|*[!0-9]*) die "счётчик строк $name.$t не число" ;; esac
-      else
-        c=null # таблицы нет (например, бот ещё не мигрировал): копия делается, verify сообщит «таблицы нет»
-      fi
+      case $ex in
+        t)
+          c=$(docker exec "$ct" psql -U "$user" -d "$db" -Atc "select count(*) from $t" </dev/null 2>/dev/null) || die "не удалось посчитать строки $name.$t"
+          case $c in ''|*[!0-9]*) die "счётчик строк $name.$t не число" ;; esac ;;
+        f) c=null ;; # таблицы нет (например, бот ещё не мигрировал): копия делается, verify сообщит «таблицы нет»
+        *) die "psql ответил на наличие таблицы $name.$t не t и не f (пусто или ошибка)" ;;
+      esac
       rowsat=$(printf %s "$rowsat" | jq -c --arg n "$name" --arg t "$t" --argjson c "$c" '.[$n][$t] = $c') || die "не удалось записать число строк $name.$t"
     done
   done <"$tmp/vt.list"
