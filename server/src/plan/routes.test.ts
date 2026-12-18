@@ -180,6 +180,18 @@ describe('CR-18: значения проверяются снова перед �
     expect(res.json()).toMatchObject({ error: 'option_invalid', message: expect.stringContaining('region="asia"') });
     expect(db.prepare('SELECT COUNT(*) AS n FROM procedures').get()).toEqual({ n: 0 });
   });
+  it('уже применённое значение вне списка (панель перенесена и пуста): предупреждение, применение идёт', async () => {
+    await setDraft(withRegion('asia'));
+    const now = new Date().toISOString();
+    const body = (db.prepare("SELECT body FROM drafts WHERE id = 'topology'").get() as { body: string }).body;
+    db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 't', ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body").run(body, now);
+    const t = withRegion('asia');
+    t.modules['test-dummy']!.config!.title = 't2';
+    await setDraft(t);
+    const r = await applyNow(true);
+    expect(r.res.statusCode).toBe(200);
+    expect(r.status).toBe('succeeded');
+  });
   it('значение из списка проходит', async () => {
     await setDraft(withRegion('eu'));
     expect((await applyNow(true)).status).toBe('succeeded');
