@@ -434,7 +434,7 @@ describe('T7: принятый запущенный проект, сироты',
     st.running = true;
     expect((await getPlan()).steps).toEqual([]);
     st.running = false;
-    expect((await getPlan()).steps.map((s) => s.id)).toEqual(['main-test-sub:stack.deploy']);
+    expect((await getPlan()).steps.map((s) => s.id)).toEqual(['main-test-sub:file.write:docker-compose.yml', 'main-test-sub:stack.deploy']);
   });
 
   it('сирота: шаг удаления несёт id сервера Orbit, а не server_id Komodo', async () => {

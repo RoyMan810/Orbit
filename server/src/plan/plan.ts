@@ -104,7 +104,7 @@ export async function fetchKomodoState(client: StackApi, names: string[]): Promi
   const stacks: Record<string, KomodoStack> = {};
   for (const n of names) {
     const item = existing.get(n);
-    if (item) stacks[n] = { ...(await client.getStack(n)), running: item.info?.state === 'running' && item.info.project_missing === false };
+    if (item) stacks[n] = { ...(await client.getStack(n)), state: item.info?.state, running: item.info?.state === 'running' && item.info.project_missing === false };
   }
   return { stacks, variables: (await client.listVariables()).map((v) => v.name) };
 }
@@ -301,10 +301,13 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     if (spec.reload) needReload = true;
   }
 
+  // Komodo обновляет кэш remote_contents раз в resource_poll_interval: у остановленного стека он устарел, а каталог на хосте может быть пуст
+  const stopped = exists && have.state === 'down';
+  if (stopped) force = changed = true;
   const remote = have?.info?.remote_contents ?? [];
   for (const f of [...st.files, ...extra]) {
     const cur = remote.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents;
-    if (cur === f.contents) continue;
+    if (cur === f.contents && !stopped) continue;
     const file = spec.files.find((x) => x.path === f.path);
     // файл ядра (каталог Gatus): перезапуск не нужен, Gatus перечитывает каталог сам
     const mode = !file ? 'none' : f.path === st.compose_path ? 'redeploy' : (file.on_change ?? 'redeploy');
@@ -342,9 +345,9 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   if (changed && (force || restartAll || restartSvc.size || !exists)) {
     // ingress на сервере контроллера: проект там уже поднят установщиком (захват)
     const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
-    const restarts = !exists ? [] : restartAll ? [st.name] : [...restartSvc];
+    const restarts = !exists || stopped ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} перевыпускается после восстановления панели)` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} перевыпускается после восстановления панели)` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
         data: { force, ...(afterSwitch ? { verify: true } : {}) },
