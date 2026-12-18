@@ -16,10 +16,12 @@ const stubs: Record<string, string> = {
   age: `cat "$4"`,
   sleep: `echo "$1" >> "$STUB_DIR/sleep.log"`,
   // ответ из очереди curl.codes ("код|тело"); токен в URL приходит через -K - со stdin
+  // как настоящий curl: код в stdout только с -w, с -f при коде >= 400 выход 22
   curl: `cat > "$STUB_DIR/curl.stdin"; echo "$*" >> "$STUB_DIR/curl.log"
 line=$(head -n 1 "$STUB_DIR/curl.codes"); sed -i 1d "$STUB_DIR/curl.codes"
-out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
-echo "\${line#*|}" > "$out"; printf %s "\${line%%|*}"`,
+out=; w=; f=; while [ $# -gt 0 ]; do case "$1" in -o) out=$2;; -w) w=1;; -f*) f=1;; esac; shift; done
+code=\${line%%|*}; echo "\${line#*|}" > "$out"; [ -n "$w" ] && printf %s "$code"
+[ -n "$f" ] && [ "$code" -ge 400 ] && exit 22; exit 0`,
 };
 
 let dir: string, archive: string, bdir: string;
