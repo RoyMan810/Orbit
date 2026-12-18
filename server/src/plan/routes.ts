@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
-import { loadRoleSecrets, readHealth, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
+import { applyLock, loadRoleSecrets, readHealth, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
+import { anyUpdating } from '../updates/module-update.ts';
 import type { ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
@@ -7,7 +8,7 @@ import { finishProcedure, startProcedure } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { RenderError } from '../render/render.ts';
-import { emptyTopology, parseStoredTopology, type Topology } from '../topology/types.ts';
+import { emptyTopology, storedTopology, type Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { join } from 'node:path';
 import { collectBackupToken } from '../backup/token.ts';
@@ -17,6 +18,7 @@ import { collectServicePermissions } from './service-permissions.ts';
 import { collectRoleSecrets, readRegrant } from '../monitoring/role-secrets.ts';
 import { collectMonitoring, type MonitoringInfo } from '../monitoring/collect.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
+import { msg } from '../util.ts';
 
 interface Run {
   events: ApplyEvent[];
@@ -31,16 +33,14 @@ export interface PlanOptions {
   poll?: { intervalMs?: number; timeoutMs?: number };
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Хук options отдаёт списки во всю панель (имена пользователей): предел выше общего 1 МБ (аудит п. 2). */
+const OPTIONS_MAX_OUTPUT = 16_000_000;
 
 export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: PlanOptions = {}) {
   const runs = new Map<number, Run>();
-  let running = false;
 
-  const readTopology = (id: string): Topology | null => {
-    const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string } | undefined;
-    return row ? parseStoredTopology(row.body) : null;
-  };
+  const readTopology = (id: 'applied' | 'topology') => storedTopology(db, id);
 
   /** Ошибка плана для ответа, либо план. */
   async function computePlan(jwt: string) {
@@ -87,29 +87,30 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       },
     },
     async (request, reply) => {
-      if (running) return reply.code(409).send({ error: 'apply_running', message: 'Уже идёт применение' });
-      running = true; // выставляем до первого await: два запроса подряд не пройдут оба
+      if (applyLock.running) return reply.code(409).send({ error: 'apply_running', message: 'Уже идёт применение' });
+      if (anyUpdating()) return reply.code(409).send({ error: 'update_running', message: 'Идёт обновление модуля: применение возможно после него' });
+      applyLock.running = true; // выставляем до первого await: два запроса подряд не пройдут оба
       try {
         const r = await computePlan(request.session!.jwt);
         if (r.fail) {
-          running = false;
+          applyLock.running = false;
           return reply.code(r.fail.code).send(r.fail.body);
         }
         if (r.current.hash !== request.body.hash) {
-          running = false;
+          applyLock.running = false;
           return reply.code(409).send({ error: 'plan_stale', message: 'План устарел, обновите' });
         }
         if (r.current.steps.length === 0) {
-          running = false;
+          applyLock.running = false;
           return { procedure_id: null, nothing_to_apply: true, message: 'Нечего применять: план пуст' };
         }
         if (r.current.steps.some((s) => s.dangerous) && !request.body.confirm_dangerous) {
-          running = false;
+          applyLock.running = false;
           return reply.code(400).send({ error: 'confirm_dangerous', message: 'В плане есть опасные шаги, нужно отдельное подтверждение' });
         }
         const checked = await checkOptions(r.topology, readTopology('applied'), request.session!.jwt);
         if (checked.errors.length) {
-          running = false;
+          applyLock.running = false;
           return reply.code(400).send({ error: 'option_invalid', message: checked.errors.join('; ') });
         }
         checked.warnings.forEach((w) => request.log.warn({}, w));
@@ -143,12 +144,12 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
             emit({ type: 'done', status: 'unknown', error: msg(e) });
           })
           .finally(() => {
-            running = false;
+            applyLock.running = false;
             if (runs.size > 20) runs.delete(runs.keys().next().value!);
           });
         return { procedure_id: procedure, ...(checked.warnings.length ? { warnings: checked.warnings } : {}) };
       } catch (e) {
-        running = false;
+        applyLock.running = false;
         throw e;
       }
     },
@@ -194,7 +195,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       }
     }
     const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role, undefined, opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined) : {};
-    return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, hookRunOptions(manifest, opts.hook));
+    return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, { maxOutputBytes: OPTIONS_MAX_OUTPUT, ...hookRunOptions(manifest, opts.hook) });
   }
 
   /**

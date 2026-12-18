@@ -10,11 +10,12 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { renderRole, RenderError } from '../render/render.ts';
 import { getSetting } from '../setup/index.ts';
-import { parseStoredTopology, type Topology } from '../topology/types.ts';
+import { appliedTopology, type Topology } from '../topology/types.ts';
 import { takeSnapshot } from './controller.ts';
 import { hostCommand } from '../firewall/host.ts';
 import { backupCommand, buildJob, BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN, labelCommand, type Level } from './job.ts';
 import { parseOutcome, type BackupResult } from './result.ts';
+import { msg, shellQuote as q } from '../util.ts';
 
 /** Терминал бэкапа свой на сервер: параллельный execute в один терминал обрывает предыдущий (стенд M5). */
 export const BACKUP_TERMINAL = 'orbit-backup';
@@ -54,8 +55,6 @@ export function tryLock(server: string): (() => void) | null {
   return () => void busy.delete(server);
 }
 
-const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 
@@ -65,10 +64,7 @@ export function onHost(db: Db, server: string, script: string): string {
   return controller ? hostCommand(script, true) : script;
 }
 
-export function appliedTopology(db: Db): Topology | null {
-  const row = db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
-  return row ? parseStoredTopology(row.body) : null;
-}
+export { appliedTopology };
 
 /** Клиент служебного пользователя (Server Read + Terminal). */
 export async function serviceClient(d: Pick<BackupDeps, 'config' | 'makeClient'>): Promise<TerminalClient> {

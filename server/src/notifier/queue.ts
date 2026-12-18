@@ -2,7 +2,7 @@
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import type { Topology } from '../topology/types.ts';
+import { appliedTopology } from '../topology/types.ts';
 import { createTelegram, scrubToken, TelegramError, type TelegramFetch } from './telegram.ts';
 import { formatMessage, splitMessage } from './texts.ts';
 import { readToken } from './token.ts';
@@ -38,8 +38,7 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
   const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   const controllerDomain = () => {
-    const r = o.db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
-    return r ? (JSON.parse(r.body) as Topology).domains?.controller : undefined;
+    return appliedTopology(o.db)?.domains?.controller;
   };
 
   async function tick(): Promise<void> {
@@ -78,6 +77,7 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
       const fail = (error: string, delayMs: number): void => { 
       o.db.prepare('UPDATE notify_queue SET attempts = attempts + 1, last_error = ?, next_at = ? WHERE id = ?').run(scrubToken(error, token), new Date(Date.now() + delayMs).toISOString(), row.id); };
       const backoff = Math.min(MAX_BACKOFF_MS, 5000 * 2 ** row.attempts);
+      // shortcut: сбой на части N повторяет сообщение с первой части (уже отправленные придут в чат второй раз); номер части в строке очереди, если длинные сообщения станут частыми (аудит п. 8)
       for (let i = 0; i < parts.length; i++) {
         try {
           if (i > 0) await sleep(1000); // не чаще 1 сообщения в секунду в чат

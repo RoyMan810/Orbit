@@ -15,6 +15,7 @@ import type { Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
 import { buildCatalog, monitoringPoints, type Catalog } from './gatus.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
+import { msg } from '../util.ts';
 
 export const KOMODO_HOOK_VARIABLE = 'ORBIT_HOOK_KOMODO';
 export const ALERTER_NAME = 'orbit';
@@ -55,7 +56,6 @@ export interface CollectDeps {
 
 const sha = (v: string) => createHash('sha256').update(v).digest('hex');
 const b64 = (x: unknown) => Buffer.from(JSON.stringify(x), 'utf8').toString('base64');
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 interface ProbeTarget { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string; depends?: string[] }
 

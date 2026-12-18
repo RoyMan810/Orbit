@@ -10,6 +10,7 @@ import type { Db } from '../db/index.ts';
 import type { Topology } from '../topology/types.ts';
 import { desiredRules, type RuleLine } from './desired.ts';
 import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
+import { msg } from '../util.ts';
 
 export interface FirewallDeps {
   client: Pick<StackApi, 'executeTerminal' | 'getVariable'>;
@@ -33,7 +34,6 @@ export interface FirewallInfo {
   hook_rules?: Record<string, HookFirewallRule[]>;
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Читает состояние UFW: скрипт read.sh поставщика, затем его хук discover. Ошибка = текст, состояние неизвестно. */
 export async function observe(d: FirewallDeps, server: string): Promise<{ state: FirewallState | null; error: string | null }> {

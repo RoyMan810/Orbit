@@ -191,7 +191,26 @@ describe('remnawave: options для service_user', () => {
   it('роль panel отдаёт имена пользователей', async () => {
     const { p, input } = setup();
     const r = await execute(options, input('panel'), p.deps);
-    expect(JSON.parse(r.out!).options.service_user).toEqual([{ const: 'monitor', title: 'monitor' }, { const: 'cascade', title: 'cascade' }]);
+    expect(JSON.parse(r.out!).options.service_user).toEqual([{ const: 'monitor' }, { const: 'cascade' }]);
+  });
+  it('30 тысяч пользователей: вывод разбирается, список полный и меньше 1 МБ (аудит п. 2)', async () => {
+    const { p, input } = setup();
+    p.state.users = Array.from({ length: 30_000 }, (_, i) => ({ username: `user_${i}` }));
+    const r = await execute(options, input('panel'), p.deps);
+    const o = JSON.parse(r.out!);
+    expect(o.status).toBe('ok');
+    expect(o.options.service_user).toHaveLength(30_000);
+    expect(o.options.service_user[29_999]).toEqual({ const: 'user_29999' });
+    expect(Buffer.byteLength(r.out!)).toBeLessThan(1_000_000);
+  });
+  it('больше 100 тысяч пользователей: degraded, список неполный (аудит п. 12)', async () => {
+    const { p, input } = setup();
+    p.state.users = Array.from({ length: 100_001 }, (_, i) => ({ username: `u${i}` }));
+    const o = JSON.parse((await execute(options, input('panel'), p.deps)).out!);
+    expect(o.status).toBe('degraded');
+    expect(o.message).toContain('неполный');
+    expect(o.options.service_user).toHaveLength(100_000);
+    expect(o.options.config_profile).toHaveLength(1);
   });
   it('сбой списка пользователей: degraded, config_profile остаётся', async () => {
     const { p, input } = setup();

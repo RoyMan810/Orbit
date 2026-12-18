@@ -1,3 +1,4 @@
+import type { Db } from '../db/index.ts';
 // Модель топологии (ТЗ 6). Секретов здесь нет: токены и пароли живут в секретах Komodo.
 
 export interface TopologyServer {
@@ -88,6 +89,13 @@ export function parseStoredTopology(body: string): Topology {
   if (t.notifications) delete (t.notifications as { telegram?: unknown }).telegram;
   return t;
 }
+
+/** Сохранённая топология: применённая ('applied') или черновик ('topology'); null, если её ещё нет. Единственное место чтения из drafts. */
+export function storedTopology(db: Db, id: 'applied' | 'topology'): Topology | null {
+  const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string } | undefined;
+  return row ? parseStoredTopology(row.body) : null;
+}
+export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
 
 export function emptyTopology(adminAllowFrom: string[] = []): Topology {
   return { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: adminAllowFrom } };

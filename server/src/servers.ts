@@ -4,6 +4,7 @@ import type { Config } from './config.ts';
 import type { Db } from './db/index.ts';
 import { addRevision, finishProcedure, startProcedure } from './journal.ts';
 import { KomodoClient, KomodoError, type StackApi } from './komodo/client.ts';
+import { msg } from './util.ts';
 
 /** Часть клиента Komodo, нужная экрану серверов; подменяется в тестах. */
 export type ServersApi = Pick<
@@ -35,7 +36,6 @@ export function buildSetupCommand(p: { version: string; coreAddress: string; nam
 
 /** Сетевая ошибка/таймаут (не ответ Komodo): запрос мог дойти, исход неизвестен. */
 const isUnknownOutcome = (e: unknown) => !(e instanceof KomodoError);
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function registerServers(app: FastifyInstance, config: Config, db: Db, makeClient: ClientFactory, auth: AuthHandle) {
   let cleaning = false; // защита от одновременных запусков уборки

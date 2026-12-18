@@ -11,9 +11,10 @@ import { pruneOrbit, reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUn
 import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
-import { parseStoredTopology, type Topology } from '../topology/types.ts';
+import { appliedTopology, type Topology } from '../topology/types.ts';
 import { MASKED, readRoleSecrets } from './role-secrets.ts';
 import { fetchStatuses, setPointStatuses } from './statuses.ts';
+import { msg } from '../util.ts';
 
 const FIRST_RUN_MS = 5_000;
 const MAX_ALERT_PAGES = 50;
@@ -39,7 +40,6 @@ export interface MonitoringOptions {
   intervalMs?: number;
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 async function readKey(dir: string): Promise<{ key: string; secret: string } | null> {
   const k = await readFile(join(dir, 'komodo-service.json'), 'utf8').then((t) => JSON.parse(t) as { key?: string; secret?: string }, () => null);
@@ -120,9 +120,8 @@ async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) 
 /** Один цикл. Исключения наружу не выходят: сбой источника отражается в сигналах, остальное продолжается. */
 export async function monitorOnce(o: MonitoringOptions): Promise<void> {
   try {
-    const row = o.db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
-    if (!row) return;
-    const applied = parseStoredTopology(row.body);
+    const applied = appliedTopology(o.db);
+    if (!applied) return;
     const key = await readKey(o.config.secretsDir);
     if (!key) {
       o.log.warn({}, 'мониторинг: нет ключа служебного пользователя (komodo-service.json)');

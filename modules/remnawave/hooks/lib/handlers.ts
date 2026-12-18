@@ -321,7 +321,11 @@ export const options: Handler = async (input, deps) => {
   if (input.role !== 'panel') return ok(undefined, { options: { config_profile: base } });
   // сбой списка пользователей не ломает остальные поля: degraded с сообщением, service_user пуст
   try {
-    return ok(undefined, { options: { config_profile: base, service_user: (await c.listUsernames(token)).map((u) => ({ const: u, title: u })) } });
+    const users = await c.listUsernames(token);
+    // title не отдаётся: он равен имени, консоль подставляет const сама; вдвое меньше вывода (аудит п. 2)
+    const result = { options: { config_profile: base, service_user: users.names.map((u) => ({ const: u })) } };
+    if (!users.complete) return { status: 'degraded', message: `Список пользователей панели неполный: показаны первые ${users.names.length}`, ...result };
+    return ok(undefined, result);
   } catch (e) {
     return { status: 'degraded', message: `Список пользователей панели недоступен: ${(e as Error).message}`, options: { config_profile: base, service_user: [] } };
   }

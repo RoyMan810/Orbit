@@ -5,7 +5,7 @@ import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { effectiveRoles, placedRoles } from '../render/context.ts';
-import { parseStoredTopology } from '../topology/types.ts';
+import { appliedTopology } from '../topology/types.ts';
 import { linksState } from '../monitoring/state.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
@@ -30,8 +30,7 @@ export function maskHookUrl(url: string): string {
 
 /** Контекст движка из применённой топологии (а не черновика): точки, интервал, пороги, сопоставление стеков. */
 export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): Ctx {
-  const r = db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
-  const t = r ? parseStoredTopology(r.body) : null;
+  const t = appliedTopology(db);
   const m = t?.monitoring ?? {};
   // пустые points: все серверы с ролью monitoring (с учётом автоматических ролей)
   const points = m.points?.length ? m.points : (t?.servers ?? []).filter((s) => effectiveRoles(t!, registry, s).includes('monitoring')).map((s) => s.id);
@@ -45,8 +44,7 @@ export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): C
 
 /** Объекты применённой топологии, к которым можно привязать окно обслуживания. */
 export function scopeObjects(db: Db, registry: ModuleRegistry): Set<string> {
-  const r = db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string } | undefined;
-  const t = r ? parseStoredTopology(r.body) : null;
+  const t = appliedTopology(db);
   if (!t) return new Set();
   return new Set([
     ...t.servers.map((s) => `server:${s.id}`),

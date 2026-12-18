@@ -5,6 +5,7 @@ import { backupCommand, buildJob, BackupError, labelCommand, validateJob, type B
 import { parseOutcome, type Outcome } from './result.ts';
 import { appliedTopology, BACKUP_TERMINAL, expectedLabel, serviceClient, tryLock, type BackupDeps } from './run.ts';
 import { issueToken, revokeToken, tokenUrl } from './tokens.ts';
+import { msg } from '../util.ts';
 
 export interface OpsDeps extends Omit<BackupDeps, 'config'> {
   config: Pick<Config, 'secretsDir' | 'komodoUrl' | 'orbitDomain' | 'dataDir'>;
@@ -13,7 +14,6 @@ export type OpMode = 'verify' | 'restore' | 'put' | 'get';
 
 const OP_TIMEOUT_MS = 30 * 60_000;
 const LABEL_TIMEOUT_MS = 2 * 60_000;
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 

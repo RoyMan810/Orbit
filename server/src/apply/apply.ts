@@ -19,6 +19,7 @@ import { unifiedDiff } from '../plan/diff.ts';
 import { orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
+import { msg, shellQuote as q } from '../util.ts';
 
 export type ApplyEvent =
   | { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string }
@@ -88,12 +89,10 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
   });
 }
 
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
 const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions', 'backup.token']);
 
 /** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
-const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 
 // до ~2 мин при интервале 3 с: ACME Caddy выпускает сертификат после старта, до выпуска рукопожатие не проходит
 const CHECK_ATTEMPTS = 40;
@@ -169,6 +168,9 @@ export async function saveVariable(client: StackApi, name: string, value: string
   if (have) await client.updateVariableValue({ name, value });
   else await client.createVariable({ name, value, is_secret: true });
 }
+
+/** Идёт применение черновика (/api/apply): обновление модуля в это время не начинается, и наоборот (аудит п. 1). */
+export const applyLock = { running: false };
 
 export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | 'unknown'> {
   const { db, client, registry, plan } = d;
