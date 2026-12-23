@@ -47,7 +47,7 @@ VirtualBox 7.2.22 (`D:\VirtualBox\VBoxManage.exe`), VM в группе `/orbit-l
 
 ## Особенности
 
-- VM запускать по одной и без интерфейса (`startvm <vm> --type headless`): при одновременном старте хост перегружается и VM виснут в initramfs, помогает жёсткий сброс. Закрытие окна VM её выключает.
+- VM запускать по одной и без интерфейса (`startvm <vm> --type headless`): при одновременном старте хост перегружается и VM виснут в initramfs, помогает жёсткий сброс, а если нет, старт с одним CPU: `modifyvm <vm> --cpus 1` на выключенной VM (23.12.2026: ядро стояло на замере raid6, с одним CPU ctl загрузилась сразу). Закрытие окна VM её выключает.
 - Без публичного адреса не проверяются выпуск сертификатов ACME и webhook Telegram-бота: для них временный VPS заказчика с тестовыми доменами (docs/m2/stand-results.md, docs/m3/stand-results.md). На стенде бот работает в режиме polling; один бот не может одновременно polling и webhook.
 - Лабораторный УЦ: `C:\Users\Roman\orbit-lab-ca` (ключ УЦ там же). Новые домены выпускать им (`openssl x509 -req` с SAN), сертификаты загружаются в форме модуля ingress (`cert_mode: custom`).
 - Образ Orbit: `git archive` → scp на VM → `docker build` → `docker save`, установщик `--orbit-image-file` (локального Docker нет, реестра до M8 нет).
