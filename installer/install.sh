@@ -28,7 +28,7 @@ usage() {
   --tls-ca <файл>           корневой сертификат УЦ (PEM), если свой сертификат выдан непубличным УЦ
   --orbit-image <образ>     образ Orbit (по умолчанию $DEFAULT_ORBIT_IMAGE)
   --orbit-image-file <tar>  загрузить образ из файла (docker save) после установки Docker; тег из --orbit-image или из вывода docker load
-Недостающие параметры спрашиваются в терминале. DNS-01 появится позже.
+Недостающие параметры спрашиваются в терминале.
 USAGE
 }
 
@@ -216,11 +216,10 @@ if [ "$OWN_INGRESS" = 1 ] && [ -z "$INSTALLED" ]; then
   elif [ -n "$TLS_CERT" ] || [ -n "$TLS_KEY" ]; then
     CERT_MODE=custom
   elif [ -t 0 ]; then
-    read -r -p "Сертификат: 1) Let's Encrypt (HTTP-01), 2) свой PEM, 3) DNS-01 [1]: " choice
+    read -r -p "Сертификат: 1) Let's Encrypt (HTTP-01), 2) свой PEM [1]: " choice
     case ${choice:-1} in
       1) ask ACME_EMAIL "Email для Let's Encrypt"; CERT_MODE=acme_http01 ;;
       2) ask TLS_CERT "Путь к сертификату (fullchain PEM)"; ask TLS_KEY "Путь к ключу (PEM)"; CERT_MODE=custom ;;
-      3) die "DNS-01 будет позже (не входит в M1)" ;;
       *) die "неверный выбор" ;;
     esac
   else

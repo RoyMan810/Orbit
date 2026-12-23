@@ -43,7 +43,7 @@ register() {
   echo "$ACME_SERVER $ACME_EMAIL" > acme/.orbit-account
 }
 
-# Только acme_http01 (DNS-01 пока не поддерживается и отклоняется проверкой config_schema). $1: all | missing.
+# Только acme_http01. $1: all | missing.
 # missing: только домены, у которых нет отметки certs/<домен>/.acme-server с текущим ACME_SERVER (заглушка вместо сертификата).
 # Отметка нужна, потому что acme.sh хранит CA домена: после смены acme_server обычный --issue отвечает «Skipping» (код 2)
 # и остаётся сертификат прежнего CA; при отсутствии или отличии отметки выпуск идёт с --force.
