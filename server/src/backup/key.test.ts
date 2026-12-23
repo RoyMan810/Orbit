@@ -7,7 +7,7 @@ import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { createAndStoreKey, createKey, KEY_FILE, readPrivateKey, reconcileKey, RECIPIENT_RE } from './key.ts';
+import { createAndStoreKey, createKey, KEY_FILE, readIdentities, readPrivateKey, reconcileKey, RECIPIENT_RE } from './key.ts';
 
 let dir: string;
 let db: Db;
@@ -51,6 +51,7 @@ describe('замена ключа', () => {
     expect(readFileSync(join(dir, olds()[0]), 'utf8').trim()).toBe(a.privateKey);
     if (process.platform !== 'win32') expect(statSync(join(dir, olds()[0])).mode & 0o777).toBe(0o600);
     expect(await readPrivateKey(dir)).toBe(b.privateKey);
+    expect(await readIdentities(dir)).toBe(`${b.privateKey}\n${a.privateKey}`); // старые копии расшифруются прежним ключом
     expect(getSetting(db, 'backup.age_public')).toBe(b.publicKey);
     expect(getSetting(db, 'backup.age_pending')).toBe('');
   });

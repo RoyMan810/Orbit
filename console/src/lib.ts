@@ -179,7 +179,7 @@ export interface ObservedRule { port: FwPort; proto: 'tcp' | 'udp' | 'any'; from
 export interface FirewallState {
   installed: boolean; enabled: boolean; ipv6: boolean | null;
   defaults: { incoming: string; outgoing: string; routed: string } | null;
-  sshd_port: number | null; rollback_armed: boolean; rules: ObservedRule[];
+  sshd_ports: number[]; rollback_armed: boolean; rules: ObservedRule[];
   docker: { backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[] } | null;
 }
 export interface CheckResult { address: string; port: number; proto: 'tcp' | 'udp'; expect: 'open' | 'closed'; result: 'open' | 'closed' | 'filtered-pass' | 'unknown' }

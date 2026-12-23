@@ -10,7 +10,7 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import { BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN } from './job.ts';
-import { readPrivateKey } from './key.ts';
+import { readIdentities } from './key.ts';
 import { runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, onHost, serviceClient } from './run.ts';
 import { issueToken, redeemToken, tokenUrl, type TokenInfo } from './tokens.ts';
@@ -150,7 +150,7 @@ export function registerTransfer(app: FastifyInstance, d: OpsDeps) {
     sub.get<{ Params: { token: string } }>('/api/backup/key/:token', async (request, reply) => {
       const info = redeemToken(request.params.token, 'key');
       if (!info) return reply.code(404).headers(noStore).send({ error: 'not_found' });
-      const key = await readPrivateKey(d.config.secretsDir);
+      const key = await readIdentities(d.config.secretsDir);
       if (!key) return reply.code(404).headers(noStore).send({ error: 'not_found' });
       return reply.code(200).headers({ ...noStore, 'Content-Type': 'text/plain; charset=utf-8' }).send(`${key}\n`);
     });

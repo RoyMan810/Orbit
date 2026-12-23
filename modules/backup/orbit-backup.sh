@@ -174,8 +174,11 @@ do_run() {
   chmod 600 "$out"
   bytes=$(wc -c <"$out" | tr -d ' '); sum=$(sha256sum "$out" | cut -d' ' -f1)
   # ротация по числу копий уровня в своём scope (svc/ctl не мешают друг другу); только что созданная не удаляется
+  # file (перед восстановлением): копия, из которой сейчас восстановят; ротация её не считает и не удаляет
+  protect=$(jget '.file // empty')
   pruned='[]'; n=0
   for f in $(ls -1 "$ARCHIVE" | grep -F "$server-$scope-$level-" | grep -E "^$server-$scope-$level-[0-9]{8}T[0-9]{6}Z\.tar\.gz\.age$" | sort -r); do
+    [ "$f" = "$protect" ] && continue
     n=$((n + 1))
     [ "$n" -gt "$keep" ] && [ "$f" != "$fn.age" ] && rm -f "$ARCHIVE/$f" && pruned=$(printf %s "$pruned" | jq -c --arg f "$f" '. + [$f]')
   done
@@ -272,9 +275,13 @@ check_archive() {
 do_restore() {
   read_key; unpack; check_archive
   stopped=$(jget '.stop[]?' | tr '\n' ' ')
-  for c in $stopped; do docker stop "$c" >/dev/null 2>&1 || true; done
+  stop_list=$stopped
   # no_start: приложение остаётся остановленным и при сбое, и при успехе; его поднимет выкатка стека с нужным образом (откат обновления)
-  [ "$(jget '.no_start // false')" = true ] && stopped=
+  no_start=$(jget '.no_start // false'); [ "$no_start" = true ] && stopped=
+  # работающее приложение писало бы в БД во время pg_restore; при откате обновления контейнера может уже не быть
+  for c in $stop_list; do
+    docker stop "$c" >/dev/null 2>&1 || { [ "$no_start" = true ] && ! docker inspect "$c" >/dev/null 2>&1; } || die "не удалось остановить контейнер $c: восстановление не начато"
+  done
   printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' >"$tmp/pg.tsv"
   while IFS="$(printf '\t')" read -r name ct user db; do
     docker exec -i "$ct" pg_restore -U "$user" -d "$db" --clean --if-exists --no-owner --no-acl <"$root/dumps/$name.dump" >/dev/null 2>&1 || die "pg_restore $name завершился с ошибкой"

@@ -20,6 +20,9 @@ import { unifiedDiff } from './diff.ts';
 
 export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token' | 'topology.save';
 
+/** Шаги без обращения к серверу (только API Komodo и БД Orbit): недоступный сервер им не мешает. */
+const CORE_ONLY = new Set<StepKind>(['topology.save', 'service.permissions', 'monitoring.role-secrets']);
+
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
   id: string;
@@ -401,7 +404,6 @@ function removeSteps(st: RenderedStack, registry: ModuleRegistry): Step[] {
   return steps;
 }
 
-/** JSON с отсортированными ключами: хеш не зависит от порядка полей. */
 /** Пути (до глубины 3) значений, различающихся в a и b; массивы и скаляры сравниваются целиком. */
 function changedPaths(a: unknown, b: unknown, path = '', depth = 0): string[] {
   const obj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
@@ -412,10 +414,28 @@ function changedPaths(a: unknown, b: unknown, path = '', depth = 0): string[] {
   return [...new Set([...Object.keys(a), ...Object.keys(b)])].sort().flatMap((k) => changedPaths(a[k], b[k], path ? `${path}.${k}` : k, depth + 1));
 }
 
+/** JSON с отсортированными ключами: хеш не зависит от порядка полей. */
 function canonical(x: unknown): string {
   return JSON.stringify(x, (_k, v: unknown) =>
     v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v,
   );
+}
+
+/**
+ * Топология для записи в applied: пропущенные (недоступные) серверы остаются как были в прежнем applied (нет там, нет и здесь),
+ * а модули, стоящие на них в черновике или в прежнем applied, берутся из прежнего applied целиком, чтобы K1/D1/I3 и remove вернулись в план, когда сервер ответит.
+ * shortcut: модуль общий для серверов, поэтому его остальные стеки при следующем плане получат лишний K1/D1 (идемпотентно).
+ */
+export function appliedAfter(topology: Topology, prev: Topology | null, skipped: string[], registry: ModuleRegistry): Topology {
+  if (!skipped.length) return topology;
+  const old = (id: string) => prev?.servers.filter((x) => x.id === id) ?? [];
+  const gone = skipped.filter((id) => !topology.servers.some((x) => x.id === id));
+  // порядок серверов сохраняется: иначе следующий план увидел бы различие
+  const out: Topology = { ...topology, servers: [...topology.servers.flatMap((x) => (skipped.includes(x.id) ? old(x.id) : [x])), ...gone.flatMap(old)], modules: { ...topology.modules } };
+  for (const p of [...placedRoles(topology, registry), ...(prev ? placedRoles(prev, registry) : [])]) {
+    if (p.moduleId && skipped.includes(p.server.id) && prev?.modules[p.moduleId]) out.modules[p.moduleId] = prev.modules[p.moduleId];
+  }
+  return out;
 }
 
 export function buildPlan(input: PlanInput): Plan {
@@ -523,24 +543,6 @@ export function buildPlan(input: PlanInput): Plan {
   if (input.roleSecrets?.length) steps.push(roleSecretsStep(input.roleSecrets, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? ''));
   const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
   if (sp) steps.unshift(sp);
-  // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его
-  if (!steps.length) {
-    const before = applied ?? emptyTopology(topology.firewall?.admin_allow_from);
-    const paths = changedPaths(before, topology);
-    if (paths.length) {
-      const pretty = (t: Topology) => JSON.stringify(JSON.parse(canonical(t)), null, 2);
-      steps.push({
-        id: 'orbit:topology.save',
-        server: (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '',
-        stack: 'orbit',
-        kind: 'topology.save',
-        summary: `Сохранить настройки Orbit: ${paths.join(', ')}`,
-        diff: unifiedDiff(pretty(before), pretty(topology), 'применено', 'черновик'),
-        restarts: [],
-        dangerous: false,
-      });
-    }
-  }
   warnings.push(...(input.monitoring?.warnings ?? []), ...(input.backupToken?.warnings ?? []));
   // закрепление осталось после частичного обновления, а этот стек пропущен или откатан: обычный план доведёт его до закреплённой версии
   // без процедуры обновления (без бэкапа pre_update); для роли с миграциями при старте такой шаг опасен
@@ -554,12 +556,33 @@ export function buildPlan(input: PlanInput): Plan {
   }
   // недоступный сервер не останавливает план остальных; план сверяется с Komodo, поэтому шаги вернутся, когда сервер ответит
   const down = input.unreachable ?? {};
-  const kept = steps.filter((x) => !Object.hasOwn(down, x.server));
+  const dropped = (x: Step) => Object.hasOwn(down, x.server) && !CORE_ONLY.has(x.kind);
+  const kept = steps.filter((x) => !dropped(x));
   const skipped: string[] = [];
   for (const [server, state] of Object.entries(down)) {
-    const n = steps.filter((x) => x.server === server).length;
+    const n = steps.filter((x) => x.server === server && dropped(x)).length;
     if (n) skipped.push(server);
     if (n) warnings.push(`Сервер ${server} недоступен (${state}): его шаги пропущены (${n}), они вернутся в план, когда сервер ответит`);
+  }
+  // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его
+  if (!kept.length) {
+    const before = applied ?? emptyTopology(topology.firewall?.admin_allow_from);
+    // то, что действительно запишется: пропущенные серверы остаются прежними
+    const next = appliedAfter(topology, applied, skipped, registry);
+    const paths = changedPaths(before, next);
+    if (paths.length) {
+      const pretty = (t: Topology) => JSON.stringify(JSON.parse(canonical(t)), null, 2);
+      kept.push({
+        id: 'orbit:topology.save',
+        server: (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '',
+        stack: 'orbit',
+        kind: 'topology.save',
+        summary: `Сохранить настройки Orbit: ${paths.join(', ')}`,
+        diff: unifiedDiff(pretty(before), pretty(next), 'применено', 'черновик'),
+        restarts: [],
+        dangerous: false,
+      });
+    }
   }
   return { steps: kept, ...(warnings.length ? { warnings } : {}), ...(skipped.length ? { skipped_servers: skipped } : {}), hash: createHash('sha256').update(canonical(kept)).digest('hex') };
 }

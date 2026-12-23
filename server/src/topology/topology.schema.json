@@ -280,19 +280,19 @@
           "properties": {
             "daily": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 1
             },
             "weekly": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 1
             },
             "monthly": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 1
             },
             "pre_update": {
               "type": "integer",
-              "minimum": 0
+              "minimum": 1
             }
           }
         },

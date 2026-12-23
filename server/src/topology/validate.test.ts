@@ -307,6 +307,16 @@ describe('validateTopology: управление файрволом (CR-25)', ()
     t.firewall.ssh = { port: 70000 };
     expect(check(t)).toMatchObject([{ rule: 'schema' }]);
   });
+  it('link-exit: IP сервера выхода не нужен, правило берёт expected_exit_ip', () => {
+    const t = managed();
+    t.servers.find((s) => s.id === 'de1')!.address = 'de1.example.com';
+    expect(validateTopology(t, withFw([{ port: 2222, proto: 'tcp', from: 'link-exit' }]))).toEqual([]);
+  });
+  it.each(['1234/8', 'abcd/64', '2001:db8:::/48'])('битая подсеть IPv6 "%s" отклонена', (a) => {
+    const t = managed();
+    t.firewall.admin_allow_from = ['2001:db8::/48', a];
+    expect(check(t)).toMatchObject([{ rule: 'schema', path: 'firewall.admin_allow_from[1]' }]);
+  });
   it('role:/managed/server: требуют IP адреса других серверов', () => {
     const t = managed();
     t.servers[3].address = 'de1.example.com';

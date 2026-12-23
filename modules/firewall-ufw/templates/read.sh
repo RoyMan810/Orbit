@@ -1,4 +1,6 @@
 # Чтение состояния UFW и Docker: только чтение, секции с маркерами, в конце `### orbit:end`. Разбор: hooks/discover.ts
+# вывод ufw и bash разбирается по-английски, а локаль сервера может быть любой
+export LC_ALL=C
 s() { echo "### orbit:$1"; }
 s os; . /etc/os-release; echo "$ID $VERSION_ID"
 s ufw-version; command -v ufw >/dev/null && ufw version | sed -n 1p || echo none

@@ -24,7 +24,7 @@ interface Placed {
 
 /** IPv4, IPv6 или имя хоста (метки a-z0-9 и дефис через точку, до 253 знаков; последняя метка не только из цифр, иначе это кривой IPv4). */
 const validAddress = (a: string) =>
-  isIP(a) !== 0 || (a.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(a) && !/(^|\.)\d+$/.test(a));
+  (isIP(a) !== 0 && !a.includes('%')) || (a.length <= 253 && /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(a) && !/(^|\.)\d+$/.test(a));
 
 /** Адрес для requires_address: не loopback, не unspecified, без зоны IPv6 (такой адрес с других хостов недостижим). */
 const reachableAddress = (a: string): boolean => {
@@ -283,6 +283,14 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     add('R6', 'firewall.admin_allow_from', 'Список адресов администратора пуст, а сайты Orbit и Komodo доступны только с них.', 'Укажите хотя бы один адрес или подсеть администратора (ТЗ 17).');
   }
 
+  // схема проверяет подсеть IPv6 грубо (abcd/64 проходит), а значение уходит в правила ufw и allow nginx
+  const cidrs = (path: string, list?: string[]) => list?.forEach((a, i) => {
+    if (isIP(a.split('/')[0]) === 0 || a.includes('%')) add('schema', `${path}[${i}]`, `"${a}" не IPv4/IPv6-адрес и не подсеть CIDR.`, 'Исправьте адрес, например 203.0.113.5 или 2001:db8::/48.');
+  });
+  cidrs('firewall.admin_allow_from', t.firewall.admin_allow_from);
+  cidrs('firewall.ssh.allow_from', t.firewall.ssh?.allow_from);
+  for (const [id, fw] of Object.entries(t.firewall.per_server ?? {})) cidrs(`firewall.per_server.${id}.ssh.allow_from`, fw.ssh?.allow_from);
+
   for (const id of Object.keys(t.firewall.per_server ?? {})) {
     if (!seenIds.has(id)) add('R6', `firewall.per_server.${id}`, `Правила файрвола заданы для несуществующего сервера "${id}".`, 'Выберите сервер из списка серверов топологии или удалите запись.');
   }
@@ -298,14 +306,13 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     if (sshSources(t, s.id).length === 0) {
       add('R6', `${path}.ssh.allow_from`, `Для сервера "${s.id}" не заданы адреса, с которых разрешён SSH: после включения файрвола доступ по SSH пропадёт.`, 'Укажите адреса администратора (firewall.admin_allow_from) или адреса SSH сервера.');
     }
-    // правилам этого сервера нужны адреса других серверов (role:, managed, server:) как IP
+    // правилам этого сервера нужны адреса других серверов (role:, managed, server:) как IP; link-exit берёт обязательный expected_exit_ip связи
     const placedHere = placed.filter((p) => p.server === s.id);
     const froms = placedHere.flatMap((p) => (p.role.firewall ?? []).map((f) => ({ f: f.from, skip: f.skip_without_address === true })));
     const refs = new Set<string>();
     for (const { f, skip } of froms) {
       if (f === 'managed') t.servers.forEach((o) => o.id !== s.id && refs.add(o.id));
       else if (f.startsWith('role:')) t.servers.forEach((o) => o.id !== s.id && effectiveRoles(t, registry, o).includes(f.slice(5)) && !(skip && !o.address) && refs.add(o.id));
-      else if (f === 'link-exit') t.servers.forEach((o) => o.id !== s.id && t.links.some((l) => l.to === o.id) && refs.add(o.id));
       else if (f.startsWith('server:')) {
         const id = f.slice(7);
         if (!seenIds.has(id)) add('R6', `${path}`, `Правило файрвола ссылается на несуществующий сервер "${id}".`, 'Выберите сервер из списка серверов топологии.');

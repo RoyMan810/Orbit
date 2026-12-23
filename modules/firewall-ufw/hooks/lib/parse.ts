@@ -81,14 +81,13 @@ export function parseObserved(text: string): FirewallState {
   const conf = kv(s['ufw-conf']);
   const status = (s.status ?? []).find((l) => l.startsWith('Status:'));
   const d = /^Default: (\w+) \(incoming\), (\w+) \(outgoing\), (\w+) \(routed\)$/m.exec((s.status ?? []).join('\n'));
-  const sshd = Number((s['sshd-port'] ?? [])[0]);
   const timer = kv(s['rollback-timer']);
   return {
     installed,
     enabled: status ? status === 'Status: active' : conf.ENABLED === 'yes',
     ipv6: conf.IPV6 ? conf.IPV6 === 'yes' : null,
     defaults: d ? { incoming: d[1], outgoing: d[2], routed: d[3] } : null,
-    sshd_port: Number.isInteger(sshd) && sshd > 0 ? sshd : null,
+    sshd_ports: (s['sshd-port'] ?? []).filter((l) => l.trim()).map(Number).filter((n) => Number.isInteger(n) && n > 0),
     rollback_armed: !!timer.NextElapseUSecMonotonic && timer.NextElapseUSecMonotonic !== 'infinity',
     rules: (s.added ?? []).filter((l) => l.startsWith('ufw ')).map(parseRule),
     docker: parseDocker(s),

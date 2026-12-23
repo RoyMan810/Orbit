@@ -131,7 +131,7 @@ function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
       </div>
       <div>
         {KEEP.map((k) => (
-          <label key={k} style={{ marginRight: 12 }}>{t.keepLabels[k]} <input type="number" min={0} style={{ width: 60 }} value={b.retention?.[k] ?? ''} placeholder={String(defaults.retention[k])}
+          <label key={k} style={{ marginRight: 12 }}>{t.keepLabels[k]} <input type="number" min={1} style={{ width: 60 }} value={b.retention?.[k] ?? ''} placeholder={String(defaults.retention[k])}
             onChange={(e) => edit(patchBackups(top, { retention: { ...b.retention, [k]: numOrUndef(e.target.value) } }))} /></label>
         ))}
         <small>({t.defaultWord}: {KEEP.map((k) => defaults.retention[k]).join('/')})</small>

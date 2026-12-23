@@ -169,10 +169,12 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
   // R2: тот же сервер → loopback (R3: службы слушают 127.0.0.1), другой сервер → публичный домен ingress.
   // shortcut: внутреннее имя в общей docker-сети `orbit` по R2 заменено на 127.0.0.1; менять, когда модулю
   // понадобится обращение контейнер→контейнер (loopback хоста из контейнера недоступен).
+  // регистр в имени хоста не значим, а в путях сертификатов на Linux значим
+  const domains = Object.fromEntries(Object.entries(topology.domains).map(([k, v]) => [k, v.toLowerCase()]));
   const portOf = (p: PlacedRole, e: ExposeSpec) => exposePort(e, p.server.role_config?.[p.name], p.moduleId ? topology.modules[p.moduleId]?.config : undefined);
   const addressOf = (p: PlacedRole, e: ExposeSpec): string | undefined => {
     if (p.server.id === serverId) return `http://127.0.0.1:${portOf(p, e)}`;
-    const domain = e.domain_key ? topology.domains[e.domain_key] : undefined;
+    const domain = e.domain_key ? domains[e.domain_key] : undefined;
     return domain ? `https://${domain}` : undefined;
   };
   // сначала роли своего сервера, чтобы при нескольких поставщиках выигрывал локальный
@@ -199,7 +201,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
     role_config: registry.roleConfigWithDefaults(manifest.id, roleName, server.role_config?.[roleName]),
     placed_roles: placedRoleNames,
     local_roles: Object.fromEntries(Object.entries(placedRoleNames).map(([n, ids]) => [n, ids.includes(serverId)])),
-    domains: topology.domains,
+    domains,
     secrets,
     admin_secrets: me.role.stack?.admin_secrets ? adminSecretRefs(topology, manifest.id, registry) : {},
     endpoints,
@@ -212,7 +214,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
     const sites: IngressSite[] = [];
     for (const p of placed.filter((x) => x.server.id === serverId)) {
       for (const e of asList(p.role.expose)) {
-        const domain = e.domain_key ? topology.domains[e.domain_key] : undefined;
+        const domain = e.domain_key ? domains[e.domain_key] : undefined;
         if (!e.domain_key || !domain) continue;
         // ТЗ 17: интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
         const restricted = p.moduleId === null || !!e.admin_only;

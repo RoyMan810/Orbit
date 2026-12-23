@@ -336,6 +336,18 @@ describe('восстановление', () => {
     const tid = Number(db.prepare("INSERT INTO transfers (file, scope, source, sha256, bytes, created_at) VALUES (?, 'service', 'gone', 'x', 1, ?)").run(file, new Date().toISOString()).lastInsertRowid);
     expect(await planRestore(deps(), { kind: 'transfer', id: tid }, 'sub')).toMatchObject({ target: 'sub', roles: ['test-bpanel.bpanel'] });
   });
+  it('копия из прежнего каталога: restore берёт dir копии, pre_restore не удаляет её ротацией', async () => {
+    const id = addCopy();
+    setApplied({ ...topo(), backups: { local_dir: '/srv/bk' } });
+    handler = (_s, job) => (job.mode === 'run' ? { ok: true, file: 'main-svc-pre_restore-20261217T060000Z.tar.gz.age', bytes: 1, sha256: 'b'.repeat(64) } : { ok: true, files: [] });
+    calls.length = 0;
+    const { done } = await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'required' }, 'a');
+    await done;
+    expect(calls.map((c) => c.job!.mode)).toEqual(['run', 'restore']);
+    expect(calls[0].job!.file).toBe(FILE);
+    expect(calls[0].command).toContain("'/srv/bk:/archive'");
+    expect(calls[1].command).toContain("'/var/backups/orbit:/archive'");
+  });
   it('нет ключа, копия контроллера: отказ', async () => {
     const id = addCopy();
     rmSync(join(dir, KEY_FILE));

@@ -27,7 +27,8 @@ export interface FirewallState {
   enabled: boolean;
   ipv6: boolean | null;
   defaults: { incoming: string; outgoing: string; routed: string } | null;
-  sshd_port: number | null;
+  /** Порты sshd (директив Port может быть несколько); пусто: не прочитаны. */
+  sshd_ports: number[];
   rollback_armed: boolean;
   /** Правила из `ufw show added` в порядке вывода. */
   rules: ObservedRule[];

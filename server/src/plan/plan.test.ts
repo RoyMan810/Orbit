@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer, twoServers } from '../../test/topology-fixtures.ts';
-import { appliedAfter } from '../apply/apply.ts';
-import { buildPlan } from './plan.ts';
+import { appliedAfter, buildPlan } from './plan.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 
 const plan = (t = singleServer()) => {
@@ -160,6 +159,16 @@ describe('недоступный сервер', () => {
     expect(p.warnings?.join(' ')).toContain('Сервер sub недоступен (NotOk)');
     expect(p.hash).not.toBe(full.hash);
   });
+  it('правка настроек сохраняется, хотя у недоступного сервера висят шаги; повторно не предлагается', () => {
+    const registry = fixtureRegistry();
+    const applied = twoServers();
+    applied.servers = [{ ...applied.servers[1], roles: ['ingress'] }]; // только sub: шаги есть лишь у него
+    const draft = { ...structuredClone(applied), backups: { schedule: '0 3 * * *' } };
+    const build = (a: Topology) => buildPlan({ topology: draft, applied: a, registry, unreachable: { sub: 'NotOk' }, komodo: { stacks: {}, variables: [] } });
+    const p = build(applied);
+    expect(p.steps.map((s) => s.summary)).toEqual(['Сохранить настройки Orbit: backups.schedule']);
+    expect(build(appliedAfter(draft, applied, p.skipped_servers!, registry)).steps).toEqual([]);
+  });
 });
 
 describe('applied после применения с пропущенным сервером', () => {
@@ -177,6 +186,12 @@ describe('applied после применения с пропущенным се
     expect(next.servers.find((x) => x.id === 'sub')).toEqual(before.servers[1]);
     const again = buildPlan({ topology: draft, applied: next, registry, orbitStacks: ['sub-test-sub'], komodo });
     expect(again.steps.some((s) => s.id === 'sub-test-sub:stack.remove')).toBe(true);
+    // модуль убран из черновика вместе с ролью: его параметры нужны рендеру прежней роли, иначе план не строится
+    const noModule = structuredClone(draft);
+    const owner = registry.roleOwner('test-sub')!.module.id;
+    before.modules[owner] = { config: { keep: 1 } } as never;
+    delete noModule.modules[owner];
+    expect(appliedAfter(noModule, before, ['sub'], registry).modules[owner]).toEqual({ config: { keep: 1 } });
     expect(appliedAfter(draft, null, ['sub'], registry).servers.map((x) => x.id)).toEqual(['main']);
   });
 });

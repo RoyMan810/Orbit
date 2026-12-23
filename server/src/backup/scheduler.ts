@@ -17,13 +17,17 @@ export function backupServers(d: Pick<BackupDeps, 'db' | 'registry'>): string[] 
 
 /** Один запуск по расписанию: серверы независимы, недоступный или занятый пропускается с предупреждением. */
 export async function runScheduledBackups(d: BackupDeps, now: Date): Promise<void> {
-  const level = levelFor(now);
+  const dateLevel = levelFor(now);
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
   await Promise.all(backupServers(d).map(async (server) => {
     // сначала копия сервисов, потом контроллера (один терминал и одна блокировка на сервер)
     const t = appliedTopology(d.db);
     const s = t?.servers.find((x) => x.id === server);
     const scopes = [...(t && s && hasServiceBackup(t, d.registry, s) ? ['service' as const] : []), ...(s?.roles.includes('controller') ? ['controller' as const] : [])];
     for (const scope of scopes) {
+      // при расписании чаще раза в сутки monthly и weekly получает первая удачная копия даты, иначе за день вытеснялись бы прошлые месяцы
+      const taken = d.db.prepare('SELECT 1 FROM backups WHERE server = ? AND scope = ? AND level = ? AND created_at >= ?').get(server, scope, dateLevel, midnight);
+      const level = taken ? 'daily' : dateLevel;
       try {
         await startBackup(d, server, level, 'scheduler', { scope }).done;
       } catch (e) {

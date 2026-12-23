@@ -52,7 +52,7 @@ describe('golden', () => {
             files[`${sid}/${st.name}/_environment`] = `${st.environment}\n`;
           }
         }
-        if (Object.keys(files).length) expectGolden(join(registry.dirOf(m.id), 'test/golden', name), files);
+        expectGolden(join(registry.dirOf(m.id), 'test/golden', name), files);
       }
     });
   }
