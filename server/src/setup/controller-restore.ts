@@ -24,12 +24,29 @@ import { hostCommand } from '../firewall/host.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { msg } from '../util.ts';
+import { msg, shellQuote } from '../util.ts';
 
 /** Каталог восстановления внутри dataDir Orbit; на хосте это HOST_RESTORE_DIR (dataDir смонтирован на /opt/orbit/orbit/data). */
 export const RESTORE_SUBDIR = 'restore';
 export const HOST_RESTORE_DIR = '/opt/orbit/orbit/data/restore';
 export const RESTORE_UNIT = 'orbit-restore';
+/** Постоянный юнит, как у обновления контроллера (updates/controller.ts): после kill и перезагрузки скрипт запускается снова и продолжает. */
+const UNIT_FILE = `[Unit]
+Description=Orbit controller restore
+After=docker.service
+ConditionPathExists=${HOST_RESTORE_DIR}/restore.env
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+ExecStart=/bin/bash ${HOST_RESTORE_DIR}/controller-restore.sh ${HOST_RESTORE_DIR}
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=1
+
+[Install]
+WantedBy=multi-user.target
+`;
 const SCRIPT = resolve(import.meta.dirname, 'controller-restore.sh');
 const MIGRATIONS_DIR = resolve(import.meta.dirname, '../../migrations');
 const FIXED_FILES = new Set(['komodo.config', 'orbit.secrets', 'orbit.ca', 'orbit.data']);
@@ -286,7 +303,12 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
   // отдельный юнит: переживает остановку Core, periphery и Orbit (стенд S7)
   const script = [
     `systemctl is-active --quiet ${RESTORE_UNIT} && { echo "юнит ${RESTORE_UNIT} уже работает"; exit 0; }`,
-    `systemd-run --unit ${RESTORE_UNIT} --collect /bin/bash ${HOST_RESTORE_DIR}/controller-restore.sh ${HOST_RESTORE_DIR}`,
+    'set -e',
+    `printf %s ${shellQuote(UNIT_FILE)} >/etc/systemd/system/${RESTORE_UNIT}.service`,
+    'systemctl daemon-reload',
+    `systemctl reset-failed ${RESTORE_UNIT} 2>/dev/null || true`,
+    `systemctl enable --quiet ${RESTORE_UNIT}`,
+    `systemctl start --no-block ${RESTORE_UNIT}`,
   ].join('\n');
   let r;
   try {
@@ -301,14 +323,14 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
 }
 
 /**
- * Активен ли юнит восстановления на хосте: true/false или null, если узнать нельзя (терминал недоступен, исход неизвестен).
+ * Активен ли юнит восстановления на хосте (пауза перед перезапуском, activating, тоже работа): true/false или null, если узнать нельзя (терминал недоступен, исход неизвестен).
  * Тот же путь, что запуск (терминал агента + nsenter). Не проверено на стенде: вывод маркеров через nsenter в терминале Komodo.
  */
 export async function unitActive(client: TerminalClient, server: string): Promise<boolean | null> {
   try {
-    const r = await client.executeTerminal(server, hostCommand(`systemctl is-active --quiet ${RESTORE_UNIT} && echo ORBIT_UNIT_ACTIVE || echo ORBIT_UNIT_INACTIVE`, true), 'orbit-restore-check', 30_000);
-    const out = r.lines.join('\n');
-    return out.includes('ORBIT_UNIT_INACTIVE') ? false : out.includes('ORBIT_UNIT_ACTIVE') ? true : null;
+    const r = await client.executeTerminal(server, hostCommand(`echo "ORBIT_UNIT=$(systemctl is-active ${RESTORE_UNIT})"`, true), 'orbit-restore-check', 30_000);
+    const state = /ORBIT_UNIT=(\w+)/.exec(r.lines.join('\n'))?.[1];
+    return state ? !['inactive', 'failed', 'unknown'].includes(state) : null;
   } catch {
     return null;
   }
@@ -339,9 +361,10 @@ const setSetting = (db: Db, key: string, value: string) => db.prepare('INSERT IN
  * После перезапуска Orbit (а также по таймеру, пока юнит работает): итог из result.json в журнал и настройку restore.last, затем удаление
  * временных данных. prepared (после проверки, до apply) живёт PREPARED_TTL_MS и не удаляется раньше; running оставляет всё как есть, пока
  * юнит активен, а при неактивном юните или долгом молчании даёт итог «исход неизвестен». Каталог без result.json удаляется по возрасту.
+ * uptimeMs: время работы Orbit; простой выключенного сервера молчанием скрипта не считается (иначе архив удалился бы до продолжения).
  * Возвращает true, пока восстановление ещё выполняется.
  */
-export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, o: { hasKeys?: boolean; unitActive?: () => Promise<boolean | null>; now?: number } = {}): Promise<boolean> {
+export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, o: { hasKeys?: boolean; unitActive?: () => Promise<boolean | null>; now?: number; uptimeMs?: number } = {}): Promise<boolean> {
   const dir = restoreDir(config);
   if (!existsSync(dir)) return false;
   const now = o.now ?? Date.now();
@@ -355,7 +378,7 @@ export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, o
     return false;
   }
   if (r.state === 'running') {
-    const idle = now - Date.parse(r.updated);
+    const idle = Math.min(now - Date.parse(r.updated), o.uptimeMs ?? Infinity);
     const lost = idle > RUNNING_TIMEOUT_MS || (idle > UNIT_GRACE_MS && (await o.unitActive?.()) === false);
     if (!lost) return true;
     // пока ждали ответ о юните, скрипт мог дописать итог и завершиться
@@ -385,7 +408,7 @@ export function startRestoreWatcher(db: Db, config: Pick<Config, 'dataDir'>, log
   const tick = () => {
     if (busy) return;
     busy = true;
-    void finalizeRestore(db, config, { unitActive }).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка восстановления контроллера')).finally(() => { busy = false; });
+    void finalizeRestore(db, config, { unitActive, uptimeMs: process.uptime() * 1000 }).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка восстановления контроллера')).finally(() => { busy = false; });
   };
   tick();
   const timer = setInterval(tick, 5000);

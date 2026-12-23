@@ -11,7 +11,7 @@ import { openDb, type Db } from '../db/index.ts';
 import type { KomodoDeps } from '../auth/index.ts';
 import { loadModules } from '../modules/registry.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
-import { checkArchive, extractArchive, finalizeRestore, parseKmCounts, PREPARED_TTL_MS, RUNNING_TIMEOUT_MS, RestoreRefusal, resetPrepared, restoreDir } from './controller-restore.ts';
+import { checkArchive, extractArchive, finalizeRestore, parseKmCounts, PREPARED_TTL_MS, RUNNING_TIMEOUT_MS, RestoreRefusal, resetPrepared, restoreDir, unitActive, UNIT_GRACE_MS } from './controller-restore.ts';
 import type { WizardDeps } from './index.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -212,6 +212,22 @@ describe('сверка: prepared, running, юнит', () => {
     expect(await finalizeRestore(db, c(), { now: t0 + RUNNING_TIMEOUT_MS + 1000 })).toBe(false);
     expect(db.prepare("SELECT status FROM procedures WHERE kind = 'controller.restore'").all()).toHaveLength(2);
   });
+  it('сервер был выключен дольше таймаута: Orbit только запустился, архив не удаляется, скрипт продолжает', async () => {
+    result('running', new Date(Date.now() - 3 * RUNNING_TIMEOUT_MS).toISOString());
+    const o = { unitActive: async () => false };
+    expect(await finalizeRestore(db, c(), { ...o, uptimeMs: 1000 })).toBe(true);
+    expect(existsSync(restoreDir(c()))).toBe(true);
+    expect(await finalizeRestore(db, c(), { ...o, uptimeMs: UNIT_GRACE_MS + 1000 })).toBe(false);
+  });
+  it('юнит в паузе перед перезапуском (activating) считается работающим', async () => {
+    const term = (line: string) => ({ executeTerminal: vi.fn().mockResolvedValue({ lines: [line], exitCode: 0 }) });
+    const t = term('ORBIT_UNIT=activating');
+    expect(await unitActive(t, 'main')).toBe(true);
+    expect(await unitActive(term('ORBIT_UNIT=active'), 'main')).toBe(true);
+    expect(await unitActive(term('ORBIT_UNIT=failed'), 'main')).toBe(false);
+    expect(await unitActive(term('ORBIT_UNIT=inactive'), 'main')).toBe(false);
+    expect(await unitActive(term(''), 'main')).toBeNull();
+  });
   it('failed: recovery и предупреждения попадают в restore.last', async () => {
     result('failed', 'b', { error: 'km: x', recovery: 'installer_restored', warnings: ['w'] });
     await finalizeRestore(db, c());
@@ -276,7 +292,9 @@ describe('маршруты мастера', () => {
     expect(term.mock.calls[0][0]).toBe('main');
     // команда: nsenter хоста, отдельный юнит
     const cmd = Buffer.from(String(term.mock.calls[0][1]).match(/echo ([A-Za-z0-9+/=]+) \|/)![1], 'base64').toString();
-    expect(cmd).toContain('systemd-run --unit orbit-restore --collect');
+    expect(cmd).toContain('/etc/systemd/system/orbit-restore.service');
+    expect(cmd).toContain('Restart=on-failure');
+    expect(cmd).toContain('systemctl enable --quiet orbit-restore');
     const d = join(dir, 'data/restore');
     expect(readFileSync(join(d, 'restore.env'), 'utf8')).toContain('HAS_KEYS=1');
     expect(readFileSync(join(d, 'entries.tsv'), 'utf8')).toContain('ingress\t/opt/orbit/ingress-caddy\tingress-caddy.ingress');

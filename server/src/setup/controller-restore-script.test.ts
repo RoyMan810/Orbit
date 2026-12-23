@@ -9,9 +9,15 @@ const SCRIPT = resolve(import.meta.dirname, 'controller-restore.sh');
 const posix = (p: string) => p.replaceAll('\\', '/');
 const hasBash = spawnSync('bash', ['-c', 'true']).status === 0;
 
+// STUB_KILL: подстрока аргументов, при первом вызове с которой скрипт убивается SIGKILL (команда из подоболочки: вместе с ней).
 // docker-заглушка: пишет аргументы в $STUB_LOG; STUB_FAIL = подстрока аргументов, при которой команда падает; km печатает $STUB_KM_OUT
 const DOCKER = `#!/bin/bash
 echo "$*" >>"$STUB_LOG"
+if [ -n "\${STUB_KILL:-}" ] && [[ "$*" == *"$STUB_KILL"* ]]; then
+  up=$(awk '/^PPid/ { print $2 }' /proc/$PPID/status)
+  grep -qa controller-restore.sh /proc/$up/cmdline && kill -9 "$up"
+  kill -9 $PPID; exit 1
+fi
 if [ -n "\${STUB_FAIL2:-}" ] && [ -e "$STUB_LOG.armed" ] && [[ "$*" == *"$STUB_FAIL2"* ]]; then exit 1; fi
 if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then : >"$STUB_LOG.armed"; echo "stub: сбой" >&2; exit 1; fi
 case "$*" in
@@ -50,7 +56,9 @@ function setup() {
   chmodSync(join(stubs, 'docker'), 0o755);
 }
 
-function run(env: Record<string, string> = {}) {
+/** resume: повторный запуск юнитом с тем же result.json; иначе запуск из мастера (launchRestore пишет running). */
+function run(env: Record<string, string> = {}, resume = false) {
+  if (!resume) put(join(work, 'result.json'), JSON.stringify({ state: 'running', started: 'a', updated: 'a', steps: [], error: null, file: 'f' }));
   const r = spawnSync('bash', [posix(SCRIPT), posix(work)], {
     env: { ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_RESTORE_ROOT: posix(root), ORBIT_RESTORE_SHM: posix(dir), STUB_LOG: posix(join(dir, 'docker.log')), STUB_KM_OUT: posix(join(dir, 'km.out')), ...env },
     encoding: 'utf8',
@@ -180,6 +188,43 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     expect(log).not.toMatch(/^cp /m);
     // повтор: шаги начинаются заново, прежние записи не накапливаются
     expect(stepNames(result)).toHaveLength(9);
+  });
+
+  // точки обрыва: до и после замены данных Komodo, внутри Orbit, ingress и Gatus
+  it.each(['down -v', '--wait postgres', 'km database restore', 'create core', 'up -d core', 'stop orbit', 'up -d orbit', 'orbit-ingress down', 'orbit-ingress-caddy up', 'orbit-gatus up'])(
+    'SIGKILL на «%s»: повторный запуск доводит восстановление до конца', (point) => {
+      expect(run({ STUB_KILL: point }).result.state).toBe('running');
+      const { r, result, log } = run({}, true);
+      expect(r.status, r.stderr).toBe(0);
+      expect(result).toMatchObject({ state: 'ok', error: null });
+      expect(stepNames(result)).toEqual(['down', 'env', 'db', 'km', 'keys', 'up', 'orbit', 'ingress', 'gatus']);
+      // после шага up БД Komodo уже в работе: второй раз не удаляется
+      const late = ['stop orbit', 'up -d orbit', 'orbit-ingress down', 'orbit-ingress-caddy up', 'orbit-gatus up'].includes(point);
+      expect(log.match(/ down -v/g)).toHaveLength(late ? 1 : 2);
+      expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('DB');
+      expect(readFileSync(join(root, 'komodo/compose.env'), 'utf8')).toContain('KOMODO_DATABASE_PASSWORD=pw');
+    });
+  it('SIGKILL на km, при продолжении снова сбой: возвращается состояние установщика, а не архивное', () => {
+    run({ STUB_KILL: 'km database restore' });
+    const { result } = run({ STUB_FAIL: 'create core' }, true);
+    expect(result).toMatchObject({ state: 'failed', recovery: 'installer_restored' });
+    expect(readFileSync(join(root, 'komodo/compose.env'), 'utf8')).toBe('NEW=1\n');
+  });
+  it('обрыв после up и сбой при продолжении: данные Komodo не откатываются; предупреждения km сохраняются', () => {
+    writeFileSync(join(dir, 'km.out'), 'INFO [Server]: Restored 12 items\nINFO: Restored 5 items\n');
+    run({ STUB_KILL: 'stop orbit' });
+    const { result, log } = run({ STUB_FAIL: 'stop orbit' }, true);
+    expect(result).toMatchObject({ state: 'failed', recovery: null });
+    expect(result.warnings).toHaveLength(1);
+    expect(log.match(/ down -v/g)).toHaveLength(1);
+  });
+  it('запуск после записанного итога ничего не делает', () => {
+    run({ STUB_FAIL: 'stop orbit' });
+    rmSync(join(dir, 'docker.log'));
+    const { r, result, log } = run({}, true);
+    expect(r.status).toBe(0);
+    expect(result.state).toBe('failed');
+    expect(log).toBe('');
   });
 
   it('пароль БД не попадает в аргументы docker и в итог', () => {
