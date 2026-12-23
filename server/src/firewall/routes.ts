@@ -7,7 +7,7 @@ import type { ClientFactory } from '../servers.ts';
 import { emptyTopology, storedTopology, type Topology } from '../topology/types.ts';
 import type { RunOptions } from '../hooks/runner.ts';
 import { readChecks, runCheck } from './check.ts';
-import { diffRules, ORBIT_PREFIX } from './desired.ts';
+import { diffRules, ORBIT_PREFIX, v6Off, v6OffWarning } from './desired.ts';
 import { collectFirewall, observe } from './observe.ts';
 
 export function registerFirewall(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: { hook?: RunOptions; secretsDir?: string } = {}) {
@@ -29,8 +29,9 @@ export function registerFirewall(app: FastifyInstance, db: Db, registry: ModuleR
         const { state, error } = f ? { state: f.state, error: f.error } : await observe(deps, s.id);
         const base = { id: s.id, address: s.address ?? null, manage: !!f, observed: state, observed_error: error, foreign: (state?.rules ?? []).filter((r) => !r.comment?.startsWith(ORBIT_PREFIX)), check: checks[s.id] ?? null };
         if (!f) return { ...base, desired: [], warnings: [], diff: null, drift: [] };
+        const desired = f.desired.filter((r) => !state || !v6Off(state, r.from)); // как в плане: пропущенное правило не показывается как «будет добавлено»
         // хук роли не ok: желаемое неполно, различия показали бы удаление нужных правил
-        return { ...base, desired: f.desired, warnings: [...f.warnings, ...(f.skip ? [`шаг файрвола пропущен: ${f.skip}`] : [])], diff: state && !f.skip ? diffRules(f.desired, state.rules) : null, drift: f.drift };
+        return { ...base, desired, warnings: [...f.warnings, ...(state?.ipv6 === false ? [v6OffWarning(s.id)] : []), ...(f.skip ? [`шаг файрвола пропущен: ${f.skip}`] : [])], diff: state && !f.skip ? diffRules(desired, state.rules) : null, drift: f.drift };
       }),
     );
     return { servers };
