@@ -239,7 +239,7 @@ describe('итог после перезапуска Orbit', () => {
     rmSync(src, { recursive: true, force: true });
     return buf;
   };
-  const load = (name: string) => `ORBIT_IMAGE_ID=${D('c')} ORBIT_VERSION=${name}`;
+  const loaded = `ORBIT_IMAGE_ID=${D('c')}`;
   it('не tar отвергается, файл не остаётся', async () => {
     await expect(uploadOrbitImage(deps(), Readable.from([Buffer.alloc(2048, 1)]), 'admin')).rejects.toThrow(/не tar/);
     expect(terminal).not.toHaveBeenCalled();
@@ -250,7 +250,7 @@ describe('итог после перезапуска Orbit', () => {
     await expect(uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:latest'])]), 'admin')).rejects.toThrow(/плавающий/);
   });
   it('tar с тегом: docker load на хосте, ID и версия в записи, файл удалён', async () => {
-    terminal.mockResolvedValue({ lines: ['Loaded image: orbit:0.6.0', load('0.6.0')], exitCode: 0 });
+    terminal.mockResolvedValue({ lines: ['Loaded image: orbit:0.6.0', loaded], exitCode: 0 });
     const row = await uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:0.6.0'])]), 'admin');
     expect(row).toMatchObject({ tag: 'orbit:0.6.0', image_id: D('c'), version: '0.6.0' });
     expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain('docker load -i /opt/orbit/orbit/data/orbit-images/');
@@ -270,7 +270,7 @@ describe('итог после перезапуска Orbit', () => {
   });
   it('другой тег, но тот же ID, что у работающего: отказ, лишний тег снимается, записи нет', async () => {
     const d = deps(); d.config.orbitImage = 'orbit:0.5.0';
-    terminal.mockResolvedValue({ lines: [load('0.6.0'), `ORBIT_RUNNING_ID=${D('c')}`], exitCode: 0 });
+    terminal.mockResolvedValue({ lines: [loaded, `ORBIT_RUNNING_ID=${D('c')}`], exitCode: 0 });
     await expect(uploadOrbitImage(d, Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/тот же образ/);
     expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain("docker image inspect -f '{{.Id}}' 'orbit:0.5.0'");
     expect(decode((terminal.mock.calls[2] as [string, string])[1])).toContain("docker rmi 'orbit:0.6.0'");

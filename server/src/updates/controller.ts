@@ -128,16 +128,16 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     // ID работающего образа берётся до загрузки (после неё тег мог бы указывать уже на новый)
     const pre = seen ? `R=${seen[2]}; ` : running ? `R=$(docker image inspect -f '{{.Id}}' '${running}' 2>/dev/null); ` : 'R=; ';
     // пустая строка раз в минуту: молчащий ответ терминала fetch обрывает через 300 с
-    const script = `${pre}( while sleep 60 </dev/null >/dev/null 2>&1; do echo; done ) & H=$!; docker load -i ${HOST_IMAGES_DIR}/${name}.tar; RC=$?; kill $H; [ $RC = 0 ] && docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}} ORBIT_VERSION={{index .Config.Labels "org.opencontainers.image.version"}}' '${tag}' && echo "ORBIT_RUNNING_ID=$R"`;
+    const script = `${pre}( while sleep 60 </dev/null >/dev/null 2>&1; do echo; done ) & H=$!; docker load -i ${HOST_IMAGES_DIR}/${name}.tar; RC=$?; kill $H; [ $RC = 0 ] && docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}}' '${tag}' && echo "ORBIT_RUNNING_ID=$R"`;
     const r = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(script, true), 'orbit-image-load', 15 * 60_000);
     if (r.exitCode === null) throw new BackupError('Исход docker load неизвестен: проверьте образы на хосте контроллера');
-    const info = /ORBIT_IMAGE_ID=(sha256:[0-9a-f]{64}) ORBIT_VERSION=(.*)$/m.exec(r.lines.join('\n'));
+    const info = /ORBIT_IMAGE_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'));
     if (r.exitCode !== 0 || !info) throw new BackupError(`docker load не удался (код ${r.exitCode}): ${r.lines.slice(-3).join(' ').slice(0, 200)}`);
     if (info[1] === /ORBIT_RUNNING_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'))?.[1]) {
       await d.client.executeTerminal(d.config.controller.serverName, hostCommand(`docker rmi '${tag}'`, true), 'orbit-image-load', 2 * 60_000).catch(() => undefined); // снять лишний тег
       throw new BackupError(`Тег ${tag} указывает на тот же образ (ID), что работает сейчас. ${same}`);
     }
-    const row: OrbitImage = { id: name, tag, image_id: info[1], version: info[2].trim() || tag.split(':').pop()!, bytes, loaded_at: (d.now ?? (() => new Date()))().toISOString() };
+    const row: OrbitImage = { id: name, tag, image_id: info[1], version: tag.split(':').pop()!, bytes, loaded_at: (d.now ?? (() => new Date()))().toISOString() };
     writeImages(d.db, [...readImages(d.db).filter((i) => i.tag !== tag), row]);
     addRevision(d.db, author, `Обновления: загружен образ Orbit ${tag}`, { image_id: row.image_id, bytes });
     return row;
