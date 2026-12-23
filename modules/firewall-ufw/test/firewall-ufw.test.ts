@@ -104,6 +104,10 @@ const applyCtx = {
 };
 
 describe('шаблоны', () => {
+  // стенд 23.12.2026: ufw (Python) при LANGUAGE=ru отвечал по-русски и с LC_ALL=C
+  it.each(['read.sh', 'check.sh.hbs', 'confirm.sh.hbs'])('%s: английский вывод при любой локали сервера', (f) => {
+    expect(readFileSync(join(modDir, 'templates', f), 'utf8')).toContain('export LC_ALL=C LANGUAGE=C\n');
+  });
   it('golden', () => {
     expectGolden(join(modDir, 'test/golden'), {
       'apply.sh': render('apply.sh.hbs', applyCtx),

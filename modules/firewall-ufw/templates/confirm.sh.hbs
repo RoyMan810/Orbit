@@ -1,6 +1,6 @@
 # Подтверждение связи (CR-26): агент отвечает, значит SSH-правила и порт верны; успех снимает откат
-# вывод ufw и bash разбирается по-английски, а локаль сервера может быть любой
-export LC_ALL=C
+# вывод ufw и bash разбирается по-английски, а локаль сервера может быть любой; ufw (Python) ставит LANGUAGE выше LC_ALL
+export LC_ALL=C LANGUAGE=C
 ID={{sh apply_id}}
 if [ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" = infinity ]; then
   # таймера нет: либо уже подтверждено (потерян ответ), либо откат сработал
