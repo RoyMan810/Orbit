@@ -14,3 +14,6 @@ coverage/
 Thumbs.db
 data/
 *.db-*
+
+# Сведения о серверах k-vpn (только локально)
+docs/k-vpn.local.md
