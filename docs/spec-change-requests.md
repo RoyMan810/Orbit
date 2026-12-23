@@ -18,7 +18,11 @@
 
 ## Открытые
 
-(нет)
+## CR-35. Пример `detect` в манифесте (раздел 7) · предложено 24.12.2026
+
+- Сейчас: `detect: {images: [bedolaga-dev/*], compose_labels: []}   # признаки для принятия`
+- Предлагается: `detect: {public_env: [POSTGRES_USER, POSTGRES_DB], roles: {bot: {images: [ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot], sources: ["https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot"]}}}   # признаки для принятия по ролям`
+- Основание: маска `bedolaga-dev/*` не отличает бота от кабинета; образ бота, собранный на сервере, называется `<проект>-<служба>` и узнаётся только по метке источника (docs/m7/stand-results.md, работа 2). На поведение, описанное в ТЗ, не влияет.
 
 ## Внесённые в ТЗ
 
