@@ -28,13 +28,16 @@ export interface Topology {
   [k: string]: unknown;
 }
 
-export interface ModuleRole { name: string; description?: string; optional: boolean; expose?: unknown; config_schema?: Record<string, unknown> | null }
+export interface ModuleRole { name: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null }
 export interface ModuleInfo { id: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null }
 
 /** Ошибки поля: точное совпадение path; deep = и вложенные (servers[0] включает servers[0].roles[1]). */
 export function issuesAt(issues: Issue[], path: string, deep = false): Issue[] {
   return issues.filter((i) => i.path === path || (deep && (i.path.startsWith(`${path}.`) || i.path.startsWith(`${path}[`))));
 }
+
+/** Роли, которые можно назначить вручную: без повторов (monitoring есть и в ядре, ingress у двух модулей) и без тех, что ядро ставит само (placement). */
+export const assignableRoles = (modules: ModuleInfo[]): string[] => [...new Set(['controller', 'monitoring', ...modules.flatMap((m) => m.roles.filter((r) => !r.placement).map((r) => r.name))])];
 
 /** Копия объекта без ключей. */
 export function omit<T extends object>(o: T, ...keys: string[]): Record<string, unknown> {

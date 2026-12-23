@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { setDirty } from './nav.tsx';
 import type { Issue, ModuleInfo, Topology } from './lib.ts';
+import { text } from './text.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -13,7 +14,7 @@ export class ApiError extends Error {
 }
 
 export async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
-  const r = await fetch(url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) });
+  const r = await fetch(url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }).catch(() => { throw new Error(text.offline); });
   const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
   if (!r.ok) throw new ApiError(r.status, data);
   return data as T;
@@ -48,12 +49,16 @@ export function useDraft() {
     );
   }, []);
 
+  /** Правка пользователя: «Черновик сохранён» больше не про то, что на экране. */
+  const edit = useCallback((t: Topology) => { setTopology(t); setStatus(null); }, []);
+
+  // сбой проверки или сохранения идёт в status: error заменяет весь экран, а несохранённые правки должны остаться видны
   const validate = useCallback(async (t: Topology) => {
     try {
       setIssues((await api<{ issues: Issue[] }>('/api/draft/validate', 'POST', t)).issues);
       setStatus(null);
     } catch (e) {
-      setError((e as Error).message);
+      setStatus((e as Error).message);
     }
   }, []);
 
@@ -77,11 +82,11 @@ export function useDraft() {
           setTopology(e.body.topology as Topology);
           setSaved(JSON.stringify(e.body.topology));
         }
-        setError((e as Error).message);
+        setStatus((e as Error).message);
       }
       return false;
     }
   }, []);
 
-  return { topology, setTopology, modules, issues, error, status, validate, save };
+  return { topology, setTopology: edit, modules, issues, error, status, validate, save };
 }

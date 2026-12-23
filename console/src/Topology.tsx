@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { domainKeys, linksOfServer, parseLines, removeServer, setDomain, setRole, type Topology as T } from './lib.ts';
+import { assignableRoles, domainKeys, linksOfServer, parseLines, removeServer, setDomain, setRole, type Topology as T } from './lib.ts';
 import { navigate, Link } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
 
 interface KServer { id: string; name: string; status: string }
-
-const BUILTIN = ['controller', 'monitoring'];
 
 export function Topology() {
   const d = useDraft();
@@ -25,7 +23,7 @@ export function Topology() {
   if (!t) return <p>{text.loading}</p>;
   const edit = (next: T) => d.setTopology(next);
   const roleOwner = (role: string) => d.modules.find((m) => m.roles.some((r) => r.name === role));
-  const allRoles = [...BUILTIN, ...d.modules.flatMap((m) => m.roles.map((r) => r.name))];
+  const allRoles = assignableRoles(d.modules);
   const ingressTypes = d.modules.filter((m) => m.id.startsWith('ingress-')).map((m) => m.id.slice('ingress-'.length));
   const free = komodo.filter((k) => !t.servers.some((s) => s.id === k.name));
 

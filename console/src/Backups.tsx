@@ -165,7 +165,6 @@ export function Backups() {
   const [warns, setWarns] = useState<{ code: string; message: string }[]>([]);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [err, setErr] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
   const [proc, setProc] = useState<number | null>(null);
   const [restore, setRestore] = useState<{ kind: 'backups' | 'transfers'; id: number; file: string; server: string } | null>(null);
   const load = useCallback(() => {
@@ -175,12 +174,10 @@ export function Backups() {
   }, []);
   useEffect(() => void load(), [load]);
 
-  const act = async (fn: () => Promise<unknown>, ok?: string) => {
+  const act = async (fn: () => Promise<unknown>) => {
     setErr(null);
-    setNotice(null);
     try {
       await fn();
-      if (ok) setNotice(ok);
     } catch (e) {
       setErr((e as Error).message);
     }
@@ -210,7 +207,7 @@ export function Backups() {
       <td style={c.verify === 'ok' ? undefined : { color: '#8a6d00' }}>{t.verify[c.verify]}{c.verify === 'ok' && missingTables(c.verify_detail).length > 0 && <small> ({t.missingTables}: {missingTables(c.verify_detail).join(', ')})</small>}</td>
       <td>
         {!orphan && c.scope === 'service' && <button disabled={running} onClick={() => setRestore({ kind: 'backups', id: c.id, file: c.file, server: c.server })}>{t.restore}</button>}{' '}
-        {!orphan && <button disabled={running} onClick={() => void act(async () => { await api(`/api/backups/${c.id}/fetch`, 'POST'); }, t.fetched)}>{t.fetch}</button>}{' '}
+        {!orphan && <button disabled={running} onClick={() => void start(`/api/backups/${c.id}/fetch`, {})}>{t.fetch}</button>}{' '}
         <button disabled={running && !orphan} onClick={() => void remove(c, orphan)}>{orphan ? t.removeRecord : t.remove}</button>
       </td>
     </tr>
@@ -220,7 +217,6 @@ export function Backups() {
     <>
       <h2>{text.nav.backups}</h2>
       {err && <p role="alert">{err}</p>}
-      {notice && <p role="status">{notice}</p>}
       <h3>{t.policy}</h3>
       <ul>
         <li>{t.schedule}: <code>{data.schedule}</code>; {t.nextRun}: {data.next_run ? new Date(data.next_run).toLocaleString('ru-RU') : t.unknownNext}</li>

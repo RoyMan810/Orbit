@@ -232,7 +232,7 @@ export function Updates() {
             // после отката или отметки «решено вручную» needs_restore снят, а result остаётся needs_restore: показываем итог, не «нужно решение»
             const res = updateResultKey(lu.details);
             const restored = res === 'restored' || res === 'resolved_manually';
-            return <p>{t.result}: {res ? t.res[res as keyof typeof t.res] ?? res : lu.status}{!restored && lu.error ? ` (${lu.error})` : ''}</p>;
+            return <p>{t.result}: {t.res[(res ?? lu.status) as keyof typeof t.res] ?? res ?? lu.status}{!restored && lu.error ? ` (${lu.error})` : ''}</p>;
           })()}
         </section>
       ))}

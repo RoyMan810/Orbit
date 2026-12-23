@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { navigate } from './nav.tsx';
 import { useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
@@ -7,6 +8,7 @@ import { text } from './text.ts';
 
 export function Modules() {
   const d = useDraft();
+  const off = useRef<Record<string, TModule>>({}); // выключенные до сохранения: возврат галочки возвращает параметры
   const t = d.topology;
   if (d.error) return <p role="alert">{d.error}</p>;
   if (!t) return <p>{text.loading}</p>;
@@ -14,22 +16,27 @@ export function Modules() {
     const rest = omit(t.modules, id) as Record<string, TModule>;
     d.setTopology({ ...t, modules: m ? { ...rest, [id]: m } : rest });
   };
+  const save = () => d.save(t, text.saved, text.saveRejected).then((ok) => { if (ok) off.current = {}; return ok; });
   return (
     <>
       <h2>{text.nav.modules}</h2>
       <IssueList issues={d.issues} />
       <p>
         <button onClick={() => void d.validate(t)}>{text.validate}</button>{' '}
-        <button onClick={() => void d.save(t, text.saved, text.saveRejected)}>{text.save}</button>{' '}
-        <button onClick={() => void d.save(t, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button> {d.status}
+        <button onClick={() => void save()}>{text.save}</button>{' '}
+        <button onClick={() => void save().then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button> {d.status}
       </p>
       {d.modules.length === 0 && <p>{text.modules.none}</p>}
       {d.modules.map((m) => {
         const cur = t.modules[m.id];
+        // выключение ingress, на котором стоят сайты, молча вернуло бы его параметры (сертификаты) к умолчаниям
+        const users = t.servers.filter((s) => s.ingress && `ingress-${s.ingress}` === m.id).map((s) => s.id);
+        const locked = !!cur && users.length > 0;
         return (
           <fieldset key={m.id}>
             <legend>{m.id} <small>({m.version})</small></legend>
-            <label><input type="checkbox" checked={!!cur} onChange={(e) => setModule(m.id, e.target.checked ? {} : null)} /> {text.modules.enabled}</label>
+            <label><input type="checkbox" checked={!!cur} disabled={locked} onChange={(e) => { if (cur) off.current[m.id] = cur; setModule(m.id, e.target.checked ? off.current[m.id] ?? {} : null); }} /> {text.modules.enabled}</label>
+            {locked && <small> {text.modules.inUse}: {users.join(', ')}</small>}
             <FieldIssues issues={d.issues} path={`modules.${m.id}`} deep />
             {cur && (
               <>

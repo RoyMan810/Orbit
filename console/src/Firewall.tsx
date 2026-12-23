@@ -104,19 +104,21 @@ export function Firewall() {
   const [servers, setServers] = useState<FirewallServer[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  const load = () => api<{ servers: FirewallServer[] }>('/api/firewall').then((r) => setServers(r.servers), (e: Error) => setErr(e.message));
+  const load = () => api<{ servers: FirewallServer[] }>('/api/firewall').then((r) => { setServers(r.servers); setErr(null); }, (e: Error) => setErr(e.message));
   useEffect(() => void load(), []);
   const runCheck = () => {
     setChecking(true);
+    setErr(null);
     api<{ servers: FirewallServer[] }>('/api/firewall/check', 'POST', {}).then((r) => setServers(r.servers), (e: Error) => setErr(e.message)).finally(() => setChecking(false));
   };
 
   const top = d.topology;
-  if (d.error || err) return <p role="alert">{d.error ?? err}</p>;
+  if (d.error || (err && !servers)) return <p role="alert">{d.error ?? err}</p>;
   if (!top || !servers) return <p>{text.loading}</p>;
   return (
     <>
       <h2>{text.nav.firewall}</h2>
+      {err && <p role="alert">{err}</p>}
       <IssueList issues={d.issues} />
       <p>
         <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => { if (ok) void load(); })}>{text.save}</button>{' '}

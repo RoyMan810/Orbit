@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { text } from './text.ts';
 
 // Вход в два шага: логин/пароль, затем код TOTP (если включён в Komodo).
 export function Login({ onDone }: { onDone: () => void }) {
@@ -9,7 +10,8 @@ export function Login({ onDone }: { onDone: () => void }) {
   const [code, setCode] = useState('');
 
   async function send(url: string, payload: object) {
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }).catch(() => null);
+    if (!r) return { status: 0, data: {} };
     return { status: r.status, data: (await r.json().catch(() => ({}))) as Record<string, unknown> };
   }
 
@@ -30,7 +32,7 @@ export function Login({ onDone }: { onDone: () => void }) {
     if (status === 429) {
       return setMessage(typeof data.message === 'string' ? data.message : `Слишком много попыток, повторите через ${String(data.retryAfter)} с.`);
     }
-    setMessage(status === 401 ? 'Неверное имя или пароль.' : 'Не удалось войти, попробуйте позже.');
+    setMessage(status === 0 ? text.offline : status === 401 ? 'Неверное имя или пароль.' : 'Не удалось войти, попробуйте позже.');
   }
 
   return (
