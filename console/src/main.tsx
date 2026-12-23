@@ -16,7 +16,7 @@ import { text } from './text.ts';
 import { RestoreNotice } from './RestoreNotice.tsx';
 import { Setup } from './Setup.tsx';
 import { Login } from './Login.tsx';
-import { Link, usePath } from './nav.tsx';
+import { Link, mayLeave, setDirty, usePath } from './nav.tsx';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
 function App() {
@@ -28,7 +28,10 @@ function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { username: string } | null) => setUser(d?.username ?? null), () => setUser(null));
   useEffect(() => void check(), []);
-  const logout = () => fetch('/api/auth/logout', { method: 'POST' }).then(() => setUser(null));
+  const logout = () => {
+    if (!mayLeave()) return;
+    void fetch('/api/auth/logout', { method: 'POST' }).then(() => { setDirty(false); setUser(null); });
+  };
 
   if (user === undefined) return <p>Загрузка…</p>;
   if (user === null) return <Login onDone={() => void check()} />;
@@ -41,7 +44,7 @@ function App() {
             <Link key={href} href={href} style={{ marginRight: 12, fontWeight: path === href ? 'bold' : 'normal' }}>{label}</Link>
           ))}
         </nav>
-        <span>{user} <button onClick={() => void logout()}>Выйти</button></span>
+        <span>{user} <button onClick={logout}>Выйти</button></span>
       </header>
       <main><RestoreNotice />{path === '/' && <Overview />}
         {path === '/incidents' && <Incidents />}

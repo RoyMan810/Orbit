@@ -6,7 +6,9 @@ import { text } from './text.ts';
 const t = text.proc;
 
 /** Ход процедуры бэкапа/обновления/восстановления: опрос журнала (SSE есть только у применения плана). Итог не выдаётся за успех, пока не получен. */
-export function Procedure({ id, onDone }: { id: number; onDone?: (status: string) => void }) {
+export const Procedure = (p: { id: number; onDone?: (status: string) => void }) => <Run key={p.id} {...p} />; // key: итог прошлой процедуры не остаётся на экране у новой
+
+function Run({ id, onDone }: { id: number; onDone?: (status: string) => void }) {
   const [fails, setFails] = useState(0);
   const [state, setState] = useState<{ status: string; error: string | null } | 'lost'>({ status: 'running', error: null });
   const done = useRef(onDone);

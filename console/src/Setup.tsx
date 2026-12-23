@@ -97,7 +97,7 @@ export function Setup() {
         <p>Домен Orbit: <b>{state.orbitDomain}</b>, домен Komodo: <b>{state.komodoHost}</b>. Сверьте с нужными.</p>
         <form onSubmit={submit(() => run('/api/setup/addresses', { allow: allow.split(/[,\s]+/).filter(Boolean) }, load))}>
           <p><input value={allow} onChange={(e) => setAllow(e.target.value)} size={50} placeholder="IP или CIDR через запятую" /></p>
-          <p><small>Применение изменённых адресов в nginx появится в следующем этапе (M2); сейчас действует значение, заданное при установке.</small></p>
+          <p><small>Адреса войдут в черновик топологии и начнут действовать в nginx после применения первого плана; до него действует значение, заданное при установке.</small></p>
           <button type="submit">Сохранить адреса</button>
         </form>
       </section>
