@@ -39,7 +39,10 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
       }
       const r = await fetch('/api/setup/restore/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: file.name, key: key.trim() }) });
       const d = (await r.json().catch(() => ({}))) as Json;
-      if (r.status !== 200) return setMessage(msg(d));
+      if (r.status !== 200) {
+        if (d.error !== 'wrong_key' && d.error !== 'bad_key') setUploaded(null); // файл на сервере убран: повтор загрузит его снова
+        return setMessage(msg(d));
+      }
       setKey(''); // ключ больше не нужен: расшифровка выполнена
       setPlan(d as unknown as Plan);
     } catch {

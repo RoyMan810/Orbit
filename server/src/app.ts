@@ -1,5 +1,6 @@
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
+import { ajvText } from './ajv.ts';
 import type { Config } from './config.ts';
 import { openDb, type Db } from './db/index.ts';
 import { defaultKomodo, registerAuth, type KomodoDeps } from './auth/index.ts';
@@ -42,6 +43,7 @@ export async function buildApp(
 ) {
   // nginx в host-сети: доверяем X-Forwarded-For только от 127.0.0.1.
   const app = Fastify({
+    schemaErrorFormatter: ([e]) => new Error(`Неверный запрос${e.instancePath ? `, поле ${e.instancePath.slice(1)}` : ''}: ${ajvText(e)}`),
     trustProxy: '127.0.0.1',
     // тела запросов и cookie не логируются: в них пароли, токены и сессии
     logger: { level: config.logLevel, serializers: { req: (r: { method: string; url: string; hostname?: string; ip?: string }) => ({ method: r.method, url: maskBackupUrl(maskHookUrl(r.url)), host: r.hostname, remoteAddress: r.ip }) },

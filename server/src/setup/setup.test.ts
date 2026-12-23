@@ -163,7 +163,18 @@ describe('шаг 2', () => {
     expect(r.json().message).toContain('смена имени');
     await post('/api/setup/admin', { username: 'root', password: PASSWORD });
     wiz.confirmTotpEnrollment.mockRejectedValueOnce(new KomodoError('/auth', 400, 'bad'));
-    expect((await post('/api/setup/admin/totp', { code: '000000' })).statusCode).toBe(400);
+    wiz.beginTotpEnrollment.mockResolvedValueOnce({ uri: 'otpauth://new', png: 'PNG2', cookie: 'enroll2' });
+    const bad = await post('/api/setup/admin/totp', { code: '000000' });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toMatchObject({ error: 'totp_rejected', uri: 'otpauth://new', png: 'PNG2' });
+    // Komodo сбросил прежнее подключение: следующий код идёт с новым
+    expect((await post('/api/setup/admin/totp', { code: '123456' })).statusCode).toBe(200);
+    expect(wiz.confirmTotpEnrollment.mock.calls.at(-1)![2]).toBe('enroll2');
+  });
+
+  it('неверное поле запроса: сообщение по-русски', async () => {
+    await start();
+    expect((await post('/api/setup/admin', { username: 'root', password: '123' })).json().message).toBe('Неверный запрос, поле password: нужно символов не меньше 12');
   });
 
   it('секреты не попадают в settings и ревизии', async () => {

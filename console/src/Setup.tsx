@@ -14,7 +14,8 @@ interface State {
 type Json = Record<string, unknown>;
 
 async function api(path: string, payload?: object): Promise<{ status: number; data: Json }> {
-  const r = await fetch(path, payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : undefined);
+  const r = await fetch(path, payload ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : undefined).catch(() => null);
+  if (!r) return { status: 0, data: { message: text.offline } };
   return { status: r.status, data: (await r.json().catch(() => ({}))) as Json };
 }
 const msg = (d: Json) => (typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : 'Ошибка');
@@ -43,6 +44,7 @@ export function Setup() {
   async function load() {
     const { status, data } = await api('/api/setup/state');
     if (status === 410) return setFatal('Мастер уже завершён. Войдите обычным способом.');
+    if (status === 0) return setMessage(msg(data)); // обрыв связи: введённое на экране не стираем
     if (status !== 200) return setFatal('Нет доступа к мастеру. Откройте адрес с кодом из вывода установщика.');
     const s = data as unknown as State;
     setState(s);
@@ -67,11 +69,13 @@ export function Setup() {
     const { status, data } = await api(path, payload);
     if (status === 200) return onOk(data);
     if (['admin_session_lost', 'outcome_unknown', 'bootstrap_missing'].includes(data.error as string)) setRelogin(true);
+    if (typeof data.png === 'string') { setQr(data as { uri: string; png: string }); setTotp(''); } // неверный код: прежний QR сброшен
+    if (data.error === 'no_admin_step') setQr(null); // подключение истекло: снова имя и пароль
     setMessage(msg(data));
   }
 
   if (fatal) return <p role="alert">{fatal}</p>;
-  if (!state) return <p>Загрузка…</p>;
+  if (!state) return message ? <p role="alert">{message}</p> : <p>{text.loading}</p>;
   const { steps } = state;
   const started = steps.addresses || steps.admin || steps.telegram || steps.backupKey;
   if (!started && mode === null) {

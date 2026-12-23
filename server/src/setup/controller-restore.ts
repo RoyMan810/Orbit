@@ -89,10 +89,15 @@ export function parseKmCounts(lines: string[]): { counts: KmCount[]; unparsed: s
 /** Расшифровка age потоком и распаковка tar.gz в out (700). Ключ не сохраняется. */
 export async function extractArchive(file: string, privateKey: string, out: string): Promise<void> {
   if (!SECRET_RE.test(privateKey.trim())) throw new RestoreRefusal('bad_key', 'Это не похоже на приватный ключ age (AGE-SECRET-KEY-1…).');
+  const dec = new Decrypter();
+  try {
+    dec.addIdentity(privateKey.trim());
+  } catch {
+    // опечатка (не сошлась контрольная сумма): текст ошибки библиотеки содержит сам ключ, наружу его не отдаём
+    throw new RestoreRefusal('bad_key', 'В ключе опечатка: контрольная сумма не сошлась. Скопируйте ключ целиком ещё раз.');
+  }
   await mkdir(out, { recursive: true, mode: 0o700 });
   await chmod(out, 0o700);
-  const dec = new Decrypter();
-  dec.addIdentity(privateKey.trim());
   let plain: WebStream<Uint8Array>;
   const input = createReadStream(file);
   try {
