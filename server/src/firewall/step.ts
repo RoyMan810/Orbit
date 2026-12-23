@@ -4,7 +4,7 @@ import type { PortOrRange } from '../hooks/runner.ts';
 import type { Step } from '../plan/plan.ts';
 import type { Topology } from '../topology/types.ts';
 import { sshPort, sshSources } from '../topology/validate.ts';
-import { diffRules, ORBIT_PREFIX, ruleKey, ruleSource, type RuleLine } from './desired.ts';
+import { diffRules, ORBIT_PREFIX, ruleKey, ruleSource, v6Off, v6OffWarning, type RuleLine } from './desired.ts';
 import type { FirewallInfo } from './observe.ts';
 
 export interface FirewallAddLine { port: PortOrRange; proto: 'tcp' | 'udp'; from: string | null; comment: string }
@@ -41,15 +41,13 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
   if (s.rollback_armed) return { warnings: [`на сервере ${server} взведён откат UFW; дождитесь его (до 2 мин) и постройте план заново`] };
 
   if (s.docker?.backend === 'nftables') warnings.push(`Docker на сервере ${server} с бэкендом nftables: DOCKER-USER не действует, опубликованные порты подчиняются FORWARD UFW (ТЗ 11)`);
-  if (s.ipv6 === false) warnings.push(`IPv6 в UFW выключен (IPV6=no) на сервере ${server}: v6 не фильтруется, правила с источником IPv6 пропущены`);
-  // ufw с IPV6=no отвергает правило с адресом IPv6, и всё применение откатилось бы
-  const noV6 = (from: string | null) => s.ipv6 === false && !!from?.includes(':');
+  if (s.ipv6 === false) warnings.push(v6OffWarning(server));
   const diffed = diffRules(f.desired, s.rules);
-  const add = diffed.add.filter((r) => !noV6(r.from));
+  const add = diffed.add.filter((r) => !v6Off(s, r.from));
   // правило без разобранной формы удаления автоматически не удаляется
   const deletable = <T extends { raw: string; delete_argv?: string[] | null }>(list: T[]) =>
     list.filter((r) => r.delete_argv?.length || (warnings.push(`правило "${r.raw}" на сервере ${server} не удалить автоматически`), false));
-  const remove = deletable(diffed.remove.filter((r) => !noV6(r.from)));
+  const remove = deletable(diffed.remove.filter((r) => !v6Off(s, r.from)));
   const wantForeign = new Set(t.firewall.per_server?.[server]?.delete_foreign ?? []);
   // отмеченные чужие правила, которых на сервере уже нет, игнорируются; совпавшее с нужным ufw лишь перепишет меткой Orbit, удаление закрыло бы порт
   const wanted = new Set(f.desired.map(ruleKey));
@@ -65,7 +63,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
   const removeArgv = [...remove, ...foreign].map((r) => r.delete_argv!);
   const ssh_port = sshPort(t, server);
   // канон ufw: иначе confirm.sh (grep по `ufw show added`) не найдёт правило; тот же список, что в desired.ts
-  const ssh_from = [...new Set(sshSources(t, server).map(ruleSource))].filter((a) => !noV6(a));
+  const ssh_from = [...new Set(sshSources(t, server).map(ruleSource))].filter((a) => !v6Off(s, a));
   // ошибка одного сервера не останавливает план остальных
   const skip = (why: string) => ({ warnings: [...warnings, `шаг файрвола сервера ${server} пропущен: ${why}`] });
   if (!ssh_from.length) return skip('не заданы источники SSH, после включения UFW доступ пропадёт');

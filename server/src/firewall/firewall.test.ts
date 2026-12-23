@@ -330,6 +330,19 @@ describe('GET /api/firewall', () => {
     expect(servers[1]).toMatchObject({ address: '203.0.113.12', manage: true, diff: { add: [expect.objectContaining({ tag: 'ssh', port: 22 })], remove: [] }, foreign: [], drift: [] });
     expect(servers[1].desired).not.toHaveLength(0);
   });
+  it('IPV6=no: правило IPv6 не показано как «будет добавлено», есть предупреждение', async () => {
+    const get = async () => ((await app.inject({ method: 'GET', url: '/api/firewall', headers: { cookie } })).json() as { servers: { desired: { from: string | null }[]; diff: { add: unknown[] }; warnings: string[] }[] }).servers[1];
+    const t = twoServers();
+    t.firewall.per_server = { sub: { manage: true } };
+    t.firewall.admin_allow_from = ['198.51.100.7', '2001:db8::7'];
+    expect((await app.inject({ method: 'PUT', url: '/api/draft', payload: t, headers: { cookie } })).statusCode).toBe(200);
+    expect((await get()).desired.some((r) => r.from?.includes(':'))).toBe(true);
+    terminal(k, { read: () => ({ lines: fixture('ubuntu-24.04-inactive').replace(/^IPV6=.*$/m, 'IPV6=no').split('\n'), exitCode: 0 }) });
+    const sub = await get();
+    expect(sub.desired.some((r) => r.from?.includes(':'))).toBe(false);
+    expect(sub.diff.add).toHaveLength(sub.desired.length);
+    expect(sub.warnings.join()).toContain('IPV6=no');
+  });
   it('ошибка агента одного сервера: observed null и текст, остальные в ответе', async () => {
     const base = k.api.executeTerminal.getMockImplementation()!;
     k.api.executeTerminal.mockImplementation(((server: string, ...rest: unknown[]) => (server === 'sub' ? Promise.reject(new Error('agent down')) : (base as (...a: unknown[]) => unknown)(server, ...rest))) as never);

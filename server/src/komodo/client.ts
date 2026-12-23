@@ -263,9 +263,9 @@ export class KomodoClient {
     return this.call<KomodoUpdate>('execute', 'DeployStack', { stack });
   }
 
-  // без изменений: тело как у Update, но без _id и записи в ListUpdates (docs/m2/stand-results.md).
-  deployStackIfChanged(stack: string) {
-    return this.call<KomodoUpdate | undefined>('execute', 'DeployStackIfChanged', { stack });
+  // DeployStackIfChanged не используется: _id нет в ответе и при запущенном деплое, его итог узнать нельзя (стенд 23.12.2026, исходники 2.3.4)
+  restartStack(stack: string, services: string[]) {
+    return this.call<KomodoUpdate>('execute', 'RestartStack', { stack, services });
   }
 
   destroyStack(stack: string) {
@@ -283,6 +283,7 @@ export class KomodoClient {
   async waitUpdate(update: KomodoUpdate | undefined, { intervalMs = 1000, timeoutMs = 10 * 60_000 } = {}): Promise<KomodoUpdate | undefined> {
     let u = update;
     const id = u?._id?.$oid ?? u?.id;
+    if (u?.status === 'InProgress' && !id) throw new Error('Komodo: операция запущена, но её id в ответе нет, исход неизвестен');
     if (!u || !id) return u;
     const deadline = Date.now() + timeoutMs;
     while (u.status !== 'Complete') {
@@ -393,6 +394,6 @@ export interface AlerterConfig {
 export type StackApi = Partial<Pick<KomodoClient, 'listAlerters' | 'getAlerter' | 'createAlerter' | 'updateAlerter' | 'listUserGroups' | 'updatePermissionOnResourceType'>> & Pick<
   KomodoClient,
   | 'listStacks' | 'getStack' | 'createStack' | 'updateStack' | 'deleteStack' | 'writeStackFileContents'
-  | 'deployStack' | 'deployStackIfChanged' | 'destroyStack' | 'waitUpdate'
+  | 'deployStack' | 'restartStack' | 'destroyStack' | 'waitUpdate'
   | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'executeTerminal' | 'listServers'
 >;

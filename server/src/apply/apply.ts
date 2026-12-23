@@ -294,7 +294,9 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         return;
       }
       case 'stack.deploy':
-        await wait(data.force ? await client.deployStack(s.stack) : await client.deployStackIfChanged(s.stack));
+        // перезапуск до деплоя: деплой обновляет deployed_contents, и после обрыва между ними план перезапуск бы потерял
+        if (data.restart) await wait(await client.restartStack(s.stack, data.restart as string[]));
+        await wait(await client.deployStack(s.stack));
         db.prepare('DELETE FROM pending_redeploy WHERE stack = ?').run(s.stack); // передеплой после смены Variables выполнен
         if (switched.has(s.stack)) {
           deployedNew.add(s.stack);
@@ -463,7 +465,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
     try {
       const note = await exec(s);
-      // только принудительный деплой перезапускает контейнер с новым значением Variable (K1); обычный DeployStackIfChanged пометку regrant не снимает
+      // только принудительный деплой перезапускает контейнер с новым значением Variable (K1); обычный деплой пометку regrant не снимает
       if (s.kind === 'stack.deploy' && s.data?.force) deployedOk.add(s.stack);
       track(s);
       if (isHealth(s)) writeHealth(db, s.stack, note ? 'degraded' : 'ok', note ? scrub(String(note)) : undefined);

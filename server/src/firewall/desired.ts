@@ -130,6 +130,10 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
   return out;
 }
 
+/** ufw с IPV6=no отвергает правило с адресом IPv6, и всё применение откатилось бы: такие правила пропускаются. */
+export const v6Off = (state: { ipv6?: boolean | null }, from: string | null) => state.ipv6 === false && !!from?.includes(':');
+export const v6OffWarning = (server: string) => `IPv6 в UFW выключен (IPV6=no) на сервере ${server}: v6 не фильтруется, правила с источником IPv6 пропущены`;
+
 /** Различия: add = желаемые, которых нет; remove = наблюдаемые orbit:-правила, чей ключ (порт, proto, источник) не желаем. Метка не в ключе: ufw при add с тем же ключом сам перепишет её. Чужие правила не трогаются. */
 export function diffRules(desired: RuleLine[], observed: ObservedRule[]): { add: RuleLine[]; remove: ObservedRule[] } {
   const mine = observed.filter((o) => o.comment?.startsWith(ORBIT_PREFIX));

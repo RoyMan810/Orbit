@@ -29,6 +29,10 @@ describe('waitUpdate', () => {
     expect(e.message).toBe('Komodo: операция не удалась: Task Error ERROR: Timed out waiting for message. TRACE: 1: deadline has elapsed');
     expect(isUnknownOutcome(e)).toBe(true);
   });
+  it('InProgress без id: исход неизвестен, а не успех (так отвечает DeployStackIfChanged)', async () => {
+    const e = await client().waitUpdate({ status: 'InProgress' }).catch((x) => x);
+    expect(isUnknownOutcome(e)).toBe(true);
+  });
   it('таймаут: исход неизвестен', async () => {
     const c = client();
     vi.spyOn(c, 'getUpdate').mockResolvedValue({ _id: { $oid: 'u' }, status: 'InProgress' });

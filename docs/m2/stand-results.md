@@ -44,7 +44,7 @@
 | `ListVariables` (администратор) | `[{name, value, is_secret}]`, **значения секретных Variables открытым текстом**. Ответ нельзя логировать и писать в журнал. Для проверки наличия Orbit берёт только `name` |
 | `GetVariable {name}` (администратор) | `{name, description?, value, is_secret}` со значением |
 | `UpdateStack {id: <имя>, config: <полный config из GetStack>}` | 200 за ~1 с. Таймаут 504 был только при смене `run_directory` |
-| `DeployStackIfChanged` без изменений | 200, тело похоже на Update (`operation: "DeployStack"`, `status: "InProgress"`), но **без `_id`**, а в `ListUpdates` записи не появляется. Отсутствие `_id` значит «деплой не нужен» |
+| `DeployStackIfChanged` без изменений | 200, тело похоже на Update (`operation: "DeployStack"`, `status: "InProgress"`), но **без `_id`**, а в `ListUpdates` записи не появляется. ~~Отсутствие `_id` значит «деплой не нужен»~~ **Поправка 23.12.2026:** `_id` нет и тогда, когда деплой запущен (запись появляется в `ListUpdates` позже; Komodo 2.3.4, стенд и исходники). Итог по ответу узнать нельзя, поэтому Orbit вызывает `DeployStack`, а для `on_change: restart` сначала `RestartStack` |
 | `DeployStackIfChanged` после смены только `environment` | Деплой не запускается: изменение `.env` не замечается. Нужен явный `DeployStack` |
 | `DeployStack`, когда файла из `config_files` нет на диске | Update `success: false`, этап «Validate Files»: «A file doesn't exist after writing stack». Все файлы пишутся до деплоя |
 | `ListUpdates {query}` | Элементы содержат `id` строкой; `GetUpdate` отдаёт `_id.$oid` |

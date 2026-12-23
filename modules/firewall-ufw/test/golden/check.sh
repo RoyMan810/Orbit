@@ -1,6 +1,6 @@
 # Проверка портов снаружи с хоста мониторинга; вывод: `<адрес> <порт> <proto> <результат>`
-# вывод ufw и bash разбирается по-английски, а локаль сервера может быть любой
-export LC_ALL=C
+# вывод ufw и bash разбирается по-английски, а локаль сервера может быть любой; ufw (Python) ставит LANGUAGE выше LC_ALL
+export LC_ALL=C LANGUAGE=C
 chk() {
   err=$(timeout 3 bash -c '</dev/tcp/$0/$1' "$1" "$2" 2>&1 >/dev/null); rc=$?
   case $rc in

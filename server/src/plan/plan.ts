@@ -247,7 +247,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     steps.push(mk('variable.create', name, `Создать секретную Variable ${name} (значение выдаёт хук install, в плане его нет)`, { data: { name, secret: s } }));
   }
 
-  let force = false; // DeployStack вместо DeployStackIfChanged
+  let force = false; // деплой нужен, даже если файлы не менялись
   let restartAll = false;
   const restartSvc = new Set<string>();
   let needReload = false;
@@ -278,7 +278,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     }
   }
 
-  // K1: DeployStackIfChanged не видит смену значения секретной Variable; сменился rev маркера = принудительный перезапуск
+  // K1: смену значения секретной Variable по файлам не видно; сменился rev маркера = принудительный перезапуск
   const wasRevs = markerRevs(input.applied, registry);
   const nowRevs = markerRevs(input.topology, registry);
   // модуль ещё ни разу не применён успешно: это первый деплой, а не смена секрета
@@ -287,7 +287,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // ключ перевыпускается после восстановления панели: контейнер читает env только при старте (шаг grant этой роли или другого потребителя Variable идёт раньше деплоя)
   const regranted = exists ? (spec.secrets ?? []).filter((s) => regrant.has(variableName(st.module, s))) : [];
   if (regranted.length) force = restartAll = changed = true;
-  // смена core-секрета (цели пробы, секрет приёмника) шагом мониторинга: Variable DeployStackIfChanged не виден, контейнер читает env только при старте
+  // смена core-секрета (цели пробы, секрет приёмника) шагом мониторинга: Variable по файлам не видна, контейнер читает env только при старте
   const monRedeploy = exists && !!(input.monitoring?.redeploy.includes(st.name) || input.backupToken?.redeploy.includes(st.name));
   if (monRedeploy) force = restartAll = changed = true;
   // D1: параметры роли и модуля, которые читает только хук (например, config_profile ноды), меняют роль без правки стека: шаги wire и health без перезапуска
@@ -332,15 +332,14 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const deployed = have?.info?.deployed_contents;
   if (exists && deployed !== undefined && !restartAll && !restartSvc.size && !force) {
     // deployed null и проект уже запущен (принятая установка, например ingress контроллера): файлы совпадают, деплой не нужен
-    const stale = deployed === null ? !have.running : st.files.some((f) => {
-      const file = spec.files.find((x) => x.path === f.path)!;
-      if (f.path !== st.compose_path && file.on_change === 'reload') return false;
-      return deployed.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents !== f.contents;
-    });
-    if (stale) {
+    const stale = deployed === null ? [] : st.files.map((f) => ({ f, file: spec.files.find((x) => x.path === f.path)! })).filter(({ f, file }) =>
+      !(f.path !== st.compose_path && file.on_change === 'reload')
+      && deployed.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents !== f.contents);
+    // не деплоенному стеку перезапускать нечего: первый запуск не опасен
+    if (deployed === null && !have.running) force = changed = true;
+    for (const { f, file } of stale) {
       changed = true;
-      // не деплоенному стеку перезапускать нечего: первый запуск не опасен
-      if (deployed === null) force = true;
+      if (f.path !== st.compose_path && file.on_change === 'restart' && file.services?.length) file.services.forEach((s) => restartSvc.add(s));
       else restartAll = true;
     }
   }
@@ -353,7 +352,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
       mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} перевыпускается после восстановления панели)` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
-        data: { force, ...(afterSwitch ? { verify: true } : {}) },
+        // compose up не перезапускает контейнер из-за нового содержимого смонтированного файла
+        data: { force, ...(exists && !stopped && restartSvc.size ? { restart: [...restartSvc] } : {}), ...(afterSwitch ? { verify: true } : {}) },
       }),
     );
   }
@@ -473,7 +473,7 @@ export function buildPlan(input: PlanInput): Plan {
           data: { config: cfg },
         };
         const rest = stackSteps(st, { ...input, komodo: { ...komodo, stacks: { ...komodo.stacks, [st.name]: next } } }, scheduled);
-        // новый проект ещё не деплоился: DeployStackIfChanged не гарантирует запуск, нужен DeployStack
+        // новый проект ещё не деплоился: деплой нужен всегда
         return [sw, ...rest.map((x) => (x.kind === 'stack.deploy' ? { ...x, data: { force: true } } : x))];
       }
       const rest = Object.fromEntries(Object.entries(komodo.stacks).filter(([n]) => n !== st.name));
