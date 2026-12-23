@@ -148,6 +148,9 @@ export function isUnknownOutcome(e: unknown): boolean {
   return !(e instanceof UpdateFailedError) || e.timedOut;
 }
 
+/** Хвост очереди терминала «сервер/имя»: общий для всех клиентов процесса. */
+const terminalQueue = new Map<string, Promise<void>>();
+
 export class KomodoClient {
   private readonly opts: KomodoOptions;
   constructor(opts: KomodoOptions) {
@@ -349,8 +352,16 @@ export class KomodoClient {
     return this.call('write', 'UpdateAlerter', { id, config });
   }
 
-  /** Команда на сервере. Нужны Server Read + специальное право Terminal. */
-  async executeTerminal(server: string, command: string, terminal = 'orbit', timeoutMs = TERMINAL_TIMEOUT_MS) {
+  /** Команда на сервере. Нужны Server Read + специальное право Terminal. Запросы к одному терминалу сервера идут по очереди: recreate Always обрывает прежнюю команду (periphery 2.3.4, create_terminal). */
+  executeTerminal(server: string, command: string, terminal = 'orbit', timeoutMs = TERMINAL_TIMEOUT_MS) {
+    const key = `${server}/${terminal}`;
+    const run = (terminalQueue.get(key) ?? Promise.resolve()).then(() => this.terminalRequest(server, command, terminal, timeoutMs));
+    const tail = run.then(() => {}, () => {}).then(() => { if (terminalQueue.get(key) === tail) terminalQueue.delete(key); });
+    terminalQueue.set(key, tail);
+    return run;
+  }
+
+  private async terminalRequest(server: string, command: string, terminal: string, timeoutMs: number) {
     const res = await this.post('/terminal/execute', {
       target: { type: 'Server', params: { server } },
       terminal,

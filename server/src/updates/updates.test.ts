@@ -15,9 +15,9 @@ import { applyPins, renderRole } from '../render/render.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { anyUpdating, planUpdate, rollbackDeploy, startUpdate, UpdateRefusal, type BackupOutcome, type RollbackRestore, type UpdateDeps } from './module-update.ts';
 import { currentOf, readLock, readPins, setPin } from './pins.ts';
-import { setSetting } from '../setup/index.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 import { registerUpdates } from './routes.ts';
-import { runAutoUpdates } from './scheduler.ts';
+import { refusalKey, runAutoUpdates } from './scheduler.ts';
 import { checkController, checkVersions, fetchDigest, isVerified, latestControllerRelease, latestRelease, latestTag, sameDigest, RateLimitError, VersionCheckError } from './versions.ts';
 
 const fixtures = resolve(import.meta.dirname, '../../test/fixtures/update-modules');
@@ -144,13 +144,23 @@ describe('источники версий', () => {
     expect(isVerified(real, 'remnawave', 'remnawave/subscription-page', '3.4.6')).toBe(false);
     expect(isVerified(registry, 'test-upd', 'example/web', 'v1.1.0')).toBe(true);
   });
+  it('checkVersions: релиз старше текущего (бэкпорт старой ветки) обновлением не считается', async () => {
+    const f = (async (url: string) => {
+      if (url.includes('/releases?')) return res(200, [{ tag_name: 'v0.9.9' }]);
+      if (url.includes('api.github.com')) return res(200, { tag_name: 'v0.9.9' });
+      return url.includes('/token') ? res(200, { token: 'T' }) : res(200, '', { 'docker-content-digest': D1 });
+    }) as never;
+    expect(await checkVersions({ db, registry, log, fetch: f })).toMatchObject({ errors: 0 });
+    expect(db.prepare('SELECT image FROM versions WHERE available_tag != current_tag').all()).toEqual([]);
+    expect(notified('update.available')).toEqual([]);
+  });
   it('checkVersions: запись, одно уведомление на новый тег, ошибка = неизвестно (прежнее значение остаётся)', async () => {
     let fail = false;
     let calls = 0;
     const f = (async (url: string) => {
       calls++;
       if (fail) return res(403, {}, { 'x-ratelimit-remaining': '0' });
-      if (url.includes('/releases?')) return res(200, [{ tag_name: 'v1.1.0' }]);
+      if (url.includes('/releases?')) return res(200, [{ tag_name: 'v99.0.0' }]);
       if (url.includes('api.github.com')) return res(200, { tag_name: url.includes('example/core') ? 'v1.1.0' : '1.1.0' });
       return url.includes('/token') ? res(200, { token: 'T' }) : res(200, '', { 'docker-content-digest': D1 });
     }) as never;
@@ -381,6 +391,17 @@ describe('автообновление', () => {
     expect(db.prepare("SELECT author FROM procedures WHERE kind = 'module.update'").get()).toMatchObject({ author: 'auto-update' });
     await runAutoUpdates(d);
     expect(db.prepare("SELECT COUNT(*) AS n FROM procedures WHERE kind = 'module.update'").get()).toMatchObject({ n: 1 });
+  });
+  it('временный отказ (идёт применение, нет ключа): повтор на следующий день, цикл не прерывается', async () => {
+    seed('1.1.0', 1);
+    const d = { ...deps(), client: async () => k.api as never };
+    applyLock.running = true;
+    try { await runAutoUpdates(d); } finally { applyLock.running = false; }
+    await runAutoUpdates({ ...d, client: async () => { throw new Error('нет ключа'); } });
+    expect(JSON.parse(getSetting(db, refusalKey('test-upd'))!)).toMatchObject({ code: 'error', message: 'нет ключа' });
+    expect(webFile('main-web')).not.toContain('1.1.0');
+    await runAutoUpdates(d);
+    expect(webFile('main-web')).toContain('1.1.0');
   });
   it('непроверенную версию не берёт никогда, и без auto_update не берёт', async () => {
     seed('1.2.0', 0);

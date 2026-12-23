@@ -11,6 +11,8 @@ import { getSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
 import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, updateServers, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
 import { requireKomodoCliImage } from './controller-compat.ts';
+import { applyLock } from '../apply/apply.ts';
+import { startUpdate } from './module-update.ts';
 import { checkVersions } from './versions.ts';
 
 const D = (c: string) => `sha256:${c.repeat(64)}`;
@@ -309,11 +311,27 @@ describe('periphery серверов', () => {
     expect((await done).map((o) => o.state)).toEqual(['unknown', 'failed', 'skipped']);
     expect(proc(id).status).toBe('unknown');
   });
-  it('во время обновления контроллера серверы не обновляются', async () => {
+  it('во время обновления контроллера серверы и модули не обновляются', async () => {
     const d = deps();
     const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
     await startControllerUpdate(d, plan, 'admin').done;
     expect(await code(updateServers(d, 'admin'))).toBe('busy');
+    expect(() => startUpdate({ db } as never, { module: 'm' } as never, 'a')).toThrow(/обновление контроллера/);
+  });
+  it('идёт применение: обновление контроллера отказывает', async () => {
+    const d = deps();
+    const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    applyLock.running = true;
+    try { expect(() => startControllerUpdate(d, plan, 'a')).toThrow(/Идёт применение/); } finally { applyLock.running = false; }
+    expect(windows()).toBe(0);
+  });
+  it('два запроса подряд: второй получает busy; после отказа Komodo запуск снова возможен', async () => {
+    const bad = deps({ client: { ...deps().client, getVersion: async () => { throw new Error('down'); } } as never });
+    expect(await code(updateServers(bad, 'a'))).toBe('komodo_unavailable');
+    servers = [];
+    const [a, b] = await Promise.allSettled([updateServers(deps(), 'a'), updateServers(deps(), 'a')]);
+    expect([a.status, b.status]).toEqual(['fulfilled', 'rejected']);
+    await (a as PromiseFulfilledResult<{ done: Promise<unknown> }>).value.done;
   });
 });
 

@@ -61,7 +61,7 @@ function run(env: Record<string, string> = {}) {
   const r = spawnSync('bash', [posix(SCRIPT), posix(work)], {
     env: {
       ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_UPGRADE_ROOT: posix(root), ORBIT_UPGRADE_SHM: posix(dir), WAIT_SECS: '4', STABLE_SECS: '0',
-      STUB_LOG: posix(join(dir, 'docker.log')), STUB_DUMP: posix(join(work, 'km-dump')), STUB_IMG_ID: 'sha256:id1', STUB_KC: posix(KC()), STUB_OC: posix(OC()), ...env,
+      STUB_LOG: posix(join(dir, 'docker.log')), STUB_DUMP: posix(join(root, 'upgrade-tmp/km-dump')), STUB_IMG_ID: 'sha256:id1', STUB_KC: posix(KC()), STUB_OC: posix(OC()), ...env,
     },
     encoding: 'utf8',
   });
@@ -88,11 +88,26 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(kc).toContain('image: pg@sha256:1'); // БД не обновляется
     expect(readFileSync(`${KC()}.prev`, 'utf8')).toContain(CORE_OLD);
     expect(readFileSync(OC(), 'utf8')).toContain('image: orbit:new');
-    expect(existsSync(join(work, 'km-dump'))).toBe(false);
-    expect(existsSync(join(work, 'orbit-db-pre'))).toBe(false);
+    expect(existsSync(join(root, 'upgrade-tmp/km-dump'))).toBe(false);
+    expect(existsSync(join(root, 'upgrade-tmp/orbit-db-pre'))).toBe(false);
     const order = ['km database backup', 'pull core periphery', 'up -d core periphery', 'stop orbit', 'up -d orbit'].map((s) => log.indexOf(s));
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(order.every((i) => i >= 0)).toBe(true);
+  });
+
+  it('тег работающего образа начинается с нового (1.0.0-rc1 и 1.0.0): шаг orbit выполняется', () => {
+    put(OC(), readFileSync(OC(), 'utf8').replaceAll('orbit:old', 'orbit:new-rc1'));
+    const { result, log } = run();
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: true });
+    expect(log).toContain('up -d orbit');
+    expect(readFileSync(OC(), 'utf8')).toMatch(/image: orbit:new$/m);
+  });
+
+  it('снимки прошлого прерванного запуска удаляются, в каталоге Orbit их нет', () => {
+    put(join(root, 'upgrade-tmp/km-dump/stale.gz'));
+    expect(run().result.state).toBe('ok');
+    expect(existsSync(join(root, 'upgrade-tmp'))).toBe(false);
+    expect(existsSync(join(work, 'km-dump'))).toBe(false);
   });
 
   it('cp снимка базы Orbit упал: отказ до смены образа, живая база и compose на месте', () => {
@@ -101,7 +116,7 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false });
     expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
     expect(log).toContain('up -d orbit'); // прежний Orbit снова запущен
-    expect(existsSync(join(work, 'orbit-db-pre'))).toBe(false);
+    expect(existsSync(join(root, 'upgrade-tmp/orbit-db-pre'))).toBe(false);
   });
 
   it('обрыв между заменой compose и up: повтор выполняет up -d и проверку', () => {

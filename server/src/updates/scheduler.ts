@@ -6,6 +6,7 @@ import type { StackApi } from '../komodo/client.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { planUpdate, startUpdate, UpdateRefusal, type UpdateDeps } from './module-update.ts';
 import { checkVersions, sameDigest, updatableModules, type VersionDeps } from './versions.ts';
+import { msg } from '../util.ts';
 
 export type AutoDeps = Omit<UpdateDeps, 'client'> & { fetch?: typeof fetch; client?: () => Promise<StackApi> };
 const DAY_MS = 86_400_000;
@@ -35,19 +36,18 @@ export async function runAutoUpdates(d: AutoDeps): Promise<void> {
     // тот же образ под другим тегом (stable = v5.38.0): обновления нет, процедура не запускается
     const todo = rows.filter((r) => !sameDigest(r.current_digest, r.available_digest));
     for (const v of todo) {
-      // тег помечается до запуска: упавшая версия не ставится заново каждые сутки
-      d.db.prepare('UPDATE versions SET auto_tried_tag = ? WHERE module = ? AND image = ?').run(v.available_tag, module, v.image);
       try {
         const deps: UpdateDeps = { ...d, client: await serviceStack(d), background: true };
         const plan = await planUpdate(deps, { module, image: v.image, tag: v.available_tag, digest: v.available_digest, auto: true });
         d.db.prepare('DELETE FROM settings WHERE key = ?').run(refusalKey(module));
-        await startUpdate(deps, plan, 'auto-update').done;
+        const { done } = startUpdate(deps, plan, 'auto-update');
+        // помечается только запущенная версия: упавшая не ставится заново каждые сутки, а отказ до запуска повторяется завтра
+        d.db.prepare('UPDATE versions SET auto_tried_tag = ? WHERE module = ? AND image = ?').run(v.available_tag, module, v.image);
+        await done;
       } catch (e) {
-        if (!(e instanceof UpdateRefusal)) throw e;
-        d.log.warn({ module, image: v.image, reason: e.message }, 'автообновление не запущено');
-        recordRefusal(d, module, v, e);
-        // секреты появятся после применения плана администратором: тег снова доступен для суточной попытки
-        if (e.code === 'role_secrets_missing') d.db.prepare('UPDATE versions SET auto_tried_tag = NULL WHERE module = ? AND image = ?').run(module, v.image);
+        const r = e instanceof UpdateRefusal ? e : new UpdateRefusal('error', msg(e));
+        d.log.warn({ module, image: v.image, reason: r.message }, 'автообновление не запущено');
+        recordRefusal(d, module, v, r);
       }
     }
   }

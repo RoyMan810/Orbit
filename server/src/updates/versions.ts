@@ -64,17 +64,16 @@ export async function latestControllerRelease(f: Fetch, repo: string, current: s
     throw new RateLimitError(`GitHub: лимит запросов исчерпан (${res.status})`);
   }
   if (!res.ok) throw new VersionCheckError(`GitHub ${repo}: ответ ${res.status}`);
-  const key = (n: string) => n.replace(/^v/, '').split('.').map(Number);
   const tags = ((await res.json().catch(() => [])) as { tag_name?: unknown; prerelease?: unknown; draft?: unknown }[])
     .filter((x) => !x.prerelease && !x.draft && typeof x.tag_name === 'string' && /^v\d+\.\d+\.\d+$/.test(x.tag_name))
     .map((x) => x.tag_name as string)
-    .sort((a, b) => { const [x, y] = [key(a), key(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); });
+    .sort(newestFirst);
   if (!tags.length) throw new VersionCheckError(`GitHub ${repo}: нет опубликованных релизов`);
   // current не вида X.Y.Z (например 2.3 или 2.3.4-rc1): сравнивать не с чем, возвращается самый новый релиз
   if (!/^v?\d+\.\d+\.\d+$/.test(current)) return tags[0];
-  const [cj, cn, cp] = key(current);
-  const same = tags.find((t) => { const [j, n] = key(t); return j === cj && n === cn; });
-  return same && key(same)[2] > cp ? same : tags[0];
+  const [cj, cn, cp] = semver(current);
+  const same = tags.find((t) => { const [j, n] = semver(t); return j === cj && n === cn; });
+  return same && semver(same)[2] > cp ? same : tags[0];
 }
 
 /**
@@ -88,8 +87,7 @@ export async function latestTag(f: Fetch, repo: string): Promise<string> {
   }
   if (!res.ok) throw new VersionCheckError(`GitHub ${repo}: ответ ${res.status}`);
   const names = ((await res.json().catch(() => [])) as { name?: unknown }[]).map((x) => x.name).filter((n): n is string => typeof n === 'string' && /^v?\d+\.\d+\.\d+$/.test(n));
-  const key = (n: string) => n.replace(/^v/, '').split('.').map(Number);
-  const best = names.sort((a, b) => { const [x, y] = [key(a), key(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); })[0];
+  const best = names.sort(newestFirst)[0];
   if (!best) throw new VersionCheckError(`GitHub ${repo}: нет семвер-тегов`);
   return best;
 }
@@ -122,6 +120,10 @@ export async function fetchDigest(f: Fetch, image: string, tag: string): Promise
 }
 
 const stripV = (t: string) => t.replace(/^v/, '');
+const semver = (t: string) => stripV(t).split('.').map(Number);
+const newestFirst = (a: string, b: string) => { const [x, y] = [semver(a), semver(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); };
+/** a старше b; теги не вида X.Y.Z сравнить нельзя: false. */
+const isOlder = (a: string, b: string) => [a, b].every((t) => /^v?\d+\.\d+\.\d+$/.test(t)) && newestFirst(a, b) > 0;
 
 /**
  * Проверенная версия: тег есть в images.lock модуля для этого образа или совпадает со значением ключа `compat_key` источника образа
@@ -168,7 +170,8 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
         if (!releases.has(k)) releases.set(k, mode === 'tags' ? latestTag(f, src.github) : latestRelease(f, src.github));
         const rel = await releases.get(k)!;
         tag = `${src.tag_prefix ?? ''}${stripV(src.release_prefix && rel.startsWith(src.release_prefix) ? rel.slice(src.release_prefix.length) : rel)}`;
-        // тег не новее текущего (тот же или откат): digest не запрашиваем
+        // последним по дате бывает релиз старой ветки: он не обновление; для того же тега digest не запрашиваем
+        if (isOlder(tag, cur.tag)) tag = cur.tag;
         digest = tag === cur.tag ? cur.digest : await fetchDigest(f, src.image, tag);
       } catch (e) {
         if (e instanceof RateLimitError) sum.rate_limited = true;
@@ -221,6 +224,7 @@ export async function checkController(d: VersionDeps, current: string, f: Fetch 
   let error: string | null = null;
   try {
     tag = stripV(await latestControllerRelease(f, c.sources.komodo.github, current));
+    if (isOlder(tag, current)) tag = current;
     digest = tag === current ? '' : await fetchDigest(f, image, tag);
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);

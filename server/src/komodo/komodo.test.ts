@@ -49,6 +49,24 @@ describe('KomodoClient', () => {
     expect(err.message).toMatch(/500.*bad token/);
   });
 
+  it('executeTerminal: запросы к одному терминалу по очереди, к другому сразу; сбой не держит очередь', async () => {
+    const release: ((r: Response) => void)[] = [];
+    const f = vi.fn(() => new Promise<Response>((r) => release.push(r)));
+    vi.stubGlobal('fetch', f);
+    const a = keyClient.executeTerminal('s', '1', 't').catch(() => 'fail');
+    const b = keyClient.executeTerminal('s', '2', 't');
+    const c = keyClient.executeTerminal('s', '3', 'other');
+    await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(2));
+    release[1](new Response('__KOMODO_EXIT_CODE:0\n'));
+    await c;
+    expect(f).toHaveBeenCalledTimes(2);
+    release[0](new Response('bad', { status: 500 }));
+    expect(await a).toBe('fail');
+    await vi.waitFor(() => expect(f).toHaveBeenCalledTimes(3));
+    release[2](new Response('__KOMODO_EXIT_CODE:0\n'));
+    expect((await b).exitCode).toBe(0);
+  });
+
   it('executeTerminal: тело запроса и разбор потока', async () => {
     const f = mockFetch(new Response('Linux x\n__KOMODO_EXIT_CODE:0\n'));
     expect(await keyClient.executeTerminal('srv', 'uname -a')).toEqual({ lines: ['Linux x'], exitCode: 0 });
