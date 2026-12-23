@@ -15,13 +15,13 @@ VirtualBox 7.2.22 (`D:\VirtualBox\VBoxManage.exe`), VM в группе `/orbit-l
 | orbit-mon | 1 / 1 ГБ | 10.10.0.30 | 192.168.56.30 | Точка наблюдения (проба Xray-core вручную, M0); состояние M0 |
 | orbit-deb | 2 / 2 ГБ | 10.10.0.40 | 192.168.56.40 | Debian 13.8, для проверок на Debian; обычно выключена |
 
-На VM Ubuntu Docker 28 (на deb Docker 29), агент Komodo (на контроллере в контейнере, на остальных службой systemd; на deb нет), DNS 1.1.1.1. С M2 домены `*.m2.lab.internal` (orbit, komodo, panel, sub, bot, cabinet) через `/etc/hosts` и сертификаты лабораторного УЦ (публичного адреса нет).
+На VM Ubuntu Docker 28, на deb и на поставленных заново 23.12.2026 ctl, main, node1 Docker 29, агент Komodo (на контроллере в контейнере, на остальных службой systemd; на deb нет), DNS 1.1.1.1. С M2 домены `*.m2.lab.internal` (orbit, komodo, panel, sub, bot, cabinet) через `/etc/hosts` и сертификаты лабораторного УЦ (публичного адреса нет).
 
 ## Сети
 
 - **orbit-lab** (NAT Network): связь VM между собой и выход в интернет, IPv6 `fd17:625c:f037:2::/64`.
 - **host-only**: доступ с хоста по SSH.
-- Статические адреса в `/etc/netplan/60-orbit-lab.yaml` (на deb через NetworkManager).
+- Статические адреса в `/etc/netplan/60-orbit-lab.yaml` (на deb через NetworkManager). В снимке `lab-base` на ctl этого файла нет: после отката добавить 10.10.0.10
 
 ## Доступ и секреты
 
@@ -39,6 +39,7 @@ VirtualBox 7.2.22 (`D:\VirtualBox\VBoxManage.exe`), VM в группе `/orbit-l
 | `pre-M2`, `pre-M3` | Все 6 VM перед этапом |
 | `a3-nginx` | orbit-main: T1 на nginx (A3) |
 | `a4-nginx` | orbit-ctl, main, node1, node2: T2 на nginx (A4) |
+| `pre-audit2` | Все 6 VM перед проверкой второго аудита (состояние после M6) |
 
 Снимать выключенные VM: живой снимок на этом хосте зависал, а однажды выключил все работающие VM (VBoxManage код 4).
 
