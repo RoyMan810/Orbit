@@ -287,6 +287,7 @@
                   "properties": { "images": { "$ref": "#/definitions/repositories" }, "kind": { "enum": ["postgres", "other"] }, "required": { "type": "boolean" } }
                 }
               },
+              "paths": { "type": "object", "additionalProperties": { "type": "string", "pattern": "^/" }, "description": "Каталоги данных: имя из backup.files -> точка монтирования в главном контейнере" },
               "static_files": { "type": "array", "items": { "type": "string", "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/-]*$" }, "description": "Файлы статики роли относительно root сайта" }
             }
           }

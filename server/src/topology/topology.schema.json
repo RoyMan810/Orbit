@@ -189,6 +189,28 @@
                           "type": "string",
                           "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]+$"
                         }
+                      },
+                      "database": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["container", "database", "user", "image"],
+                        "properties": {
+                          "container": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]+$" },
+                          "database": { "type": "string", "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" },
+                          "user": { "type": "string", "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" },
+                          "image": { "type": "string", "maxLength": 512, "pattern": "^[a-z0-9][A-Za-z0-9._/:@-]*$" }
+                        }
+                      },
+                      "paths": {
+                        "type": "object",
+                        "maxProperties": 50,
+                        "propertyNames": { "pattern": "^(?!.*\\.\\.)[A-Za-z0-9._-][A-Za-z0-9._/-]*$" },
+                        "additionalProperties": {
+                          "type": "string",
+                          "maxLength": 4096,
+                          "pattern": "^(?!.*/\\.\\.(?:/|$))/[A-Za-z0-9._@+/-]*$",
+                          "description": "Абсолютный путь Linux без ..; значение попадает в команды"
+                        }
                       }
                     }
                   }

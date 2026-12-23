@@ -76,12 +76,13 @@ describe('стенд', () => {
     expect(rw).toMatchObject({ run_directory: '/opt/remnawave', files: ['docker-compose.yml'], containers: ['remnawave', 'remnawave-db', 'remnawave-redis'] });
     expect(rw.roles[0]).toMatchObject({
       module: 'remnawave', role: 'panel', version: '3.4.11', version_from: 'env', floating: true, built: false,
-      data: { database: { container: 'remnawave-db', database: 'postgres', user: 'postgres' }, volumes: ['remnawave-db-data', 'valkey-socket'], binds: [] },
+      data: { database: { container: 'remnawave-db', database: 'postgres', user: 'postgres', image: expect.stringMatching(/^postgres:/) }, paths: { '.env': '/opt/remnawave/.env' }, volumes: ['remnawave-db-data', 'valkey-socket'], binds: [] },
     });
     const b = project(d, 'remnawave-bedolaga-telegram-bot');
     expect(b.files).toEqual(['docker-compose.local.yml']);
     expect(b.roles[0]).toMatchObject({ module: 'bedolaga', role: 'bot', version: '5.3.0', version_from: 'label', built: true, floating: false, differences: ['образ собран на сервере'] });
     expect(b.roles[0].data.binds).toContain('/opt/remnawave-bedolaga-telegram-bot/uploads');
+    expect(b.roles[0].data.paths).toEqual({ data: '/opt/remnawave-bedolaga-telegram-bot/data', uploads: '/opt/remnawave-bedolaga-telegram-bot/uploads', '.env': '/opt/remnawave-bedolaga-telegram-bot/.env' });
     // локаль времени смонтирована только на чтение: не данные
     expect(b.roles[0].data.binds).not.toContain('/etc/localtime');
     expect(project(d, 'subscription').roles[0]).toMatchObject({ role: 'subscription-page', version: null, version_from: null, floating: true });
@@ -115,6 +116,19 @@ describe('стенд', () => {
 });
 
 describe('исходы распознавания', () => {
+  it('установка без .env: пути к нему нет, иначе бэкап отказывал бы всегда', async () => {
+    const withEnv = (hash: string) => output(panel()).replace('### orbit:files\n', `### orbit:files\n/opt/remnawave\t/opt/remnawave/.env\t${hash}\n`);
+    expect(project(await run(withEnv('-')), 'remnawave').roles[0].data.paths).toEqual({});
+    expect(project(await run(withEnv('a'.repeat(64))), 'remnawave').roles[0].data.paths).toEqual({ '.env': '/opt/remnawave/.env' });
+  });
+  it('каталог бота на томе Docker: в пути бэкапа не попадает, и это видно', async () => {
+    const [app, db] = bot();
+    const d = await run(output([{ ...app, mounts: [['volume', 'bot_data', '/var/lib/docker/volumes/bot_data/_data', '/app/data']] }, db]));
+    const r = project(d, 'bot').roles[0];
+    expect(r.data.paths).toEqual({});
+    expect(r.differences.join()).toContain('каталог /app/data на томе Docker: в бэкап Orbit не попадёт');
+  });
+
   it('несколько ролей в одном проекте, в том числе разных модулей', async () => {
     const d = await run(output([...panel('all'), ...bot('all'), { name: 'remnanode', image: 'remnawave/node:3.4.6', project: 'all' }]));
     const p = project(d, 'all');

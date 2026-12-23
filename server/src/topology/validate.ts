@@ -63,6 +63,8 @@ function schemaIssues(t: unknown): Issue[] {
 }
 
 /** Чистая проверка топологии по объявлениям модулей (ТЗ 6, R1-R7). Без БД и сети. */
+const SYSTEM_DIR = /^\/(?:(?:bin|boot|dev|etc|home|lib\w*|media|mnt|opt|proc|root|run|sbin|srv|sys|tmp|usr|var)\/)?$/;
+
 export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[] {
   const shape = schemaIssues(t);
   if (shape.length) return shape; // дальше доверять структуре нельзя
@@ -277,6 +279,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     const projects = new Set<string>();
     const dirs = new Set<string>();
     const containers = new Set<string>();
+    const dataPaths = new Set<string>();
     s.adopted?.forEach((a, ai) => {
       const path = `servers[${si}].adopted[${ai}]`;
       if (projects.has(a.project)) add('R6', `${path}.project`, `Проект "${a.project}" на сервере "${s.id}" принят дважды.`, 'Оставьте одну запись на compose-проект.');
@@ -297,6 +300,18 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
           if (containers.has(c)) add('R6', `${rolePath}.containers[${ci}]`, `Контейнер "${c}" на сервере "${s.id}" указан дважды.`, 'Контейнер принадлежит одной роли одного проекта.');
           containers.add(c);
         });
+        const { database, paths } = a.roles[name];
+        if (database && !a.roles[name].containers.includes(database.container)) add('R6', `${rolePath}.database.container`, `Контейнер БД "${database.container}" не входит в контейнеры роли "${name}" на сервере "${s.id}".`, 'Укажите контейнер БД этой же роли: восстановление перезаписывает её данные.');
+        const known = [...(owner?.role.backup?.files ?? []), ...(owner?.role.backup?.compare_files ?? [])];
+        for (const [key, p] of Object.entries(paths ?? {})) {
+          const real = posix.normalize(`${p}/`);
+          if (!known.includes(key)) add('R6', `${rolePath}.paths["${key}"]`, `У роли "${name}" нет данных "${key}".`, `Допустимы: ${known.join(', ') || 'нет'}.`);
+          // каталог данных при восстановлении заменяется целиком; остальное (.env) только читается и у ролей одного проекта общее
+          if (!owner?.role.backup?.files?.includes(key)) continue;
+          if (SYSTEM_DIR.test(real)) add('R6', `${rolePath}.paths["${key}"]`, `Системный каталог "${p}" не может быть данными роли "${name}".`, 'Укажите каталог самой установки.');
+          if (dataPaths.has(real)) add('R6', `${rolePath}.paths["${key}"]`, `Путь "${p}" на сервере "${s.id}" указан дважды.`, 'У каждых данных свой путь.');
+          dataPaths.add(real);
+        }
       }
     });
   });
@@ -330,6 +345,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   for (const p of placed) {
     for (const e of asList<ExposeSpec>(p.role.expose)) {
       if (!e.domain_key || Object.hasOwn(t.domains, e.domain_key) || reported.has(e.domain_key)) continue;
+      // принятая служба webhook могла и не публиковаться (бот в режиме polling): домен не требуется, проверки по нему нет
+      if (e.kind === 'webhook' && isAdopted(t.servers[p.si], p.name)) continue;
       reported.add(e.domain_key);
       add('R6', `domains.${e.domain_key}`, `Для роли "${p.name}" (сервер "${p.server}") не задан домен "${e.domain_key}".`, `Укажите домен для ключа "${e.domain_key}" в разделе доменов.`);
     }

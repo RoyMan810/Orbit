@@ -11,6 +11,7 @@ import { controllerParts } from './controller.ts';
 import { getSetting } from '../setup/index.ts';
 import type { Topology } from '../topology/types.ts';
 import jobSchema from '../../../modules/backup/job.schema.json' with { type: 'json' };
+import { hostCommand } from '../firewall/host.ts';
 import { shellQuote as q } from '../util.ts';
 
 export type Level = 'daily' | 'weekly' | 'monthly' | 'pre_update' | 'pre_restore' | 'manual';
@@ -59,6 +60,10 @@ export interface BuiltBackup {
   runDirectory: string;
   project: string;
   localDir: string;
+  /** Пути принятых ролей: отсутствующий путь docker создал бы пустым каталогом в чужой установке, поэтому без них запуска нет. */
+  expect: string[];
+  /** Сервер-контроллер: periphery в контейнере, пути хоста проверяются в пространствах имён хоста. */
+  onController: boolean;
 }
 
 export class BackupError extends Error {}
@@ -96,6 +101,7 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
   const job: BackupJob = { version: 1, mode: 'run', server, scope: extra.scope === 'controller' ? 'ctl' : 'svc', level, keep: keepFor(t, level), age_recipient: key, postgres: [], volumes: [], files: [], telegram: { enabled: false } };
   const mounts: string[] = [];
   const compare: string[] = [];
+  const expect: string[] = [];
   const controller = extra.scope === 'controller';
   if (controller) {
     if (!t.servers.find((s) => s.id === server)?.roles.includes('controller')) throw new BackupError(`Сервер "${server}" не контроллер`);
@@ -111,7 +117,7 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
     if (!b || !p.moduleId) continue;
     const prefix = `${p.moduleId}.${p.name}`;
     for (const pg of b.postgres ?? []) {
-      const verify_image = postgresImage(registry, p.moduleId, p.name);
+      const verify_image = pg.image ?? postgresImage(registry, p.moduleId, p.name);
       job.postgres.push({ name: `${prefix}.${pg.name}`, container: pg.container, database: pg.database, user: pg.user, ...(verify_image ? { verify_image } : {}), ...(pg.verify_tables ? { verify_tables: pg.verify_tables } : {}), ...(pg.migrations_table ? { migrations_table: pg.migrations_table } : {}) });
     }
     for (const v of b.volumes ?? []) {
@@ -125,7 +131,9 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
         if (!p.role.stack) throw new BackupError(`У роли ${p.moduleId}/${p.name} есть файлы бэкапа, но нет стека`);
         const name = `${prefix}.${fileName(f)}`;
         into.push(name);
-        mounts.push(`${p.role.stack.run_directory}/${f}:/backup/files/${name}:ro`);
+        const path = b.paths?.[f] ?? `${p.role.stack.run_directory}/${f}`;
+        if (b.paths) expect.push(path);
+        mounts.push(`${path}:/backup/files/${name}:ro`);
       }
     }
   }
@@ -144,14 +152,16 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
   const localDir = t.backups?.local_dir ?? DEFAULT_LOCAL_DIR;
   mounts.push(`${localDir}:/archive`);
   if (!validateJob(job)) throw new BackupError(`Задание бэкапа не прошло проверку: ${ajv.errorsText(validateJob.errors)}`);
-  return { job, mounts, runDirectory: own.role.stack.run_directory, project: own.role.stack.project_name, localDir };
+  return { job, mounts, runDirectory: own.role.stack.run_directory, project: own.role.stack.project_name, localDir, expect, onController: !!t.servers.find((s) => s.id === server)?.roles.includes('controller') };
 }
 
 /** Полная команда терминала. Без пайпа после неё: код выхода должен дойти до маркера Komodo (стенд S1). */
 export function backupCommand(b: BuiltBackup): string {
   const v = b.mounts.map((m) => `-v ${q(m)}`).join(' ');
   const payload = Buffer.from(JSON.stringify(b.job), 'utf8').toString('base64');
-  return `cd ${q(b.runDirectory)} && docker compose -p ${q(b.project)} --env-file .env run --rm -T ${v} --entrypoint /usr/local/bin/orbit-backup backup-run ${b.job.mode} ${payload}`;
+  const check = b.expect.filter((p) => b.mounts.some((m) => m.startsWith(`${p}:`)))
+    .map((p) => `[ -e ${q(p)} ] || { echo ${q(JSON.stringify({ ok: false, mode: b.job.mode, error: `нет пути ${p}: установка изменилась, повторите обнаружение` }))}; exit 1; }`).join('\n');
+  return `${check && `{ ${hostCommand(check, b.onController)}; } && `}cd ${q(b.runDirectory)} && docker compose -p ${q(b.project)} --env-file .env run --rm -T ${v} --entrypoint /usr/local/bin/orbit-backup backup-run ${b.job.mode} ${payload}`;
 }
 
 /** Команда чтения метки образа сервиса backup: stdout содержит значение orbit.backup.sha256. */

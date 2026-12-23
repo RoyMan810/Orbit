@@ -72,6 +72,7 @@ detect:
       companions:
         - {images: [postgres], kind: postgres, required: true}
         - {images: [redis, valkey/valkey], kind: other, required: false}
+      paths: {data: /app/data, uploads: /app/uploads}
     cabinet:
       images: [ghcr.io/bedolaga-dev/bedolaga-cabinet]
       # статика кабинета в /srv/cabinet по README, вариант A: файлы из public/ репозитория кабинета

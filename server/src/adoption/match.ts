@@ -18,7 +18,9 @@ export interface FoundRole {
   /** Образ собран на сервере. */
   built: boolean;
   data: {
-    database: { container: string; database: string; user: string } | null;
+    database: { container: string; database: string; user: string; image: string } | null;
+    /** Для topology adopted.roles[].paths: имя из detect.paths и .env -> путь на хосте. */
+    paths: Record<string, string>;
     /** Тома Docker и каталоги хоста с записью из реальных монтирований всех контейнеров роли. */
     volumes: string[];
     binds: string[];
@@ -87,7 +89,7 @@ export function matchRoles(inv: Inventory, detect: DetectSpec, lock: LockImage[]
           const [db] = found;
           // умолчания официального образа postgres: пользователь postgres, база по имени пользователя
           const user = db.env.POSTGRES_USER || 'postgres';
-          database = { container: db.name, user, database: db.env.POSTGRES_DB || user };
+          database = { container: db.name, user, database: db.env.POSTGRES_DB || user, image: db.image };
           if (!pgStandard(db)) partial.push(`данные PostgreSQL (${db.name}) не на именованном томе Docker`);
         }
       }
@@ -100,6 +102,15 @@ export function matchRoles(inv: Inventory, detect: DetectSpec, lock: LockImage[]
       if (floating) differences.push(`плавающий тег: ${main.image}`);
       if (built) differences.push('образ собран на сервере');
       if (version.version === null) differences.push('версию определить не удалось');
+      const paths: Record<string, string> = {};
+      for (const [name, destination] of Object.entries(spec.paths ?? {})) {
+        const m = main.mounts.find((x) => x.destination === destination);
+        if (m?.type === 'bind') paths[name] = m.source;
+        else if (m) differences.push(`каталог ${destination} на томе Docker: в бэкап Orbit не попадёт`);
+      }
+      const env = main.compose && `${main.compose.working_dir}/.env`;
+      // null: файла нет
+      if (env && inv.dirs[main.compose!.working_dir]?.files[env]) paths['.env'] = env;
       if (main.status !== 'running') differences.push(`контейнер ${main.name} не запущен (${main.status})`);
       if (main.compose) {
         if (main.compose.files.length > 1) differences.push(`несколько compose-файлов: ${main.compose.files.join(', ')}`);
@@ -118,6 +129,7 @@ export function matchRoles(inv: Inventory, detect: DetectSpec, lock: LockImage[]
         built,
         data: {
           database,
+          paths,
           volumes: uniq(mounts.filter((m) => m.type === 'volume').map((m) => m.name)),
           binds: uniq(mounts.filter((m) => m.type === 'bind').map((m) => m.source)),
         },

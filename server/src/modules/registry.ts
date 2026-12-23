@@ -121,7 +121,8 @@ export interface RoleSpec {
   checks?: string;
 }
 export interface RoleBackup {
-  postgres?: { name: string; container: string; database: string; user: string; verify_tables?: string[]; migrations_table?: string }[];
+  /** image: только у принятой роли (render/context.ts), образ её работающей БД. */
+  postgres?: { name: string; container: string; database: string; user: string; image?: string; verify_tables?: string[]; migrations_table?: string }[];
   /** Имена томов Docker (как в шаблоне стека). */
   volumes?: string[];
   /** Данные для восстановления: пути файлов и каталогов относительно run_directory стека (например data, uploads); каталоги заменяются целиком. */
@@ -130,6 +131,8 @@ export interface RoleBackup {
   compare_files?: string[];
   /** Контейнеры приложения, которые останавливаются на время восстановления. */
   stop?: string[];
+  /** Только у принятой роли: найденные пути на хосте вместо run_directory/<имя>. */
+  paths?: Record<string, string>;
 }
 /** Признаки роли для принятия существующей установки (ADR 0008). */
 export interface DetectRole {
@@ -140,6 +143,8 @@ export interface DetectRole {
   /** Переменная env контейнера с версией; должна быть в public_env. */
   version_env?: string;
   companions?: { images: string[]; kind: 'postgres' | 'other'; required: boolean }[];
+  /** Каталоги данных: имя из backup.files роли -> куда каталог смонтирован в главном контейнере. */
+  paths?: Record<string, string>;
   /** Файлы, по которым узнаётся статика роли, раздаваемая своим веб-сервером (нужны все). */
   static_files?: string[];
 }
@@ -310,7 +315,10 @@ export function loadModules(dir: string): ModuleRegistry {
         }
       }
     }
-    for (const rn of Object.keys(m.detect?.roles ?? {})) if (!m.roles[rn]) err(`detect.roles.${rn}`, `роль не объявлена в модуле "${m.id}"`);
+    for (const [rn, spec] of Object.entries(m.detect?.roles ?? {})) {
+      if (!m.roles[rn]) err(`detect.roles.${rn}`, `роль не объявлена в модуле "${m.id}"`);
+      for (const name of Object.keys(spec.paths ?? {})) if (!m.roles[rn]?.backup?.files?.includes(name)) err(`detect.roles.${rn}.paths`, `"${name}" нет в backup.files роли`);
+    }
     for (const [h, rel] of Object.entries(m.hooks ?? {})) checkFile(`hooks.${h}`, rel);
     for (const k of ['checks', 'images', 'compatibility'] as const) if (m[k]) checkFile(k, m[k]);
     if (m.config_schema) {

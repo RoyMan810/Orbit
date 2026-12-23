@@ -75,15 +75,19 @@ export interface HookOutput {
 
 export interface HookChecks {
   probe_targets?: { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string; depends?: string[] }[];
-  signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; message: string }[];
+  /** Связи, которые проба не проверяет: в ответе пробы skipped с этой причиной. */
+  probe_skipped?: { link: string; reason: string }[];
+  /** unchecked: проверить нечем, состояние «неизвестно» (инцидент не открывается, ok не учитывается). */
+  signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; unchecked?: boolean; message: string }[];
 }
 const SIGNAL_ID = /^[a-z0-9.-]+$/;
 const str = (x: unknown) => typeof x === 'string';
 const validChecks = (c: HookChecks): boolean =>
   !!c && typeof c === 'object' &&
   (c.probe_targets === undefined || (Array.isArray(c.probe_targets) && c.probe_targets.every((t) => t && [t.link, t.subscription_url, t.entry_address, t.expected_exit_ip].every(str) && (t.depends === undefined || (Array.isArray(t.depends) && t.depends.every(str)))))) &&
+  (c.probe_skipped === undefined || (Array.isArray(c.probe_skipped) && c.probe_skipped.every((t) => t && str(t.link) && str(t.reason)))) &&
   (c.signals === undefined || (Array.isArray(c.signals) && c.signals.every((s) =>
-    s && str(s.id) && SIGNAL_ID.test(s.id) && str(s.object) && str(s.title) && str(s.message) && typeof s.ok === 'boolean' &&
+    s && str(s.id) && SIGNAL_ID.test(s.id) && str(s.object) && str(s.title) && str(s.message) && typeof s.ok === 'boolean' && (s.unchecked === undefined || typeof s.unchecked === 'boolean') &&
     (s.location === undefined || str(s.location)) && (s.depends === undefined || (Array.isArray(s.depends) && s.depends.every(str))))));
 
 /** Хук отказал определённо (ненулевой код, не JSON, status fail, вывод больше лимита); таймаут и код 10 сюда не относятся: исход известен, это ошибка. */

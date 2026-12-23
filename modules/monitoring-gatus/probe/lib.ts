@@ -27,6 +27,8 @@ export interface Target {
   bridge_port: number;
   subscription_url?: string;
   expected_exit_ip?: string;
+  /** C2 не проверяется, причина для ответа: остальных полей цели может не быть. */
+  skip?: string;
 }
 
 const nowIso = () => new Date().toISOString();
@@ -60,7 +62,7 @@ export function parseTargets(raw: string | undefined, mode: 'point' | 'entry', o
       if (!str(t.from)) throw bad('from');
       if (!str(t.bridge_host)) throw bad('bridge_host');
       if (!Number.isInteger(t.bridge_port) || (t.bridge_port as number) < 1 || (t.bridge_port as number) > 65535) throw bad('bridge_port');
-    } else {
+    } else if (!str(t.skip)) {
       for (const f of ['entry_address', 'subscription_url', 'expected_exit_ip']) if (!str(t[f])) throw bad(f);
     }
     out.push(t as unknown as Target);
@@ -384,13 +386,13 @@ export async function startProbe(env: Record<string, string | undefined>, log: (
 
   const key = mode === 'entry' ? 'c1' : 'c2';
   const doc: StatusDoc = {};
-  for (const t of targets) doc[t.link] = { [key]: result('skipped', 'ожидание первого цикла') };
+  for (const t of targets) doc[t.link] = { [key]: result('skipped', t.skip ?? 'ожидание первого цикла') };
 
   // циклы не перекрываются: иначе два набора Xray на одних целях и гонка записи в doc
   let running: Promise<void> | null = null;
   const cycle = () => (running ??= runCycle().finally(() => { running = null; }));
   const runCycle = async () => {
-    await Promise.all(targets.map(async (t) => {
+    await Promise.all(targets.filter((t) => !t.skip).map(async (t) => {
       let r: CheckResult;
       try {
         r = mode === 'entry' ? await checkC1(t, opts) : await checkC2(t, opts);

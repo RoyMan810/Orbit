@@ -10,7 +10,16 @@ export interface AdoptedProject {
   /** Compose-файлы относительно run_directory. */
   files: string[];
   level: 'observe' | 'manage';
-  roles: Record<string, { containers: string[] }>;
+  roles: Record<string, AdoptedRole>;
+}
+
+/** Найденные при обнаружении контейнеры и данные роли: по ним, а не по манифесту, идут бэкап и восстановление. */
+export interface AdoptedRole {
+  /** Первый контейнер главный, остальные спутники (БД, кэш). */
+  containers: string[];
+  database?: { container: string; database: string; user: string; image: string };
+  /** Имя из backup.files или backup.compare_files манифеста -> путь на хосте. */
+  paths?: Record<string, string>;
 }
 
 /** Роль, установленная готовыми файлами без контейнера (CR-34): только наблюдение по домену. */
@@ -119,8 +128,8 @@ export function storedTopology(db: Db, id: 'applied' | 'topology'): Topology | n
 }
 export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
 
-/** Есть ли принятая установка хоть в одной из топологий. */
-export const hasAdopted = (...topologies: (Topology | null)[]): boolean => topologies.some((t) => t?.servers.some((s) => s.adopted?.length || s.adopted_static?.length));
+/** Стек Komodo принятого compose-проекта. */
+export const adoptedStackName = (server: string, project: string) => `${server}-adopted-${project}`;
 
 /** Роль сервера принята (проектом или файлами): шаблоны Orbit к ней не применяются. */
 export const isAdopted = (s: TopologyServer, role: string): boolean => !!s.adopted?.some((a) => Object.hasOwn(a.roles, role)) || !!s.adopted_static?.some((a) => a.role === role);

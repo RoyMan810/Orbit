@@ -6,9 +6,9 @@ import { runScript } from '../firewall/host.ts';
 import { KomodoError, type KomodoStack, type StackApi, type StackConfig } from '../komodo/client.ts';
 import { configDiff, PlanError, type PlanInput, type Step } from '../plan/plan.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { capabilityProvider, placedRoles, variableName } from '../render/context.ts';
+import { adoptedWithoutBackup, capabilityProvider, missingDataWarnings, noBackupMessage, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedStack } from '../render/render.ts';
-import { isAdopted, type AdoptedProject, type Topology } from '../topology/types.ts';
+import { adoptedStackName, isAdopted, type AdoptedProject, type Topology } from '../topology/types.ts';
 import { msg, shellQuote } from '../util.ts';
 
 export interface AdoptedStack {
@@ -24,8 +24,6 @@ export interface AdoptedStack {
 const DRAFT = 'adopted_stacks';
 const TERMINAL = 'orbit-adopt';
 const LIMITS = 'не нажимайте для них Deploy, Destroy и Delete в Komodo: это пересоздаст или удалит контейнеры. Снимать с управления нужно только из Orbit. Komodo хранит содержимое compose-файлов в своей базе, в том числе секреты, записанные в них открытым текстом';
-
-export const adoptedStackName = (server: string, project: string) => `${server}-adopted-${project}`;
 
 /** Стеки принятых проектов топологии. */
 export const adoptedStacks = (t: Topology | null): (AdoptedStack & { entry: AdoptedProject })[] =>
@@ -160,7 +158,7 @@ export function adoptionSteps(input: PlanInput, want: RenderedStack[], applied: 
       data: { project: x.project, variables, record: { stack: x.stack, server: x.server, project: x.project, run_directory: x.run_directory, roles: x.roles, released: true } satisfies AdoptedStack },
     });
   }
-  const warnings = adopt.length ? [`Принятые стеки (${adopt.map((s) => s.stack).join(', ')}): ${LIMITS}`] : [];
+  const warnings = adopt.length ? [`Принятые стеки (${adopt.map((s) => s.stack).join(', ')}): ${LIMITS}`, ...adoptedWithoutBackup(topology, registry).map(noBackupMessage), ...missingDataWarnings(topology, registry)] : [];
   const released = (input.adoptedStacks ?? []).filter((x) => x.released);
   const over = new Set<string>();
   for (const a of released) {

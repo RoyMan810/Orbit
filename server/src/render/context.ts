@@ -1,8 +1,8 @@
 import { isIP } from 'node:net';
-import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
+import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleBackup, type RoleSpec } from '../modules/registry.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
 import { adminSecretRefs } from '../topology/secrets.ts';
-import type { Topology, TopologyLink, TopologyServer } from '../topology/types.ts';
+import type { AdoptedRole, Topology, TopologyLink, TopologyServer } from '../topology/types.ts';
 
 const INGRESS_ROLE = 'ingress';
 /** Идентификатор «модуля» для встроенных ролей ядра (в ingress.sites). */
@@ -40,6 +40,8 @@ export interface RenderContext {
   server: { id: string; address: string | null };
   /** Имя роли, для которой рендерится шаблон. */
   role: string;
+  /** Уровень управления принятой ролью; null: роль развернул Orbit. */
+  adopted: 'observe' | 'manage' | null;
   /** Параметры модуля из topology.modules[id].config с подставленными default схемы (секретов там нет). */
   module: { id: string; version: string; /** Каталог модуля на диске (для helper file_sha256). */ dir: string; config: Record<string, unknown> };
   /** Параметры этого экземпляра роли (servers[].role_config.<роль>) с подставленными default схемы роли; без схемы {}. */
@@ -79,6 +81,45 @@ export function variableName(moduleId: string, secret: string): string {
   return `${moduleId}_${secret}`.replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
 }
 
+/**
+ * Данные принятой роли: контейнеры, БД и пути найдены на сервере (ADR 0008), из манифеста берётся только их состав.
+ * undefined: БД или тома роли не определены; копия без них выглядела бы полной, поэтому роль не бэкапится совсем.
+ * shortcut: одна БД на роль и без томов Docker, как у remnawave и bedolaga; расширить, когда появится модуль с ними.
+ */
+function adoptedBackup(b: RoleBackup, found: AdoptedRole): RoleBackup | undefined {
+  if (b.volumes?.length || (b.postgres?.length ?? 0) > 1 || (b.postgres?.length && !found.database)) return undefined;
+  const paths = found.paths ?? {};
+  const has = (f: string) => Object.hasOwn(paths, f);
+  return {
+    postgres: b.postgres?.map((p) => ({ ...p, ...found.database! })),
+    files: b.files?.filter(has),
+    compare_files: b.compare_files?.filter(has),
+    stop: b.stop?.length ? [found.containers[0]] : undefined,
+    paths,
+  };
+}
+
+/** Роль на конкретном сервере: у принятой проект, каталог и данные найденные, а не из манифеста. */
+function roleOn(server: TopologyServer, name: string, role: RoleSpec): RoleSpec {
+  const a = server.adopted?.find((x) => Object.hasOwn(x.roles, name));
+  if (!a) return role;
+  return { ...role, backup: role.backup && adoptedBackup(role.backup, a.roles[name]), stack: role.stack && { ...role.stack, project_name: a.project, run_directory: a.run_directory } };
+}
+
+/** Принятые роли, у которых есть что бэкапить, но данные не определены. */
+export const adoptedWithoutBackup = (t: Topology, registry: ModuleRegistry): PlacedRole[] =>
+  placedRoles(t, registry).filter((p) => p.server.adopted?.some((a) => Object.hasOwn(a.roles, p.name)) && !p.role.backup && registry.roleOwner(p.name)?.role.backup);
+
+export const noBackupMessage = (p: PlacedRole): string => `Роль ${p.name} на сервере ${p.server.id} не бэкапится: её база данных при принятии не определена (внешняя БД или нестандартная установка). Делайте копии своими средствами.`;
+
+/** Каталоги данных принятых ролей, которых обнаружение не нашло: в копию они не входят. */
+export const missingDataWarnings = (t: Topology, registry: ModuleRegistry): string[] =>
+  placedRoles(t, registry).flatMap((p) => {
+    if (!p.role.backup?.paths) return [];
+    const lost = (registry.roleOwner(p.name)?.role.backup?.files ?? []).filter((f) => !p.role.backup!.files?.includes(f));
+    return lost.length ? [`Роль ${p.name} на сервере ${p.server.id}: ${lost.join(', ')} не найдены на диске сервера и в копии не войдут. Если такие данные есть, копируйте их своими средствами.`] : [];
+  });
+
 /** Роль данных для бэкапа: непустой раздел backup в манифесте роли (ADR 0007). */
 const hasBackupData = (r: RoleSpec | undefined) => !!r?.backup && !!(r.backup.postgres?.length || r.backup.volumes?.length || r.backup.files?.length);
 
@@ -86,7 +127,7 @@ const hasBackupData = (r: RoleSpec | undefined) => !!r?.backup && !!(r.backup.po
 export function hasServiceBackup(t: Topology, registry: ModuleRegistry, server: TopologyServer): boolean {
   return server.roles.some((name) => {
     const owner = registry.roleOwner(name);
-    return !!owner && Object.hasOwn(t.modules, owner.module.id) && hasBackupData(owner.role);
+    return !!owner && Object.hasOwn(t.modules, owner.module.id) && hasBackupData(roleOn(server, name, owner.role));
   });
 }
 
@@ -119,7 +160,7 @@ export function placedRoles(t: Topology, registry: ModuleRegistry): PlacedRole[]
       }
       const moduleId = name === INGRESS_ROLE ? (server.ingress ? `ingress-${server.ingress}` : undefined) : registry.roleOwner(name)?.module.id;
       const role = moduleId ? registry.get(moduleId)?.roles[name] : undefined;
-      if (moduleId && role) out.push({ server, name, moduleId, role });
+      if (moduleId && role) out.push({ server, name, moduleId, role: roleOn(server, name, role) });
     }
   }
   return out;
@@ -197,6 +238,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
   const ctx: RenderContext = {
     server: { id: server.id, address: server.address ?? null },
     role: roleName,
+    adopted: server.adopted?.find((a) => Object.hasOwn(a.roles, roleName))?.level ?? (server.adopted_static?.some((a) => a.role === roleName) ? 'observe' : null),
     module: { id: manifest.id, version: manifest.version, dir: registry.dirOf(manifest.id), config: registry.configWithDefaults(manifest.id, topology.modules[manifest.id]?.config) },
     role_config: registry.roleConfigWithDefaults(manifest.id, roleName, server.role_config?.[roleName]),
     placed_roles: placedRoleNames,

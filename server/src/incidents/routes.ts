@@ -5,7 +5,7 @@ import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { effectiveRoles, placedRoles } from '../render/context.ts';
-import { appliedTopology } from '../topology/types.ts';
+import { adoptedStackName, appliedTopology, isAdopted } from '../topology/types.ts';
 import { linksState } from '../monitoring/state.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
@@ -35,7 +35,10 @@ export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): C
   // пустые points: все серверы с ролью monitoring (с учётом автоматических ролей)
   const points = m.points?.length ? m.points : (t?.servers ?? []).filter((s) => effectiveRoles(t!, registry, s).includes('monitoring')).map((s) => s.id);
   const stackObject = (server: string, stack: string) => {
-    const p = t ? placedRoles(t, registry).find((x) => x.moduleId && x.role.stack && x.server.id === server && `${x.server.id}-${x.name}` === stack) : undefined;
+    // стек принятого проекта один на все его роли: событие относится к первой
+    const own = t?.servers.find((s) => s.id === server)?.adopted?.find((a) => adoptedStackName(server, a.project) === stack);
+    const name = own ? Object.keys(own.roles)[0] : undefined;
+    const p = t ? placedRoles(t, registry).find((x) => x.moduleId && x.role.stack && x.server.id === server && (name ? x.name === name : !isAdopted(x.server, x.name) && `${x.server.id}-${x.name}` === stack)) : undefined;
     return p ? `service:${server}:${p.moduleId}.${p.name}` : null;
   };
   const pointStacks = Object.fromEntries(points.flatMap((p) => { const o = t ? placedRoles(t, registry).find((x) => x.moduleId && x.role.stack && x.server.id === p && x.name === 'monitoring') : undefined; return o ? [[p, `service:${p}:${o.moduleId}.${o.name}`]] : []; }));

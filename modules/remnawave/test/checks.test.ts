@@ -126,6 +126,23 @@ describe('remnawave: хук checks', () => {
     expect(sig(none, 'c3.ru-de.credentials')).toMatchObject({ ok: false, message: expect.stringContaining('нет hysteria outbound') });
   });
 
+  it('принятая панель без пользователя monitor: не проверяется, а не отказ; у развёрнутой Orbit это отказ', async () => {
+    const adopted = topo();
+    adopted.servers.find((s) => s.id === 'main')!.adopted = [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { panel: { containers: ['remnawave'] } } }];
+    const a = setup(undefined, adopted);
+    a.p.state.users.shift();
+    const c = (await a.run()).out.checks;
+    expect(sig(c, 'c3.ru-de.monitor')).toMatchObject({ unchecked: true, message: expect.stringContaining('Не проверяется') });
+    expect(c.probe_targets).toEqual([]);
+    expect(c.probe_skipped).toEqual([{ link: 'ru-de', reason: expect.stringContaining('Не проверяется') }]);
+    const own = setup();
+    own.p.state.users.shift();
+    const o = (await own.run()).out.checks;
+    expect(sig(o, 'c3.ru-de.monitor').ok).toBe(false);
+    expect(sig(o, 'c3.ru-de.monitor').unchecked).toBeUndefined();
+    expect(o.probe_skipped).toEqual([]);
+  });
+
   it('без service_user проверяется только monitor', async () => {
     const { run } = setup(vnext(UUID), topo({ service_user: undefined }));
     expect((await run()).out.checks.signals!.map((s) => s.id)).toEqual(['panel.api', 'node.node1', 'node.node2', 'c3.ru-de.monitor']);
@@ -185,7 +202,7 @@ describe('remnawave: сверка адресов и примечания C3', ()
   });
   it('outbound с доменом, адрес выхода IP: сверка не выполнена, но не fail', async () => {
     const { run } = setup({ outbounds: [{ protocol: 'vless', settings: { vnext: [{ address: 'exit.example.com', port: 10444, users: [{ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' }] }] } }] });
-    expect(sig((await run()).out.checks, 'c3.ru-de.credentials')).toMatchObject({ ok: true, message: 'Адрес задан доменом, сверка не выполнена' });
+    expect(sig((await run()).out.checks, 'c3.ru-de.credentials')).toMatchObject({ unchecked: true, message: 'Адрес задан доменом, сверка не выполнена' });
   });
   it('лимит задан, userTraffic не пришёл: пометка в message без fail', async () => {
     const { p, run } = setup();

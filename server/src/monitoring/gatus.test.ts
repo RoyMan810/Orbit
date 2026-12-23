@@ -29,9 +29,11 @@ const i = JSON.parse(readFileSync(0, 'utf8'));
 const probe_targets = i.role === 'monitoring' && i.server === 'ctl' ? [{ link: 'link-1', subscription_url: '${SUB}', entry_address: '203.0.113.21', expected_exit_ip: '203.0.113.22' }] : undefined;
 console.log(JSON.stringify({ status: 'ok', checks: { probe_targets, signals: [] } }));
 `);
-const withHook = () => {
+const skipHook = join(root, 'skip-hook.ts');
+writeFileSync(skipHook, `console.log(JSON.stringify({ status: 'ok', checks: { probe_targets: [], probe_skipped: [{ link: 'link-1', reason: 'нет пользователя monitor' }], signals: [] } }));\n`);
+const withHook = (file = hook) => {
   const r = loadModules(root);
-  r.get('monitoring-gatus')!.hooks = { checks: relative(join(root, 'monitoring-gatus'), hook) };
+  r.get('monitoring-gatus')!.hooks = { checks: relative(join(root, 'monitoring-gatus'), file) };
   return r;
 };
 
@@ -272,6 +274,12 @@ describe('связка с планом и применением', () => {
     expect(p3.steps[0].kind).toBe('monitoring.secrets');
     await runApply({ db, client: k.api as never, registry: reg, topology: t, applied: t, plan: p3, replan: async () => p3, author: 'a', procedure: 2, emit: () => {}, poll: { intervalMs: 1 }, monitoring: p3.monitoring });
     expect((await plan(k, db, t, t, reg)).steps).toEqual([]);
+  });
+
+  it('probe_skipped хука: проба получает причину вместо подписки, прежняя подписка не остаётся', async () => {
+    const targets = (p: Awaited<ReturnType<typeof plan>>) => JSON.parse(Buffer.from(p.monitoring!.values.MONITORING_GATUS_PROBE_TARGETS, 'base64').toString()) as unknown;
+    const p = await plan(fakeKomodo(), openDb(':memory:'), t3(), null, withHook(skipHook));
+    expect(targets(p)).toEqual([{ link: 'link-1', from: 'node1', protocol: 'vless', skip: 'нет пользователя monitor' }]);
   });
 
   it('смена секрета приёмника Gatus (первый план после установщика) передеплоивает стеки точек', async () => {

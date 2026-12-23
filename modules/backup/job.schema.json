@@ -12,8 +12,8 @@
       "properties": {
         "name": { "$ref": "#/definitions/name" },
         "container": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", "description": "Имя контейнера БД (docker exec)" },
-        "database": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
-        "user": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
+        "database": { "type": "string", "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" },
+        "user": { "type": "string", "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" },
         "verify_image": { "type": "string", "description": "verify: образ postgres того же digest для временного восстановления" },
         "verify_tables": { "type": "array", "items": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$" }, "description": "verify: таблицы, которые должны быть непустыми" },
         "migrations_table": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$", "description": "verify: таблица ревизии миграций (_prisma_migrations, alembic_version)" }

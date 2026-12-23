@@ -1,4 +1,18 @@
 {{!-- Проверки бота: только в режиме webhook (в polling публичной службы нет). /health без ключа (B6), сертификат публичного УЦ нужен Telegram. --}}
+{{!-- Принятый бот: режим неизвестен, и /health чужой ingress может не отдавать, поэтому проверяется только ответ домена, если он задан. --}}
+{{#if adopted}}
+{{#if (lookup domains "bot")}}
+- id: https.{{server.id}}.bot
+  object: service:{{server.id}}:bedolaga.bot
+  depends: [server:{{server.id}}]
+  title: HTTPS бота {{domains.bot}}
+  endpoint:
+    url: "https://{{domains.bot}}/health"
+    conditions:
+      - "[STATUS] < 500"
+      - "[CERTIFICATE_EXPIRATION] > 168h"
+{{/if}}
+{{else}}
 {{#if (eq module.config.run_mode "webhook")}}
 - id: https.{{server.id}}.bot
   object: service:{{server.id}}:bedolaga.bot
@@ -9,4 +23,5 @@
     conditions:
       - "[STATUS] == 200"
       - "[CERTIFICATE_EXPIRATION] > 168h"
+{{/if}}
 {{/if}}
