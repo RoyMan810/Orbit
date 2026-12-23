@@ -8,7 +8,7 @@ import { autoRoles, capabilityProvider, effectiveRoles, grantNeeds, placedRoles 
 import { BUILTIN_ROLES } from './builtin.ts';
 import { configForCheck } from './secrets.ts';
 import schema from './topology.schema.json' with { type: 'json' };
-import { EXTERNAL_INGRESS, type Issue, type IssueRule, type Topology } from './types.ts';
+import { EXTERNAL_INGRESS, isAdopted, type Issue, type IssueRule, type Topology } from './types.ts';
 
 const validateShape = createAjv().compile(schema);
 
@@ -84,6 +84,13 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   const bySi: Placed[][] = t.servers.map(() => []);
   const seenIds = new Set<string>();
 
+  // обязательные поля нужны, чтобы развернуть роль; принятую роль администратор развернул сам (стенд M7)
+  const notRequired = (e: { keyword: string }) => e.keyword !== 'required' && e.keyword !== 'if';
+  const onlyAdopted = (id: string) => {
+    const own = t.servers.flatMap((s) => s.roles.filter((r) => registry.roleOwner(r)?.module.id === id).map((r) => isAdopted(s, r)));
+    return own.length > 0 && own.every(Boolean);
+  };
+
   // модули из modules: неизвестные id и параметры по config_schema
   for (const [id, m] of Object.entries(t.modules)) {
     if (!registry.get(id)) {
@@ -92,7 +99,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
     const schema = registry.configSchema(id);
     const sec = schema ? configForCheck(schema, m.config ?? {}) : null;
-    const errors = registry.validateConfig(id, sec?.plain ?? m.config ?? {});
+    const found = registry.validateConfig(id, sec?.plain ?? m.config ?? {});
+    const errors = onlyAdopted(id) ? found.filter(notRequired) : found;
     // writeOnly: маркер = значение задано; required по такому полю проверяем сами, `if` (if/then) из-за него пропускаем
     const secretErrors = errors.map((e) => sec?.required(e as never));
     for (const r of secretErrors) {
@@ -182,6 +190,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
         continue;
       }
       for (const e of registry.validateRoleConfig(p.moduleId, rn, structuredClone(cfg ?? {}))) {
+        if (isAdopted(s, rn) && !notRequired(e)) continue;
         const where = fmtPath(e);
         add('schema', `${path}${where ? '.' + where : ''}`, `Неверный параметр роли "${rn}" на сервере "${s.id}": ${ajvText(e)}.`, 'Исправьте значение в параметрах роли.');
       }

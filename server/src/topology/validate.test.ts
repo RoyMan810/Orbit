@@ -1,6 +1,7 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
-import type { FirewallDecl } from '../modules/registry.ts';
+import { loadModules, type FirewallDecl } from '../modules/registry.ts';
 import { effectiveRoles } from '../render/context.ts';
 import { parseStoredTopology, type AdoptedProject, type Topology } from './types.ts';
 import { validateTopology } from './validate.ts';
@@ -429,6 +430,33 @@ function adoptedTopology(patch: Partial<AdoptedProject> = {}): Topology {
   t.modules['test-node'] = {};
   return t;
 }
+
+describe('validateTopology: обязательные параметры принятых ролей (стенд M7)', () => {
+  const real = loadModules(join(import.meta.dirname, '../../../modules'));
+  const topology = (): Topology => {
+    const t = singleServer();
+    const adopt = (project: string, role: string): AdoptedProject => ({ project, run_directory: `/opt/${project}`, files: ['docker-compose.yml'], level: 'observe', roles: { [role]: { containers: [project] } } });
+    t.servers = [
+      { id: 'main', address: '203.0.113.30', roles: ['panel', 'bot'], ingress: 'external', adopted: [adopt('remnawave', 'panel'), adopt('bedolaga', 'bot')] },
+      { id: 'n1', address: '203.0.113.31', roles: ['node'], adopted: [adopt('remnanode', 'node')] },
+    ];
+    t.modules = { remnawave: {}, bedolaga: {} };
+    return t;
+  };
+  const schema = (t: Topology) => validateTopology(t, real).filter((i) => i.rule === 'schema').map((i) => i.path);
+  it('у принятых ролей не требуются', () => expect(schema(topology())).toEqual([]));
+  it('у ролей Orbit требуются, в том числе рядом с принятыми', () => {
+    const t = topology();
+    t.servers.push({ id: 'n2', address: '203.0.113.32', roles: ['node'] });
+    t.servers[0].adopted!.pop();
+    expect(schema(t).sort()).toEqual(['modules.bedolaga.config', 'modules.bedolaga.config.bot_token', 'servers[2].role_config.node']);
+  });
+  it('заданные значения проверяются и у принятых', () => {
+    const t = topology();
+    t.servers[1].role_config = { node: { config_profile: 'не uuid' } };
+    expect(schema(t)).toEqual(['servers[1].role_config.node.config_profile']);
+  });
+});
 
 describe('validateTopology: CR-34', () => {
   const paths = (t: Topology) => check(t).map((i) => `${i.rule}:${i.path}`);
