@@ -18,25 +18,7 @@
 
 ## Открытые
 
-### CR-31. Итоги отложенных проверок M0: webhook бота, ACME, контейнер бэкапа (21.1) · предложено 24.12.2026
-
-Меняются только записи об итогах проверок. Требования и код не меняются.
-
-1. Строка П5.
-   - Сейчас: «Частично. Работает по официальной установке в режиме polling; путь webhook не проверен (нет публичного адреса)».
-   - Предлагается: «Подтверждено. Работает по официальной установке в режиме polling; webhook проверен в M3 на публичном адресе: Telegram принял адрес, запрос без верного секрета получает 401. Доставка сообщения пользователя через webhook отдельно не проверялась».
-   - Основание: docs/m3/stand-results.md, раздел «VPS: webhook бота и боевой ACME Caddy» (15.12.2026).
-2. Строка П8.
-   - Сейчас: «Частично. Не проверены запуск через Komodo, дампы через docker exec, время на реальном объёме».
-   - Предлагается: «Подтверждено в M6: запуск через Komodo, дампы через docker exec. Копия 121 МБ с отправкой в Telegram занимает около 3 минут. Время дампа большой БД не измерялось: на стенде 8002 пользователя панели и пустая БД бота, почти весь объём копии составлял тестовый файл».
-   - Основание: docs/m6/stand-results.md, S1 (17.12.2026) и «A10, бэкапы».
-3. После абзаца «Проверено в M4» добавляется абзац.
-   - Предлагается: «**Проверено в M2 и M3** (docs/m2/stand-results.md, docs/m3/stand-results.md): выпуск сертификатов Let's Encrypt на публичном адресе, для nginx через acme.sh по HTTP-01 и для Caddy встроенным клиентом; для nginx также принудительное продление и перезагрузка планировщиком Orbit».
-   - Основание: docs/m2/stand-results.md, раздел «ACME и контроллер на временном VPS» (14.12.2026); docs/m3/stand-results.md, раздел VPS.
-4. Последний абзац.
-   - Сейчас: «**Не проверено в M0, проверяется позже:** выпуск сертификатов ACME и webhook бота (нужен публичный адрес, M2 и приёмка A3); пункты П8 (M6); ресурсы контроллера под нагрузкой (до релиза); вход в Komodo по passkey и OIDC, окна обслуживания alerter Komodo (по необходимости)».
-   - Предлагается: «**Не проверено, проверяется позже:** ресурсы контроллера под нагрузкой и время дампа большой БД (до релиза); проверка домена по DNS-01 (не реализована, режима нет в формах ingress); продление сертификата по сроку без принуждения, вход в Komodo по passkey и OIDC, окна обслуживания alerter Komodo (по необходимости)».
-   - Основание: пункты 1–3; DNS-01: docs/progress.md, «режим убран из схем ingress до реализации».
+(нет)
 
 ## Внесённые в ТЗ
 
@@ -59,5 +41,6 @@
 | CR-28 | Мониторинг M5: секреты Orbit в фоне, точки наблюдения, инциденты по объектам, сервис IP в пробе, service_user, хук checks, образ пробы без реестра, Gatus контроллера, /hooks/ открыт, окна и чат Telegram вне топологии | 1.8 (17.12.2026) |
 | CR-29 | Копия ключа бэкапов у Orbit, Stack Write служебному пользователю, образ Orbit файлом до M8, встроенный бэкап бота выключен | 1.9 (17.12.2026) |
 | CR-30 | Секреты для хуков обновления в фоне (`update_secrets`) в каталоге секретов контроллера | 1.10 (18.12.2026) |
+| CR-31 | Итоги отложенных проверок M0: webhook бота, ACME, контейнер бэкапа | 1.11 (24.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. Следующий номер: CR-32.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. Следующий номер: CR-32.
