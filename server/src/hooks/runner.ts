@@ -1,6 +1,10 @@
 // Исполнитель хуков модулей (ТЗ 7): исполняемый файл, JSON на stdin и stdout, код выхода 0 / 10 / иное.
 import { spawn } from 'node:child_process';
+import type { Inventory } from '../adoption/inventory.ts';
+import type { FoundRole } from '../adoption/match.ts';
+import type { DetectSpec } from '../modules/registry.ts';
 import type { RenderContext } from '../render/context.ts';
+import type { LockImage } from '../updates/pins.ts';
 
 /** Источник правила файрвола (CR-25): any, admin, managed (все серверы), role:<роль>, server:<id>. */
 export type FirewallFrom = 'any' | 'admin' | 'managed' | 'link-exit' | `role:${string}` | `server:${string}`;
@@ -46,6 +50,8 @@ export interface HookInput {
   secrets: Record<string, string>;
   /** Только хук discover поставщика firewall: сырой вывод скрипта чтения состояния. */
   observed?: string;
+  /** Только хук discover остальных модулей (ADR 0008): прочитанное на сервере, detect модуля и его images.lock. */
+  discover?: { inventory: Inventory; detect: DetectSpec; images: LockImage[] };
   /** Только хук grant (CR-22): возможность, права и потребитель. */
   grant?: { capability: string; scopes: string[]; consumer: { module: string; role: string; server: string } };
 }
@@ -61,6 +67,8 @@ export interface HookOutput {
   firewall?: { rules: HookFirewallRule[]; drift?: string[] };
   /** Только хук discover поставщика firewall. */
   firewall_state?: FirewallState;
+  /** Только хук discover модуля с detect: найденные роли. */
+  discovered?: FoundRole[];
   /** Только хук checks: цели пробы и сигналы проверок Orbit. */
   checks?: HookChecks;
 }
@@ -98,6 +106,13 @@ export interface RunOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
 }
+
+const strings = (x: unknown) => Array.isArray(x) && x.every(str);
+const nullable = (x: unknown) => x === null || str(x);
+const validFound = (r: FoundRole): boolean =>
+  !!r && nullable(r.project) && str(r.role) && str(r.image) && nullable(r.version) && nullable(r.version_from) && typeof r.floating === 'boolean' && typeof r.built === 'boolean' &&
+  strings(r.containers) && r.containers.length > 0 && strings(r.differences) && strings(r.partial) && !!r.data && strings(r.data.volumes) && strings(r.data.binds) &&
+  (r.data.database === null || (!!r.data.database && [r.data.database.container, r.data.database.database, r.data.database.user].every(str)));
 
 const validPort = (p: unknown) => Number.isInteger(p) && (p as number) >= 1 && (p as number) <= 65535;
 const validFwRule = (r: HookFirewallRule): boolean =>
@@ -181,6 +196,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         if (parsed.firewall_state !== undefined && !(parsed.firewall_state && typeof parsed.firewall_state === 'object' && Array.isArray(parsed.firewall_state.rules) && parsed.firewall_state.rules.every((r) => r && (r.delete_argv === null || (Array.isArray(r.delete_argv) && r.delete_argv.every((x) => typeof x === 'string')))))) {
           return reject(new HookError(`${label}: поле firewall_state неверной формы`));
         }
+        if (parsed.discovered !== undefined && !(Array.isArray(parsed.discovered) && parsed.discovered.every(validFound))) return reject(new HookError(`${label}: поле discovered неверной формы`));
         // выданные хуком секреты не должны попасть в message (и далее в журнал и SSE)
         if (typeof parsed.message === 'string') parsed.message = mask(parsed.message, [...Object.values(parsed.secrets ?? {}), ...(typeof parsed.secret === 'string' ? [parsed.secret] : [])]);
         resolve(parsed);

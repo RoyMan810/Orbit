@@ -131,6 +131,23 @@ export interface RoleBackup {
   /** Контейнеры приложения, которые останавливаются на время восстановления. */
   stop?: string[];
 }
+/** Признаки роли для принятия существующей установки (ADR 0008). */
+export interface DetectRole {
+  /** Репозитории образа главного контейнера, без тега, docker.io и library. */
+  images: string[];
+  /** Значения метки org.opencontainers.image.source (образ, собранный на сервере). */
+  sources?: string[];
+  /** Переменная env контейнера с версией; должна быть в public_env. */
+  version_env?: string;
+  companions?: { images: string[]; kind: 'postgres' | 'other'; required: boolean }[];
+  /** Файлы, по которым узнаётся статика роли, раздаваемая своим веб-сервером (нужны все). */
+  static_files?: string[];
+}
+export interface DetectSpec {
+  /** Имена несекретных переменных: только их значения читаются на сервере. */
+  public_env?: string[];
+  roles: Record<string, DetectRole>;
+}
 export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options' | 'checks';
 export interface ModuleManifest {
   id: string;
@@ -140,7 +157,7 @@ export interface ModuleManifest {
   provides?: Provision[];
   config_schema?: string;
   checks?: string;
-  detect?: Record<string, unknown>;
+  detect?: DetectSpec;
   hooks?: Partial<Record<HookName, string>>;
   /** Таймаут хука модуля, секунды (по умолчанию в runHook 60). */
   hooks_timeout_s?: number;
@@ -293,6 +310,7 @@ export function loadModules(dir: string): ModuleRegistry {
         }
       }
     }
+    for (const rn of Object.keys(m.detect?.roles ?? {})) if (!m.roles[rn]) err(`detect.roles.${rn}`, `роль не объявлена в модуле "${m.id}"`);
     for (const [h, rel] of Object.entries(m.hooks ?? {})) checkFile(`hooks.${h}`, rel);
     for (const k of ['checks', 'images', 'compatibility'] as const) if (m[k]) checkFile(k, m[k]);
     if (m.config_schema) {
