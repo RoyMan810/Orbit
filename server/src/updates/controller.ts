@@ -1,6 +1,6 @@
 // Обновление контроллера (ТЗ 13, A13, A18; ADR 0007): Komodo Core и periphery контроллера, затем Orbit; periphery серверов отдельным шагом.
 // Orbit не переживает собственный перезапуск, поэтому работу делает скрипт controller-upgrade.sh отдельным юнитом systemd на хосте
-// (механизм controller-restore.ts: systemd-run через терминал Komodo и nsenter, итог result.json, чтение итога Orbit при старте).
+// (как controller-restore.ts: запуск через терминал Komodo и nsenter, итог result.json, чтение итога Orbit при старте).
 // Gatus и ingress контроллера сюда не входят: они обновляются процедурой модуля (updates.sources, module-update.ts) с копией контроллера
 // перед обновлением. Образ бэкапа собирается из Dockerfile модуля backup: обычный план по метке хеша.
 import { spawn } from 'node:child_process';
@@ -31,6 +31,27 @@ import { msg, shellQuote as q } from '../util.ts';
 export const UPGRADE_SUBDIR = 'upgrade';
 export const HOST_UPGRADE_DIR = '/opt/orbit/orbit/data/upgrade';
 export const UPGRADE_UNIT = 'orbit-upgrade';
+/**
+ * Юнит постоянный: после kill (Restart) и перезагрузки (WantedBy) systemd запускает скрипт снова, и тот продолжает с места обрыва.
+ * Без каталога обновления не запускается (Condition). Код 1 = скрипт записал итог сбоя, повторять нечего. After: при выключении скрипт
+ * останавливается раньше Docker.
+ */
+const UNIT_FILE = `[Unit]
+Description=Orbit controller upgrade
+After=docker.service
+ConditionPathExists=${HOST_UPGRADE_DIR}/upgrade.env
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+ExecStart=/bin/bash ${HOST_UPGRADE_DIR}/controller-upgrade.sh ${HOST_UPGRADE_DIR}
+Restart=on-failure
+RestartSec=5
+RestartPreventExitStatus=1
+
+[Install]
+WantedBy=multi-user.target
+`;
 /** Загруженные образы Orbit: на хосте dataDir смонтирован на /opt/orbit/orbit/data. */
 export const IMAGES_SUBDIR = 'orbit-images';
 export const HOST_IMAGES_DIR = '/opt/orbit/orbit/data/orbit-images';
@@ -309,7 +330,12 @@ export async function launchUpgrade(d: Pick<ControllerDeps, 'config' | 'client'>
   await writeFile(join(dir, 'result.json'), JSON.stringify({ state: 'running', started: now, updated: now, steps: [], error: null }), { mode: 0o644 });
   const script = [
     `systemctl is-active --quiet ${UPGRADE_UNIT} && { echo "юнит ${UPGRADE_UNIT} уже работает"; exit 0; }`,
-    `systemd-run --unit ${UPGRADE_UNIT} --collect /bin/bash ${HOST_UPGRADE_DIR}/controller-upgrade.sh ${HOST_UPGRADE_DIR}`,
+    'set -e',
+    `printf %s ${q(UNIT_FILE)} >/etc/systemd/system/${UPGRADE_UNIT}.service`,
+    'systemctl daemon-reload',
+    `systemctl reset-failed ${UPGRADE_UNIT} 2>/dev/null || true`,
+    `systemctl enable --quiet ${UPGRADE_UNIT}`,
+    `systemctl start --no-block ${UPGRADE_UNIT}`,
   ].join('\n');
   const r = await d.client.executeTerminal(d.config.controller!.serverName, hostCommand(script, true), 'orbit-upgrade', 60_000).catch((e: unknown) => {
     // обрыв терминала мог случиться уже после запуска юнита: исход неизвестен, итог покажет result.json

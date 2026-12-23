@@ -115,7 +115,7 @@ describe('запуск', () => {
     expect(getSetting(db, 'controller.upgrade_pending')).toBeNull();
     expect(notified()[0]).toMatchObject({ result: 'failed' });
   });
-  it('с копией: файлы скрипта, юнит systemd-run, окно открыто, процедура идёт; повторный запуск отказан', async () => {
+  it('с копией: файлы скрипта, постоянный юнит systemd, окно открыто, процедура идёт; повторный запуск отказан', async () => {
     const d = deps();
     const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
     const { id, done } = startControllerUpdate(d, plan, 'admin');
@@ -129,7 +129,12 @@ describe('запуск', () => {
     expect(env).toContain('DO_ORBIT=0');
     const [server, cmd] = terminal.mock.calls[1] as [string, string]; // [0] — проверка юнита
     expect(server).toBe('main');
-    expect(decode(cmd)).toContain('systemd-run --unit orbit-upgrade --collect /bin/bash /opt/orbit/orbit/data/upgrade/controller-upgrade.sh');
+    const script = decode(cmd);
+    expect(script).toContain('ExecStart=/bin/bash /opt/orbit/orbit/data/upgrade/controller-upgrade.sh /opt/orbit/orbit/data/upgrade');
+    // после kill и перезагрузки скрипт запускается снова
+    expect(script).toContain('Restart=on-failure');
+    expect(script).toContain('systemctl enable --quiet orbit-upgrade');
+    expect(script).toContain('systemctl start --no-block orbit-upgrade');
     expect(JSON.parse(readFileSync(join(dir, 'upgrade/result.json'), 'utf8')).state).toBe('running');
     expect(await finalizeUpgrade(db, d.config)).toBe(true); // скрипт ещё работает
   });
