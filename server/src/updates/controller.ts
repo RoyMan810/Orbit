@@ -25,7 +25,7 @@ import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVeri
 import { applyLock } from '../apply/apply.ts';
 import { anyUpdating, DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
-import { fetchDigest } from './versions.ts';
+import { fetchDigest, isOlder } from './versions.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
@@ -207,6 +207,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил, версия Core неизвестна: ${msg(e)}`);
     }
     if (from === tag) throw new ControllerRefusal('same_version', `Core уже версии ${tag}.`);
+    // откат Komodo на младший патч официально не подтверждён (решение заказчика 23.12.2026)
+    if (isOlder(tag, from)) throw new ControllerRefusal('downgrade', `Core версии ${from}: вернуться на более раннюю ${tag} нельзя.`);
     // дамп и откат БД идут утилитой km версии работающего Core (from), а не новой
     let kmImage: string;
     try {

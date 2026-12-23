@@ -64,6 +64,9 @@ describe('план', () => {
     expect(await code(planController(deps(), { komodo_tag: '2.3.5' }))).toBe('unverified');
     expect(await code(planController(deps(), { orbit_image: 'x' }))).toBe('no_image');
   });
+  it('версия ниже текущей отклоняется даже с confirm_unverified', async () => {
+    expect(await code(planController(deps(), { komodo_tag: '2.3.3', confirm_unverified: true }))).toBe('downgrade');
+  });
   it('другая minor (2.4.0) несовместима даже с confirm_unverified; та же minor требует подтверждения', async () => {
     expect(await code(planController(deps(), { komodo_tag: '2.4.0', confirm_unverified: true }))).toBe('incompatible');
     expect(await code(planController(deps(), { komodo_tag: '2.4.0' }))).toBe('incompatible');

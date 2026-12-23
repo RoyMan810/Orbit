@@ -123,7 +123,7 @@ const stripV = (t: string) => t.replace(/^v/, '');
 const semver = (t: string) => stripV(t).split('.').map(Number);
 const newestFirst = (a: string, b: string) => { const [x, y] = [semver(a), semver(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); };
 /** a старше b; теги не вида X.Y.Z сравнить нельзя: false. */
-const isOlder = (a: string, b: string) => [a, b].every((t) => /^v?\d+\.\d+\.\d+$/.test(t)) && newestFirst(a, b) > 0;
+export const isOlder = (a: string, b: string) => [a, b].every((t) => /^v?\d+\.\d+\.\d+$/.test(t)) && newestFirst(a, b) > 0;
 
 /**
  * Проверенная версия: тег есть в images.lock модуля для этого образа или совпадает со значением ключа `compat_key` источника образа
