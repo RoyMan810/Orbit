@@ -191,6 +191,14 @@ describe('сверка: prepared, running, юнит', () => {
     expect(existsSync(join(dir, 'transfer', 'main-ctl-daily-20250101T000000Z.tar.gz.age'))).toBe(true); // чужой файл цел
     expect(last()).toBeUndefined();
   });
+  it('скрипт дописал итог, пока проверялся юнит: ok, а не «исход неизвестен»', async () => {
+    const t0 = Date.now();
+    result('running', new Date(t0).toISOString());
+    const unitActive = async () => { result('ok', new Date(t0 + 1000).toISOString()); return false; };
+    expect(await finalizeRestore(db, c(), { now: t0 + 600_000, unitActive })).toBe(false);
+    expect(JSON.parse(last()!.value)).toMatchObject({ state: 'ok' });
+    expect(db.prepare("SELECT status FROM procedures WHERE kind = 'controller.restore'").all()).toEqual([{ status: 'succeeded' }]);
+  });
   it('running: юнит активен или неизвестен — ждём; юнит исчез после паузы или таймаут — исход неизвестен, каталог очищен', async () => {
     const t0 = Date.now();
     result('running', new Date(t0).toISOString());
@@ -292,6 +300,13 @@ describe('маршруты мастера', () => {
     // повторный apply при running: 409, юнит второй раз не запускается
     expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(409);
     expect(term).toHaveBeenCalledOnce();
+  });
+
+  it('загрузка новой копии сбрасывает прежнюю проверенную', async () => {
+    const { key } = await upload();
+    expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key })).statusCode).toBe(200);
+    expect((await req('PUT', `/api/setup/restore/upload?name=${FILE}`, readFileSync(join(dir, 'enc')))).statusCode).toBe(201);
+    expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).json()).toMatchObject({ error: 'not_inspected' });
   });
 
   it('обрыв потока терминала после запуска (Core остановлен скриптом): 202, итог за сверкой', async () => {

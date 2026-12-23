@@ -358,6 +358,9 @@ export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, o
     const idle = now - Date.parse(r.updated);
     const lost = idle > RUNNING_TIMEOUT_MS || (idle > UNIT_GRACE_MS && (await o.unitActive?.()) === false);
     if (!lost) return true;
+    // пока ждали ответ о юните, скрипт мог дописать итог и завершиться
+    const fresh = await readResult(config);
+    if (fresh && fresh.state !== 'running') return finalizeRestore(db, config, o);
     r = { ...r, state: 'failed', error: 'Исход восстановления неизвестен: юнит на хосте больше не работает или давно не отвечает. Проверьте контроллер: journalctl -u orbit-restore; состояние Komodo и Orbit могло измениться частично.' };
     return finishRestore(db, config, r, 'unknown', o.hasKeys);
   }
@@ -378,7 +381,12 @@ async function finishRestore(db: Db, config: Pick<Config, 'dataDir'>, r: Restore
 
 /** Фоновая сверка: каждые 5 с проверяет итог; unitActive (если задан) отличает работающий юнит от исчезнувшего. */
 export function startRestoreWatcher(db: Db, config: Pick<Config, 'dataDir'>, log: { warn(o: object, m: string): void }, unitActive?: () => Promise<boolean | null>): { stop(): void } {
-  const tick = () => void finalizeRestore(db, config, { unitActive }).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка восстановления контроллера'));
+  let busy = false; // проверка юнита бывает дольше периода: два тика записали бы итог дважды
+  const tick = () => {
+    if (busy) return;
+    busy = true;
+    void finalizeRestore(db, config, { unitActive }).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка восстановления контроллера')).finally(() => { busy = false; });
+  };
   tick();
   const timer = setInterval(tick, 5000);
   timer.unref();
@@ -420,6 +428,7 @@ export function registerControllerRestore(app: FastifyInstance, d: RestoreRouteD
       if (!name.includes('-ctl-')) return err(reply, 422, 'wrong_scope', 'Нужна копия контроллера: в имени файла должно быть «-ctl-».');
       try {
         if ((await readResult(d.config))?.state === 'running') return err(reply, 409, 'restore_running', 'Восстановление уже выполняется.');
+        prepared = null; // новая копия: применить прежнюю проверенную больше нельзя
         const row = await receiveFile({ db: d.db, config: d.config }, request.body as Readable, name, 'upload');
         d.db.prepare('DELETE FROM transfers WHERE id = ?').run(row.id); // записи нет: файл учтён маркером prepared и удаляется очисткой
         await writeMarker(d.config, row.file);

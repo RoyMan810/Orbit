@@ -27,6 +27,8 @@ const cookieOpts = { httpOnly: true, secure: true, sameSite: 'strict', path: '/'
 
 // shortcut: сессии и счётчики неудач в памяти процесса, теряются при перезапуске Orbit
 // (JWT Komodo нельзя писать в SQLite и логи, ТЗ 17); счётчики чистятся таймером раз в минуту.
+/** Сессия без запросов дольше суток удаляется: JWT Komodo живёт сутки. */
+const SESSION_IDLE_MS = 86_400_000;
 export interface Session { username: string; jwt: string; checkedAt: number }
 interface Pending { cookie: string; username: string; expires: number }
 
@@ -63,7 +65,7 @@ export interface AuthHandle {
 }
 
 export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps, orbitDomain = ''): Promise<AuthHandle> {
-  const handle: AuthHandle = { anyJwt: () => sessions.values().next().value?.jwt ?? null, onLogin: [] };
+  const handle: AuthHandle = { anyJwt: () => [...sessions.values()].sort((a, b) => b.checkedAt - a.checkedAt)[0]?.jwt ?? null, onLogin: [] };
   await app.register(fastifyCookie);
   const sessions = new Map<string, Session>();
   const pendings = new Map<string, Pending>();
@@ -103,6 +105,7 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
       if (recent.length) fails.set(k, recent);
       else fails.delete(k);
     }
+    for (const [id, s] of sessions) if (now - s.checkedAt > SESSION_IDLE_MS) sessions.delete(id);
   }, 60_000);
   sweep.unref();
   app.addHook('onClose', async () => clearInterval(sweep));
