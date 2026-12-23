@@ -122,6 +122,9 @@ export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
 /** Есть ли принятая установка хоть в одной из топологий. */
 export const hasAdopted = (...topologies: (Topology | null)[]): boolean => topologies.some((t) => t?.servers.some((s) => s.adopted?.length || s.adopted_static?.length));
 
+/** Роль сервера принята (проектом или файлами): шаблоны Orbit к ней не применяются. */
+export const isAdopted = (s: TopologyServer, role: string): boolean => !!s.adopted?.some((a) => Object.hasOwn(a.roles, role)) || !!s.adopted_static?.some((a) => a.role === role);
+
 export function emptyTopology(adminAllowFrom: string[] = []): Topology {
   return { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: adminAllowFrom } };
 }

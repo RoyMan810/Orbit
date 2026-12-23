@@ -13,7 +13,7 @@ import { enqueue } from '../notifier/queue.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type ImagePin } from '../render/render.ts';
-import type { Topology } from '../topology/types.ts';
+import { type Topology, isAdopted } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { isUpgrading } from './controller.ts';
 import { currentOf, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
@@ -137,6 +137,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   const pins = pinsWith(readPins(d.db), req.module, req.image, target);
   // затронутые стеки: те, чей отрисованный compose ссылается на образ
   const stacks = stacksUsing(t, d.registry, req.module, req.image);
+  if (!stacks.length && placedRoles(t, d.registry).some((p) => p.moduleId === req.module && isAdopted(p.server, p.name))) throw new UpdateRefusal('adopted', `Роли модуля ${req.module} приняты с существующей установкой: Orbit их пока не обновляет, обновите образ на сервере сами.`);
   if (!stacks.length) throw new UpdateRefusal('no_stacks', `Образ ${req.image} не используется ни одной ролью модуля ${req.module} в применённой топологии.`);
   // фон: хукам обновления нужны сохранённые секреты ролей; проверка до любых изменений (копия, окно, выкатка)
   if (req.auto) {

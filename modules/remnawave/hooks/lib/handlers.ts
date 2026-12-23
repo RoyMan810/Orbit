@@ -286,6 +286,41 @@ export const health: Handler = async (input, deps) => {
   return ok();
 };
 
+// ---- adopt (ADR 0008): права токена и сопоставление нод; в панель ничего не пишет
+
+/** Право и запрос, которым Orbit пользуется на уровне «Наблюдение». */
+const OBSERVE_RIGHTS = [['system:read', '/api/system/metadata'], ['nodes:read', '/api/nodes'], ['config-profiles:read', '/api/config-profiles'], ['users:read', '/api/users?start=0&size=1']] as const;
+
+export const adopt: Handler = async (input, deps) => {
+  const ctx = need(input);
+  const token = input.secrets.API_TOKEN;
+  if (!token) return fail('Не задан API-токен панели: создайте его в панели Remnawave (раздел API-токены) и введите в Orbit');
+  const c = clientOf(input, deps);
+  await c.resolve();
+  if (input.role === 'panel') {
+    const lack: string[] = [];
+    try {
+      for (const [scope, path] of OBSERVE_RIGHTS) if (!(await c.permitted(token, path))) lack.push(scope);
+    } catch (e) {
+      if (e instanceof PanelError && e.status === 401) return fail('Панель отклонила API-токен: он отозван или истёк');
+      throw e;
+    }
+    if (lack.length) return fail(`Токену панели не хватает прав: ${lack.join(', ')}. Создайте токен с этими правами`);
+    const servers = (ctx.placed_roles.node ?? []).map((id) => ({ id, address: ctx.server_addresses[id] }));
+    const nodes = (await c.listNodes(token)).map((n) => ({ name: n.name, server: servers.find((s) => s.address === n.address)?.id }));
+    const linked = nodes.filter((n) => n.server).map((n) => `${n.name} на сервере ${n.server}`);
+    const alien = nodes.filter((n) => !n.server).map((n) => n.name);
+    return ok(`Токен принят. Ноды панели: ${linked.join(', ') || 'связанных с серверами Orbit нет'}${alien.length ? `; без сервера в Orbit: ${alien.join(', ')}` : ''}`);
+  }
+  if (input.role === 'node') {
+    const name = String(ctx.role_config.name || input.server);
+    const n = findNode(await c.listNodes(token), name, ctx.server.address);
+    if (!n) return { status: 'degraded', message: `Нода сервера ${input.server} не найдена в панели ни по имени "${name}", ни по адресу ${ctx.server.address ?? '(не задан)'}: её состояние в панели не проверяется` };
+    return ok(`Нода "${n.name}" найдена в панели`);
+  }
+  return ok();
+};
+
 // ---- remove
 
 export const remove: Handler = async (input, deps) => {

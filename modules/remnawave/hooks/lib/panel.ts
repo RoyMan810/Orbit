@@ -189,6 +189,16 @@ export class PanelClient {
       throw e;
     }
   }
+  /** false: 403, у токена нет права на запрос. 401 (токен отозван или истёк) и прочие отказы бросаются. */
+  async permitted(token: string, path: string): Promise<boolean> {
+    try {
+      await this.call('GET', path, { token });
+      return true;
+    } catch (e) {
+      if (e instanceof PanelError && e.status === 403) return false;
+      throw e;
+    }
+  }
   async keygen(token: string): Promise<string> {
     return (await this.call<{ secretKey: string }>('GET', '/api/keygen', { token })).secretKey;
   }

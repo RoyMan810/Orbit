@@ -134,10 +134,10 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
 export const v6Off = (state: { ipv6?: boolean | null }, from: string | null) => state.ipv6 === false && !!from?.includes(':');
 export const v6OffWarning = (server: string) => `IPv6 в UFW выключен (IPV6=no) на сервере ${server}: v6 не фильтруется, правила с источником IPv6 пропущены`;
 
-/** Различия: add = желаемые, которых нет; remove = наблюдаемые orbit:-правила, чей ключ (порт, proto, источник) не желаем. Метка не в ключе: ufw при add с тем же ключом сам перепишет её. Чужие правила не трогаются. */
-export function diffRules(desired: RuleLine[], observed: ObservedRule[]): { add: RuleLine[]; remove: ObservedRule[] } {
+/** Различия: add = желаемые, которых нет; remove = наблюдаемые orbit:-правила, чей ключ (порт, proto, источник) не желаем. Метка не в ключе: ufw при add с тем же ключом сам перепишет её. Чужие правила не трогаются. keep: метки снятых с управления ролей, их контейнеры работают, поэтому правила остаются. */
+export function diffRules(desired: RuleLine[], observed: ObservedRule[], keep: Set<string> = new Set()): { add: RuleLine[]; remove: ObservedRule[] } {
   const mine = observed.filter((o) => o.comment?.startsWith(ORBIT_PREFIX));
   const have = new Map(mine.map((o) => [ruleKey(o), o.comment!.slice(ORBIT_PREFIX.length)]));
   const want = new Set(desired.map(ruleKey));
-  return { add: desired.filter((d) => have.get(ruleKey(d)) !== d.tag), remove: mine.filter((o) => !want.has(ruleKey(o))) };
+  return { add: desired.filter((d) => have.get(ruleKey(d)) !== d.tag), remove: mine.filter((o) => !want.has(ruleKey(o)) && !keep.has(o.comment!.slice(ORBIT_PREFIX.length))) };
 }

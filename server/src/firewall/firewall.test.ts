@@ -134,6 +134,17 @@ describe('шаг firewall.apply в плане', () => {
     expect(s.data!.remove).toEqual([]);
     expect((s.data!.add as { comment: string }[]).map((a) => a.comment)).toEqual(['orbit:ingress']);
   });
+  it('внешний ingress: действующие правила 80 и 443 сохраняются, об отсутствующих предупреждение', () => {
+    const t = topo();
+    t.servers.find((x) => x.id === 'main')!.ingress = 'external';
+    const run = (rules: string[], topology = t) => plan({ main: info({ state: { ...enabled, enabled: false, rules: rules.map((r) => parseRule(r)) } }) }, topology);
+    expect(run(['ufw allow 443/tcp']).warnings!.join()).toContain('правила UFW для 80/tcp не найдены');
+    const both = run(['ufw allow 80/tcp', 'ufw allow from 192.0.2.7 to any port 443 proto tcp']);
+    expect(both.warnings?.join() ?? '').not.toContain('внешний ingress');
+    expect(fwStep(both)!.data!.remove).toEqual([]);
+    expect(run(['ufw allow 80/tcp', 'ufw deny 443/tcp']).warnings!.join()).toContain('443/tcp не найдены');
+    expect(run([], topo()).warnings?.join() ?? '').not.toContain('внешний ingress');
+  });
   it('UFW включён, но incoming не deny: шаг есть, опасный; IPv6 выключен: предупреждение', () => {
     const enabledAllow = { ...state(), rules: [], enabled: true, defaults: { incoming: 'allow', outgoing: 'allow', routed: 'deny' }, ipv6: false };
     const p = plan({ main: info({ state: enabledAllow, desired: [] }) });

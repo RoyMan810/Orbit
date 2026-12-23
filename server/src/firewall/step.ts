@@ -2,7 +2,7 @@
 import { isIP } from 'node:net';
 import type { PortOrRange } from '../hooks/runner.ts';
 import type { Step } from '../plan/plan.ts';
-import type { Topology } from '../topology/types.ts';
+import { EXTERNAL_INGRESS, type Topology } from '../topology/types.ts';
 import { sshPort, sshSources } from '../topology/validate.ts';
 import { diffRules, ORBIT_PREFIX, ruleKey, ruleSource, v6Off, v6OffWarning, type RuleLine } from './desired.ts';
 import type { FirewallInfo } from './observe.ts';
@@ -32,7 +32,7 @@ function invalid(add: FirewallAddLine[], remove: string[][], sshFrom: (string | 
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 
 /** Шаг файрвола сервера с manage или предупреждение, почему шага нет. Состояние не прочитано: шага нет, предупреждение (остальной план строится). */
-export function firewallStep(t: Topology, server: string, f: FirewallInfo): { step?: Step; warnings: string[] } {
+export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep: Set<string> = new Set()): { step?: Step; warnings: string[] } {
   // один недоступный сервер не должен останавливать план остальных; правила сервера при этом не меняются
   if (f.error || !f.state) return { warnings: [`файрвол сервера ${server} не прочитан, шаг пропущен: ${f.error ?? 'нет данных'}`] };
   if (f.skip) return { warnings: [`шаг файрвола сервера ${server} пропущен: ${f.skip}`] };
@@ -42,7 +42,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
 
   if (s.docker?.backend === 'nftables') warnings.push(`Docker на сервере ${server} с бэкендом nftables: DOCKER-USER не действует, опубликованные порты подчиняются FORWARD UFW (ТЗ 11)`);
   if (s.ipv6 === false) warnings.push(v6OffWarning(server));
-  const diffed = diffRules(f.desired, s.rules);
+  const diffed = diffRules(f.desired, s.rules, keep);
   const add = diffed.add.filter((r) => !v6Off(s, r.from));
   // правило без разобранной формы удаления автоматически не удаляется
   const deletable = <T extends { raw: string; delete_argv?: string[] | null }>(list: T[]) =>
@@ -58,6 +58,13 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
   const outgoingChange = !!s.defaults && s.defaults.outgoing !== 'allow';
   const defaultsChange = incomingChange || outgoingChange;
   if (!enabling && !defaultsChange && !add.length && !remove.length && !foreign.length) return { warnings };
+
+  // кому открыт чужой ingress, Orbit не знает: действующие правила остаются, а их отсутствие видно до применения
+  if (t.servers.find((x) => x.id === server)?.ingress === EXTERNAL_INGRESS) {
+    const covers = (r: { port: PortOrRange; proto: string }, p: number) => r.proto !== 'udp' && (typeof r.port === 'number' ? r.port === p : r.port[0] <= p && p <= r.port[1]);
+    const closed = [80, 443].filter((p) => ![...f.desired, ...s.rules.filter((r) => /^ufw (allow|limit) /.test(r.raw) && ![...foreign, ...remove].some((x) => x.raw === r.raw))].some((r) => covers(r, p)));
+    if (closed.length) warnings.push(`на сервере ${server} внешний ingress, а правила UFW для ${closed.join(' и ')}/tcp не найдены (правила по имени приложения, например «Nginx Full», и списки портов не разбираются): если сайты или сертификаты используют эти порты, после применения они закроются. Добавьте правила на сервере сами`);
+  }
 
   const addLines: FirewallAddLine[] = add.map((a) => ({ port: a.port, proto: a.proto, from: a.from, comment: ORBIT_PREFIX + a.tag }));
   const removeArgv = [...remove, ...foreign].map((r) => r.delete_argv!);

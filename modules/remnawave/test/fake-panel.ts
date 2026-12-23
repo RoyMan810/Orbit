@@ -110,6 +110,8 @@ export function fakePanel(opts: { base?: string } = {}) {
     }
     if (method === 'GET' && path === '/api/users') {
       if (state.usersListFails) return json(500);
+      const denied = needScope('users:read');
+      if (denied) return denied;
       const q = new URLSearchParams(search);
       const start = Number(q.get('start') ?? 0);
       return json(200, { total: state.users.length, users: state.users.slice(start, start + Number(q.get('size') ?? 100)) });

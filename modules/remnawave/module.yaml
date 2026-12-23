@@ -99,6 +99,7 @@ detect:
       images: [remnawave/subscription-page]
 hooks:
   discover: hooks/discover.ts
+  adopt: hooks/adopt.ts
   install: hooks/install.ts
   wire: hooks/wire.ts
   grant: hooks/grant.ts

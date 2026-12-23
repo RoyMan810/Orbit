@@ -78,7 +78,7 @@
 | checks / panel | CR-28 п. 5, 6; только чтение API панели, вызывается один раз на панель (другие роли: пустой результат). `probe_targets`: по связи подписка monitor `https://<домен подписки>/<префикс>/<shortUuid>/json`, адрес сервера `from`, `expected_exit_ip`. Сигналы: `panel.api`; `node.<сервер>` (подключена ли нода; отключена администратором: ok с пометкой); `c3.<связь>.monitor` и `c3.<связь>.service-user` (ACTIVE, срок `expireAt`, лимит трафика); `c3.<связь>.credentials` (vlessUuid служебного пользователя равен id в vless outbound профиля ноды-входа, плоская форма и `vnext`; для hysteria2 равен `streamSettings.hysteriaSettings.auth` в hysteria outbound: панель кладёт vlessUuid в auth inbound, проверено на стенде M5 по подписке `/json` служебного пользователя; без `service_user` не выдаётся). Панель недоступна или токен отклонён: один сигнал `panel.api` fail, целей пробы нет |
 | options / panel | дополнительно `service_user`: имена пользователей панели для поля `links[].service_user` |
 
-Не реализовано: `discover`, `adopt`, `upgrade_pre`, `upgrade_post` (M3 и позже).
+Не реализовано: `upgrade_pre`, `upgrade_post` (M3 и позже).
 
 ## Мониторинг
 
@@ -146,3 +146,5 @@ Scopes токена Orbit: `nodes:*`, `keygen:read`, `config-profiles:read`, `us
 - Версия: переменная образа панели, метка, тег, совпадение digest с `images.lock`; иначе «неизвестно».
 - «Частично»: в проекте панели нет PostgreSQL (внешняя БД), их несколько, данные БД не на именованном томе или в проекте несколько ролей.
 - Нода и Subscription Page распознаются на любом сервере, панель рядом не нужна.
+
+Хук `adopt` только читает API панели. Роль panel: проверяет токен и права `system:read`, `nodes:read`, `config-profiles:read`, `users:read`, недостающие называет, и сопоставляет ноды панели с серверами Orbit по адресу. Роль node: ищет свою ноду в панели, не нашла: degraded, принятие продолжается.

@@ -2,6 +2,7 @@
 import { request } from 'node:https';
 import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
+import { applyAdopt, applyRelease, readAdoptedStacks, sameInstall, snapshotProject, type Snapshot } from '../adoption/stacks.ts';
 import { applyFirewall, type FirewallApplyDeps } from '../firewall/apply.ts';
 import { runCheck } from '../firewall/check.ts';
 import { collectFirewall } from '../firewall/observe.ts';
@@ -251,10 +252,32 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     clearRotated(db, synced);
     return hidden;
   };
+  // принятие и снятие (ADR 0008): контейнеры проектов до первого шага процедуры, сверяются после каждого своего шага
+  let snapshots: Map<string, Snapshot | null> | undefined;
+  const takeSnapshots = async (): Promise<void> => {
+    const out = new Map<string, Snapshot | null>();
+    try {
+      const mine = plan.steps.filter((y) => y.kind === 'stack.adopt' || y.kind === 'stack.release');
+      const servers = mine.length ? new Set((await client.listServers()).map((x) => x.name)) : new Set<string>();
+      // сервер удалён из Komodo: снять с управления всё равно нужно, иначе не прошло бы ни одно применение
+      for (const x of mine) if (x.kind === 'stack.release' && !servers.has(x.server)) out.set(x.stack, null); else out.set(x.stack, await snapshotProject(d, x.server, x.data!.project as string));
+    } catch (e) {
+      throw new PlanError(`Ничего не изменено: ${msg(e)}`);
+    }
+    snapshots = out;
+  };
   const exec = async (s: Step): Promise<string | undefined> => {
+    if (!snapshots) await takeSnapshots();
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
+    // второй рубеж после плана: стек чужой установки этими шагами не меняется никогда
+    if (['stack.create', 'stack.update', 'stack.deploy', 'stack.remove', 'file.write', 'ingress.switch', 'reload'].includes(s.kind) && readAdoptedStacks(db).some((x) => !x.released && (x.stack === s.stack || (data.config && sameInstall(x, s.server, data.config))))) throw new PlanError(`Стек ${s.stack} принадлежит принятой установке: шаг ${s.kind} для него запрещён`);
     switch (s.kind) {
+      case 'stack.adopt':
+        await applyAdopt(d, s, snapshots!.get(s.stack)!);
+        return;
+      case 'stack.release':
+        return await applyRelease(d, s, snapshots!.get(s.stack) ?? null);
       case 'variable.create': {
         const value = produced.get(data.name as string);
         if (value === undefined) throw new PlanError(`Хук install не вернул значение секрета ${String(data.secret)} (нужна роль с хуком install)`);
@@ -400,7 +423,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             else await saveVariable(client, variableName(moduleId, k), v);
           }
         }
-        return out.status === 'degraded' ? out.message : undefined;
+        return out.status === 'degraded' || data.hook === 'adopt' ? out.message : undefined;
       }
     }
   };
