@@ -155,6 +155,15 @@ export function isUnknownOutcome(e: unknown): boolean {
 /** Хвост очереди терминала «сервер/имя»: общий для всех клиентов процесса. */
 const terminalQueue = new Map<string, Promise<void>>();
 
+/**
+ * Komodo пишет команду в терминал, не дожидаясь готовности bash. Пока он запускается, ядро обрезает строку до 4095 символов:
+ * конец команды теряется, и запрос висит до таймаута (стенд M7). Поэтому длинная команда идёт короткими строками base64.
+ */
+export function shortLines(command: string): string {
+  if (Buffer.byteLength(command) <= 3000) return command;
+  return `eval "$(echo '${Buffer.from(command, 'utf8').toString('base64').replace(/.{1000}(?=.)/g, '$&\n')}' | base64 -d)"`;
+}
+
 export class KomodoClient {
   private readonly opts: KomodoOptions;
   constructor(opts: KomodoOptions) {
@@ -376,7 +385,7 @@ export class KomodoClient {
     const res = await this.post('/terminal/execute', {
       target: { type: 'Server', params: { server } },
       terminal,
-      command,
+      command: shortLines(command),
       init: { command: 'bash', recreate: 'Always' },
     }, timeoutMs);
     // TODO(не подтверждено): потоковое чтение по мере прихода; здесь читаем тело целиком
