@@ -16,8 +16,11 @@ const PERI_NEW = 'ghcr.io/moghtech/komodo-periphery:2.3.5@sha256:new';
 const ORBIT_NEW = 'orbit:new';
 
 // STUB_FAIL: подстрока аргументов, при которой docker падает. STUB_CORE_BAD: Core с новым compose не отвечает; STUB_CORE_BAD_ALWAYS: пока не было km restore.
+// STUB_KILL: подстрока аргументов, при STUB_KILL_N-м вызове с которой скрипт убивается SIGKILL. Новый Orbit при старте «мигрирует» базу.
 const DOCKER = `#!/bin/bash
 echo "$*" >>"$STUB_LOG"
+if [[ "$*" == *"up -d orbit"* ]] && grep -q 'image: orbit:new' "$STUB_OC"; then echo NEWDB >"$STUB_DB"; fi
+if [ -n "\${STUB_KILL:-}" ] && [[ "$*" == *"$STUB_KILL"* ]] && [ "$(grep -cF -- "$STUB_KILL" "$STUB_LOG")" = "\${STUB_KILL_N:-1}" ]; then kill -9 $PPID; exit 1; fi
 if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then exit 1; fi
 case "$*" in
   *"km database backup"*) echo x >"$STUB_DUMP/t1.gz"; [ "\${STUB_NO_COUNTS:-0}" = 1 ] || { echo "2026-12-18T10:00:00Z  INFO [Server]: Backed up 6 items"; echo "2026-12-18T10:00:00Z  INFO [Stack]: Backed up 3 items"; } ;;
@@ -57,11 +60,13 @@ function setup() {
   for (const f of ['docker', 'curl', 'sleep']) chmodSync(join(stubs, f), 0o755);
 }
 
-function run(env: Record<string, string> = {}) {
+/** Новый запуск; resume: тот же каталог после обрыва, как его перезапускает systemd. */
+function run(env: Record<string, string> = {}, resume = false) {
+  if (!resume) rmSync(join(work, 'started'), { force: true });
   const r = spawnSync('bash', [posix(SCRIPT), posix(work)], {
     env: {
       ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_UPGRADE_ROOT: posix(root), ORBIT_UPGRADE_SHM: posix(dir), WAIT_SECS: '4', STABLE_SECS: '0',
-      STUB_LOG: posix(join(dir, 'docker.log')), STUB_DUMP: posix(join(root, 'upgrade-tmp/km-dump')), STUB_IMG_ID: 'sha256:id1', STUB_KC: posix(KC()), STUB_OC: posix(OC()), ...env,
+      STUB_LOG: posix(join(dir, 'docker.log')), STUB_DUMP: posix(join(root, 'upgrade-tmp/km-dump')), STUB_IMG_ID: 'sha256:id1', STUB_KC: posix(KC()), STUB_OC: posix(OC()), STUB_DB: posix(join(root, 'orbit/data/orbit.db')), ...env,
     },
     encoding: 'utf8',
   });
@@ -108,6 +113,53 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(run().result.state).toBe('ok');
     expect(existsSync(join(root, 'upgrade-tmp'))).toBe(false);
     expect(existsSync(join(work, 'km-dump'))).toBe(false);
+  });
+
+  it.each(['km database backup', 'pull core', 'up -d core', 'stop orbit', 'up -d orbit'])('SIGKILL на «%s»: продолжение доводит обновление до конца, Orbit запущен', (point) => {
+    const killed = run({ STUB_KILL: point });
+    expect(killed.result.state).toBe('running');
+    const { r, result, log } = run({}, true);
+    expect(r.status, r.stderr).toBe(0);
+    expect(result.state).toBe('ok');
+    expect(names(result)).toEqual(['dump', 'komodo', 'orbit']);
+    expect(log.lastIndexOf('up -d orbit')).toBeGreaterThan(log.lastIndexOf('stop orbit'));
+    expect(existsSync(join(root, 'upgrade-tmp'))).toBe(false);
+  });
+
+  it('SIGKILL после замены образа Orbit, новый Orbit нездоров: продолжение возвращает базу до миграции', () => {
+    run({ STUB_KILL: 'up -d orbit' });
+    expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('NEWDB\n');
+    const { result } = run({ STUB_ORBIT_BAD: '1' }, true);
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false, rolled_back: true });
+    expect(readFileSync(OC(), 'utf8')).toContain('image: orbit:old');
+    expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('OLDDB');
+  });
+
+  it('SIGKILL посреди отката Orbit: откат повторяется, обновление заново не начинается', () => {
+    run({ STUB_ORBIT_BAD: '1', STUB_KILL: 'up -d orbit', STUB_KILL_N: '2' });
+    put(join(root, 'orbit/data/orbit.db'), 'PART'); // недокопированная база
+    const { result } = run({}, true);
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false, rolled_back: true });
+    expect(readFileSync(OC(), 'utf8')).toContain('image: orbit:old');
+    expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('OLDDB');
+  });
+
+  it('SIGKILL посреди восстановления БД Komodo: Core на недовосстановленной БД не принимается, дамп восстанавливается снова', () => {
+    run({ STUB_CORE_BAD: '1', STUB_CORE_BAD_ALWAYS: '1', STUB_KILL: 'km database restore' });
+    const { result, log } = run({}, true); // Core теперь отвечает
+    expect(result.error).toContain('восстановлена из дампа');
+    expect(log.match(/km database restore/g)).toHaveLength(2);
+    expect(log.match(/km database backup/g)).toHaveLength(1);
+    expect(readFileSync(KC(), 'utf8')).toContain(CORE_OLD);
+  });
+
+  it('перезапуск после записанного итога ничего не делает', () => {
+    run({ STUB_ORBIT_BAD: '1' });
+    rmSync(join(dir, 'docker.log'));
+    const { r, result, log } = run({}, true);
+    expect(r.status).toBe(0);
+    expect(result.state).toBe('failed');
+    expect(log).toBe('');
   });
 
   it('cp снимка базы Orbit упал: отказ до смены образа, живая база и compose на месте', () => {
