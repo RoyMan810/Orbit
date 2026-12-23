@@ -18,11 +18,7 @@
 
 ## Открытые
 
-## CR-35. Пример `detect` в манифесте (раздел 7) · предложено 24.12.2026
-
-- Сейчас: `detect: {images: [bedolaga-dev/*], compose_labels: []}   # признаки для принятия`
-- Предлагается: `detect: {public_env: [POSTGRES_USER, POSTGRES_DB], roles: {bot: {images: [ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot], sources: ["https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot"]}}}   # признаки для принятия по ролям`
-- Основание: маска `bedolaga-dev/*` не отличает бота от кабинета; образ бота, собранный на сервере, называется `<проект>-<служба>` и узнаётся только по метке источника (docs/m7/stand-results.md, работа 2). На поведение, описанное в ТЗ, не влияет.
+(нет)
 
 ## Внесённые в ТЗ
 
@@ -49,5 +45,6 @@
 | CR-32 | DNS-01 убран из версии 1.0, остаются HTTP-01 и свой сертификат | 1.12 (24.12.2026) |
 | CR-33 | Принятие: «Наблюдение» и «Управление» в версии 1.0, уровень на compose-проект, закрепление версии в override-файле, расхождения | 1.13 (24.12.2026) |
 | CR-34 | Кабинет без контейнера (`adopted_static`), каскад через внешний ingress на 443 | 1.14 (24.12.2026) |
+| CR-35 | Пример `detect` в манифесте: признаки по ролям | 1.15 (24.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. Следующий номер: CR-34.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. Следующий номер: CR-34.

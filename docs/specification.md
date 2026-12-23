@@ -1,6 +1,6 @@
 # Техническое задание: Orbit, платформа управления VPN-инфраструктурой на Remnawave и Bedolaga
 
-Версия 1.14 · 24.12.2026 · Адресат: разработчик. Изменения относительно 1.0 (09.12.2026), 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.12 и 1.13 перечислены в конце, в разделе «История изменений».
+Версия 1.15 · 24.12.2026 · Адресат: разработчик. Изменения относительно 1.0 (09.12.2026), 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.12, 1.13 и 1.14 перечислены в конце, в разделе «История изменений».
 
 ## 1. Цель и пользователь
 
@@ -215,7 +215,7 @@ backup:
   postgres: [{service: db, database: bedolaga}]
   volumes: [bedolaga_data]
 checks: checks/gatus.yaml           # только endpoints
-detect: {images: [bedolaga-dev/*], compose_labels: []}   # признаки для принятия
+detect: {public_env: [POSTGRES_USER, POSTGRES_DB], roles: {bot: {images: [ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot], sources: ["https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot"]}}}   # признаки для принятия по ролям
 hooks: {install: hooks/install, wire: hooks/wire, health: hooks/health, discover: hooks/discover, adopt: hooks/adopt, upgrade_pre: hooks/upgrade_pre, upgrade_post: hooks/upgrade_post, remove: hooks/remove, options: hooks/options, firewall: hooks/firewall, checks: hooks/checks}
 images: images.lock                 # образы, закреплённые по digest
 compatibility: compat.yaml          # проверенные версии зависимостей
@@ -617,6 +617,12 @@ compatibility: compat.yaml          # проверенные версии зав
 - **Ревизия.** Сохранённая версия конфигурации в журнале.
 
 ## История изменений
+
+**1.15 (24.12.2026), пример `detect` в манифесте.** Основание: docs/m7/stand-results.md (работа 2), решение заказчика 24.12.2026.
+
+| CR | Суть | Разделы |
+| --- | --- | --- |
+| CR-35 | Признаки принятия задаются для каждой роли: образы и метки источника, список несекретных переменных | 7 |
 
 **1.14 (24.12.2026), кабинет без контейнера и каскад через внешний ingress.** Основание: просмотр реальной установки, официальный README кабинета Bedolaga, решения заказчика 24.12.2026.
 
