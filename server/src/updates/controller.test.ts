@@ -229,6 +229,7 @@ describe('итог после перезапуска Orbit', () => {
     writeResult(d, { state: 'running' });
     expect(await finalizeUpgrade(db, d.config)).toBe(true);
     writeResult(d, { state: 'running', updated: '2020-01-01T00:00:00.000Z' });
+    expect(await finalizeUpgrade(db, d.config, undefined, 1000)).toBe(true); // Orbit только запустился: скрипт ещё продолжит
     expect(await finalizeUpgrade(db, d.config)).toBe(false);
     expect(proc(id).status).toBe('unknown');
   });

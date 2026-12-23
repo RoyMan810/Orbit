@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Восстановление контроллера из бэкапа (ТЗ 14.2, A12; порядок проверен на стенде M6, docs/m6/stand-results.md S4).
-# Работает на хосте контроллера отдельным юнитом systemd (`systemd-run --unit orbit-restore --collect`, стенд S7): юнит переживает
-# остановку Core, periphery и Orbit. Запускает Orbit: server/src/setup/controller-restore.ts кладёт скрипт и данные в <каталог>.
+# Работает на хосте контроллера отдельным юнитом orbit-restore.service: юнит переживает остановку Core, periphery и Orbit (стенд S7), а после
+# kill или перезагрузки systemd запускает скрипт снова. Обрыв на шагах 1-6: они повторяются с начала (все данные берутся из архива),
+# позже: готовые шаги пропускаются. Запускает Orbit: server/src/setup/controller-restore.ts кладёт скрипт и данные в <каталог>.
 # Использование: controller-restore.sh <каталог>. В каталоге: backup/ (распакованный архив), restore.env (KM_IMAGE, HAS_KEYS),
 # km-expect.txt (счётчики km из manifest.json: имя<TAB>число), entries.tsv (роль<TAB>каталог на хосте<TAB>имя в архиве).
 # Итог по шагам пишется в <каталог>/result.json.
@@ -22,12 +23,18 @@ RESULT=$DIR/result.json
 
 umask 077
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-STEPS=""
-WARNS=""
+# state running в result.json пишет Orbit перед запуском; итог ok или failed значит, что продолжать нечего
+if grep -qE '^\{"state":"(ok|failed)"' "$RESULT" 2>/dev/null; then exit 0; fi
+STEPS=$(sed -n 's/.*"steps":\[\(.*\)\],"error":.*/\1/p' "$RESULT" 2>/dev/null)
+WARNS=$(sed -n 's/.*"warnings":\[\(.*\)\],"recovery":.*/\1/p' "$RESULT" 2>/dev/null)
+has_step() { case "$STEPS" in *"\"step\":\"$1\",\"ok\":true"*) return 0 ;; esac; return 1; }
+has_step up || { STEPS=""; WARNS=""; }
 RECOVERY=""
 ROLLBACK=0
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+# ненулевой код: иначе systemd счёл бы SIGTERM чистым завершением и не запустил скрипт снова
+trap 'exit 143' TERM
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 clean() { printf %s "$1" | tr -d '"\\\000-\037' | cut -c1-500; }
@@ -80,94 +87,100 @@ rollback_installer() {
   dc down -v >/dev/null 2>&1 || return 1
   dc up -d >/dev/null 2>&1
 }
-ROLLBACK=1
+if ! has_step up; then
+  ROLLBACK=1
+  sync # архив и состояние установщика на диске до удаления БД: с них начинает продолжение
+  # от прерванного запуска могли остаться km (держит сеть komodo_default, и down не удался бы) и файл с паролем БД
+  docker rm -f orbit-restore-km >/dev/null 2>&1
+  rm -f "$SHM"/orbit-restore.*
 
-# 1. Тома БД установщика новые и пустые: убираем (ТЗ 14.2: восстановление только в пустую БД)
-dc down -v >/dev/null 2>&1 || fail down "docker compose down -v не удался"
-docker volume inspect komodo_postgres-data >/dev/null 2>&1 && fail down "том БД Komodo остался после down -v: восстановление только в пустую БД"
-ok_step down
+  # 1. Тома БД установщика новые и пустые: убираем (ТЗ 14.2: восстановление только в пустую БД)
+  dc down -v >/dev/null 2>&1 || fail down "docker compose down -v не удался"
+  docker volume inspect komodo_postgres-data >/dev/null 2>&1 && fail down "том БД Komodo остался после down -v: восстановление только в пустую БД"
+  ok_step down
 
-# 2. Прежние окружение и секреты Komodo (без них пароль БД и JWT не совпадут с дампом)
-install -d -m 700 "$KOMODO/secrets"
-install -m 600 "$SRC/files/komodo.config/compose.env" "$KOMODO/compose.env" || fail env "нет compose.env в архиве"
-cp -a "$SRC/files/komodo.config/secrets/." "$KOMODO/secrets/" || fail env "нет secrets Komodo в архиве"
-chmod 700 "$KOMODO/secrets"; chmod 600 "$KOMODO"/secrets/* 2>/dev/null || true
-ok_step env
+  # 2. Прежние окружение и секреты Komodo (без них пароль БД и JWT не совпадут с дампом)
+  install -d -m 700 "$KOMODO/secrets"
+  install -m 600 "$SRC/files/komodo.config/compose.env" "$KOMODO/compose.env" || fail env "нет compose.env в архиве"
+  cp -a "$SRC/files/komodo.config/secrets/." "$KOMODO/secrets/" || fail env "нет secrets Komodo в архиве"
+  chmod 700 "$KOMODO/secrets"; chmod 600 "$KOMODO"/secrets/* 2>/dev/null || true
+  ok_step env
 
-# 3. Только БД
-dc up -d --wait postgres ferretdb >/dev/null 2>&1 || fail db "БД Komodo не поднялась"
-ok_step db
+  # 3. Только БД
+  dc up -d --wait postgres ferretdb >/dev/null 2>&1 || fail db "БД Komodo не поднялась"
+  ok_step db
 
-# 4. km database restore образом той же версии, что Core. Код выхода сбоя не отражает (стенд S3): разбираем вывод.
-envf=$(mktemp -p "$SHM") || fail km "нет tmpfs для пароля БД"
-trap 'rm -rf "$TMP"; rm -f "$envf"' EXIT
-# restore берёт цель из KOMODO_CLI_DATABASE_TARGET_* (komo.do/docs/setup/backup, research-komodo.md), KOMODO_DATABASE_* не видит (стенд A12)
-sed -n 's/^KOMODO_DATABASE_\(USERNAME\|PASSWORD\)=/KOMODO_CLI_DATABASE_TARGET_\1=/p' "$KOMODO/compose.env" >"$envf"
-[ "$(grep -c . "$envf")" -eq 2 ] || fail km "в compose.env нет данных БД"
-log=$TMP/km-restore.log
-docker run --rm --network komodo_default --env-file "$envf" -e KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017 -e KOMODO_CLI_DATABASE_TARGET_DB_NAME=komodo \
-  -v "$SRC/km:/backups:ro" "$KM_IMAGE" km database restore -y >"$log" 2>&1
-rc=$?
-rm -f "$envf"
-esc=$(printf '\033')
-sed "s/$esc\[[0-9;]*m//g" "$log" >"$log.plain"
-[ "$rc" -eq 0 ] || fail km "km завершился с кодом $rc"
-if grep -q 'ERROR' "$log.plain"; then fail km "km сообщил об ошибке: $(grep -m1 'ERROR' "$log.plain")"; fi
-# Счётчики: «[Коллекция]: Restored N items» против km-expect.txt (имя<TAB>число из manifest.json; стенд: «INFO [Server]: Restored 6 items»).
-# Сопоставление по имени в скобках; коллекции с 0 может не быть в выводе; неразобранная строка даёт предупреждение; сбой только при
-# расхождении чисел. Разбор строки совпадает с parseKmCounts в controller-restore.ts (общая таблица вариантов в тестах).
-if [ -s "$DIR/km-expect.txt" ]; then
-  awk -F'\t' '
-    function lastname(t,   r, nm) { nm = ""; r = t; while (match(r, /\[[^]]+\]/)) { nm = substr(r, RSTART + 1, RLENGTH - 2); r = substr(r, RSTART + RLENGTH) } return nm }
-    NR == FNR { want[$1] = $2 + 0; next }
-    /Restored/ {
-      line = $0
-      if (!match(line, /Restored[ \t]+[0-9]+[ \t]+items?/)) { print "W\tне разобрана строка km: " substr(line, 1, 120); next }
-      pre = substr(line, 1, RSTART - 1); post = substr(line, RSTART + RLENGTH)
-      tok = substr(line, RSTART, RLENGTH); match(tok, /[0-9]+/); n = substr(tok, RSTART, RLENGTH) + 0
-      name = lastname(pre); if (name == "") name = lastname(post)
-      if (name == "") { print "W\tв строке km нет имени коллекции: " substr(line, 1, 120); next }
-      got[name] = n
-    }
-    END {
-      for (k in want) { if (k in got) { if (got[k] != want[k]) print "M\t" k ": восстановлено " got[k] ", в бэкапе " want[k] } else if (want[k] > 0) print "M\t" k ": нет в выводе km, в бэкапе " want[k] }
-      for (k in got) if (!(k in want) && got[k] > 0) print "M\t" k ": восстановлено " got[k] ", в бэкапе нет"
-    }' "$DIR/km-expect.txt" "$log.plain" | sort >"$TMP/cmp"
-  while IFS=$'\t' read -r kind text; do [ "$kind" = W ] && warn "$text"; done <"$TMP/cmp"
-  bad=$(awk -F'\t' '$1 == "M" { print $2 }' "$TMP/cmp" | head -n3 | paste -sd';')
-  [ -z "$bad" ] || fail km "счётчики km не сошлись с бэкапом: $bad"
+  # 4. km database restore образом той же версии, что Core. Код выхода сбоя не отражает (стенд S3): разбираем вывод.
+  envf=$(mktemp -p "$SHM" orbit-restore.XXXXXX) || fail km "нет tmpfs для пароля БД"
+  trap 'rm -rf "$TMP"; rm -f "$envf"' EXIT
+  # restore берёт цель из KOMODO_CLI_DATABASE_TARGET_* (komo.do/docs/setup/backup, research-komodo.md), KOMODO_DATABASE_* не видит (стенд A12)
+  sed -n 's/^KOMODO_DATABASE_\(USERNAME\|PASSWORD\)=/KOMODO_CLI_DATABASE_TARGET_\1=/p' "$KOMODO/compose.env" >"$envf"
+  [ "$(grep -c . "$envf")" -eq 2 ] || fail km "в compose.env нет данных БД"
+  log=$TMP/km-restore.log
+  docker run --rm --name orbit-restore-km --network komodo_default --env-file "$envf" -e KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017 -e KOMODO_CLI_DATABASE_TARGET_DB_NAME=komodo \
+    -v "$SRC/km:/backups:ro" "$KM_IMAGE" km database restore -y >"$log" 2>&1
+  rc=$?
+  rm -f "$envf"
+  esc=$(printf '\033')
+  sed "s/$esc\[[0-9;]*m//g" "$log" >"$log.plain"
+  [ "$rc" -eq 0 ] || fail km "km завершился с кодом $rc"
+  if grep -q 'ERROR' "$log.plain"; then fail km "km сообщил об ошибке: $(grep -m1 'ERROR' "$log.plain")"; fi
+  # Счётчики: «[Коллекция]: Restored N items» против km-expect.txt (имя<TAB>число из manifest.json; стенд: «INFO [Server]: Restored 6 items»).
+  # Сопоставление по имени в скобках; коллекции с 0 может не быть в выводе; неразобранная строка даёт предупреждение; сбой только при
+  # расхождении чисел. Разбор строки совпадает с parseKmCounts в controller-restore.ts (общая таблица вариантов в тестах).
+  if [ -s "$DIR/km-expect.txt" ]; then
+    awk -F'\t' '
+      function lastname(t,   r, nm) { nm = ""; r = t; while (match(r, /\[[^]]+\]/)) { nm = substr(r, RSTART + 1, RLENGTH - 2); r = substr(r, RSTART + RLENGTH) } return nm }
+      NR == FNR { want[$1] = $2 + 0; next }
+      /Restored/ {
+        line = $0
+        if (!match(line, /Restored[ \t]+[0-9]+[ \t]+items?/)) { print "W\tне разобрана строка km: " substr(line, 1, 120); next }
+        pre = substr(line, 1, RSTART - 1); post = substr(line, RSTART + RLENGTH)
+        tok = substr(line, RSTART, RLENGTH); match(tok, /[0-9]+/); n = substr(tok, RSTART, RLENGTH) + 0
+        name = lastname(pre); if (name == "") name = lastname(post)
+        if (name == "") { print "W\tв строке km нет имени коллекции: " substr(line, 1, 120); next }
+        got[name] = n
+      }
+      END {
+        for (k in want) { if (k in got) { if (got[k] != want[k]) print "M\t" k ": восстановлено " got[k] ", в бэкапе " want[k] } else if (want[k] > 0) print "M\t" k ": нет в выводе km, в бэкапе " want[k] }
+        for (k in got) if (!(k in want) && got[k] > 0) print "M\t" k ": восстановлено " got[k] ", в бэкапе нет"
+      }' "$DIR/km-expect.txt" "$log.plain" | sort >"$TMP/cmp"
+    while IFS=$'\t' read -r kind text; do [ "$kind" = W ] && warn "$text"; done <"$TMP/cmp"
+    bad=$(awk -F'\t' '$1 == "M" { print $2 }' "$TMP/cmp" | head -n3 | paste -sd';')
+    [ -z "$bad" ] || fail km "счётчики km не сошлись с бэкапом: $bad"
+  fi
+  ok_step km
+
+  # 5. Контейнеры Core и periphery создаются без запуска, ключи кладутся в общий том keys
+  dc create core periphery >/dev/null 2>&1 || fail keys "docker compose create не удался"
+  if [ "$HAS_KEYS" = 1 ]; then
+    cid=$(dc ps -aq core | head -n1)
+    [ -n "$cid" ] || fail keys "не найден контейнер core"
+    docker cp "$SRC/volumes/komodo.keys/." "$cid:/config/keys" >/dev/null 2>&1 || fail keys "не удалось записать ключи в том keys"
+  fi
+  ok_step keys
+
+  # 6.
+  dc up -d core periphery >/dev/null 2>&1 || fail up "core и periphery не запустились"
+  ok_step up
+  sync
+  ROLLBACK=0 # данные Komodo приняты в работу: возврат к состоянию установщика невозможен
 fi
-ok_step km
-
-# 5. Контейнеры Core и periphery создаются без запуска, ключи кладутся в общий том keys
-dc create core periphery >/dev/null 2>&1 || fail keys "docker compose create не удался"
-if [ "$HAS_KEYS" = 1 ]; then
-  cid=$(dc ps -aq core | head -n1)
-  [ -n "$cid" ] || fail keys "не найден контейнер core"
-  docker cp "$SRC/volumes/komodo.keys/." "$cid:/config/keys" >/dev/null 2>&1 || fail keys "не удалось записать ключи в том keys"
-fi
-ok_step keys
-
-# 6.
-dc up -d core periphery >/dev/null 2>&1 || fail up "core и periphery не запустились"
-ok_step up
-ROLLBACK=0 # данные Komodo приняты в работу: возврат к состоянию установщика невозможен
 
 # 7. Orbit: остановка, база и секреты из архива, запуск
-oc stop orbit >/dev/null 2>&1 || fail orbit "не удалось остановить Orbit"
-O=$ROOT/orbit
-rm -f "$O/data/orbit.db" "$O/data/orbit.db-wal" "$O/data/orbit.db-shm"
-install -m 600 "$SRC/files/orbit.data/orbit.db" "$O/data/orbit.db" || fail orbit "нет orbit.db в архиве"
-mkdir -p "$O/secrets" && find "$O/secrets" -mindepth 1 -delete && cp -a "$SRC/files/orbit.secrets/." "$O/secrets/" || fail orbit "нет secrets Orbit в архиве"
-chmod 700 "$O/secrets"
-if [ -d "$SRC/files/orbit.ca" ]; then replace_dir "$SRC/files/orbit.ca" "$O/ca" || fail orbit "не удалось вернуть ca"; fi
-own "$O/data/orbit.db" "$O/secrets" "$O/ca" 2>/dev/null
-oc up -d orbit >/dev/null 2>&1 || fail orbit "Orbit не запустился"
-ok_step orbit
+if ! has_step orbit; then
+  oc stop orbit >/dev/null 2>&1 || fail orbit "не удалось остановить Orbit"
+  O=$ROOT/orbit
+  rm -f "$O/data/orbit.db" "$O/data/orbit.db-wal" "$O/data/orbit.db-shm"
+  install -m 600 "$SRC/files/orbit.data/orbit.db" "$O/data/orbit.db" || fail orbit "нет orbit.db в архиве"
+  mkdir -p "$O/secrets" && find "$O/secrets" -mindepth 1 -delete && cp -a "$SRC/files/orbit.secrets/." "$O/secrets/" || fail orbit "нет secrets Orbit в архиве"
+  chmod 700 "$O/secrets"
+  if [ -d "$SRC/files/orbit.ca" ]; then replace_dir "$SRC/files/orbit.ca" "$O/ca" || fail orbit "не удалось вернуть ca"; fi
+  own "$O/data/orbit.db" "$O/secrets" "$O/ca" 2>/dev/null
+  oc up -d orbit >/dev/null 2>&1 || fail orbit "Orbit не запустился"
+  ok_step orbit
+fi
 
-# 8. ingress. Проект compose: orbit-<имя каталога> (orbit-ingress, orbit-ingress-caddy, orbit-gatus по манифестам модулей).
-# Ingress установщика (nginx) снимается до запуска восстановленного (порты 80/443) и только если в архиве есть свой ingress.
-if [ -d "$ROOT/ingress" ] && grep -q "^ingress$(printf '\t')" "$DIR/entries.tsv"; then (cd "$ROOT/ingress" && docker compose -p orbit-ingress down >/dev/null 2>&1) || fail ingress "не удалось остановить ingress установщика"; fi
 restore_role() { # restore_role роль шаг
   local r path name
   while IFS=$'\t' read -r r path name; do
@@ -176,8 +189,13 @@ restore_role() { # restore_role роль шаг
     (cd "$path" && docker compose -p "orbit-$(basename "$path")" up -d </dev/null >/dev/null 2>&1) || fail "$2" "не удалось запустить стек $path"
   done <"$DIR/entries.tsv"
 }
-restore_role ingress ingress
-ok_step ingress
+# 8. ingress. Проект compose: orbit-<имя каталога> (orbit-ingress, orbit-ingress-caddy, orbit-gatus по манифестам модулей).
+# Ingress установщика (nginx) снимается до запуска восстановленного (порты 80/443) и только если в архиве есть свой ingress.
+if ! has_step ingress; then
+  if [ -d "$ROOT/ingress" ] && grep -q "^ingress$(printf '\t')" "$DIR/entries.tsv"; then (cd "$ROOT/ingress" && docker compose -p orbit-ingress down >/dev/null 2>&1) || fail ingress "не удалось остановить ingress установщика"; fi
+  restore_role ingress ingress
+  ok_step ingress
+fi
 
 # 9. Gatus
 restore_role monitoring gatus
