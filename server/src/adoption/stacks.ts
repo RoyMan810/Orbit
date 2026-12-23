@@ -6,7 +6,7 @@ import { runScript } from '../firewall/host.ts';
 import { KomodoError, type KomodoStack, type StackApi, type StackConfig } from '../komodo/client.ts';
 import { configDiff, PlanError, type PlanInput, type Step } from '../plan/plan.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { placedRoles, variableName } from '../render/context.ts';
+import { capabilityProvider, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedStack } from '../render/render.ts';
 import { isAdopted, type AdoptedProject, type Topology } from '../topology/types.ts';
 import { msg, shellQuote } from '../util.ts';
@@ -167,6 +167,15 @@ export function adoptionSteps(input: PlanInput, want: RenderedStack[], applied: 
     for (const w of want.filter((x) => sameInstall(a, x.server, x) && !komodo.stacks[x.name])) {
       over.add(w.name);
       warnings.push(`Стек ${w.name} займёт проект или каталог установки ${a.project}, которую Orbit раньше снял с управления (${a.run_directory} на сервере ${a.server}): если она ещё работает, её файлы и контейнеры будут заменены`);
+    }
+  }
+  // решение заказчика 24.12.2026: новую роль рядом с «Наблюдением» добавлять можно, но с явным предупреждением
+  const placed = placedRoles(topology, registry);
+  for (const w of want.filter((x) => !komodo.stacks[x.name])) {
+    const m = registry.get(w.module)!;
+    for (const { capability } of [...(m.roles[w.role].requires ?? []), ...(m.requires ?? [])]) {
+      const p = capabilityProvider(placed, registry, capability, w.server);
+      if (p && p.server.adopted?.some((a) => a.level === 'observe' && Object.hasOwn(a.roles, p.name))) warnings.push(`Роль ${w.role} на сервере ${w.server} использует ${p.name} (сервер ${p.server.id}), принятую на уровне «Наблюдение»: чтобы её подключить, Orbit создаст в ${p.name} свои записи`);
     }
   }
   const keepRules = (server: string) => keptRuleTags(topology, registry, server, [...live, ...released]);

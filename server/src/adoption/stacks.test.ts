@@ -246,6 +246,14 @@ describe('настоящий модуль remnawave', () => {
     expect(p.steps.find((s) => s.id === 'n1-node:stack.create')).toMatchObject({ dangerous: true });
     expect(p.warnings?.join()).toContain('раньше снял с управления');
   });
+  it('новая нода Orbit рядом с панелью на «Наблюдении»: предупреждение, на «Управлении» его нет', () => {
+    const t = node(false);
+    t.servers.push({ id: 'p1', address: '203.0.113.31', roles: ['panel'], ingress: 'external', adopted: [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { panel: { containers: ['remnawave'] } } }] });
+    const warn = () => buildPlan({ topology: t, applied: null, registry, komodo: { stacks: {}, variables: ['REMNAWAVE_API_TOKEN'] } }).warnings!.join();
+    expect(warn()).toContain('Роль node на сервере n1 использует panel');
+    t.servers[1].adopted![0].level = 'manage';
+    expect(warn()).not.toContain('использует panel');
+  });
   it('правила UFW снятой роли остаются и в плане снятия, и после него', () => {
     const t = node(false, []);
     t.firewall.per_server = { n1: { manage: true } };
