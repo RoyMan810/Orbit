@@ -207,6 +207,11 @@ describe('принятая установка: план не строится', 
 
   it('adopted в черновике', () => expect(build(adopted(), null)).toThrow(PlanError));
   it('adopted только в applied', () => expect(build(singleServer(), adopted())).toThrow(PlanError));
+  it('роль, установленная файлами', () => {
+    const t = singleServer();
+    t.servers[0].adopted_static = [{ role: 'test-sub', root: '/srv/site' }];
+    expect(build(t, null)).toThrow(PlanError);
+  });
   it('пустой adopted не мешает', () => {
     const t = singleServer();
     t.servers[0].adopted = [];

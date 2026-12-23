@@ -196,7 +196,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     const external = s.ingress === EXTERNAL_INGRESS;
     if (external) {
       if (hasIngress) add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран внешний ingress и есть роль ingress: на портах 80 и 443 может быть только один ingress.`, 'Уберите роль ingress или выберите тип ingress из модулей.');
-      if (!s.adopted?.length) add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран внешний ingress, а принятой установки нет.`, 'Внешний ingress допустим только у принятой установки: выберите тип ingress из модулей.');
+      if (!s.adopted?.length && !s.adopted_static?.length) add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран внешний ingress, а принятой установки нет.`, 'Внешний ingress допустим только у принятой установки: выберите тип ingress из модулей.');
     }
     if (exposing.length && !hasIngress && !external) {
       add('R4', `servers[${si}].roles`, `Роли ${exposing.map((p) => `"${p.name}"`).join(', ')} публикуются по HTTP, но на сервере "${s.id}" нет роли ingress.`, 'Добавьте роль ingress и выберите её тип или вынесите эти роли на сервер с ingress.');
@@ -252,6 +252,9 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
           ? `Смените порт роли "${knob.role}" (параметр ${knobPath(knob, si)}) или вынесите одну из ролей на другой сервер.`
           : 'Смените порт одной из ролей (для каскада: bridge_port) или вынесите одну из них на другой сервер.';
         add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимают сразу роли ${owners}.`, hint);
+      } else if (external && key === '443/tcp' && t.links.some((l) => users[0].role === `каскад ${l.id}`)) {
+        // CR-34: каскад приходит на 443 внешнего ingress, тот сам передаёт его Xray
+        continue;
       } else if (WEB_PORTS.has(key) && users[0].role !== INGRESS_ROLE) {
         const knob = users[0].configKey ? ` (параметр ${knobPath(users[0], si)})` : '';
         add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимает "${users[0].role}", а 80 и 443 принадлежат ingress.`, `Смените порт${knob} или вынесите на другой сервер.`);
@@ -286,6 +289,20 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
           containers.add(c);
         });
       }
+    });
+  });
+
+  // ---- роли, установленные готовыми файлами (CR-34)
+  t.servers.forEach((s, si) => {
+    const taken = new Set((s.adopted ?? []).flatMap((a) => Object.keys(a.roles)));
+    s.adopted_static?.forEach((a, ai) => {
+      const path = `servers[${si}].adopted_static[${ai}]`;
+      const owner = registry.roleOwner(a.role);
+      if (s.ingress !== EXTERNAL_INGRESS) add('R4', path, `Роль "${a.role}" на сервере "${s.id}" установлена файлами, а ingress не внешний: раздавать их некому.`, 'Выберите внешний ingress или уберите запись.');
+      if (!s.roles.includes(a.role)) add('R1', `${path}.role`, `Роли "${a.role}" из принятой установки нет на сервере "${s.id}".`, 'Добавьте роль серверу или уберите запись.');
+      else if (!owner || !asList<ExposeSpec>(owner.role.expose).some((e) => e.domain_key)) add('R1', `${path}.role`, `Роль "${a.role}" нельзя принять файлами: у неё нет сайта со своим доменом.`, 'Уберите запись.');
+      if (taken.has(a.role)) add('R1', `${path}.role`, `Роль "${a.role}" на сервере "${s.id}" принята дважды.`, 'Оставьте одну запись на роль.');
+      taken.add(a.role);
     });
   });
 

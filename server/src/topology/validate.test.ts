@@ -430,6 +430,50 @@ function adoptedTopology(patch: Partial<AdoptedProject> = {}): Topology {
   return t;
 }
 
+describe('validateTopology: CR-34', () => {
+  const paths = (t: Topology) => check(t).map((i) => `${i.rule}:${i.path}`);
+  const bridge = (patch: Partial<Topology['links'][number]> = {}) => {
+    const t = adoptedTopology();
+    t.links.push({ id: 'main-ext1', kind: 'cascade', from: t.servers[0].id, to: 'ext1', outbound: 'vless', bridge_port: 443, expected_exit_ip: '203.0.113.30', ...patch });
+    return t;
+  };
+  const r5 = (t: Topology) => paths(t).filter((x) => x.startsWith('R5'));
+  it('R5: каскад vless на 443 разрешён при внешнем ingress', () => expect(r5(bridge())).toEqual([]));
+  it('R5: 80 для каскада по-прежнему запрещён', () => expect(r5(bridge({ bridge_port: 80 }))).toEqual(['R5:servers[1].roles']));
+  it('R5: 443 одновременно у каскада и у роли запрещён', () => {
+    const t = bridge();
+    t.servers[1].role_config = { 'test-node': { node_port: 443 } };
+    expect(r5(t)).toEqual(['R5:servers[1].roles']);
+  });
+
+  const withStatic = (list: { role: string; root: string }[]) => {
+    const t = adoptedTopology();
+    t.servers[1].roles.push('test-sub');
+    t.servers[0].roles = t.servers[0].roles.filter((x) => x !== 'test-sub');
+    t.servers[1].adopted_static = list;
+    return t;
+  };
+  it('роль, установленная файлами, проходит, в том числе без adopted', () => {
+    const t = withStatic([{ role: 'test-sub', root: '/srv/site' }]);
+    expect(check(t)).toEqual([]);
+    delete t.servers[1].adopted;
+    expect(check(t)).toEqual([]);
+  });
+  it('R4: без внешнего ingress', () => {
+    const t = withStatic([{ role: 'test-sub', root: '/srv/site' }]);
+    delete t.servers[1].ingress;
+    expect(paths(t)).toContain('R4:servers[1].adopted_static[0]');
+  });
+  it('R1: роли нет, роль без сайта, повтор', () => {
+    expect(paths(withStatic([{ role: 'test-panel', root: '/srv/site' }]))).toEqual(['R1:servers[1].adopted_static[0].role']);
+    expect(paths(withStatic([{ role: 'test-node', root: '/srv/site' }]))).toContain('R1:servers[1].adopted_static[0].role');
+    expect(paths(withStatic([{ role: 'test-sub', root: '/a' }, { role: 'test-sub', root: '/b' }]))).toEqual(['R1:servers[1].adopted_static[1].role']);
+  });
+  it.each(['srv/site', '/srv/../etc', '/srv/a;id'])('схема отклоняет каталог %s', (root) => {
+    expect(check(withStatic([{ role: 'test-sub', root }]))).toMatchObject([{ rule: 'schema' }]);
+  });
+});
+
 describe('validateTopology: принятые установки', () => {
   const paths = (t: Topology) => check(t).map((i) => `${i.rule}:${i.path}`);
 

@@ -13,6 +13,13 @@ export interface AdoptedProject {
   roles: Record<string, { containers: string[] }>;
 }
 
+/** Роль, установленная готовыми файлами без контейнера (CR-34): только наблюдение по домену. */
+export interface AdoptedStatic {
+  role: string;
+  /** Каталог, который раздаёт внешний ingress. */
+  root: string;
+}
+
 export interface TopologyServer {
   id: string;
   address?: string;
@@ -21,6 +28,7 @@ export interface TopologyServer {
   ingress?: string;
   /** Принятые установки (ADR 0008). */
   adopted?: AdoptedProject[];
+  adopted_static?: AdoptedStatic[];
   /** Параметры экземпляра роли на этом сервере (профиль конфигурации ноды, порт и т. п.); форма: config_schema роли. */
   role_config?: Record<string, Record<string, unknown>>;
 }
@@ -112,7 +120,7 @@ export function storedTopology(db: Db, id: 'applied' | 'topology'): Topology | n
 export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
 
 /** Есть ли принятая установка хоть в одной из топологий. */
-export const hasAdopted = (...topologies: (Topology | null)[]): boolean => topologies.some((t) => t?.servers.some((s) => s.adopted?.length));
+export const hasAdopted = (...topologies: (Topology | null)[]): boolean => topologies.some((t) => t?.servers.some((s) => s.adopted?.length || s.adopted_static?.length));
 
 export function emptyTopology(adminAllowFrom: string[] = []): Topology {
   return { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: adminAllowFrom } };
