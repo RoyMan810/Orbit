@@ -1,5 +1,15 @@
 # ingress-caddy на main: проксирование на 127.0.0.1 (R3). Создаётся Orbit.
 {
+    # Журнал ошибок (http.log.error) идёт сюда, фильтр сайта действует только на журнал доступа: секрет приёмника в пути скрыт и здесь
+    log {
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp ^(/hooks/).* ${1}***
+                request>uri regexp ^(/api/backup/).* ${1}***
+            }
+        }
+    }
     # Admin API только на unix-сокете (порт 2019 открыт всем локальным процессам)
     admin unix//run/caddy/admin.sock
     # Без grace_period неудачный reload виснет (стенд C10)
@@ -54,14 +64,22 @@ orbit.example.com {
         }
     }
     tls /certs/orbit.example.com/fullchain.pem /certs/orbit.example.com/privkey.pem
-    handle /hooks/* {
+    @open0 {
+        path /hooks/*
+        expression `{http.request.uri.path}.startsWith("/hooks/")`
+    }
+    handle @open0 {
         reverse_proxy http://127.0.0.1:8080 {
             header_up X-Real-IP {remote_host}
             header_up X-Forwarded-Host {host}
             header_up X-Forwarded-Port 443
         }
     }
-    handle /api/backup/* {
+    @open1 {
+        path /api/backup/*
+        expression `{http.request.uri.path}.startsWith("/api/backup/")`
+    }
+    handle @open1 {
         reverse_proxy http://127.0.0.1:8080 {
             header_up X-Real-IP {remote_host}
             header_up X-Forwarded-Host {host}

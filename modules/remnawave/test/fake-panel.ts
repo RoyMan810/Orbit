@@ -25,6 +25,8 @@ export function fakePanel(opts: { base?: string } = {}) {
     /** Первый запрос с такими method и path оборвётся после применения (исход неизвестен). */
     dropAfterWrite: undefined as string | undefined,
     down: false,
+    /** POST /api/tokens отвечает 502. */
+    tokenCreateFails: false,
     /** GET /api/users отвечает 500 (проверка degraded в options). */
     usersListFails: false,
     sub: { status: 200, body: JSON.stringify([{ outbounds: [{ protocol: 'vless', settings: { vnext: [{ address: 'node.example.com', port: 443 }] } }] }]) },
@@ -53,6 +55,7 @@ export function fakePanel(opts: { base?: string } = {}) {
       return state.admins.some((a) => a.username === b.username && a.password === b.password) ? json(200, { accessToken: `jwt-${b.username}` }) : json(401);
     }
     if (method === 'POST' && path === '/api/tokens') {
+      if (state.tokenCreateFails) return json(502);
       if (!isJwt || h['x-remnawave-client-type'] !== 'browser') return json(403);
       const b = body as { name?: string; scopes?: string[]; expiresInDays?: number };
       // как у панели 3.4.11 (проверено на стенде M2): name не длиннее 30 символов

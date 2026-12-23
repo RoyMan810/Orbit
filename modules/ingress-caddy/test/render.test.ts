@@ -94,7 +94,9 @@ describe('ingress-caddy', () => {
   });
   it('open_paths: /hooks/ без guard и фильтр журнала request>uri', () => {
     const b = block(caddyfile(t1()), 'orbit.example.com');
-    expect(b).toMatch(/handle \/hooks\/\* \{\n\s+reverse_proxy http:\/\/127\.0\.0\.1:8080/);
+    expect(b).toMatch(/@open0 \{\n\s+path \/hooks\/\*\n\s+expression `\{http\.request\.uri\.path\}\.startsWith\("\/hooks\/"\)`\n\s+\}\n\s+handle @open0 \{\n\s+reverse_proxy http:\/\/127\.0\.0\.1:8080/);
+    // журнал ошибок идёт в журнал по умолчанию: секрет скрыт и в глобальном фильтре
+    expect(caddyfile(t1()).split('request>uri regexp ^(/hooks/).* ${1}***')).toHaveLength(3);
     expect(b).toContain('request>uri regexp ^(/hooks/).* ${1}***');
     expect(block(caddyfile(t1()), 'panel.example.com')).not.toContain('log {');
   });

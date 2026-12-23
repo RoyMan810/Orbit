@@ -50,8 +50,14 @@ respond 403
 {{! Тип сайта выбирает ядро (kind). Маршруты по путям идут раньше общего handle; handle_path срезает префикс }}
 {{#*inline "http"}}
 {{! Приёмники: путь открыт всем в тот же upstream, без guard }}
+{{! Матчер path сверяет раскодированный и очищенный от .. путь, а upstream получает исходный: без второго условия
+    /api/x/..%2f..%2fhooks/y прошёл бы мимо allow-списка (проверено на Caddy 2.11.9) }}
 {{#each open_paths}}
-    handle {{this}}* {
+    @open{{@index}} {
+        path {{this}}*
+        expression `{http.request.uri.path}.startsWith("{{this}}")`
+    }
+    handle @open{{@index}} {
         {{> proxy upstream=../upstream}}
     }
 {{/each}}
@@ -82,6 +88,19 @@ respond 403
     }
 {{/inline}}
 {
+    # Журнал ошибок (http.log.error) идёт сюда, фильтр сайта действует только на журнал доступа: секрет приёмника в пути скрыт и здесь
+    log {
+        format filter {
+            wrap json
+            fields {
+{{#each ingress.sites}}
+{{#each open_paths}}
+                request>uri regexp ^({{this}}).* ${1}***
+{{/each}}
+{{/each}}
+            }
+        }
+    }
     # Admin API только на unix-сокете (порт 2019 открыт всем локальным процессам)
     admin unix//run/caddy/admin.sock
     # Без grace_period неудачный reload виснет (стенд C10)

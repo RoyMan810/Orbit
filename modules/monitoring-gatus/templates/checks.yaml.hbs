@@ -20,6 +20,8 @@
 {{/if}}
 {{!-- C1 тоже только на точке с адресом (как C2); зависит от стека пробы ноды-входа: остановка пробы даёт один инцидент стека, а не два --}}
 {{#if (lookup ../server_addresses from)}}
+{{!-- без адреса ноды-выхода у пробы нет цели C1 (collect.ts), проверка вечно была бы (INVALID) --}}
+{{#if (lookup ../server_addresses to)}}
 {{#if ../server.address}}
 - id: cascade.{{id}}.c1
   object: link:{{id}}
@@ -32,6 +34,7 @@
     conditions:
       - "[STATUS] == 200"
       - "[BODY].{{id}}.c1.status == any(ok, skipped)"
+{{/if}}
 {{/if}}
 {{/if}}
 {{/each}}

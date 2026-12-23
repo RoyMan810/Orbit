@@ -257,6 +257,9 @@ export async function checkC1(t: Target, o: Pick<ProbeOptions, 'c1TimeoutMs'>): 
   }
 }
 
+/** Порты Xray, запущенных сейчас этой пробой. */
+const busyPorts = new Set<number>();
+
 async function runEntry(entry: Entry, expectedIp: string, o: ProbeOptions): Promise<CheckResult> {
   const label = entry.protocol;
   // доступность узла-входа: по UDP её нечем проверить, такие конфиги идут сразу в Xray
@@ -267,7 +270,10 @@ async function runEntry(entry: Entry, expectedIp: string, o: ProbeOptions): Prom
       return result('skipped', `${label}: узел-вход ${entry.host}:${entry.port} недоступен (${errCode(e)})`);
     }
   }
-  const port = await freePort();
+  // freePort закрывает сокет до запуска Xray: параллельный запуск мог бы получить тот же порт и проверить чужой Xray
+  let port = await freePort();
+  while (busyPorts.has(port)) port = await freePort();
+  busyPorts.add(port);
   const dir = await mkdtemp(join(tmpdir(), 'orbit-probe-'));
   const file = join(dir, 'xray.json');
   let exited: number | null = null;
@@ -305,6 +311,7 @@ async function runEntry(entry: Entry, expectedIp: string, o: ProbeOptions): Prom
     }
   } finally {
     if (child) await stopChild(child, o.killGraceMs);
+    busyPorts.delete(port);
     await rm(dir, { recursive: true, force: true });
   }
 }
@@ -423,7 +430,7 @@ export async function startProbe(env: Record<string, string | undefined>, log: (
       if (req.url?.split('?')[0] === '/ip') res.writeHead(200, { 'content-type': 'text/plain' }).end(`${normalizeIp(req.socket.remoteAddress ?? '')}\n`);
       else res.writeHead(404).end();
     });
-    await listen(ipSrv, '0.0.0.0', ipPortWanted);
+    await listen(ipSrv, isIP(opts.ipHost ?? '') === 6 ? '::' : '0.0.0.0', ipPortWanted);
   }
 
   let timer: NodeJS.Timeout | undefined;

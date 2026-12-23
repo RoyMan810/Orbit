@@ -208,11 +208,12 @@ export class PanelClient {
     const out: string[] = [];
     const size = 500;
     let total: number | undefined;
-    for (let start = 0; start < 100_000; start += size) {
-      const r = await this.call<{ users: { username: string }[]; total?: number }>('GET', `/api/users?start=${start}&size=${size}`, { token });
+    while (out.length < 100_000) {
+      const r = await this.call<{ users: { username: string }[]; total?: number }>('GET', `/api/users?start=${out.length}&size=${size}`, { token });
       out.push(...r.users.map((u) => u.username));
       total = r.total;
-      if (r.users.length < size || (r.total !== undefined && out.length >= r.total)) return { names: out, complete: true };
+      // панель может отдать меньше size: конец списка по total, а пустая страница раньше total это неполный список
+      if (!r.users.length || (total === undefined ? r.users.length < size : out.length >= total)) return { names: out, complete: total === undefined || out.length >= total };
     }
     return { names: out, complete: total !== undefined && out.length >= total };
   }

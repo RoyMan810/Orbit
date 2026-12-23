@@ -39,7 +39,7 @@
 | `stack.pre_deploy` | `sh ./certs.sh prepare` |
 | `stack.post_deploy` | `sh ./certs.sh issue` |
 | `stack.reload.host_command` (изменение `conf/*` или `certs.sh`) | `sh ./certs.sh reload` |
-| суточный планировщик Orbit | `{ sh ./certs.sh issue-missing \|\| true; }; sh ./certs.sh reload-if-renewed` |
+| суточный планировщик Orbit | `{ sh ./certs.sh issue-missing \|\| echo issue-failed; }; sh ./certs.sh reload-if-renewed` |
 
 Режимы:
 - `prepare`: для каждого домена без `certs/<домен>/fullchain.pem` и `privkey.pem` самоподписанная пара на 1 день (`docker run --rm --entrypoint openssl` образа acme.sh, тот же digest, что в compose). При `custom` ничего: отсутствие своего сертификата не маскируется заглушкой.
