@@ -18,24 +18,7 @@
 
 ## Открытые
 
-### CR-32. DNS-01 убирается из версии 1.0 (10, 11, 20, 21.1) · предложено 24.12.2026
-
-1. Раздел 10, «Сертификаты».
-   - Сейчас: «Проверка домена по умолчанию HTTP-01 через webroot; по выбору администратора DNS-01 с API-токеном DNS-провайдера, который хранится как секрет Komodo.»
-   - Предлагается: «Проверка домена HTTP-01 через webroot: порт 80 сервера должен быть доступен из интернета. Если он недоступен или нужен wildcard-сертификат, администратор задаёт свой сертификат.»
-2. Раздел 11, таблица портов, строка «Контроллер с проверкой HTTP-01».
-   - Сейчас: «При DNS-01 и своём сертификате порт 80 закрыт»
-   - Предлагается: «При своём сертификате порт 80 закрыт»
-3. Раздел 20, «Следующие версии».
-   - Сейчас: «мобильная вёрстка, роли пользователей, Traefik, новые модули.»
-   - Предлагается: «мобильная вёрстка, роли пользователей, Traefik, проверка домена по DNS-01, новые модули.»
-4. Раздел 21.1, «Не проверено, проверяется позже».
-   - Сейчас: «проверка домена по DNS-01 (не реализована, режима нет в формах ingress);»
-   - Предлагается: удалить.
-
-- Основание: DNS-01 не реализован. Схемы ingress-nginx и ingress-caddy отклоняют этот режим, установщик на выбор «DNS-01» отвечает отказом. Для Caddy нужна своя сборка с плагином, для nginx не решено, как передавать acme.sh ключи разных DNS-провайдеров (modules/ingress-nginx/README.md, «Открытые вопросы»). HTTP-01 и свой сертификат работают (CR-31).
-- Последствие: сервер, у которого порт 80 закрыт из интернета, под nginx не получит сертификат автоматически, wildcard не выпускается ни под nginx, ни под Caddy. В обоих случаях нужен свой сертификат, продлевает его администратор.
-- Код после согласования: удалить пункт 3 меню установщика, поле `dns_provider` и пустые заготовки `acme_dns01` в ingress-nginx, поправить README. Поведение работающих режимов не меняется.
+(нет)
 
 ## Внесённые в ТЗ
 
@@ -59,5 +42,6 @@
 | CR-29 | Копия ключа бэкапов у Orbit, Stack Write служебному пользователю, образ Orbit файлом до M8, встроенный бэкап бота выключен | 1.9 (17.12.2026) |
 | CR-30 | Секреты для хуков обновления в фоне (`update_secrets`) в каталоге секретов контроллера | 1.10 (18.12.2026) |
 | CR-31 | Итоги отложенных проверок M0: webhook бота, ACME, контейнер бэкапа | 1.11 (24.12.2026) |
+| CR-32 | DNS-01 убран из версии 1.0, остаются HTTP-01 и свой сертификат | 1.12 (24.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. Следующий номер: CR-33.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. Следующий номер: CR-33.

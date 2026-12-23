@@ -11,18 +11,6 @@
       - ./webroot:/webroot
       - ./certs:/certs
 {{/inline}}
-{{#*inline "acme_dns01"}}
-  acme:
-    # Orbit: закреплён по digest; без docker.sock, перезагрузку nginx выполняет планировщик Orbit (ADR 0003)
-    # TODO: ключ DNS-провайдера (config.dns_provider) передаётся окружением; способ см. README, «Открытые вопросы»
-    image: ghcr.io/acmesh-official/acme.sh:latest@sha256:d8a64b9bc7e1b830c76d129219d0b52572ee9994ec7d6ddd1508c94b6ba84b1b
-    container_name: orbit-acme
-    restart: unless-stopped
-    command: daemon
-    volumes:
-      - ./acme:/acme.sh
-      - ./certs:/certs
-{{/inline}}
 {{#*inline "custom"}}
 {{/inline}}
 services:
