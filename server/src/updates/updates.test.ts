@@ -53,7 +53,7 @@ function terminal(grow: (cmd: string) => boolean = () => false, state = 'running
     return { lines: [`/app ${state} ${grow(cmd) ? c : 0}`], exitCode: 0 };
   }) as never);
 }
-const nonDeploy = (name: string) => k.calls.filter((c) => c === `deployStackIfChanged:${name}` || c === `deployStack:${name}`).length;
+const nonDeploy = (name: string) => k.calls.filter((c) => c === `deployStack:${name}`).length;
 const deps = (over: Partial<UpdateDeps> = {}): UpdateDeps => ({
   db, config: { secretsDir: '/nonexistent', dataDir: '/nonexistent', komodoUrl: 'https://k' }, registry, log, client: k.api as never, poll: { intervalMs: 1 },
   healthWatchMs: 0, sleep: async () => {}, backup: async () => ({ ok: true, backupId: 7 }) satisfies BackupOutcome, backupController: async () => ({ ok: true, backupId: 8 }), ...over,
@@ -225,7 +225,7 @@ describe('процедура обновления', () => {
     const d = deps();
     const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
     let scope = '';
-    k.api.deployStackIfChanged.mockImplementation((async () => {
+    k.api.deployStack.mockImplementation((async () => {
       scope = (db.prepare('SELECT scope, duration_minutes AS m FROM maintenance_windows').get() as { scope: string; m: number }).scope;
       return { _id: { $oid: 'u' }, status: 'Complete', success: true };
     }) as never);
@@ -290,7 +290,7 @@ describe('процедура обновления', () => {
   });
   it('ошибка итогового Update (деплой отвечает 200, а Update success:false) = сбой, откат', async () => {
     // Update с success:false, пока в стеке новая версия; откат проходит
-    k.api.deployStackIfChanged.mockImplementation((async (n: string) => ({ _id: { $oid: 'u' }, status: 'Complete', success: !webFile(n).includes('1.1.0'), logs: [{ stage: 'Compose Up', stderr: 'denied' }] })) as never);
+    k.api.deployStack.mockImplementation((async (n: string) => ({ _id: { $oid: 'u' }, status: 'Complete', success: !webFile(n).includes('1.1.0'), logs: [{ stage: 'Compose Up', stderr: 'denied' }] })) as never);
     const { result } = await update({}, {});
     expect(result).toBe('rolled_back');
   });
@@ -336,8 +336,8 @@ describe('процедура обновления', () => {
     const before = revisions();
     const t1 = topo();
     t1.domains.controller = 'after-apply.example.com';
-    const deploy = k.api.deployStackIfChanged.getMockImplementation()!;
-    k.api.deployStackIfChanged.mockImplementationOnce(async (...a: Parameters<typeof deploy>) => {
+    const deploy = k.api.deployStack.getMockImplementation()!;
+    k.api.deployStack.mockImplementationOnce(async (...a: Parameters<typeof deploy>) => {
       setApplied(t1); // применение черновика закончилось, пока идёт выкатка обновления
       return deploy(...a);
     });
@@ -360,8 +360,8 @@ describe('процедура обновления', () => {
     const app = Fastify();
     registerPlan(app, db, registry, () => k.api as never);
     let release!: () => void;
-    const deploy = k.api.deployStackIfChanged.getMockImplementation()!;
-    k.api.deployStackIfChanged.mockImplementationOnce(async (...x: Parameters<typeof deploy>) => {
+    const deploy = k.api.deployStack.getMockImplementation()!;
+    k.api.deployStack.mockImplementationOnce(async (...x: Parameters<typeof deploy>) => {
       await new Promise<void>((r) => (release = r));
       return deploy(...x);
     });

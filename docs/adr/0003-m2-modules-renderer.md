@@ -29,7 +29,7 @@ M2 вводит топологию, модули, рендерер и выкат
 
 - `CreateStack` с `files_on_host`, `run_directory`, `file_paths`, `config_files`, `environment`; создаёт ли Komodo `run_directory`, если его нет.
 - `WriteStackFileContents` для compose и для файла из `config_files`, с относительным и абсолютным путём; создаёт ли вложенные каталоги; права записанных файлов.
-- `DeployStackIfChanged` видит изменение файла из `config_files`; `.env` из `environment` с `[[ИМЯ]]`.
+- `DeployStackIfChanged` видит изменение файла из `config_files`; `.env` из `environment` с `[[ИМЯ]]`. С 23.12.2026 Orbit этот запрос не использует: в ответе нет id операции, сбой выкатки не виден (docs/m2/stand-results.md).
 - `GetStack` и чтение файлов стека с сервера для построения плана (какой запрос отдаёт фактическое содержимое).
 - `CreateVariable {is_secret}` и `UpdateVariableValue` от имени администратора; что видит служебный пользователь.
 - Права служебного пользователя (ТЗ 17, отложено из M1): какой минимум нужен Orbit для фоновых задач (перезагрузка nginx, опрос состояния). Права через группы.

@@ -72,7 +72,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   const moduleId = roleOf(points[0])!.moduleId!;
   const mon = registry.get(moduleId)?.monitoring;
   if (!mon?.hook_secret) return undefined; // манифест без поля monitoring: имён секретов нет
-  // стеки, роли которых получают core-секрет `secret` модуля: им после смены значения нужен принудительный деплой (DeployStackIfChanged Variable не видит)
+  // стеки, роли которых получают core-секрет `secret` модуля: им после смены значения нужен принудительный деплой (по файлам стека смена Variable не видна)
   const stacksOf = (secret: string) => placed.filter((p) => p.moduleId === moduleId && p.role.stack?.core_secrets?.includes(secret)).map((p) => `${p.server.id}-${p.name}`);
   // ожидающие передеплой: шаг secrets уже записал Variables, а deploy не дошёл; иначе cur === next и стек навсегда остался бы со старыми значениями
   const redeploy = new Set((db.prepare('SELECT stack FROM pending_redeploy').all() as { stack: string }[]).map((r) => r.stack));

@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
@@ -36,7 +37,7 @@ const applyNow = async (confirm = false) => {
   return { res, plan, ...(await waitDone(res.json().procedure_id)) };
 };
 
-beforeEach(async () => {
+const start = async (cfg = config) => {
   k = fakeKomodo();
   const komodo = {
     loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
@@ -44,10 +45,11 @@ beforeEach(async () => {
     getUser: vi.fn().mockResolvedValue({ username: 'admin' }),
   };
   db = openDb(':memory:');
-  app = await buildApp(config, db, komodo as never, () => k.api as never);
+  app = await buildApp(cfg, db, komodo as never, () => k.api as never);
   const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
   cookie = `orbit_session=${login.cookies[0].value}`;
-});
+};
+beforeEach(() => start());
 afterEach(() => app.close());
 
 describe('план T1', () => {
@@ -344,11 +346,46 @@ describe('ревью пакета B', () => {
     await setDraft(singleServer());
     await applyNow();
     await setDraft(changeDomain());
-    k.api.deployStackIfChanged.mockRejectedValueOnce(new TypeError('fetch failed'));
+    k.api.deployStack.mockRejectedValueOnce(new TypeError('fetch failed'));
     expect((await applyNow(true)).status).toBe('unknown');
     const ids = (await getPlan()).steps.map((s) => s.id);
     expect(ids).not.toContain('main-test-panel:file.write:docker-compose.yml');
     expect(ids).toContain('main-test-panel:stack.deploy');
+  });
+
+  it('сбой обычной выкатки (изменился файл, без force): failed с текстом compose', async () => {
+    await setDraft(singleServer());
+    await applyNow();
+    await setDraft(changeDomain());
+    k.api.deployStack.mockResolvedValueOnce({ status: 'Complete', success: false, logs: [{ stage: 'Compose Up', stderr: 'no space left' }] } as never);
+    const r = await applyNow(true);
+    expect(r.status).toBe('failed');
+    expect(r.error).toContain('no space left');
+  });
+
+  it('on_change: restart: служба перезапускается до деплоя; после обрыва перезапуск остаётся в плане', async () => {
+    const dir = mkdtempSync(`${config.modulesDir}-tmp-`); // рядом с фикстурами: хуки импортируют код по относительным путям
+    try {
+      cpSync(config.modulesDir, dir, { recursive: true });
+      const yaml = join(dir, 'ingress-test/module.yaml');
+      writeFileSync(yaml, readFileSync(yaml, 'utf8').replace('on_change: reload', 'on_change: restart, services: [nginx]'));
+      await app.close();
+      await start({ ...config, modulesDir: dir });
+      await setDraft(singleServer());
+      await applyNow();
+      expect(k.api.restartStack).not.toHaveBeenCalled(); // первый запуск
+      await setDraft(changeDomain());
+      k.api.restartStack.mockRejectedValueOnce(new TypeError('fetch failed'));
+      expect((await applyNow(true)).status).toBe('unknown');
+      expect((await getPlan()).steps.find((s) => s.id === 'main-ingress:stack.deploy')?.restarts).toEqual(['nginx']);
+      k.calls.length = 0;
+      expect((await applyNow(true)).status).toBe('succeeded');
+      expect(k.api.restartStack).toHaveBeenLastCalledWith('main-ingress', ['nginx']);
+      expect(k.calls.indexOf('restartStack:main-ingress')).toBeLessThan(k.calls.indexOf('deployStack:main-ingress'));
+      expect((await getPlan()).steps).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('I3: смена модуля ingress: один опасный ingress.switch вместо remove и create (T5)', async () => {

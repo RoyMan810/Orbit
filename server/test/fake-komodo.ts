@@ -52,7 +52,7 @@ export function fakeKomodo() {
       return update;
     }),
     deployStack: rec('deployStack', (n: string) => deploy(n)),
-    deployStackIfChanged: rec('deployStackIfChanged', (n: string) => deploy(n)),
+    restartStack: rec<[string, string[]], typeof update>('restartStack', () => update),
     destroyStack: rec('destroyStack', () => update),
     waitUpdate: vi.fn(async (u?: { success?: boolean }) => {
       if (u?.success === false) throw new UpdateFailedError(u);
