@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
+import { parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -7,6 +7,15 @@ describe('issuesAt', () => {
   const list = [issue('servers[0]'), issue('servers[0].roles[1]'), issue('servers[01]'), issue('domains.panel')];
   it('точное совпадение', () => expect(issuesAt(list, 'servers[0]')).toHaveLength(1));
   it('вложенные не путает с похожими префиксами', () => expect(issuesAt(list, 'servers[0]', true).map((i) => i.path)).toEqual(['servers[0]', 'servers[0].roles[1]']));
+});
+
+describe('домены и списки топологии', () => {
+  it('пустой домен удаляет ключ, остальные целы', () => {
+    const t = { domains: { panel: 'a.b', cabinet: 'c.d' } } as unknown as Topology;
+    expect(setDomain(t, 'panel', ' ').domains).toEqual({ cabinet: 'c.d' });
+    expect(setDomain(t, 'panel', 'x.y').domains).toEqual({ panel: 'x.y', cabinet: 'c.d' });
+  });
+  it('parseLines отбрасывает пустые строки и пробелы', () => expect(parseLines(' 1.1.1.1 \n\n2.2.2.2\n')).toEqual(['1.1.1.1', '2.2.2.2']));
 });
 
 describe('parseDiff', () => {

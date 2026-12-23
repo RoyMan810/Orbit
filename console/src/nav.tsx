@@ -3,15 +3,26 @@ import { text } from './text.ts';
 
 // SPA-навигация без роутера: путь берётся из location, смена идёт через pushState.
 let dirty = false;
+let keyShown = false;
 
 /** Экраны с черновиком сообщают о несохранённых изменениях; их видит и navigate, и beforeunload. */
 export function setDirty(v: boolean): void {
   dirty = v;
 }
 
+/** На экране новый ключ бэкапов: показывается один раз, уход без сохранения теряет доступ к будущим копиям. */
+export function setKeyShown(v: boolean): void {
+  keyShown = v;
+}
+
+/** Можно ли уйти с экрана: спрашивает подтверждение, если что-то потеряется (force: черновик уже сохранён). */
+export function mayLeave(force = false): boolean {
+  return (!keyShown || confirm(text.backupKey.leave)) && (force || !dirty || confirm(text.unsaved));
+}
+
 /** Переход без перезагрузки; при несохранённом черновике спрашивает подтверждение (force пропускает). */
 export function navigate(href: string, force = false): void {
-  if (!force && dirty && !confirm(text.unsaved)) return;
+  if (!mayLeave(force)) return;
   dirty = false;
   history.pushState(null, '', href);
   dispatchEvent(new PopStateEvent('popstate'));
@@ -23,7 +34,7 @@ export function usePath(): string {
   useEffect(() => {
     const on = () => setPath(location.pathname);
     const warn = (e: BeforeUnloadEvent) => {
-      if (dirty) {
+      if (dirty || keyShown) {
         e.preventDefault();
         e.returnValue = ''; // часть браузеров требует returnValue
       }

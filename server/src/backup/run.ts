@@ -68,7 +68,7 @@ export { appliedTopology };
 
 /** Клиент служебного пользователя (Server Read + Terminal). */
 export async function serviceClient(d: Pick<BackupDeps, 'config' | 'makeClient'>): Promise<TerminalClient> {
-  const key = await readFile(join(d.config.secretsDir, 'komodo-service.json'), 'utf8').then((t) => JSON.parse(t) as { key?: string; secret?: string }, () => null);
+  const key = await readFile(join(d.config.secretsDir, 'komodo-service.json'), 'utf8').then((t) => JSON.parse(t) as { key?: string; secret?: string } | null).catch(() => null);
   if (!key?.key || !key.secret) throw new BackupError('нет ключа служебного пользователя (komodo-service.json)');
   const k = { key: key.key, secret: key.secret };
   return (d.makeClient ?? ((x) => new KomodoClient({ baseUrl: d.config.komodoUrl, auth: { type: 'apiKey', apiKey: x.key, apiSecret: x.secret } })))(k);
@@ -102,7 +102,7 @@ export function recordRefusal(db: Db, server: string, level: Level, author: stri
  * Готовит и запускает бэкап сервера. Синхронно (до запуска) бросает BackupError: нет роли, нет ключа, сервер занят.
  * Возвращает id процедуры и промис завершения (он не отклоняется).
  */
-export function startBackup(d: BackupDeps, server: string, level: Level, author: string, extra: { pre?: string[]; scope?: 'service' | 'controller'; locked?: boolean } = {}): { id: number; done: Promise<void> } {
+export function startBackup(d: BackupDeps, server: string, level: Level, author: string, extra: { pre?: string[]; scope?: 'service' | 'controller'; locked?: boolean; protect?: string } = {}): { id: number; done: Promise<void> } {
   const t = appliedTopology(d.db);
   if (!t) throw new BackupError('топология ещё не применена');
   // у контроллера образ km зависит от фактической версии Core (узнаётся асинхронно в execute): здесь только проверка состава
@@ -113,11 +113,16 @@ export function startBackup(d: BackupDeps, server: string, level: Level, author:
     busy.add(server);
   }
   const id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
-  const done = execute(d, t, built, id, server, level, extra.scope ?? 'service', extra).finally(() => void (extra.locked || busy.delete(server)));
+  const done = execute(d, t, built, id, server, level, extra.scope ?? 'service', extra).catch((e: unknown) => {
+    // непойманный отказ завершил бы процесс Orbit, а процедура осталась бы running
+    d.log.error({ server, err: msg(e) }, 'бэкап: непредвиденный сбой');
+    finishProcedure(d.db, id, 'failed', msg(e));
+    notifyFailure(d.db, server, level, msg(e), false, id);
+  }).finally(() => void (extra.locked || busy.delete(server)));
   return { id, done };
 }
 
-async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof buildJob>, id: number, server: string, level: Level, scope: 'service' | 'controller', extra: { pre?: string[] }): Promise<void> {
+async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof buildJob>, id: number, server: string, level: Level, scope: 'service' | 'controller', extra: { pre?: string[]; protect?: string }): Promise<void> {
   let built = built0;
   const fail = (error: string, unknown = false, reason?: Reason) => {
     finishProcedure(d.db, id, unknown ? 'unknown' : 'failed', error);
@@ -190,18 +195,22 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
 
 /**
  * Сверка каталога копий сервера после «исход неизвестен»: файлы <сервер>-<scope>-<уровень>-<UTC>.tar.gz.age, которых нет в backups,
- * дописываются (размер из stat, telegram_status неизвестен). Возвращает число дописанных. Ошибки терминала пробрасываются.
+ * дописываются (размер из stat, telegram_status неизвестен); записи этого каталога, чьих файлов уже нет (удалила ротация), помечаются удалёнными. Возвращает число дописанных. Ошибки терминала пробрасываются.
  */
 export async function reconcileCopies(d: Pick<BackupDeps, 'db'>, client: TerminalClient, server: string, localDir: string): Promise<number> {
   const dir = localDir.replace(/\/+$/, '');
   const cmd = `cd ${q(dir)} && now=$(date +%s) && for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true`;
+  // до чтения каталога: копия, записанная во время чтения, удалённой не считается
+  const live = d.db.prepare('SELECT id, file FROM backups WHERE server = ? AND dir = ? AND deleted_at IS NULL').all(server, dir) as { id: number; file: string }[];
   const r = await client.executeTerminal(server, onHost(d.db, server, cmd), BACKUP_CHECK_TERMINAL, LABEL_TIMEOUT_MS);
   if (r.exitCode !== 0) throw new Error(`ls каталога копий: код выхода ${r.exitCode ?? 'неизвестен'}`);
   const known = new Set((d.db.prepare('SELECT file FROM backups WHERE server = ?').all(server) as { file: string }[]).map((x) => x.file));
+  const listed = new Set<string>();
   let added = 0;
   for (const raw of r.lines) {
     const m = /^(\S+) (\d+) (\d+) (\d+)$/.exec(raw.replace(ANSI, '').trim());
     const f = m?.[1];
+    if (f) listed.add(f);
     if (!m || !f || !/^(svc|ctl)-/.test(f.slice(server.length + 1)) || !f.startsWith(`${server}-`) || !FILE_PATTERN.test(f) || known.has(f)) continue;
     if (Number(m[4]) - Number(m[3]) < SETTLED_SECONDS) continue; // ещё пишется или только что дописан: следующая сверка
     const p = /^.+-(svc|ctl)-([a-z_]+)-(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z\.tar\.gz\.age$/.exec(f);
@@ -211,6 +220,7 @@ export async function reconcileCopies(d: Pick<BackupDeps, 'db'>, client: Termina
     ).run(server, p[1] === 'ctl' ? 'controller' : 'service', p[2], f, Number(m[2]), `${p[3]}-${p[4]}-${p[5]}T${p[6]}:${p[7]}:${p[8]}.000Z`, dir);
     added++;
   }
+  for (const x of live) if (!listed.has(x.file)) d.db.prepare('UPDATE backups SET deleted_at = ? WHERE id = ?').run(new Date().toISOString(), x.id);
   return added;
 }
 

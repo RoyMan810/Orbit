@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.ts';
 import { fmtDuration, incidentDuration, normalizeWindow, type Incident, type MaintenanceWindow, type WindowForm } from './lib.ts';
 import { text } from './text.ts';
@@ -13,12 +13,14 @@ function Table({ list, all }: { list: Incident[]; all: Incident[] }) {
   const [open, setOpen] = useState<number | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const wanted = useRef<number | null>(null); // запоздавший ответ прежнего инцидента не показывается под новым
   const toggle = (id: number) => {
+    wanted.current = open === id ? null : id;
     if (open === id) return setOpen(null);
     setOpen(id);
     setDetail(null);
     setErr(null);
-    api<Detail>(`/api/incidents/${id}`).then(setDetail, (e: Error) => setErr(e.message));
+    api<Detail>(`/api/incidents/${id}`).then((d) => { if (wanted.current === id) setDetail(d); }, (e: Error) => { if (wanted.current === id) setErr(e.message); });
   };
   if (!list.length) return <p>{t.none}</p>;
   const now = Date.now();
@@ -55,7 +57,7 @@ function Table({ list, all }: { list: Incident[]; all: Incident[] }) {
 }
 
 function Windows() {
-  const [list, setList] = useState<MaintenanceWindow[]>([]);
+  const [list, setList] = useState<MaintenanceWindow[] | null>(null);
   const [form, setForm] = useState<WindowForm>(emptyForm);
   const [err, setErr] = useState<string | null>(null);
   const load = useCallback(() => api<MaintenanceWindow[]>('/api/maintenance/windows').then(setList, (e: Error) => setErr(e.message)), []);
@@ -79,7 +81,7 @@ function Windows() {
       <h3>{t.windows}</h3>
       <p>{t.windowsHint}</p>
       {err && <p role="alert">{err}</p>}
-      {list.length === 0 ? <p>{t.noWindows}</p> : (
+      {!list ? !err && <p>{text.loading}</p> : list.length === 0 ? <p>{t.noWindows}</p> : (
         <ul>
           {list.map((w) => (
             <li key={w.id}>

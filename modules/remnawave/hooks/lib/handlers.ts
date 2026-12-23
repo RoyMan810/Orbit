@@ -123,9 +123,11 @@ export const grant: Handler = async (input, deps) => {
   const jwt = await adminJwt(c, String(cfg.admin_username), input.secrets.ADMIN_PASSWORD);
   const days = Number(cfg.token_days);
   const name = grantTokenName(g.consumer.module, g.consumer.role);
-  // повтор grant (потеря Variable, смена scopes) не оставляет лишний токен: прежние с тем же именем удаляются до выпуска нового
-  for (const t of await c.listTokens(jwt)) if (t.name === name) await c.deleteToken(jwt, t.uuid);
+  // повтор grant (потеря Variable, смена scopes) не оставляет лишний токен; прежние удаляются после выпуска нового, иначе сбой выпуска оставил бы потребителя без доступа
+  // TODO(не проверено на стенде): панель принимает второй токен с тем же именем
+  const old = (await c.listTokens(jwt)).filter((t) => t.name === name);
   const token = await c.createToken(jwt, { name, scopes: g.scopes, expiresInDays: days });
+  for (const t of old) await c.deleteToken(jwt, t.uuid);
   return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}, действует до ${daysUntil(deps, days)}`, secret: token };
 };
 
@@ -333,6 +335,19 @@ export const options: Handler = async (input, deps) => {
 
 // ---- firewall
 
+/** Порт или диапазон без перечисленных портов: диапазон, внутри которого лежит порт моста, делится на части. */
+function withoutPorts(port: number | [number, number], holes: number[]): (number | [number, number])[] {
+  let from = typeof port === 'number' ? port : port[0];
+  const to = typeof port === 'number' ? port : port[1];
+  const out: [number, number][] = [];
+  for (const h of holes.filter((x) => x >= from && x <= to).sort((a, b) => a - b)) {
+    if (h > from) out.push([from, h - 1]);
+    from = h + 1;
+  }
+  if (from <= to) out.push([from, to]);
+  return out.map(([a, b]) => (a === b ? a : [a, b]));
+}
+
 /** ТЗ 11, 8.5: порты inbound ноды из панели (только чтение) и bridge-порты входящих каскадов. Пароль и ключи в вывод не идут. */
 export const firewall: Handler = async (input, deps) => {
   if (input.role !== 'node') return ok(undefined, { firewall: { rules: [] } });
@@ -366,8 +381,7 @@ export const firewall: Handler = async (input, deps) => {
   const bridges = ctx.links.filter((l) => l.kind === 'cascade' && l.to === input.server);
   const bridgeProto = (l: (typeof bridges)[number]) => (l.outbound === 'hysteria2' ? 'udp' : 'tcp');
   // пара (порт, протокол): 443/tcp клиентов остаётся при bridge 443/udp
-  const bridgeKeys = new Set(bridges.map((l) => `${l.bridge_port}/${bridgeProto(l)}`));
-  const out = rules.filter((r) => !(r.from === 'any' && typeof r.port === 'number' && bridgeKeys.has(`${r.port}/${r.proto}`)));
+  const out = rules.flatMap((r) => (r.from === 'any' ? withoutPorts(r.port, bridges.filter((l) => bridgeProto(l) === r.proto).map((l) => l.bridge_port)).map((port) => ({ ...r, port })) : [r]));
   for (const l of bridges) out.push({ port: l.bridge_port, proto: bridgeProto(l), from: `server:${l.from}` });
   return ok(undefined, { firewall: { rules: out, ...(drift.length ? { drift } : {}) } });
 };

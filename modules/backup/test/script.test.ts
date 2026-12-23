@@ -69,6 +69,13 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8'))).toMatchObject({ scope: 'ctl', km_backed_up: ["2026-12-17T16:46:45Z  INFO [Server]: Backed up 12 items"] });
     expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')).pre).toBeUndefined();
   });
+  it('ротация не удаляет копию, из которой сейчас восстановят (file)', () => {
+    const names = ['20200101', '20200102', '20200103'].map((n) => `main-svc-pre_restore-${n}T000000Z.tar.gz.age`);
+    for (const n of names) writeFileSync(join(archive, n), 'x');
+    const { result } = run({ level: 'pre_restore', keep: 3, file: names[0], telegram: { enabled: false } });
+    expect(result.pruned).toEqual([]);
+    expect(readdirSync(archive)).toContain(names[0]);
+  });
   it('ротация ctl не трогает svc того же уровня', () => {
     for (const n of ['20200101', '20200102', '20200103']) writeFileSync(join(archive, `main-ctl-daily-${n}T000000Z.tar.gz.age`), 'x');
     writeFileSync(join(archive, 'main-svc-daily-20200101T000000Z.tar.gz.age'), 'x');
@@ -302,6 +309,15 @@ describe.skipIf(restoreSkip)(`orbit-backup.sh restore (${restoreSkip || 'заг�
     expect(readFileSync(join(bdir, 'files/a.b.env'), 'utf8')).toBe('SECRET=current');
     expect(docker).toContain('stop app');
     expect(docker).toContain('start app');
+  });
+  it('контейнер не остановлен: отказ до pg_restore', () => {
+    pack(); target();
+    writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh\necho "$*" >> "$STUB_DIR/docker.log"\n[ "$1" = stop ] && exit 1\nexit 0\n`);
+    const { r, result, docker } = restore();
+    expect(r.status).toBe(1);
+    expect(result.error).toContain('не удалось остановить контейнер app');
+    expect(docker).not.toContain('pg_restore');
+    expect(existsSync(join(bdir, 'files/a.b.data/stale.txt'))).toBe(true);
   });
   it('no_start: приложение остаётся остановленным', () => {
     pack(); target();

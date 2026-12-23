@@ -2,7 +2,7 @@ import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseObserved } from '../../../modules/firewall-ufw/hooks/lib/parse.ts';
+import { parseObserved, parseRule } from '../../../modules/firewall-ufw/hooks/lib/parse.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { singleServer, twoServers } from '../../test/topology-fixtures.ts';
 import { runApply } from '../apply/apply.ts';
@@ -15,8 +15,8 @@ import { buildPlan, type Step } from '../plan/plan.ts';
 import type { Topology } from '../topology/types.ts';
 import { collectFirewall } from './observe.ts';
 import { expectations, parseCheck, readChecks, runCheck } from './check.ts';
-import type { RuleLine } from './desired.ts';
-import { hostCommand } from './host.ts';
+import { desiredRules, type RuleLine } from './desired.ts';
+import { firewallProvider, hostCommand, providerScript } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -90,11 +90,13 @@ describe('шаг firewall.apply в плане', () => {
     expect(fwStep(b)).toBeUndefined();
     expect(b.warnings).toEqual(['шаг файрвола сервера main пропущен: хук упал']);
   });
-  it('ошибка чтения: шага нет, предупреждение, план строится; недопустимая метка: PlanError', () => {
+  it('ошибка чтения: шага нет, предупреждение, план строится; недопустимая метка: шага нет', () => {
     const p = plan({ main: info({ state: null, error: 'нет связи' }) });
     expect(fwStep(p)).toBeUndefined();
     expect(p.warnings).toContain('файрвол сервера main не прочитан, шаг пропущен: нет связи');
-    expect(() => plan({ main: info({ desired: [{ ...ssh, tag: "x'; reboot" }] }) })).toThrow(/недопустимое значение/);
+    const bad = plan({ main: info({ desired: [{ ...ssh, tag: "x'; reboot" }] }) });
+    expect(fwStep(bad)).toBeUndefined();
+    expect(bad.warnings!.join()).toMatch(/недопустимое значение/);
   });
   it('ssh_from в каноне ufw: /32 снимается, полный IPv6 сжимается, адреса без дублей', () => {
     const t = topo();
@@ -102,19 +104,41 @@ describe('шаг firewall.apply в плане', () => {
     const s = fwStep(plan({ main: info({ state: parseObserved(fixture('ubuntu-24.04-inactive')) }) }, t))!;
     expect(s.data!.ssh_from).toEqual(['203.0.113.7', '10.0.0.0/24', '2001:db8::1']);
   });
-  it('порт sshd не совпал или не прочитан, пустой ssh_from: PlanError', () => {
+  it('порт sshd не совпал или не прочитан, пустой ssh_from: предупреждение без шага, остальной план строится', () => {
     const inactive = parseObserved(fixture('ubuntu-24.04-inactive'));
-    expect(() => plan({ main: info({ state: { ...inactive, sshd_port: 2222 } }) })).toThrow(/в топологии 22, а sshd слушает 2222; исправьте топологию/);
-    expect(() => plan({ main: info({ state: { ...inactive, sshd_port: null } }) })).toThrow(/не прочитан/);
+    const why = (p: ReturnType<typeof plan>) => { expect(fwStep(p)).toBeUndefined(); expect(p.steps.length).toBeGreaterThan(0); return p.warnings!.join(); };
+    expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [2222] } }) }))).toMatch(/в топологии 22, а sshd слушает 2222; исправьте топологию/);
+    expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [] } }) }))).toMatch(/не прочитан/);
+    expect(why(plan({ main: info({ state: inactive, desired: [{ ...ssh, from: 'x;y' }] }) }))).toMatch(/недопустимое значение \(источник x;y\)/);
+    expect(fwStep(plan({ main: info({ state: { ...inactive, sshd_ports: [2222, 22] } }) }))).toBeDefined();
     const t = topo();
     t.firewall.admin_allow_from = [];
-    expect(() => plan({ main: info({ state: inactive }) }, t)).toThrow(/не заданы источники SSH/);
+    expect(why(plan({ main: info({ state: inactive }) }, t))).toMatch(/не заданы источники SSH/);
+  });
+  it('источник 0.0.0.0/0: правило для всех, confirm ждёт форму без from', () => {
+    const t = topo();
+    t.firewall.admin_allow_from = ['0.0.0.0/0'];
+    const { registry: reg } = registry();
+    const desired = desiredRules(t, reg).main.rules;
+    expect(desired[0]).toMatchObject({ port: 22, from: null, tag: 'ssh' });
+    const s = fwStep(plan({ main: info({ state: parseObserved(fixture('ubuntu-24.04-inactive')), desired }) }, t))!;
+    expect(s.data!.ssh_from).toEqual([null]);
+    expect(providerScript(reg, firewallProvider(reg)!, 'confirm.sh.hbs', { apply_id: 'x', ssh_port: 22, ssh_from: [null] })).toContain(`"ufw allow 22/tcp comment 'orbit:ssh'"`);
+  });
+  it('чужое правило с ключом нужного не удаляется; IPV6=no: правила IPv6 пропущены', () => {
+    const raw = 'ufw allow 443/tcp';
+    const t = topo(true, { delete_foreign: [raw] });
+    const foreign = parseRule(raw);
+    const want: RuleLine = { port: 443, proto: 'tcp', from: null, tag: 'ingress' };
+    const s = fwStep(plan({ main: info({ state: { ...enabled, rules: [...enabled.rules, foreign], ipv6: false }, desired: [ssh, want, { ...ssh, from: '2001:db8::1' }] }) }, t))!;
+    expect(s.data!.remove).toEqual([]);
+    expect((s.data!.add as { comment: string }[]).map((a) => a.comment)).toEqual(['orbit:ingress']);
   });
   it('UFW включён, но incoming не deny: шаг есть, опасный; IPv6 выключен: предупреждение', () => {
     const enabledAllow = { ...state(), rules: [], enabled: true, defaults: { incoming: 'allow', outgoing: 'allow', routed: 'deny' }, ipv6: false };
     const p = plan({ main: info({ state: enabledAllow, desired: [] }) });
     expect(fwStep(p)).toMatchObject({ dangerous: true, summary: expect.stringContaining('default deny incoming') });
-    expect(p.warnings).toContain('IPv6 в UFW выключен (IPV6=no) на сервере main: v6 не фильтруется');
+    expect(p.warnings).toContain('IPv6 в UFW выключен (IPV6=no) на сервере main: v6 не фильтруется, правила с источником IPv6 пропущены');
   });
   it('исходящие не allow: шаг не опасный, в сводке; nftables: предупреждение', () => {
     const st = { ...state(), rules: [], enabled: true, defaults: { incoming: 'deny', outgoing: 'deny', routed: 'deny' }, docker: { backend: 'nftables', ip_forward: true, published: [] } };
@@ -151,12 +175,12 @@ function terminal(k: ReturnType<typeof fakeKomodo>, answers: Partial<Record<'rea
 }
 
 describe('применение firewall.apply', () => {
-  const step: Step = {
+  const mainStep: Step = {
     id: 'main-firewall:firewall.apply', server: 'main', stack: 'main-firewall', kind: 'firewall.apply', summary: 'Файрвол main', restarts: [], dangerous: true,
     data: { install: false, add: [{ port: 22, proto: 'tcp', from: '198.51.100.7', comment: 'orbit:ssh' }], remove: [], ssh_port: 22, ssh_from: ['198.51.100.7'] },
   };
   let k: ReturnType<typeof fakeKomodo>;
-  const run = async (answers: Parameters<typeof terminal>[1] = {}, t = topo()) => {
+  const run = async (answers: Parameters<typeof terminal>[1] = {}, t = topo(), step = mainStep) => {
     k = fakeKomodo();
     const log = terminal(k, answers);
     const events: unknown[] = [];
@@ -234,8 +258,9 @@ describe('применение firewall.apply', () => {
   it('не контроллер: без nsenter', async () => {
     const t = twoServers();
     t.firewall.per_server = { sub: { manage: true } };
-    const r = await run({}, t).then(() => null);
-    expect(r).toBeNull();
+    const r = await run({}, t, { ...mainStep, server: 'sub' });
+    expect(r.log[0]).toMatchObject({ server: 'sub', kind: 'apply' });
+    expect(r.log[0].command).not.toContain('nsenter');
   });
 });
 

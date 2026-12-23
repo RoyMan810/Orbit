@@ -4,7 +4,7 @@ import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { openDb } from '../db/index.ts';
 import { KomodoError } from '../komodo/client.ts';
 import type { Plan, Step } from '../plan/plan.ts';
-import { reloadCommand, runApply } from './apply.ts';
+import { reloadCommand, runApply, type ApplyEvent } from './apply.ts';
 
 const write = (path: string, contents: string, previous: string | null): Step => ({
   id: `x:file.write:${path}`, server: 'main', stack: 'x', kind: 'file.write', summary: path, restarts: [], dangerous: false, data: { path, contents, previous },
@@ -18,9 +18,9 @@ function setup(steps: Step[], files: Record<string, string>, healthHook?: string
   const registry = fixtureRegistry();
   // хук health роли test-panel подменяется файлом из server/test/fixtures/hooks
   if (healthHook) registry.get('test-panel')!.hooks!.health = `../../hooks/${healthHook}`;
-  const run = (replan: () => Promise<Plan> = async () => ({ steps, hash: '' })) =>
-    runApply({ db, client: k.api as never, registry, topology: singleServer(), applied: null, plan: { steps, hash: '' }, replan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 } });
-  return { k, run, db };
+  const run = (replan: () => Promise<Plan> = async () => ({ steps, hash: '' }), emit: (e: ApplyEvent) => void = () => {}) =>
+    runApply({ db, client: k.api as never, registry, topology: singleServer(), applied: null, plan: { steps, hash: '' }, replan, author: 'a', procedure: 1, emit, poll: { intervalMs: 1 } });
+  return { k, run, db, registry };
 }
 
 describe('health_state', () => {
@@ -55,6 +55,20 @@ describe('health_state', () => {
       expect(k.stacks.get('x')!.files.get('a')).toBe('new');
       expect(db.prepare('SELECT status FROM health_state WHERE stack = ?').get('main-test-panel')).toMatchObject({ status: 'fail' });
       expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeTruthy();
+    });
+    it('повтор wire отказал: успешный health не выдаёт роль за ok', async () => {
+      const wire: Step = { ...retry, id: 'main-test-panel:hook:wire', summary: 'wire', data: { ...retry.data, hook: 'wire' } };
+      const { run, db, registry } = setup([wire, retry], {});
+      registry.get('test-panel')!.hooks!.wire = '../../hooks/exit3.ts';
+      expect(await run()).toBe('failed');
+      expect(db.prepare('SELECT status FROM health_state WHERE stack = ?').get('main-test-panel')).toMatchObject({ status: 'fail' });
+    });
+    it('Komodo не отдал секрет (502): хук не запускается, шаг failed', async () => {
+      const { k, run } = setup([health], {});
+      k.api.getVariable.mockRejectedValue(new KomodoError('/read', 502, 'bad gateway'));
+      const errors: string[] = [];
+      expect(await run(undefined, (e) => 'message' in e && errors.push(e.message ?? ''))).toBe('failed');
+      expect(errors.join()).toContain('хук health не запускался');
     });
     it('обычный health в составе изменения роли прерывает процедуру', async () => {
       const { k, run, db } = setup([health, write('a', 'new', 'old')], { a: 'old' }, 'exit3.ts');

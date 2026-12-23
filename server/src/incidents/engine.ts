@@ -30,6 +30,8 @@ interface Sig { check_id: string; point: string; state: 'ok' | 'fail' | 'unknown
 interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; started_at: string; closed_at: string | null; parent_id: number | null }
 
 const FLAP_MS = 10 * 60_000;
+/** Срок хранения входящих событий и отправленных уведомлений (решение заказчика 19.12.2026); инциденты не удаляются. */
+const KEEP_MS = 30 * 86_400_000;
 const iso = (d: Date) => d.toISOString();
 const rows = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).all(...p) as unknown as T[];
 const row = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).get(...p) as unknown as T | undefined;
@@ -167,7 +169,7 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string, closeReason?: string) {
   if (eff === 'ok') {
     for (const inc of held) {
       const members = rows<{ check_id: string }>(db, "SELECT DISTINCT check_id FROM incident_signals WHERE incident_id = ? AND role IN ('cause', 'member')", inc.id);
-      if (members.every((m) => { const mc = getCheck(db, m.check_id); return mc && effective(db, ctx, mc).state === 'ok'; })) closeIncident(db, ctx, inc, closeReason);
+      if (members.every((m) => { const mc = getCheck(db, m.check_id); return !mc || effective(db, ctx, mc).state === 'ok'; } /* снятая проверка инцидент не держит */)) closeIncident(db, ctx, inc, closeReason);
     }
     return;
   }
@@ -341,6 +343,12 @@ function recordKomodoImpl(db: Db, ctx: Ctx, a: KomodoAlert): boolean {
 
 function tickImpl(db: Db, ctx: Ctx): void {
   for (const c of rows<Check>(db, 'SELECT * FROM checks')) reevaluate(db, ctx, c.id);
+  // все проверки инцидента сняты (удалили связь или стек): закрыть его больше некому
+  for (const inc of rows<Incident>(db, `SELECT * FROM incidents i WHERE i.state = 'open' AND NOT EXISTS (
+    SELECT 1 FROM incident_signals s JOIN checks c ON c.id = s.check_id WHERE s.incident_id = i.id AND s.role IN ('cause', 'member'))`)) closeIncident(db, ctx, inc, 'проверка снята');
+  const old = iso(new Date(ctx.now.getTime() - KEEP_MS));
+  db.prepare('DELETE FROM events WHERE received_at < ?').run(old);
+  db.prepare('DELETE FROM notify_queue WHERE sent_at < ?').run(old);
 }
 
 // ---------- сверка ----------

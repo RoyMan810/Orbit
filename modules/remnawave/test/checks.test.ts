@@ -66,6 +66,15 @@ describe('remnawave: хук checks', () => {
     expect(sig(out.checks, 'node.node2').object).toBe('service:node2:remnawave.node');
   });
 
+  it('чужая нода с именем, равным id сервера: берётся нода с адресом сервера', async () => {
+    const { p, run } = setup();
+    p.state.nodes[0].name = 'ru-entry';
+    p.state.nodes.unshift({ uuid: 'x', name: 'node1', address: '198.51.100.99', isConnected: false } as never);
+    const { out } = await run();
+    expect(sig(out.checks, 'node.node1').ok).toBe(true);
+    expect(sig(out.checks, 'c3.ru-de.credentials').ok).toBe(true);
+  });
+
   it('плоская форма outbound тоже сверяется', async () => {
     const { run } = setup(flat(UUID));
     expect(sig((await run()).out.checks, 'c3.ru-de.credentials').ok).toBe(true);

@@ -83,7 +83,3 @@ export const clearStatusCache = () => cache.clear();
 
 /** Последние statuses всех точек, кроме `except`, с временем чтения; свежесть решает вызывающий по времени результатов. */
 export const allStatuses = (except: string): [string, GatusEndpointStatus[]][] => [...cache.entries()].filter(([p]) => p !== except).map(([p, c]) => [p, c.statuses]);
-
-/** Свежие statuses всех точек, кроме `except` (точка на самом сервере проверяет не «снаружи»). */
-export const freshStatuses = (maxAgeMs: number, except: string, now = Date.now()): [string, GatusEndpointStatus[]][] =>
-  [...cache.entries()].filter(([p, c]) => p !== except && now - c.at <= maxAgeMs).map(([p, c]) => [p, c.statuses]);

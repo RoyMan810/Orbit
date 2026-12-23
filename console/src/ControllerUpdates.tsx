@@ -13,7 +13,7 @@ interface CtlState {
   orbit: { image: string | null };
   images: CtlImage[]; running: boolean; procedure_id: number | null;
   last: { at: string; state: 'ok' | 'failed' | 'unknown'; error: string | null; steps: CtlStep[]; komodo: string | null; orbit: string | null; procedure_id: number } | null;
-  servers: { name: string; state: string | null; version: string | null; behind: boolean }[];
+  servers: { name: string; state: string | null; version: string | null; behind: boolean | null }[];
   servers_error: string | null;
 }
 interface CtlPlan { komodo: { from: string; to: { tag: string }; verified: boolean } | null; orbit: { to: { tag: string; version: string } } | null; window_minutes: number; steps: { id: string; summary: string; dangerous: boolean }[]; hash: string }
@@ -182,7 +182,7 @@ export function ControllerUpdates() {
       <h4>{t.servers}</h4>
       <p><small>{t.serversHint}</small></p>
       {s.servers_error && <p role="alert">{t.serversUnknown(s.servers_error)}</p>}
-      {s.servers.length > 0 && <ul>{s.servers.map((x) => <li key={x.name}>{x.name}: {x.version ?? '—'} ({x.state ?? '—'}) {x.behind ? <strong style={{ color: '#8a6d00' }}>{t.behind}</strong> : t.actual}</li>)}</ul>}
+      {s.servers.length > 0 && <ul>{s.servers.map((x) => <li key={x.name}>{x.name}: {x.version ?? '—'} ({x.state ?? '—'}) {x.behind === null ? t.unknown : x.behind ? <strong style={{ color: '#8a6d00' }}>{t.behind}</strong> : t.actual}</li>)}</ul>}
       <p><button disabled={busy || serversProc !== null || !!s.servers_error || !s.servers.some((x) => x.behind)} onClick={() => void updateServers()}>{t.updateServers}</button></p>
       {serversProc !== null && <Procedure id={serversProc} onDone={() => { setServersProc(null); void load(); }} />}
     </section>

@@ -179,7 +179,7 @@ export interface ObservedRule { port: FwPort; proto: 'tcp' | 'udp' | 'any'; from
 export interface FirewallState {
   installed: boolean; enabled: boolean; ipv6: boolean | null;
   defaults: { incoming: string; outgoing: string; routed: string } | null;
-  sshd_port: number | null; rollback_armed: boolean; rules: ObservedRule[];
+  sshd_ports: number[]; rollback_armed: boolean; rules: ObservedRule[];
   docker: { backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[] } | null;
 }
 export interface CheckResult { address: string; port: number; proto: 'tcp' | 'udp'; expect: 'open' | 'closed'; result: 'open' | 'closed' | 'filtered-pass' | 'unknown' }
@@ -396,3 +396,10 @@ export function patchMaintenance(t: Topology, minutes: number | undefined): Topo
   const rest = omit(t, 'maintenance') as unknown as Topology;
   return minutes === undefined ? rest : { ...rest, maintenance: { update_window_minutes: minutes } };
 }
+
+/** Домен топологии; пустое значение удаляет ключ (пустую строку схема отвергает). */
+export const setDomain = (t: Topology, key: string, value: string): Topology =>
+  ({ ...t, domains: value.trim() ? { ...t.domains, [key]: value } : (omit(t.domains, key) as Topology['domains']) });
+
+/** Непустые строки текста без пробелов по краям. */
+export const parseLines = (s: string): string[] => s.split('\n').map((x) => x.trim()).filter(Boolean);

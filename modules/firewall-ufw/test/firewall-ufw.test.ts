@@ -24,7 +24,7 @@ describe('module.yaml', () => {
 describe('discover', () => {
   it('ubuntu-24.04-inactive', () => {
     const s = parseObserved(fx('ubuntu-24.04-inactive'));
-    expect(s).toMatchObject({ installed: true, enabled: false, ipv6: true, defaults: null, sshd_port: 22, rollback_armed: false, rules: [] });
+    expect(s).toMatchObject({ installed: true, enabled: false, ipv6: true, defaults: null, sshd_ports: [22], rollback_armed: false, rules: [] });
     expect(s.docker).toMatchObject({ backend: 'iptables', ip_forward: true });
   });
   it('ubuntu-24.04-controller: host-сеть и null не публикации, 127.0.0.1 тоже', () => {

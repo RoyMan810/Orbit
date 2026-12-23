@@ -16,7 +16,7 @@ import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
-import { orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
+import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { Topology } from '../topology/types.ts';
 import { msg, shellQuote as q } from '../util.ts';
@@ -55,24 +55,6 @@ export interface ApplyDeps {
 }
 
 /**
- * Топология для записи в applied: пропущенные (недоступные) серверы остаются как были в прежнем applied (нет там, нет и здесь),
- * а модули, стоящие на них, берутся из прежнего applied целиком, чтобы K1/D1/I3 и remove вернулись в план, когда сервер ответит.
- * shortcut: модуль общий для серверов, поэтому его остальные стеки при следующем плане получат лишний K1/D1 (идемпотентно).
- */
-export function appliedAfter(topology: Topology, prev: Topology | null, skipped: string[], registry: ModuleRegistry): Topology {
-  if (!skipped.length) return topology;
-  const out: Topology = { ...topology, servers: topology.servers.filter((x) => !skipped.includes(x.id)), modules: { ...topology.modules } };
-  for (const id of skipped) {
-    const old = prev?.servers.find((x) => x.id === id);
-    if (old) out.servers.push(old);
-  }
-  for (const m of new Set(placedRoles(topology, registry).filter((p) => skipped.includes(p.server.id) && p.moduleId).map((p) => p.moduleId!))) {
-    if (prev?.modules[m]) out.modules[m] = prev.modules[m];
-  }
-  return out;
-}
-
-/**
  * Сайт отвечает: любой HTTP-ответ по TLS с SNI домена (сертификат не проверяется, как curl -k).
  * Проверяет процесс Orbit, а не терминал Komodo: periphery по официальному compose в мостовой сети,
  * 127.0.0.1:443 хоста из неё недоступен (стенд M3).
@@ -92,8 +74,6 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
 const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions', 'backup.token']);
 
-/** Шелл-кавычки: единственное место, где строка идёт в shell; значения только из манифеста модуля. */
-
 // до ~2 мин при интервале 3 с: ACME Caddy выпускает сертификат после старта, до выпуска рукопожатие не проходит
 const CHECK_ATTEMPTS = 40;
 
@@ -102,6 +82,9 @@ export function reloadCommand(d: { run_directory: string; project_name: string; 
   if (d.host_command) return `cd ${q(d.run_directory)} && ${d.host_command}`;
   return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service!)} sh -c ${q(d.command!)}`;
 }
+
+/** K8: отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет». */
+const missingVariable = (e: unknown) => e instanceof KomodoError && e.body.includes('no variable found');
 
 /**
  * Секреты роли для хука: только объявленные в stack.secrets и hook_secrets; значения по getVariable от имени администратора.
@@ -119,7 +102,7 @@ export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry
         out[s] = (await client.getVariable(variableName(moduleId, s))).value;
       } catch (e) {
         // Variable ещё нет (до install): хук получает только существующие секреты
-        if (!(e instanceof KomodoError)) throw e;
+        if (!missingVariable(e)) throw e;
       }
     }
     const keys = [...(r?.stack?.secrets ?? []), ...(r?.stack?.hook_secrets ?? [])];
@@ -162,9 +145,7 @@ const isHealth = (s: Step) => s.kind === 'hook' && s.data?.hook === 'health';
 
 /** Создаёт секретную Variable или обновляет значение, если она уже есть (повтор хука безопасен). */
 export async function saveVariable(client: StackApi, name: string, value: string): Promise<void> {
-  // K8: отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет»
-  const missing = (e: unknown) => e instanceof KomodoError && e.body.includes('no variable found');
-  const have = await client.getVariable(name).then(() => true, (e: unknown) => (missing(e) ? false : Promise.reject(e)));
+  const have = await client.getVariable(name).then(() => true, (e: unknown) => (missingVariable(e) ? false : Promise.reject(e)));
   if (have) await client.updateVariableValue({ name, value });
   else await client.createVariable({ name, value, is_secret: true });
 }
@@ -229,7 +210,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   };
 
   /** После деплоя нового ingress: каждый домен сайтов сервера отвечает по HTTPS (контроллер: 127.0.0.1, Orbit в сети хоста; иначе адрес сервера); иначе откат. */
-  const verifySwitch = async (s: Step, rollbackOnFail = true): Promise<void> => {
+  const verifySwitch = async (s: Step, rollbackOnFail = true): Promise<string | undefined> => {
     const domains = buildContext(d.topology, registry, s.server, 'ingress').ingress?.sites.map((x) => x.domain) ?? [];
     const server = d.topology.servers.find((x) => x.id === s.server);
     const address = server?.roles.includes('controller') ? '127.0.0.1' : server?.address;
@@ -243,7 +224,14 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
     if (silent.length && !address) silent = [`адрес сервера ${s.server} не задан, проверить сайты нельзя`];
     if (!silent.length) {
-      if (server?.roles.includes('controller')) await waitAgents();
+      if (!server?.roles.includes('controller')) return;
+      try {
+        await waitAgents();
+      } catch (e) {
+        // повтор: какие серверы были выключены до смены, уже не узнать; отказ зациклил бы опасный деплой ingress
+        if (rollbackOnFail || !(e instanceof PlanError)) throw e;
+        return msg(e);
+      }
       return;
     }
     // повтор после прерванной смены: прежней конфигурации уже нет, откатывать некуда
@@ -315,7 +303,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         else if (data.verify) {
           // повтор прерванной смены: старый ingress снесён, агенты переподключаются; ждём все серверы топологии, без отката
           agentsBefore = new Set(d.topology.servers.map((x) => x.id));
-          await verifySwitch(s, false);
+          return await verifySwitch(s, false);
         }
         return;
       case 'reload': {
@@ -371,7 +359,9 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           flushedRotated = true;
           if (readRotated(db).length) (await syncRoles(d.secretsDir)).forEach((v) => known.add(v));
         }
-        const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role, d.roleSecretsDir ? { secretsDir: d.roleSecretsDir, server } : undefined);
+        const roleSecrets = await loadRoleSecrets(client, registry, moduleId, role, d.roleSecretsDir ? { secretsDir: d.roleSecretsDir, server } : undefined).catch((e: unknown) => {
+          throw new PlanError(`Секреты роли ${role} (${moduleId}) не прочитаны, хук ${String(data.hook)} не запускался: ${msg(e)}`);
+        });
         Object.values(roleSecrets).forEach((v) => known.add(v));
         const out: HookOutput = await runHook(
           file,
@@ -462,8 +452,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   // до цикла: если Orbit упадёт между deploy и проверкой, прошлое «ok» не должно остаться
   for (const s of plan.steps) if (isHealth(s)) writeHealth(db, s.stack, 'unknown', 'проверка не завершена');
 
+  // стеки, у которых повтор wire отказал: успешный health выдал бы несвязанную роль за «ok»
+  const wireFailed = new Set<string>();
   for (const s of plan.steps) {
     emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
+    if (isHealth(s) && wireFailed.has(s.stack)) {
+      writeHealth(db, s.stack, 'fail', 'хук wire не выполнен, проверка пропущена');
+      emit({ type: 'step', id: s.id, summary: s.summary, state: 'error', message: 'пропущено: хук wire не выполнен' });
+      continue;
+    }
     try {
       const note = await exec(s);
       // только принудительный деплой перезапускает контейнер с новым значением Variable (K1); обычный DeployStackIfChanged пометку regrant не снимает
@@ -512,6 +509,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'error', message: text });
       if (soft) {
         softFail = true;
+        if (s.data?.hook === 'wire') wireFailed.add(s.stack);
         error = error ? `${error}; ${line}` : line;
         continue;
       }

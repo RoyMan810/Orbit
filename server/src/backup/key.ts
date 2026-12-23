@@ -3,7 +3,7 @@
 // Приватный ключ показывается администратору один раз; копия лежит в secrets/backup-age.key (600) для проверки и восстановления.
 // Ключ не пишется в SQLite, журнал и логи: в settings только публичная часть.
 import { constants } from 'node:fs';
-import { chmod, copyFile, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Decrypter, Encrypter, generateIdentity, identityToRecipient } from 'age-encryption';
 import type { Db } from '../db/index.ts';
@@ -60,7 +60,7 @@ export async function reconcileKey(db: Db, secretsDir: string): Promise<void> {
 
 /**
  * Создаёт ключ и сохраняет его так, чтобы сбой не разводил файл и настройку: сначала pending (публичный ключ и время),
- * затем файл (прежний уходит в backup-age.key.<UTC>, 600, чтобы Orbit мог восстановить старые копии), затем фиксация.
+ * затем файл (прежний уходит в backup-age.key.<UTC>, 600, чтобы Orbit мог восстановить старые копии: readIdentities), затем фиксация.
  * Прерывание между шагами разбирает reconcileKey. Возвращает ключ для единственного показа.
  */
 export async function createAndStoreKey(db: Db, secretsDir: string, now: () => Date = () => new Date()): Promise<BackupKey> {
@@ -93,4 +93,13 @@ export const hasKey = (db: Db) => !!getSetting(db, 'backup.age_public');
 /** Приватный ключ для проверки и восстановления; null, если файла нет или он не ключ. */
 export async function readPrivateKey(secretsDir: string): Promise<string | null> {
   return readKeyFile(join(secretsDir, KEY_FILE));
+}
+
+/** Текущий ключ и прежние (backup-age.key.<UTC>), по одному в строке: age подбирает подходящий сам. null, если текущего нет. */
+export async function readIdentities(secretsDir: string): Promise<string | null> {
+  const current = await readPrivateKey(secretsDir);
+  if (!current) return null;
+  const old = (await readdir(secretsDir)).filter((f) => /^backup-age\.key\.\d{8}T\d{6}Z$/.test(f)).sort().reverse();
+  const keys = await Promise.all(old.map((f) => readKeyFile(join(secretsDir, f))));
+  return [current, ...keys.filter((k) => k !== null)].join('\n');
 }

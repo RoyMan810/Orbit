@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, ApiError, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError } from './lib.ts';
-import { Link, navigate } from './nav.tsx';
+import { Link, navigate, setKeyShown } from './nav.tsx';
 import { text } from './text.ts';
 
 const t = text.settings;
@@ -12,6 +12,7 @@ const k = text.backupKey;
 export function KeyReveal({ privateKey, onDone }: { privateKey: string; onDone: () => void }) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
+  useEffect(() => { setKeyShown(true); return () => setKeyShown(false); }, []);
   const download = () => {
     const url = URL.createObjectURL(new Blob([`${privateKey}\n`], { type: 'text/plain' }));
     const a = document.createElement('a');
@@ -96,15 +97,17 @@ function Telegram() {
     try {
       await api('/api/settings/telegram', 'PUT', { ...(token ? { token } : {}), chat_id: chat.trim(), topic_id: numOrUndef(topic) ?? null });
       setMsg({ kind: 'ok', text: t.telegramOk });
+      void load();
     } catch (e) {
       const code = e instanceof ApiError ? e.body.error : undefined;
       // ошибка схемы Fastify приходит английским текстом: показываем свой
       const schema = e instanceof ApiError && e.body.code === 'FST_ERR_VALIDATION';
-      setMsg({ kind: typeof code === 'string' && SAVED_WITH_WARNING.includes(code) ? 'warn' : 'err', text: schema ? t.telegramRejected : (e as Error).message });
+      const saved = typeof code === 'string' && SAVED_WITH_WARNING.includes(code);
+      if (saved) void load(); // при отказе введённые Chat ID и тема остаются в полях
+      setMsg({ kind: saved ? 'warn' : 'err', text: schema ? t.telegramRejected : (e as Error).message });
     } finally {
       setToken(''); // открытый токен не остаётся в состоянии
       setBusy(false);
-      void load();
     }
   };
   const colors = { ok: '#1b5e20', warn: '#8a6d00', err: '#b00020' } as const;

@@ -193,15 +193,24 @@ fi
 ensure_openssl
 command -v ss >/dev/null || die "нет команды ss (пакет iproute2)"
 
+# Установка уже завершалась: compose, образы и ingress с тех пор меняет Orbit (обновления Komodo и Orbit, смена ingress). Перерендер откатил бы
+# Core на уже обновлённой базе и потерял образ Orbit, поэтому повтор только запускает то, что установлено. Метка Gatus ставилась последней и раньше.
+INSTALLED=""
+if [ -e "$ROOT/.orbit-installed" ] || [ -e "$ROOT/gatus/.orbit-installed" ]; then INSTALLED=1; fi
+
 OWN_INGRESS=1
-if port_busy_by_other; then
+if [ -n "$INSTALLED" ]; then
+  log "Контроллер уже установлен: файлы не перерендериваются, параметры и --orbit-image не применяются (обновления и настройки в интерфейсе Orbit), только запуск"
+  # ingress сменили на Caddy или его не ставили (порты 80/443 были заняты): nginx установщика не трогаем
+  if [ ! -e "$ROOT/ingress/.orbit-installed" ] || docker ps -a --filter name='^orbit-caddy$' -q | grep -q .; then OWN_INGRESS=0; fi
+elif port_busy_by_other; then
   OWN_INGRESS=0
   log "Порты 80/443 заняты:"
   ss -ltnp "( sport = :80 or sport = :443 )"
 fi
 
 CERT_MODE=""
-if [ "$OWN_INGRESS" = 1 ]; then
+if [ "$OWN_INGRESS" = 1 ] && [ -z "$INSTALLED" ]; then
   if [ -n "$ACME_EMAIL" ]; then
     CERT_MODE=acme_http01
   elif [ -n "$TLS_CERT" ] || [ -n "$TLS_KEY" ]; then
@@ -263,11 +272,13 @@ if [ -n "$TLS_CA" ]; then
   VARS[ORBIT_CA_VOLUME]="      - ./ca/ca.pem:/ca/ca.pem:ro"
 fi
 
-(umask 077; render "$TPL/komodo.compose.env" > "$ROOT/komodo/compose.env")
-render "$TPL/komodo.compose.yaml" > "$ROOT/komodo/ferretdb.compose.yaml"
-render "$TPL/orbit.compose.yaml" > "$ROOT/orbit/compose.yaml"
+if [ -z "$INSTALLED" ]; then
+  (umask 077; render "$TPL/komodo.compose.env" > "$ROOT/komodo/compose.env")
+  render "$TPL/komodo.compose.yaml" > "$ROOT/komodo/ferretdb.compose.yaml"
+  render "$TPL/orbit.compose.yaml" > "$ROOT/orbit/compose.yaml"
+fi
 # ---------------------------------------------------------------- Komodo
-log "Запуск Komodo 2.3.4"
+log "Запуск Komodo"
 docker compose -p komodo -f "$ROOT/komodo/ferretdb.compose.yaml" --env-file "$ROOT/komodo/compose.env" up -d
 
 # ---------------------------------------------------------------- ingress и сертификат
@@ -346,7 +357,9 @@ else
   touch "$GATUS/.orbit-installed"
 fi
 
-if [ "$OWN_INGRESS" = 0 ]; then print_snippet; fi
+touch "$ROOT/.orbit-installed"
+
+if [ "$OWN_INGRESS" = 0 ] && [ -z "$INSTALLED" ]; then print_snippet; fi
 
 cat <<TXT
 

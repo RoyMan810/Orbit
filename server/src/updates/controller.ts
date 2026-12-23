@@ -22,9 +22,10 @@ import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
-import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
+import { applyLock } from '../apply/apply.ts';
+import { anyUpdating, DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
-import { fetchDigest } from './versions.ts';
+import { fetchDigest, isOlder } from './versions.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
@@ -126,7 +127,8 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     if (running && (tag === running || tag === running.replace(/@sha256:[0-9a-f]{64}$/, ''))) throw new BackupError(`Тег ${tag} совпадает с тегом работающего образа Orbit. ${same}`);
     // ID работающего образа берётся до загрузки (после неё тег мог бы указывать уже на новый)
     const pre = seen ? `R=${seen[2]}; ` : running ? `R=$(docker image inspect -f '{{.Id}}' '${running}' 2>/dev/null); ` : 'R=; ';
-    const script = `${pre}docker load -i ${HOST_IMAGES_DIR}/${name}.tar && docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}} ORBIT_VERSION={{index .Config.Labels "org.opencontainers.image.version"}}' '${tag}' && echo "ORBIT_RUNNING_ID=$R"`;
+    // пустая строка раз в минуту: молчащий ответ терминала fetch обрывает через 300 с
+    const script = `${pre}( while sleep 60 </dev/null >/dev/null 2>&1; do echo; done ) & H=$!; docker load -i ${HOST_IMAGES_DIR}/${name}.tar; RC=$?; kill $H; [ $RC = 0 ] && docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}} ORBIT_VERSION={{index .Config.Labels "org.opencontainers.image.version"}}' '${tag}' && echo "ORBIT_RUNNING_ID=$R"`;
     const r = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(script, true), 'orbit-image-load', 15 * 60_000);
     if (r.exitCode === null) throw new BackupError('Исход docker load неизвестен: проверьте образы на хосте контроллера');
     const info = /ORBIT_IMAGE_ID=(sha256:[0-9a-f]{64}) ORBIT_VERSION=(.*)$/m.exec(r.lines.join('\n'));
@@ -151,7 +153,7 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
 export async function deleteOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' | 'client'>, id: string, author: string): Promise<{ removed: boolean; note?: string }> {
   const img = readImages(d.db).find((i) => i.id === id);
   if (!img) throw new ControllerRefusal('not_found', 'Образ не найден.');
-  if (pending(d.db)) throw new ControllerRefusal('busy', 'Идёт обновление контроллера.');
+  if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Идёт обновление контроллера.');
   let note: string | undefined;
   try {
     const r = await d.client.executeTerminal(d.config.controller!.serverName, hostCommand(`docker rmi '${img.tag}'`, true), 'orbit-image-load', 2 * 60_000);
@@ -205,6 +207,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил, версия Core неизвестна: ${msg(e)}`);
     }
     if (from === tag) throw new ControllerRefusal('same_version', `Core уже версии ${tag}.`);
+    // откат Komodo на младший патч официально не подтверждён (решение заказчика 23.12.2026)
+    if (isOlder(tag, from)) throw new ControllerRefusal('downgrade', `Core версии ${from}: вернуться на более раннюю ${tag} нельзя.`);
     // дамп и откат БД идут утилитой km версии работающего Core (from), а не новой
     let kmImage: string;
     try {
@@ -246,6 +250,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
  */
 export function startControllerUpdate(d: ControllerDeps, plan: ControllerPlan, author: string): { id: number; done: Promise<void> } {
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Обновление контроллера уже идёт.');
+  // перезапуск Core оборвал бы идущие выкатки
+  if (applyLock.running || anyUpdating() || serversRunning) throw new ControllerRefusal('busy', 'Идёт применение или обновление модуля либо серверов: контроллер обновляется после него.');
   starting = true;
   const id = startProcedure(d.db, 'controller.update', author, { plan: { komodo: plan.komodo, orbit: plan.orbit?.to ?? null }, stage: 'backup' });
   const stage = (s: string) => d.db.prepare("UPDATE procedures SET details = json_set(details, '$.stage', ?) WHERE id = ?").run(s, id);
@@ -412,9 +418,9 @@ export async function updateServers(d: ControllerDeps, author: string): Promise<
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Идёт обновление контроллера: серверы обновляются после него.');
   const t = appliedTopology(d.db);
   if (!t) throw new ControllerRefusal('not_applied', 'Топология ещё не применена.');
-  const target = stripV((await d.client.getVersion().catch((e: unknown) => { throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил: ${msg(e)}`); })).version);
+  serversRunning = true; // до первого await: два запроса подряд не пройдут оба
+  const target = stripV((await d.client.getVersion().catch((e: unknown) => { serversRunning = false; throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил: ${msg(e)}`); })).version);
   const names = t.servers.filter((s) => !s.roles.includes('controller')).map((s) => s.id);
-  serversRunning = true;
   const id = startProcedure(d.db, 'controller.servers', author, { target, servers: names });
   const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
   const done = (async () => {
@@ -491,7 +497,7 @@ export function registerControllerUpdates(app: FastifyInstance, d: ControllerRou
       last: last ? (JSON.parse(last) as LastUpgrade) : null,
       // серверы с periphery не той версии, что Core (после обновления контроллера: «устарело»)
       servers_error: serversError,
-      servers: servers.filter((s) => s.name !== ctl).map((s) => ({ ...s, behind: !!target && s.version !== target })),
+      servers: servers.filter((s) => s.name !== ctl).map((s) => ({ ...s, behind: target && s.version ? s.version !== target : null })),
     };
   });
 

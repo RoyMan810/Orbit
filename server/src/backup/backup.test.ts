@@ -16,7 +16,7 @@ import { DEFAULT_SCHEDULE, nextRun, parseCron } from './cron.ts';
 import { backupCommand, buildJob, keepFor, labelCommand, levelFor, validateJob, BackupError } from './job.ts';
 import { parseOutcome } from './result.ts';
 import { registerBackups } from './routes.ts';
-import { expectedLabel, reconcileInterrupted, type BackupDeps, type TerminalClient } from './run.ts';
+import { expectedLabel, reconcileCopies, reconcileInterrupted, startBackup, type BackupDeps, type TerminalClient } from './run.ts';
 import { runScheduledBackups, startBackupScheduler } from './scheduler.ts';
 
 const fixtures = resolve(import.meta.dirname, '../../test/fixtures');
@@ -302,6 +302,32 @@ describe('выполнение и планировщик', () => {
       { file: 'main-svc-manual-20261217T030000Z.tar.gz.age', scope: 'service', level: 'manual', bytes: 4096, telegram_status: null, dir: '/var/backups/orbit', created_at: '2026-12-17T03:00:00.000Z' },
       { file: 'main-ctl-daily-20261217T030000Z.tar.gz.age', scope: 'controller', level: 'daily', bytes: 77, telegram_status: null, dir: '/var/backups/orbit', created_at: '2026-12-17T03:00:00.000Z' },
     ]);
+  });
+
+  it('сверка каталога: копия, которой на сервере уже нет, помечается удалённой; другой каталог не трогается', async () => {
+    const add = (file: string, d: string) => db.prepare("INSERT INTO backups (server, scope, level, file, created_at, dir) VALUES ('main', 'service', 'daily', ?, 'x', ?)").run(file, d);
+    add('main-svc-daily-20261215T030000Z.tar.gz.age', '/bk');
+    add('main-svc-daily-20261216T030000Z.tar.gz.age', '/bk');
+    add('main-svc-daily-20261214T030000Z.tar.gz.age', '/old');
+    const exec = vi.fn(async () => ok(['main-svc-daily-20261216T030000Z.tar.gz.age 10 1000 9000']));
+    expect(await reconcileCopies({ db }, { executeTerminal: exec, getVersion: vi.fn() }, 'main', '/bk/')).toBe(0);
+    expect(db.prepare('SELECT file FROM backups WHERE deleted_at IS NOT NULL').all()).toEqual([{ file: 'main-svc-daily-20261215T030000Z.tar.gz.age' }]);
+  });
+
+  it('расписание чаще раза в сутки: monthly только первая копия даты, дальше daily', async () => {
+    const t = topo();
+    t.servers = t.servers.filter((s) => s.id === 'main');
+    t.servers[0].roles = ['bpanel'];
+    setApplied(t);
+    const exec = terminal(expectedLabel(t, registry, 'main')!);
+    for (const at of [new Date(2026, 11, 1, 0, 0), new Date(2026, 11, 1, 6, 0), new Date(2027, 0, 1, 0, 0)]) await runScheduledBackups({ ...deps(exec), now: () => at }, at);
+    expect(db.prepare('SELECT level FROM backups ORDER BY id').all()).toEqual([{ level: 'monthly' }, { level: 'daily' }, { level: 'monthly' }]);
+  });
+
+  it('komodo-service.json повреждён: процедура failed, промис не отклоняется', async () => {
+    writeFileSync(join(dir, 'komodo-service.json'), '{oops');
+    await expect(startBackup(deps(terminal('x')), 'main', 'manual', 'a').done).resolves.toBeUndefined();
+    expect(procs()[0]).toMatchObject({ status: 'failed' });
   });
 
   it('рестарт Orbit: прерванный backup.run сверяется один раз', async () => {

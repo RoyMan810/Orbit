@@ -15,6 +15,7 @@ import { placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type ImagePin } from '../render/render.ts';
 import type { Topology } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
+import { isUpgrading } from './controller.ts';
 import { currentOf, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
 import { fetchDigest, isVerified } from './versions.ts';
 import { msg, shellQuote as q } from '../util.ts';
@@ -191,6 +192,7 @@ interface StackOutcome { stack: string; server: string; state: 'updated' | 'roll
 export function startUpdate(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>, author: string): { id: number; done: Promise<UpdateResult> } {
   if (running.has(p.module)) throw new UpdateRefusal('busy', `Модуль ${p.module} уже обновляется.`);
   if (applyLock.running) throw new UpdateRefusal('busy', 'Идёт применение черновика: обновление можно начать после него.');
+  if (isUpgrading(d.db)) throw new UpdateRefusal('busy', 'Идёт обновление контроллера: модули обновляются после него.');
   running.add(p.module);
   const details: Record<string, unknown> = { module: p.module, image: p.image, from: p.from, to: p.to, unpin: p.unpin, before_pin: p._pins.before, stacks: [] };
   const id = startProcedure(d.db, 'module.update', author, details);

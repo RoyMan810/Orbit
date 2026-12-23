@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { domainKeys, linksOfServer, removeServer, setRole, type Topology as T } from './lib.ts';
+import { domainKeys, linksOfServer, parseLines, removeServer, setDomain, setRole, type Topology as T } from './lib.ts';
 import { navigate, Link } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
@@ -96,7 +96,7 @@ export function Topology() {
       <h3>{text.topology.domains}</h3>
       {domainKeys(t, d.modules).map((k) => (
         <div key={k}>
-          <label>{k} <input value={t.domains[k] ?? ''} onChange={(e) => edit({ ...t, domains: { ...t.domains, [k]: e.target.value } })} /></label>
+          <label>{k} <input value={t.domains[k] ?? ''} onChange={(e) => edit(setDomain(t, k, e.target.value))} /></label>
           <FieldIssues issues={d.issues} path={`domains.${k}`} />
         </div>
       ))}
@@ -105,9 +105,15 @@ export function Topology() {
       <p><Link href="/cascades">{text.topology.linksMoved}</Link></p>
 
       <h3>{text.topology.admin}</h3>
-      <textarea rows={3} value={t.firewall.admin_allow_from.join('\n')}
-        onChange={(e) => edit({ ...t, firewall: { ...t.firewall, admin_allow_from: e.target.value.split('\n').map((x) => x.trim()).filter(Boolean) } })} />
+      <Lines value={t.firewall.admin_allow_from} onChange={(v) => edit({ ...t, firewall: { ...t.firewall, admin_allow_from: v } })} />
       <FieldIssues issues={d.issues} path="firewall.admin_allow_from" deep />
     </>
   );
+}
+
+/** Список по строке на значение. Набранный текст хранится как есть (пустая строка после Enter не пропадает), наружу идёт разобранный список. */
+function Lines({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+  const [raw, setRaw] = useState('');
+  const shown = parseLines(raw).join('\n') === value.join('\n') ? raw : value.join('\n');
+  return <textarea rows={3} value={shown} onChange={(e) => { setRaw(e.target.value); onChange(parseLines(e.target.value)); }} />;
 }

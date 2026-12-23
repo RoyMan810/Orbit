@@ -90,6 +90,10 @@ export const checks: Handler = async (input, deps) => {
   }
 };
 
+/** Имя ноды в панели (role_config.name) хуку не видно: сначала адрес сервера, id как имя только запасной путь. */
+const nodeOf = (nodes: Parameters<typeof findNode>[0], server: string, address: string | null | undefined) =>
+  (address ? nodes.find((n) => n.address === address) : undefined) ?? findNode(nodes, server, null);
+
 async function collect(input: HookInput, c: PanelClient, token: string, now: Date, panelOk: Signal): Promise<HookChecks> {
   const ctx = need(input);
   const links: TopologyLink[] = ctx.links;
@@ -99,7 +103,7 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
 
   const nodes = await c.listNodes(token);
   for (const sid of ctx.placed_roles.node ?? []) {
-    const n = findNode(nodes, sid, ctx.server_addresses[sid] ?? null);
+    const n = nodeOf(nodes, sid, ctx.server_addresses[sid]);
     const [ok, message] = !n ? [false, `Ноды сервера ${sid} нет в панели`]
       : n.isDisabled ? [true, 'Нода отключена администратором в панели (не авария)']
       : n.isConnected ? [true, 'Нода подключена к панели']
@@ -129,7 +133,7 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
     const up = userProblem(user, l.service_user, now);
     signals.push(sig(`c3.${slug(l.id)}.service-user`, `C3 связь ${l.id}: служебный пользователь ${l.service_user}`, up, `Служебный пользователь ${l.service_user} активен${limitNote(user)}`));
 
-    const entryNode = findNode(nodes, l.from, entry ?? null) as PanelNode | undefined;
+    const entryNode = nodeOf(nodes, l.from, entry) as PanelNode | undefined;
     const profileUuid = entryNode?.configProfile?.activeConfigProfileUuid;
     const profile = profiles.find((p) => p.uuid === profileUuid);
     let problem: string | null;

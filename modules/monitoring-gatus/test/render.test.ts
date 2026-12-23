@@ -199,6 +199,11 @@ describe('monitoring-gatus: файл checks', () => {
     delete t.servers[1].address;
     expect(run(t) ?? []).toEqual([]);
   });
+  it('у ноды-выхода нет адреса: C1 не создаётся (у пробы нет цели), C2 остаётся', () => {
+    const t = topo();
+    delete t.servers.find((s) => s.id === t.links[0].to)!.address;
+    expect(run(t).map((i) => i.id)).toEqual(['cascade.n1-n2.c2']);
+  });
   it('без связей файл это пустой список; без адреса входа C1 не создаётся', () => {
     const t = topo();
     t.links = [];

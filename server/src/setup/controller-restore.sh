@@ -173,7 +173,7 @@ restore_role() { # restore_role роль шаг
   while IFS=$'\t' read -r r path name; do
     [ "$r" = "$1" ] || continue
     replace_dir "$SRC/files/$name" "$path" || fail "$2" "не удалось вернуть $path"
-    (cd "$path" && docker compose -p "orbit-$(basename "$path")" up -d >/dev/null 2>&1) || fail "$2" "не удалось запустить стек $path"
+    (cd "$path" && docker compose -p "orbit-$(basename "$path")" up -d </dev/null >/dev/null 2>&1) || fail "$2" "не удалось запустить стек $path"
   done <"$DIR/entries.tsv"
 }
 restore_role ingress ingress

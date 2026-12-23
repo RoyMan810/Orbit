@@ -10,7 +10,8 @@
 | bedolaga | bot, cabinet | M3 | [bedolaga](bedolaga/README.md) |
 | ingress-nginx | ingress (по умолчанию, ставится установщиком на контроллер) | M2 | [ingress-nginx](ingress-nginx/README.md) |
 | ingress-caddy | ingress (смена из Топологии на любом сервере) | M3 | [ingress-caddy](ingress-caddy/README.md) |
-
-Планируются (ТЗ 4.4, 20): firewall-ufw (M4), monitoring-gatus (M5), backup (M6).
+| firewall-ufw | ролей нет: шаги файрвола по серверам | M4 | [firewall-ufw](firewall-ufw/README.md) |
+| monitoring-gatus | monitoring, cascade-probe | M5 | [monitoring-gatus](monitoring-gatus/README.md) |
+| backup | backup (ставит ядро) | M6 | [backup](backup/README.md) |
 
 В README каждого модуля записаны вынужденные отклонения от официальной установки компонента (ТЗ 5) и то, что не проверено.

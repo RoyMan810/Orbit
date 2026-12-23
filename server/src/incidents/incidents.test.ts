@@ -291,6 +291,26 @@ describe('окна, дребезг, дубли', () => {
     expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toEqual(['service:n1:app.api']);
   });
 
+  it('проверку сняли при открытом инциденте: tick закрывает его, живая проверка другого инцидента не затронута', () => {
+    for (const p of ['p1', 'p2']) { gatus(at(0), 'link.1', 'TRIGGERED', p); gatus(at(0), 'svc.a', 'TRIGGERED', p); gatus(at(0), 'svc.b', 'TRIGGERED', p); }
+    db.exec("DELETE FROM signals WHERE check_id = 'link.1'; DELETE FROM checks WHERE id = 'link.1'");
+    tick(db, at(1));
+    expect(incidents().map((i) => [i.object, i.state])).toEqual([['link:l1', 'closed'], ['service:n1:app.web', 'open'], ['service:n1:app.db', 'open']]);
+    expect(queue().at(-1)).toMatchObject({ kind: 'incident.close', reason: 'проверка снята' });
+  });
+
+  it('tick удаляет события и отправленные уведомления старше 30 дней', () => {
+    const day = (n: number) => new Date(T0 - n * 86_400_000).toISOString();
+    for (const n of [31, 29]) {
+      db.prepare("INSERT INTO events (source, dedup_key, received_at, payload) VALUES ('gatus', ?, ?, '{}')").run(String(n), day(n));
+      db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at, sent_at) VALUES ('test', '{}', ?, 'x', ?)").run(String(n), day(n));
+    }
+    db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at) VALUES ('test', '{}', 'unsent', 'x')").run();
+    tick(db, at(0));
+    expect(db.prepare('SELECT dedup_key AS k FROM events').all()).toEqual([{ k: '29' }]);
+    expect(db.prepare('SELECT created_at AS k FROM notify_queue ORDER BY id').all()).toEqual([{ k: '29' }, { k: 'unsent' }]);
+  });
+
   it('pruneOrbit: проверка, которую держит открытый инцидент, снимается с закрытием «проверка снята» и уведомлением', () => {
     const s = (m: number) => recordOrbit(db, at(m), { id: 'o.3', object: 'server:n9', title: 'o3', ok: false, message: 'x', failure: 1 });
     s(0);

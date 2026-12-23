@@ -104,9 +104,8 @@ export function Firewall() {
   const [servers, setServers] = useState<FirewallServer[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
-  useEffect(() => {
-    api<{ servers: FirewallServer[] }>('/api/firewall').then((r) => setServers(r.servers), (e: Error) => setErr(e.message));
-  }, []);
+  const load = () => api<{ servers: FirewallServer[] }>('/api/firewall').then((r) => setServers(r.servers), (e: Error) => setErr(e.message));
+  useEffect(() => void load(), []);
   const runCheck = () => {
     setChecking(true);
     api<{ servers: FirewallServer[] }>('/api/firewall/check', 'POST', {}).then((r) => setServers(r.servers), (e: Error) => setErr(e.message)).finally(() => setChecking(false));
@@ -120,7 +119,7 @@ export function Firewall() {
       <h2>{text.nav.firewall}</h2>
       <IssueList issues={d.issues} />
       <p>
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{text.save}</button>{' '}
+        <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => { if (ok) void load(); })}>{text.save}</button>{' '}
         <button disabled={checking} onClick={runCheck}>{checking ? t.checking : t.checkRun}</button>{' '}
         <Link href="/plan">{t.toPlan}</Link> {d.status}
       </p>

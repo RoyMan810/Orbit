@@ -90,7 +90,7 @@ export function Cascades() {
             </div>
             <FieldIssues issues={d.issues} path={`links[${i}]`} deep />
             <h4>{t.results}</h4>
-            <Results summary={state.find((s) => s.link === l.id)} />
+            {stateErr ? <p>{text.overview.notLoaded}</p> : <Results summary={state.find((s) => s.link === l.id)} />}
             <p><button onClick={() => edit(removeLink(top, i))}>{t.remove}</button> <em>{t.removeHint}</em></p>
           </fieldset>
         );

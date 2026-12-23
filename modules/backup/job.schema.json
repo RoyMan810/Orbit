@@ -33,7 +33,7 @@
         "age_recipient": { "type": "string", "pattern": "^age1[0-9a-z]{58}$", "description": "run: публичный ключ X25519" },
         "key_url": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/api/backup/key/[A-Za-z0-9_-]{43,}$", "description": "verify, restore: одноразовая ссылка на приватный ключ age (живёт до 10 минут, одно использование)" },
         "transfer_url": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/api/backup/(upload|transfer)/[A-Za-z0-9_-]{43,}$", "description": "put: ссылка загрузки (upload), get: ссылка скачивания (transfer); одноразовые" },
-        "file": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*-(svc|ctl)-[a-z_]+-[0-9]{8}T[0-9]{6}Z\\.tar\\.gz\\.age$", "description": "verify, restore, put, get: имя копии в /archive: <server>-<scope>-<level>-<UTC>.tar.gz.age" },
+        "file": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*-(svc|ctl)-[a-z_]+-[0-9]{8}T[0-9]{6}Z\\.tar\\.gz\\.age$", "description": "run: копия, которую ротация не удаляет (из неё сейчас восстановят); verify, restore, put, get: имя копии в /archive: <server>-<scope>-<level>-<UTC>.tar.gz.age" },
         "postgres": { "type": "array", "items": { "$ref": "#/definitions/postgres" } },
         "volumes": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/volumes/<name>" },
         "files": { "type": "array", "items": { "$ref": "#/definitions/name" }, "description": "Имена подключённых /backup/files/<name>: данные, которые restore заменяет целиком (каталоги data, uploads)" },

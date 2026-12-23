@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
-import { createServer as createTcp } from 'node:net';
+import { connect, createServer as createTcp } from 'node:net';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkC1, freePort, isPrivateIPv4, normalizeIp, parseTargets, selectEntries, startProbe, xrayConfig, type Target } from '../probe/lib.ts';
@@ -102,6 +102,13 @@ describe('конфигурация Xray из подписки', () => {
   });
 });
 
+/** Петля IPv6 бывает выключена или закрыта (Windows с файрволом): проверяется соединением. */
+const hasV6 = await new Promise<boolean>((done) => {
+  const s = createServer().once('error', () => done(false)).listen(0, '::1', () => {
+    const c = connect((s.address() as { port: number }).port, '::1', () => { c.destroy(); s.close(); done(true); }).once('error', () => { s.close(); done(false); });
+  });
+});
+
 describe('normalizeIp', () => {
   it.each([['[2001:DB8:0:0:0:0:0:1]', '2001:db8::1'], ['2001:db8::0001', '2001:db8::1'], ['::ffff:203.0.113.5', '203.0.113.5'], [' 203.0.113.5\n', '203.0.113.5'], ['host.example.com', 'host.example.com']])('%s', (a, b) => expect(normalizeIp(a)).toBe(b));
 });
@@ -146,6 +153,10 @@ describe('сервис пробы', () => {
   const c2 = (p: Awaited<ReturnType<typeof base>>) => p.probe.status()['n1-n2'].c2!;
   const goodSub = () => ({ status: 200, body: (port: number) => sub(vlessFlat('127.0.0.1', port), vlessVnext('127.0.0.1', port), vlessFlat('203.0.113.99', 1)) });
 
+  it.skipIf(!hasV6)('адрес точки IPv6: сервис IP слушает IPv6', async () => {
+    const p = await base(goodSub, '127.0.0.1', '::1');
+    expect(await (await fetch(`http://[::1]:${p.ipPort}/ip`)).text()).toBe('::1\n');
+  });
   it('C2 ok: выходной IP совпал, проверены оба конфига со входом', async () => {
     const p = await base(goodSub);
     expect(c2(p)).toMatchObject({ status: 'ok', message: 'vless: выходной IP 127.0.0.1; vless: выходной IP 127.0.0.1' });

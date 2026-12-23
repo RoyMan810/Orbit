@@ -6,7 +6,7 @@ import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
 import { firewall, grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
-import { redactInbound } from '../hooks/lib/panel.ts';
+import { PanelClient, redactInbound } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
 
@@ -235,6 +235,17 @@ describe('node', () => {
     const empty = out(await run(options, panel, input('options', 'node', 'node1', t2(), {})));
     expect(empty).toMatchObject({ status: 'degraded', options: {} });
   });
+
+  it('список пользователей: панель режет страницу, читаются все; недосчитались total = неполный', async () => {
+    const users = Array.from({ length: 250 }, (_, i) => ({ username: `u${i}` }));
+    const client = (list: typeof users, total: number) => {
+      const c = new PanelClient(['http://p'], {} as never);
+      (c as unknown as { call: unknown }).call = (async (_m: string, path: string) => { const s = Number(new URLSearchParams(path.split('?')[1]).get('start')); return { users: list.slice(s, s + 100), total }; }) as never;
+      return c;
+    };
+    expect(await client(users, 250).listUsernames('t')).toMatchObject({ complete: true, names: { length: 250 } });
+    expect(await client(users, 300).listUsernames('t')).toMatchObject({ complete: false, names: { length: 250 } });
+  });
 });
 
 describe('subscription-page', () => {
@@ -394,6 +405,15 @@ describe('grant (CR-22)', () => {
     expect(panel.state.tokens.has(other)).toBe(true);
   });
 
+  it('сбой выпуска оставляет потребителю прежний токен', async () => {
+    const { panel } = await wired();
+    const first = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
+    panel.state.tokenCreateFails = true;
+    const r = await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read']));
+    expect(r.code !== 0 || out(r).status !== 'ok').toBe(true);
+    expect(panel.state.tokens.has(first)).toBe(true);
+  });
+
   it('длинное имя режется до 30 знаков, имена разных потребителей не совпадают', () => {
     const a = grantTokenName('bedolaga-cabinet', 'cabinet-frontend');
     const b = grantTokenName('bedolaga-cabinet', 'cabinet-frontend2');
@@ -448,6 +468,17 @@ describe('firewall', () => {
   it('диапазон и список портов', async () => {
     const r = await rulesOf([{ protocol: 'vless', port: '1000-1002' }, { protocol: 'vless', port: '80,2000-2010' }]);
     expect(r.firewall!.rules.map((x) => x.port)).toEqual([[1000, 1002], 80, [2000, 2010]]);
+  });
+  it('порт моста внутри диапазона inbound: диапазон делится, мост открыт только ноде-входу', async () => {
+    const t = t1();
+    t.links = [{ kind: 'cascade' as const, to: 'main', expected_exit_ip: '203.0.113.9', id: 'a', from: 'edge1', outbound: 'vless', bridge_port: 10444 }];
+    const r = await rulesOf([{ protocol: 'vless', port: '10000-20000' }, { protocol: 'vless', port: '10443-10444' }], t);
+    expect(r.firewall!.rules).toEqual([
+      { port: [10000, 10443], proto: 'tcp', from: 'any' },
+      { port: [10445, 20000], proto: 'tcp', from: 'any' },
+      { port: 10443, proto: 'tcp', from: 'any' },
+      { port: 10444, proto: 'tcp', from: 'server:edge1' },
+    ]);
   });
   it('listen на loopback пропущен, env: в drift', async () => {
     const r = await rulesOf([{ protocol: 'vless', port: 10000, listen: '127.0.0.1' }, { protocol: 'vless', port: 'env:XRAY_PORT' }]);

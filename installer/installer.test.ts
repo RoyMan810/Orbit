@@ -60,6 +60,16 @@ describe('installer', () => {
     expect(read('orbit.compose.yaml')).toContain('ORBIT_IPV6');
   });
 
+  it('повтор после установки не перерендеривает compose Komodo и Orbit; метка ставится в конце', () => {
+    const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
+    const block = /if \[ -z "\$INSTALLED" \]; then\n([\s\S]*?)\nfi\n/.exec(sh)![1];
+    for (const f of ['komodo/compose.env', 'komodo/ferretdb.compose.yaml', 'orbit/compose.yaml']) {
+      expect(block).toContain(`> "$ROOT/${f}"`);
+      expect(sh.split(`> "$ROOT/${f}"`)).toHaveLength(2); // больше нигде не пишется
+    }
+    expect(sh.indexOf('touch "$ROOT/.orbit-installed"')).toBeGreaterThan(sh.indexOf('touch "$GATUS/.orbit-installed"'));
+  });
+
   it('Gatus не в compose Orbit: его рендерит образ Orbit по модулю monitoring-gatus в /opt/orbit/gatus', () => {
     expect(read('orbit.compose.yaml')).not.toMatch(/^\s+gatus:/m);
     expect(readdirSync(templates)).not.toContain('gatus.config.yaml');

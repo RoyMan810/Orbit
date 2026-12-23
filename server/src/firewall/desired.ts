@@ -25,7 +25,8 @@ export interface ServerRules {
 export function canonAddr(a: string): string | null {
   const [ip, len, extra] = a.split('/');
   const v = isIP(ip);
-  if (v === 0 || extra !== undefined || (len !== undefined && !/^\d{1,3}$/.test(len))) return null;
+  // зона (fe80::1%eth0) в правиле ufw невозможна
+  if (v === 0 || ip.includes('%') || extra !== undefined || (len !== undefined && !/^\d{1,3}$/.test(len))) return null;
   const total = v === 4 ? 32 : 128;
   const bits = len === undefined ? total : Number(len);
   if (bits > total) return null;
@@ -51,8 +52,14 @@ export function canonAddr(a: string): string | null {
   return bits === total ? text : `${text}/${bits}`;
 }
 
+/** Источник правила: канон ufw; подсеть /0 это «с любого адреса» (null), ufw печатает такое правило без from. */
+export function ruleSource(a: string): string | null {
+  const c = canonAddr(a) ?? a;
+  return c.endsWith('/0') ? null : c;
+}
+
 const portText = (p: PortOrRange) => (typeof p === 'number' ? String(p) : `${p[0]}:${p[1]}`);
-const ruleKey = (r: { port: PortOrRange; proto: string; from: string | null }) => `${portText(r.port)}/${r.proto}/${r.from ?? 'any'}`;
+export const ruleKey = (r: { port: PortOrRange; proto: string; from: string | null }) => `${portText(r.port)}/${r.proto}/${r.from ?? 'any'}`;
 
 /** Желаемые правила серверов с manage: SSH первым, затем правила ролей (статические и от хуков firewall). Хуки: hookRules[сервер][`${модуль}.${роль}`]. */
 export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: Record<string, Record<string, HookFirewallRule[]>> = {}): Record<string, ServerRules> {
@@ -92,7 +99,7 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
     const expand = (from: FirewallFrom, what: string, skipNoAddr = false): (string | null)[] => {
       if (from === 'any') return [null];
       const [res, label] =
-        from === 'admin' ? [t.firewall.admin_allow_from.map((a) => canonAddr(a) ?? a), 'admin']
+        from === 'admin' ? [t.firewall.admin_allow_from.map(ruleSource), 'admin']
         : from === 'managed' ? [addrsOf(() => true, what, true), 'managed']
         : from.startsWith('role:') ? [addrsOf((x) => effectiveRoles(t, registry, x).includes(from.slice(5)), what, !skipNoAddr), `серверов с ролью ${from.slice(5)}`]
         : from === 'link-exit' ? [linkExits(what), 'выходов связей']
@@ -104,7 +111,7 @@ export function desiredRules(t: Topology, registry: ModuleRegistry, hookRules: R
 
     const sshSrc = sshSources(t, s.id);
     if (sshSrc.length === 0) warnings.push('не заданы источники SSH');
-    for (const from of sshSrc) push({ port: sshPort(t, s.id), proto: 'tcp', from: canonAddr(from) ?? from, tag: 'ssh' });
+    for (const from of sshSrc) push({ port: sshPort(t, s.id), proto: 'tcp', from: ruleSource(from), tag: 'ssh' });
 
     for (const p of placed.filter((x) => x.server.id === s.id)) {
       const tag = `${p.moduleId ?? 'core'}.${p.name}`;

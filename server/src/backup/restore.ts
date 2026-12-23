@@ -67,8 +67,8 @@ function loadCopy(d: OpsDeps, src: RestoreSource): Copy {
   if (!t) throw new RestoreRefusal('not_found', 'Файл в каталоге передачи не найден (мог быть удалён автоочисткой через 24 часа).');
   const server = t.source === 'upload' ? null : t.source;
   // файл забран в Orbit из копии сервера: роли берутся из её записи (сервер-источник мог уже потерять роли, перенос A11)
-  const rec = server ? (d.db.prepare('SELECT roles FROM backups WHERE server = ? AND file = ?').get(server, t.file) as { roles: string | null } | undefined) : undefined;
-  return { file: t.file, scope: t.scope, server, dir: null, sha256: t.sha256, bytes: t.bytes, created_at: t.created_at, roles: rec?.roles ? (JSON.parse(rec.roles) as string[]) : null, backupId: null };
+  const rec = server ? (d.db.prepare('SELECT roles, dir FROM backups WHERE server = ? AND file = ?').get(server, t.file) as { roles: string | null; dir: string | null } | undefined) : undefined;
+  return { file: t.file, scope: t.scope, server, dir: rec?.dir ?? null, sha256: t.sha256, bytes: t.bytes, created_at: t.created_at, roles: rec?.roles ? (JSON.parse(rec.roles) as string[]) : null, backupId: null };
 }
 
 /** План восстановления. Бросает RestoreRefusal: контроллер, нет ключа, нет роли backup или ролей копии на цели. */
@@ -236,7 +236,7 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
     }
     // 2. копия текущего состояния
     if (plan.pre_restore !== 'skip') {
-      const { done, id: pid } = startBackup(d, target, 'pre_restore', author, { locked: true });
+      const { done, id: pid } = startBackup(d, target, 'pre_restore', author, { locked: true, protect: copy.file });
       await done;
       const st = d.db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(pid) as { status: string; error: string | null };
       if (st.status !== 'succeeded' && plan.pre_restore === 'required') {
@@ -244,7 +244,7 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
       }
     }
     // 3. restore
-    const out = await runOp(d, { server: target, mode: 'restore', file: copy.file, roles: plan.roles, procedure: id, locked: true, noStart: opts.noStart });
+    const out = await runOp(d, { server: target, mode: 'restore', file: copy.file, dir: (!plan.transfer && copy.dir) || undefined, roles: plan.roles, procedure: id, locked: true, noStart: opts.noStart });
     if (out.state === 'unknown') return fail(`исход неизвестен: ${out.detail}. Состояние сервиса на ${target} неизвестно: проверьте контейнеры и данные до повторного запуска`, true);
     if (out.state === 'failed') return fail(out.result.error ?? 'восстановление не удалось');
     // 4. health
