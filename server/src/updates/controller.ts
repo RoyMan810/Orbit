@@ -359,20 +359,21 @@ export interface LastUpgrade { at: string; state: 'ok' | 'failed' | 'unknown'; e
 /**
  * После перезапуска Orbit (и по таймеру, пока юнит работает): итог result.json в журнал, настройку controller.upgrade_last, Telegram,
  * закрытие окна, удаление каталога. state running оставляет всё как есть; running дольше часа без записей скрипта = «исход неизвестен».
+ * uptimeMs: время работы Orbit; простой выключенного сервера молчанием скрипта не считается (иначе каталог удалился бы до продолжения).
  * Возвращает true, пока обновление ещё идёт.
  */
 let finalizing = false;
-export async function finalizeUpgrade(db: Db, config: Pick<Config, 'dataDir'>, getVersion?: () => Promise<string>): Promise<boolean> {
+export async function finalizeUpgrade(db: Db, config: Pick<Config, 'dataDir'>, getVersion?: () => Promise<string>, uptimeMs = Infinity): Promise<boolean> {
   // флаг до первого await: два параллельных вызова (таймер и старт) не завершат процедуру и не отправят сообщение дважды
   if (finalizing) return true;
   finalizing = true;
   try {
-    return await finalizeOnce(db, config, getVersion);
+    return await finalizeOnce(db, config, getVersion, uptimeMs);
   } finally {
     finalizing = false;
   }
 }
-async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion?: () => Promise<string>): Promise<boolean> {
+async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion: (() => Promise<string>) | undefined, uptimeMs: number): Promise<boolean> {
   const p = pending(db);
   if (!p) {
     if (existsSync(upgradeDir(config)) && !starting) await rm(upgradeDir(config), { recursive: true, force: true });
@@ -386,7 +387,7 @@ async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion?
     if (starting) return true; // скрипт ещё не положен
     state = 'unknown'; error = 'Файл итога не найден: исход обновления неизвестен, проверьте контейнеры контроллера.';
   } else if (r.state === 'running') {
-    if (Date.now() - Date.parse(r.updated) < STALE_RUNNING_MS) return true;
+    if (Math.min(Date.now() - Date.parse(r.updated), uptimeMs) < STALE_RUNNING_MS) return true;
     state = 'unknown'; error = 'Скрипт обновления давно не писал итог: исход неизвестен.'; steps = r.steps;
   } else {
     state = r.state; error = r.error; steps = r.steps;
@@ -419,7 +420,7 @@ async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion?
 }
 
 export function startUpgradeWatcher(db: Db, config: Pick<Config, 'dataDir'>, log: { warn(o: object, m: string): void }, getVersion?: () => Promise<string>): { stop(): void } {
-  const tick = () => void finalizeUpgrade(db, config, getVersion).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка обновления контроллера'));
+  const tick = () => void finalizeUpgrade(db, config, getVersion, process.uptime() * 1000).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка обновления контроллера'));
   tick();
   const timer = setInterval(tick, 5000);
   timer.unref();
