@@ -8,7 +8,7 @@ import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { capabilityProvider, grantNeeds, grantScopes, placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type ImagePin, type RenderedStack } from '../render/render.ts';
 import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
-import { emptyTopology, type Topology } from '../topology/types.ts';
+import { emptyTopology, hasAdopted, type Topology } from '../topology/types.ts';
 import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 import type { BackupTokenInfo } from '../backup/token.ts';
@@ -440,6 +440,8 @@ export function appliedAfter(topology: Topology, prev: Topology | null, skipped:
 
 export function buildPlan(input: PlanInput): Plan {
   const { topology, applied, registry, komodo } = input;
+  // shortcut: ветки плана для принятых стеков нет, шаблоны Orbit переписали бы чужую установку; снять в работе 3
+  if (hasAdopted(topology, applied)) throw new PlanError('В топологии есть принятая установка, а план для неё эта версия Orbit строить не умеет: шаблоны Orbit переписали бы её. Изменения не применяются; уберите принятую установку (adopted) из черновика');
   const want = orderStacks(stacksOf(topology, registry, input.pins), registry);
   const appliedStacks = applied ? stacksOf(applied, registry) : [];
   const scheduled = new Set<string>();

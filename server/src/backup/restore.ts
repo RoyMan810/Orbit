@@ -16,6 +16,7 @@ import { BackupError, FILE_PATTERN } from './job.ts';
 import { readPrivateKey } from './key.ts';
 import { buildOp, runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology, isBusy, startBackup, tryLock } from './run.ts';
+import { hasAdopted } from '../topology/types.ts';
 import { backupServers } from './scheduler.ts';
 import { getTransfer, pullFromServer, pushToServer, removeFromTarget, type TransferRow } from './transfer.ts';
 import { msg } from '../util.ts';
@@ -77,6 +78,8 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   if (copy.scope !== 'service' || !FILE_PATTERN.test(copy.file)) throw new RestoreRefusal('controller_scope', 'Копия контроллера восстанавливается через мастер, а не здесь.');
   const t = appliedTopology(d.db);
   if (!t) throw new RestoreRefusal('not_applied', 'Топология ещё не применена.');
+  // shortcut: восстановление берёт контейнеры и БД из манифеста, у принятой установки они свои; снять в работе 3 (с данными adopted в работе 4)
+  if (hasAdopted(t)) throw new RestoreRefusal('adopted', 'В применённой топологии есть принятая установка: восстановление для неё эта версия Orbit не поддерживает.');
   if (!(await readPrivateKey(d.config.secretsDir))) throw new RestoreRefusal('no_key', 'Нет приватного ключа бэкапов в секретах Orbit: восстановление невозможно.');
   const target = targetIn ?? copy.server;
   if (!target) throw new RestoreRefusal('target_required', 'Для файла, загруженного в интерфейс, нужно указать сервер.');

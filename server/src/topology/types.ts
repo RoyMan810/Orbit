@@ -1,12 +1,26 @@
 import type { Db } from '../db/index.ts';
 // Модель топологии (ТЗ 6). Секретов здесь нет: токены и пароли живут в секретах Komodo.
 
+/** Значение servers[].ingress: на сервере работает чужой ingress (контейнер или служба хоста). */
+export const EXTERNAL_INGRESS = 'external';
+
+export interface AdoptedProject {
+  project: string;
+  run_directory: string;
+  /** Compose-файлы относительно run_directory. */
+  files: string[];
+  level: 'observe' | 'manage';
+  roles: Record<string, { containers: string[] }>;
+}
+
 export interface TopologyServer {
   id: string;
   address?: string;
   roles: string[];
-  /** Тип ingress (nginx, caddy): модуль ingress-<тип> должен быть в реестре (R4). */
+  /** Тип ingress (nginx, caddy): модуль ingress-<тип> должен быть в реестре (R4). EXTERNAL_INGRESS: чужой ingress, Orbit его не меняет. */
   ingress?: string;
+  /** Принятые установки (ADR 0008). */
+  adopted?: AdoptedProject[];
   /** Параметры экземпляра роли на этом сервере (профиль конфигурации ноды, порт и т. п.); форма: config_schema роли. */
   role_config?: Record<string, Record<string, unknown>>;
 }
@@ -96,6 +110,9 @@ export function storedTopology(db: Db, id: 'applied' | 'topology'): Topology | n
   return row ? parseStoredTopology(row.body) : null;
 }
 export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
+
+/** Есть ли принятая установка хоть в одной из топологий. */
+export const hasAdopted = (...topologies: (Topology | null)[]): boolean => topologies.some((t) => t?.servers.some((s) => s.adopted?.length));
 
 export function emptyTopology(adminAllowFrom: string[] = []): Topology {
   return { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: adminAllowFrom } };

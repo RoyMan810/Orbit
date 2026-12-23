@@ -23,6 +23,7 @@ export const text = {
     removeServerLinks: (ids: string[]) => `С этим сервером связаны связи: ${ids.join(', ')}. Они останутся в черновике, поправьте их на экране Каскады.`,
     ingress: 'Ingress',
     noIngress: 'не задан',
+    externalIngress: 'внешний (чужой, Orbit его не меняет)',
     domains: 'Домены',
     links: 'Каскады',
     linksMoved: 'Связи настраиваются на экране Каскады',

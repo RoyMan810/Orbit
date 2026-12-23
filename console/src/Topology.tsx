@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { assignableRoles, domainKeys, linksOfServer, parseLines, removeServer, setDomain, setRole, type Topology as T } from './lib.ts';
+import { assignableRoles, domainKeys, EXTERNAL_INGRESS, linksOfServer, parseLines, removeServer, setDomain, setRole, type Topology as T } from './lib.ts';
 import { navigate, Link } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
@@ -49,6 +49,7 @@ export function Topology() {
             <select value={s.ingress ?? ''} onChange={(e) => edit({ ...t, servers: t.servers.map((x, n) => (n === i ? { ...x, ingress: e.target.value || undefined } : x)) })}>
               <option value="">{text.topology.noIngress}</option>
               {ingressTypes.map((x) => <option key={x}>{x}</option>)}
+              <option value={EXTERNAL_INGRESS}>{text.topology.externalIngress}</option>
             </select>
           </label>
           <FieldIssues issues={d.issues} path={`servers[${i}].ingress`} />

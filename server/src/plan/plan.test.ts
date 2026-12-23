@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer, twoServers } from '../../test/topology-fixtures.ts';
-import { appliedAfter, buildPlan } from './plan.ts';
+import { appliedAfter, buildPlan, PlanError } from './plan.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 
 const plan = (t = singleServer()) => {
@@ -193,5 +193,23 @@ describe('applied после применения с пропущенным се
     delete noModule.modules[owner];
     expect(appliedAfter(noModule, before, ['sub'], registry).modules[owner]).toEqual({ config: { keep: 1 } });
     expect(appliedAfter(draft, null, ['sub'], registry).servers.map((x) => x.id)).toEqual(['main']);
+  });
+});
+
+// shortcut: ветки плана для принятых стеков нет, снять в работе 3
+describe('принятая установка: план не строится', () => {
+  const adopted = () => {
+    const t = singleServer();
+    t.servers[0].adopted = [{ project: 'p', run_directory: '/opt/p', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-panel': { containers: ['ab'] } } }];
+    return t;
+  };
+  const build = (topology: Topology, applied: Topology | null) => () => buildPlan({ topology, applied, registry: fixtureRegistry(), komodo: { stacks: {}, variables: [] } });
+
+  it('adopted в черновике', () => expect(build(adopted(), null)).toThrow(PlanError));
+  it('adopted только в applied', () => expect(build(singleServer(), adopted())).toThrow(PlanError));
+  it('пустой adopted не мешает', () => {
+    const t = singleServer();
+    t.servers[0].adopted = [];
+    expect(build(t, t)).not.toThrow();
   });
 });

@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { posix } from 'node:path';
 import { ajvText, createAjv } from '../ajv.ts';
 import { parseCron } from '../backup/cron.ts';
 import { msg } from '../util.ts';
@@ -7,7 +8,7 @@ import { autoRoles, capabilityProvider, effectiveRoles, grantNeeds, placedRoles 
 import { BUILTIN_ROLES } from './builtin.ts';
 import { configForCheck } from './secrets.ts';
 import schema from './topology.schema.json' with { type: 'json' };
-import type { Issue, IssueRule, Topology } from './types.ts';
+import { EXTERNAL_INGRESS, type Issue, type IssueRule, type Topology } from './types.ts';
 
 const validateShape = createAjv().compile(schema);
 
@@ -192,13 +193,18 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     const mine = bySi[si];
     const exposing = mine.filter((p) => asList(p.role.expose).length > 0);
     const hasIngress = s.roles.includes(INGRESS_ROLE);
-    if (exposing.length && !hasIngress) {
+    const external = s.ingress === EXTERNAL_INGRESS;
+    if (external) {
+      if (hasIngress) add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран внешний ingress и есть роль ingress: на портах 80 и 443 может быть только один ingress.`, 'Уберите роль ingress или выберите тип ingress из модулей.');
+      if (!s.adopted?.length) add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран внешний ingress, а принятой установки нет.`, 'Внешний ingress допустим только у принятой установки: выберите тип ingress из модулей.');
+    }
+    if (exposing.length && !hasIngress && !external) {
       add('R4', `servers[${si}].roles`, `Роли ${exposing.map((p) => `"${p.name}"`).join(', ')} публикуются по HTTP, но на сервере "${s.id}" нет роли ingress.`, 'Добавьте роль ingress и выберите её тип или вынесите эти роли на сервер с ingress.');
     }
-    if (s.ingress && !hasIngress) {
+    if (s.ingress && !external && !hasIngress) {
       add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран тип ingress "${s.ingress}", но роли ingress нет.`, 'Добавьте роль ingress или уберите тип ingress.');
     }
-    if (s.ingress && !registry.get(`ingress-${s.ingress}`)) {
+    if (s.ingress && !external && !registry.get(`ingress-${s.ingress}`)) {
       add('R4', `servers[${si}].ingress`, `Тип ingress "${s.ingress}" не поддерживается: нет модуля ingress-${s.ingress}.`, 'Выберите тип ingress из установленных модулей.');
     }
 
@@ -251,6 +257,36 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
         add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимает "${users[0].role}", а 80 и 443 принадлежат ingress.`, `Смените порт${knob} или вынесите на другой сервер.`);
       }
     }
+  });
+
+  // ---- принятые установки (ADR 0008)
+  t.servers.forEach((s, si) => {
+    const roles = new Set<string>();
+    const projects = new Set<string>();
+    const dirs = new Set<string>();
+    const containers = new Set<string>();
+    s.adopted?.forEach((a, ai) => {
+      const path = `servers[${si}].adopted[${ai}]`;
+      if (projects.has(a.project)) add('R6', `${path}.project`, `Проект "${a.project}" на сервере "${s.id}" принят дважды.`, 'Оставьте одну запись на compose-проект.');
+      projects.add(a.project);
+      const dir = posix.normalize(`${a.run_directory}/`);
+      if (dirs.has(dir)) add('R6', `${path}.run_directory`, `Каталог "${a.run_directory}" на сервере "${s.id}" указан у двух проектов.`, 'У каждого проекта свой каталог.');
+      dirs.add(dir);
+      const names = Object.keys(a.roles);
+      if (a.level === 'manage' && names.length > 1) add('R1', `${path}.level`, `Проект "${a.project}" содержит несколько ролей: уровень «Управление» для него недоступен.`, 'Выберите уровень «Наблюдение».');
+      for (const name of names) {
+        const rolePath = `${path}.roles.${name}`;
+        const owner = registry.roleOwner(name);
+        if (!s.roles.includes(name)) add('R1', rolePath, `Роли "${name}" из принятой установки нет на сервере "${s.id}".`, 'Добавьте роль серверу или уберите её из принятой установки.');
+        else if (name === INGRESS_ROLE || !owner || owner.role.placement || !owner.role.stack) add('R1', rolePath, `Роль "${name}" нельзя принять: нужна роль модуля со своим стеком, назначаемая вручную.`, 'Уберите роль из принятой установки.');
+        if (roles.has(name)) add('R1', rolePath, `Роль "${name}" на сервере "${s.id}" указана в двух проектах.`, 'Оставьте роль в одном проекте.');
+        roles.add(name);
+        a.roles[name].containers.forEach((c, ci) => {
+          if (containers.has(c)) add('R6', `${rolePath}.containers[${ci}]`, `Контейнер "${c}" на сервере "${s.id}" указан дважды.`, 'Контейнер принадлежит одной роли одного проекта.');
+          containers.add(c);
+        });
+      }
+    });
   });
 
   // ---- R6: домены, id серверов, связи, зависимости

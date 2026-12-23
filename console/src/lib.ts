@@ -9,6 +9,8 @@ export interface Issue {
   hint: string;
 }
 
+/** Чужой ingress на сервере принятой установки; то же значение, что в server/src/topology/types.ts (Docker-сборка консоли сервер не видит). */
+export const EXTERNAL_INGRESS = 'external';
 export interface TServer { id: string; address?: string; roles: string[]; ingress?: string; role_config?: Record<string, Record<string, unknown>> }
 export interface TModule { version?: string; auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
 export interface TLink { id: string; kind: 'cascade'; from: string; to: string; outbound: 'vless' | 'hysteria2'; bridge_port: number; expected_exit_ip: string; thresholds?: Thresholds; service_user?: string }

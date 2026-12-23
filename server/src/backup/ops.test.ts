@@ -323,6 +323,14 @@ describe('восстановление', () => {
     expect(p.warnings.join(' ')).toContain('пропадут');
     expect(JSON.stringify(p)).not.toContain(privateKey);
   });
+  // shortcut: восстановление принятой установки по манифесту остановило бы чужие контейнеры, снять в работе 3
+  it('принятая установка в applied: отказ до любых действий', async () => {
+    const t = topo();
+    t.servers[1].adopted = [{ project: 'p', run_directory: '/opt/p', files: ['docker-compose.yml'], level: 'observe', roles: { bpanel: { containers: ['ab'] } } }];
+    setApplied(t);
+    const id = addCopy();
+    await expect(planRestore(deps(), { kind: 'backup', id })).rejects.toMatchObject({ code: 'adopted' });
+  });
   it('другой сервер с теми же ролями: перенос; нет ролей на цели: отказ; нет роли backup: отказ', async () => {
     const id = addCopy({ roles: ['test-bpanel.bpanel'] });
     expect(await planRestore(deps(), { kind: 'backup', id }, 'sub')).toMatchObject({ target: 'sub', transfer: true });
