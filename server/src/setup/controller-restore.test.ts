@@ -109,6 +109,10 @@ describe('проверка архива контроллера', () => {
     await encrypt(work, file);
     expect(await refusalOf(extractArchive(file, await generateIdentity(), join(dir, 'o1')))).toBe('wrong_key');
     expect(await refusalOf(extractArchive(file, 'not-a-key', join(dir, 'o2')))).toBe('bad_key');
+    const typo = 'AGE-SECRET-KEY-1' + 'Q'.repeat(58);
+    const e = await extractArchive(file, typo, join(dir, 'o3')).catch((x: unknown) => x as Error);
+    expect(e).toMatchObject({ code: 'bad_key' });
+    expect((e as Error).message).not.toContain(typo);
   });
   it('распакованные данные: каталог 700', async () => {
     await inspect();

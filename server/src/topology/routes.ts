@@ -73,6 +73,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
         name,
         description: r.description,
         optional: r.optional ?? false,
+        placement: r.placement,
         expose: r.expose,
         ports: r.ports,
         config_schema: registry.roleConfigSchema(m.id, name) ?? null,

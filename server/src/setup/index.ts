@@ -317,7 +317,15 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         request.log.error({ step, status: e instanceof KomodoError ? e.status : undefined }, 'мастер: подтверждение TOTP');
         // не ответ Komodo (сеть, таймаут): запрос мог дойти, исход неизвестен
         if (!(e instanceof KomodoError)) return err(reply, 502, 'outcome_unknown', `Исход неизвестен (${step}). Войдите заново (relogin) и повторите.`);
-        if (!s.totpDone) return err(reply, 400, 'totp_rejected', 'Код не принят, попробуйте ещё раз.');
+        if (!s.totpDone) {
+          // Komodo сбрасывает подключение после первого же неверного кода (стенд: верный код следом получает 401): сразу начинаем новое
+          s.enrollCookie = undefined;
+          const totp = await deps.beginTotpEnrollment(url, s.adminJwt).catch(() => null);
+          if (!totp) return err(reply, 409, 'no_admin_step', 'Код не принят, подключение TOTP сброшено: введите имя и пароль ещё раз.');
+          s.enrollCookie = totp.cookie;
+          s.enrollAt = Date.now();
+          return reply.code(400).send({ error: 'totp_rejected', message: 'Код не принят, прежний QR больше не действует. Удалите запись в приложении, отсканируйте новый QR и введите новый код.', uri: totp.uri, png: totp.png });
+        }
         return err(reply, 502, 'komodo_failed', komodoMsg(e, step) + '. Повторите: подтверждение TOTP уже выполнено.');
       }
     },

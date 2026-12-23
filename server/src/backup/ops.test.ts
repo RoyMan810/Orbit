@@ -87,7 +87,7 @@ beforeEach(async () => {
   resetTokens();
   handler = () => ({ ok: true });
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })); // Windows: файл может быть ещё открыт
 
 describe('одноразовые токены', () => {
   it('одно использование, срок, вид', () => {
@@ -420,6 +420,11 @@ describe('восстановление', () => {
     expect(await planRestore(deps(), { kind: 'transfer', id: tid }, 'sub')).toMatchObject({ transfer: true });
     db.prepare('UPDATE backups SET deleted_at = ? WHERE id = ?').run('2026-12-17T00:00:00Z', id);
     expect(await planRestore(deps(), { kind: 'transfer', id: tid })).toMatchObject({ target: 'main', transfer: true });
+  });
+  it('копия контроллера без данных сервисов забирается в Orbit, а проверка на нём отказывает', () => {
+    setApplied({ ...topo(), servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller'] }] });
+    expect(buildOp(deps(), { server: 'main', mode: 'put', file: FILE }, { transfer: 'https://orbit.example.com/api/backup/upload/' + 'A'.repeat(43) }).job).toMatchObject({ mode: 'put', volumes: [], files: [] });
+    expect(() => buildOp(deps(), { server: 'main', mode: 'verify', file: FILE }, { key: 'https://orbit.example.com/api/backup/key/' + 'A'.repeat(43) })).toThrow('нет данных сервисов');
   });
   it('перенесённый файл удаляется с цели только после успеха и только если его создал перенос', async () => {
     const id = addCopy();

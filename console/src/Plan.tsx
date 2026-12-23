@@ -28,11 +28,13 @@ export function Plan() {
   const [events, setEvents] = useState<Ev[]>([]);
   const [result, setResult] = useState<Extract<Ev, { type: 'done' }> | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
   const source = useRef<EventSource | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     setIssues([]);
+    setLoading(true);
     try {
       setPlan(await api<PlanData>('/api/plan'));
     } catch (e) {
@@ -41,6 +43,8 @@ export function Plan() {
         setIssues(e.body.issues as Issue[]);
         setError(text.plan.invalid);
       } else setError((e as Error).message);
+    } finally {
+      setLoading(false);
     }
   }, []);
   // после перезагрузки страницы подключаемся к идущему применению (процедура 'running' в журнале)
@@ -69,13 +73,15 @@ export function Plan() {
         setResult(e);
         setBusy(false);
         es.close();
+        setNotice((n) => (n === text.plan.attached ? null : n));
+        void load(); // показанный план уже применён или изменился
       } else setEvents((x) => [...x, e]);
     };
     // обрыв соединения не равен итогу: исход смотрим в журнале или сверкой
     es.onerror = () => {
       es.close();
       setBusy(false);
-      setNotice('Связь с ходом выполнения потеряна: итог смотрите в журнале или нажмите «Сверить»');
+      setNotice(text.plan.lost);
     };
   };
 
@@ -110,6 +116,7 @@ export function Plan() {
       {issues.length > 0 && <IssueList issues={issues} />}
       {notice && <p role="status">{notice}</p>}
       {plan?.warnings && plan.warnings.length > 0 && <ul role="status">{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
+      {loading && <p role="status">{text.loading}</p>}
       {plan && (plan.steps.length === 0 ? <p>{text.plan.empty}</p> : groupSteps(plan.steps).map((srv) => (
         <section key={srv.server}>
           <h3>{srv.server}</h3>
@@ -129,8 +136,8 @@ export function Plan() {
         </section>
       )))}
       <p>
-        <button onClick={() => void load()} disabled={busy}>{text.plan.refresh}</button>{' '}
-        <button disabled={!plan || plan.steps.length === 0 || busy} onClick={() => (dangerous.length ? setConfirming(true) : void apply())}>{text.plan.apply}</button>
+        <button onClick={() => void load()} disabled={busy || loading}>{text.plan.refresh}</button>{' '}
+        <button disabled={!plan || plan.steps.length === 0 || busy || loading} onClick={() => (dangerous.length ? setConfirming(true) : void apply())}>{text.plan.apply}</button>
       </p>
       {confirming && (
         <div role="alertdialog" style={{ border: '2px solid #b00020', padding: 12 }}>

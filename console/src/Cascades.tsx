@@ -80,7 +80,7 @@ export function Cascades() {
             <legend>{l.id}</legend>
             <input value={l.id} onChange={(e) => set({ id: e.target.value })} size={12} /> {srv(l.from, 'from')} → {srv(l.to, 'to')}{' '}
             <label>{t.outbound} <select value={l.outbound} onChange={(e) => set({ outbound: e.target.value as TLink['outbound'] })}><option>vless</option><option>hysteria2</option></select></label>{' '}
-            <label>{t.port} <input type="number" value={l.bridge_port} onChange={(e) => set({ bridge_port: Number(e.target.value) })} style={{ width: 80 }} /></label>{' '}
+            <label>{t.port} <input type="number" value={l.bridge_port || ''} onChange={(e) => set({ bridge_port: Number(e.target.value) })} style={{ width: 80 }} /></label>{' '}
             <label>{t.exitIp} <input value={l.expected_exit_ip} onChange={(e) => set({ expected_exit_ip: e.target.value })} /></label>
             <div>{t.thresholds}: {th('failure', t.failure)} {th('success', t.success)}</div>
             <div>

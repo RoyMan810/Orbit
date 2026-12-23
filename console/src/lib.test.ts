@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
+import { assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -250,4 +250,9 @@ describe('updateResultKey', () => {
     expect(updateResultKey({ result: 'needs_restore', needs_restore: true })).toBe('needs_restore');
     expect(updateResultKey({ result: 'succeeded' })).toBe('succeeded');
   });
+});
+
+it('assignableRoles: без повторов и без ролей, которые ядро ставит само', () => {
+  const m = (...roles: [string, string?][]) => ({ id: 'm', version: '1', config_schema: null, roles: roles.map(([name, placement]) => ({ name, optional: false, placement })) });
+  expect(assignableRoles([m(['monitoring'], ['cascade-probe', 'link-from']), m(['ingress']), m(['ingress']), m(['backup', 'has-backup'])])).toEqual(['controller', 'monitoring', 'ingress']);
 });

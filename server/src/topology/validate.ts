@@ -1,5 +1,7 @@
 import { isIP } from 'node:net';
-import { createAjv } from '../ajv.ts';
+import { ajvText, createAjv } from '../ajv.ts';
+import { parseCron } from '../backup/cron.ts';
+import { msg } from '../util.ts';
 import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
 import { autoRoles, capabilityProvider, effectiveRoles, grantNeeds, placedRoles } from '../render/context.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
@@ -49,13 +51,11 @@ function schemaIssues(t: unknown): Issue[] {
   const seen = new Set<string>();
   return (validateShape.errors ?? []).filter((e) => !e.schemaPath.includes('/anyOf/')).filter((e) => e.keyword !== 'anyOf' || (!seen.has(e.instancePath) && seen.add(e.instancePath))).map((e) => {
     const path = e.instancePath.split('/').slice(1).join('.').replace(/\.(\d+)/g, '[$1]') || '(корень)';
-    const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
-    const missing = e.keyword === 'required' ? ` "${(e.params as { missingProperty: string }).missingProperty}"` : '';
     return {
       rule: 'schema' as const,
       severity: 'error' as const,
       path,
-      message: `Неверная форма топологии: ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : e.keyword === 'required' ? 'нет обязательного поля' + missing : e.keyword === 'anyOf' ? 'значение должно быть IPv4/IPv6-адресом или подсетью CIDR' : (e.message ?? 'ошибка')}`,
+      message: `Неверная форма топологии: ${e.keyword === 'anyOf' ? 'значение должно быть IPv4/IPv6-адресом или подсетью CIDR' : ajvText(e)}`,
       hint: 'Исправьте значение поля в форме топологии.',
     };
   });
@@ -70,6 +70,14 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   const add = (rule: IssueRule, path: string, message: string, hint: string) => issues.push({ rule, severity: 'error', path, message, hint });
 
   const fmtPath = (e: { instancePath: string }) => e.instancePath.split('/').slice(1).join('.').replace(/\.(\d+)/g, '[$1]');
+
+  if (t.backups?.schedule !== undefined) {
+    try {
+      parseCron(t.backups.schedule);
+    } catch (e) {
+      add('schema', 'backups.schedule', `Неверное расписание бэкапов: ${msg(e)}.`, 'Укажите пять полей cron: минуты, часы, день месяца, месяц, день недели. Например 0 3 * * * = каждый день в 03:00.');
+    }
+  }
 
   const placed: Placed[] = [];
   const bySi: Placed[][] = t.servers.map(() => []);
@@ -95,8 +103,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     for (const [i, e] of errors.entries()) {
       if (secretErrors[i] || (e.keyword === 'if' && secretErrors.some(Boolean))) continue;
       const where = fmtPath(e);
-      const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
-      add('schema', `modules.${id}.config${where ? '.' + where : ''}`, `Неверный параметр модуля "${id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах модуля.');
+      add('schema', `modules.${id}.config${where ? '.' + where : ''}`, `Неверный параметр модуля "${id}": ${ajvText(e)}.`, 'Исправьте значение в параметрах модуля.');
     }
   }
 
@@ -174,9 +181,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
         continue;
       }
       for (const e of registry.validateRoleConfig(p.moduleId, rn, structuredClone(cfg ?? {}))) {
-        const extra = e.keyword === 'additionalProperties' ? ` "${(e.params as { additionalProperty: string }).additionalProperty}"` : '';
         const where = fmtPath(e);
-        add('schema', `${path}${where ? '.' + where : ''}`, `Неверный параметр роли "${rn}" на сервере "${s.id}": ${e.keyword === 'additionalProperties' ? 'лишнее поле' + extra : (e.message ?? 'ошибка')}.`, 'Исправьте значение в параметрах роли.');
+        add('schema', `${path}${where ? '.' + where : ''}`, `Неверный параметр роли "${rn}" на сервере "${s.id}": ${ajvText(e)}.`, 'Исправьте значение в параметрах роли.');
       }
     }
   });

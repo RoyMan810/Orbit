@@ -150,7 +150,7 @@ export function Settings() {
         {isDefault && candidates.length > 0 && <p><em>{t.pointsDefault}</em></p>}
         {candidates.map((id) => (
           <label key={id} style={{ marginRight: 12 }}>
-            <input type="checkbox" checked={chosen.includes(id)} onChange={(e) => edit(patchMonitoring(top, { points: e.target.checked ? [...chosen, id] : chosen.filter((x) => x !== id) }))} /> {id}
+            <input type="checkbox" checked={chosen.includes(id)} disabled={chosen.length === 1 && chosen[0] === id} onChange={(e) => edit(patchMonitoring(top, { points: e.target.checked ? [...chosen, id] : chosen.filter((x) => x !== id) }))} /> {id}
           </label>
         ))}
         <FieldIssues issues={d.issues} path="monitoring.points" deep />

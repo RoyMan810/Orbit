@@ -14,3 +14,8 @@ it('saveDraft отдаёт topology сервера с маркерами, а н�
   expect(JSON.stringify(d.topology)).not.toContain('plain-secret');
   expect(d.topology.modules.m.config?.token).toEqual(marker);
 });
+
+it('обрыв сети даёт понятное сообщение, а не «Failed to fetch»', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+  await expect(saveDraft({} as Topology)).rejects.toThrow('Нет связи с Orbit');
+});
