@@ -86,7 +86,7 @@ function postgresImage(registry: ModuleRegistry, moduleId: string, role: string)
 const fileName = (p: string) => p.replace(/^\.+/, '').replace(/[^A-Za-z0-9._-]+/g, '_').toLowerCase();
 
 /** Задание `run`: scope service из манифестов ролей сервера, scope controller (ctl) из состава контроллера (controller.ts). ca: у Orbit свой корневой сертификат. */
-export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: string, level: Level, extra: { pre?: string[]; scope?: 'service' | 'controller'; ca?: boolean; kmImage?: string; protect?: string } = {}): BuiltBackup {
+export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: string, level: Level, extra: { pre?: string[]; scope?: 'service' | 'controller'; ca?: boolean; kmImage?: string; protect?: string; noData?: boolean } = {}): BuiltBackup {
   const roles = placedRoles(t, registry).filter((p) => p.server.id === server);
   const own = roles.find((p) => p.name === 'backup' && p.moduleId && p.role.stack);
   if (!own?.role.stack) throw new BackupError(`На сервере "${server}" нет роли backup`);
@@ -130,7 +130,8 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
     }
   }
   if (compare.length) job.compare_files = compare;
-  if (!controller && !job.postgres.length && !job.volumes.length && !job.files.length && !compare.length) throw new BackupError(`На сервере "${server}" нет данных сервисов для бэкапа`);
+  // noData: put и get передают готовый файл, на контроллере данных сервисов может не быть
+  if (!extra.noData && !controller && !job.postgres.length && !job.volumes.length && !job.files.length && !compare.length) throw new BackupError(`На сервере "${server}" нет данных сервисов для бэкапа`);
   if (extra.pre?.length) job.pre = [...(job.pre ?? []), ...extra.pre];
 
   if (extra.protect) job.file = extra.protect;

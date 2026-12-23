@@ -38,7 +38,7 @@ export interface OpSpec {
 export function buildOp(d: OpsDeps, spec: OpSpec, urls: { key?: string; transfer?: string }): BuiltBackup {
   const t = appliedTopology(d.db);
   if (!t) throw new BackupError('топология ещё не применена');
-  const base = buildJob(d.db, t, d.registry, spec.server, 'manual');
+  const base = buildJob(d.db, t, d.registry, spec.server, 'manual', { noData: spec.mode === 'put' || spec.mode === 'get' });
   const archiveMount = `${(spec.dir ?? base.localDir).replace(/\/+$/, '')}:/archive`;
   const inRoles = (name: string) => !spec.roles || spec.roles.some((r) => name.startsWith(`${r}.`));
   const job: BackupJob = {
