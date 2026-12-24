@@ -219,13 +219,13 @@ export class ModuleLoadError extends Error {
 const validateManifest = createAjv().compile(schema);
 const INGRESS_ROLE = 'ingress';
 
-/** Поле обязательно на всём пути: иначе стек запустится со ссылкой на Variable, которой нет. */
+/** Поле обязательно на всём пути и без default (Ajv подставил бы его в пустую форму): иначе стек запустится со ссылкой на Variable, которой нет. */
 function requiredAlong(schema: Record<string, unknown>, path: string[]): boolean {
   let node = schema;
   return path.every((key) => {
     const ok = Array.isArray(node.required) && node.required.includes(key);
     node = (node.properties as Record<string, Record<string, unknown>> | undefined)?.[key] ?? {};
-    return ok;
+    return ok && !('default' in node);
   });
 }
 
@@ -311,7 +311,7 @@ export function loadModules(dir: string): ModuleRegistry {
           const form = formSecrets.get(s);
           if (granted.has(s) || form?.required) continue;
           err(`roles.${rn}.stack.secrets`, form
-            ? `поле ${form.field} (секрет "${s}") должно быть обязательным, или уберите секрет из stack.secrets`
+            ? `поле ${form.field} (секрет "${s}") должно быть обязательным и без default, или уберите секрет из stack.secrets`
             : `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);
         }
       }

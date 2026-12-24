@@ -244,8 +244,10 @@ describe('loadModules: секреты формы и data (A17)', () => {
   it.each([
     ['поле', { ...form, required: ['db'] }, 'page_password', 'PAGE_PASSWORD'],
     ['родитель', { ...form, required: ['page_password'] }, 'db.pass', 'DB_PASS'],
+    ['default у поля', { ...form, properties: { ...form.properties, page_password: { ...form.properties.page_password, default: 'x' } } }, 'page_password', 'PAGE_PASSWORD'],
+    ['default у родителя', { ...form, properties: { ...form.properties, db: { ...form.properties.db, default: { pass: 'x' } } } }, 'db.pass', 'DB_PASS'],
   ])('без хуков необязательный секрет формы (%s) не считается выданным', (_n, schema, field, name) => {
-    expect(errorsOf(load(withSecrets(`secrets: [${name}]`), schema))).toEqual([`modules/foo/module.yaml: roles.bar.stack.secrets: поле ${field} (секрет "${name}") должно быть обязательным, или уберите секрет из stack.secrets`]);
+    expect(errorsOf(load(withSecrets(`secrets: [${name}]`), schema))).toEqual([`modules/foo/module.yaml: roles.bar.stack.secrets: поле ${field} (секрет "${name}") должно быть обязательным и без default, или уберите секрет из stack.secrets`]);
   });
 
   const wo = { type: 'string', writeOnly: true };
