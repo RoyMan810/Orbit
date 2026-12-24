@@ -9,7 +9,7 @@ const have = (cmd: string) => spawnSync('sh', ['-c', `command -v ${cmd}`]).statu
 const skipReason = !have('sh') ? 'нет sh' : !have('jq') ? 'нет jq (в образе он есть)' : !have('split') || !have('sha256sum') ? 'нет coreutils' : '';
 
 // psql при восстановлении: SQL со stdin в restore.sql, «restored» только если до него дошёл commit
-const psqlStub = `case "$*" in *'psql -X'*) cat > "$STUB_DIR/restore.sql"; grep -q '^commit;' "$STUB_DIR/restore.sql" && echo restored;; esac`;
+const psqlStub = `case "$*" in *'psql -X'*) cat > "$STUB_DIR/restore.sql"; grep -q 'commit;$' "$STUB_DIR/restore.sql" && echo restored;; esac`;
 // Заглушки внешних программ образа: docker, backup (offen), curl, sleep
 const stubs: Record<string, string> = {
   docker: `echo "$*" >> "$STUB_DIR/docker.log"; case "$1" in exec) case "$*" in *pg_dump*) echo "dump-$2";; *pg_restore*) cat;; esac;; esac; ${psqlStub}; exit 0`,
