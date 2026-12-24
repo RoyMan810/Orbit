@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 import { createAjv } from '../ajv.ts';
 import type { FirewallFrom } from '../hooks/runner.ts';
 import { BUILTIN_ROLES } from '../topology/builtin.ts';
-import { secretName, unseenWriteOnly, writeOnlyInSchema } from '../topology/secrets.ts';
+import { secretName, writeOnlyInSchema, writeOnlyProblems } from '../topology/secrets.ts';
 import schema from './manifest.schema.json' with { type: 'json' };
 
 export interface StackFile {
@@ -219,6 +219,16 @@ export class ModuleLoadError extends Error {
 const validateManifest = createAjv().compile(schema);
 const INGRESS_ROLE = 'ingress';
 
+/** Поле обязательно на всём пути: иначе стек запустится со ссылкой на Variable, которой нет. */
+function requiredAlong(schema: Record<string, unknown>, path: string[]): boolean {
+  let node = schema;
+  return path.every((key) => {
+    const ok = Array.isArray(node.required) && node.required.includes(key);
+    node = (node.properties as Record<string, Record<string, unknown>> | undefined)?.[key] ?? {};
+    return ok;
+  });
+}
+
 function fmt(e: ErrorObject): string {
   const where = e.instancePath.split('/').slice(1).join('.').replace(/\.(\d+)/g, '[$1]') || '(корень)';
   if (e.keyword === 'additionalProperties') return `${where}: лишнее поле "${(e.params as { additionalProperty: string }).additionalProperty}"`;
@@ -267,7 +277,7 @@ export function loadModules(dir: string): ModuleRegistry {
       if (!realpathSync(abs).startsWith(realModDir + sep)) return void err(path, `путь "${rel}" через символическую ссылку выходит за каталог модуля`);
       return abs;
     };
-    const formSecrets = new Set<string>();
+    const formSecrets = new Map<string, { field: string; required: boolean }>();
     if (m.config_schema) {
       const abs = checkFile('config_schema', m.config_schema);
       if (abs) {
@@ -277,9 +287,11 @@ export function loadModules(dir: string): ModuleRegistry {
           for (const f of secrets) {
             if (f.schema.type !== 'string') err('config_schema', `writeOnly-поле ${f.path.join('.')} должно иметь type: string`);
             // секреты словаря ('*') зависят от данных, в stack.secrets их заранее не назвать
-            if (!f.path.includes('*')) formSecrets.add(secretName(f.path));
+            if (!f.path.includes('*')) formSecrets.set(secretName(f.path), { field: f.path.join('.'), required: requiredAlong(parsed, f.path) });
           }
-          for (const at of unseenWriteOnly(parsed, new Set(secrets.map((f) => f.schema)))) {
+          const problems = writeOnlyProblems(parsed, new Set(secrets.map((f) => f.schema)));
+          for (const p of problems.other) err('config_schema', p);
+          for (const at of problems.unseen) {
             err('config_schema', `writeOnly в ${at} Orbit не распознает (секрет попал бы в базу открытым текстом): допустимы только properties и additionalProperties`);
           }
           configs.set(m.id, { schema: parsed, validate: ajv.compile(parsed) });
@@ -296,7 +308,11 @@ export function loadModules(dir: string): ModuleRegistry {
       const granted = new Set([...(role.requires ?? []), ...(m.requires ?? [])].flatMap((r) => (r.secret ? [r.secret] : [])).concat(role.stack?.core_secrets ?? []));
       if (!m.hooks?.install && !m.hooks?.wire) {
         for (const s of role.stack?.secrets ?? []) {
-          if (!granted.has(s) && !formSecrets.has(s)) err(`roles.${rn}.stack.secrets`, `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);
+          const form = formSecrets.get(s);
+          if (granted.has(s) || form?.required) continue;
+          err(`roles.${rn}.stack.secrets`, form
+            ? `поле ${form.field} (секрет "${s}") должно быть обязательным, или уберите секрет из stack.secrets`
+            : `секрет "${s}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${s}")`);
         }
       }
       for (const s of role.data?.secrets ?? []) if (!role.stack?.secrets?.includes(s)) err(`roles.${rn}.data.secrets`, `секрет "${s}" не объявлен в stack.secrets роли`);
@@ -342,7 +358,9 @@ export function loadModules(dir: string): ModuleRegistry {
         if (abs) {
           try {
             const parsed = JSON.parse(readFileSync(abs, 'utf8')) as Record<string, unknown>;
-            if (unseenWriteOnly(parsed, new Set()).length) err(`roles.${rn}.config_schema`, 'writeOnly поддерживается только в config_schema модуля, не роли');
+            const problems = writeOnlyProblems(parsed);
+            if (problems.unseen.length) err(`roles.${rn}.config_schema`, 'writeOnly поддерживается только в config_schema модуля, не роли');
+            for (const p of problems.other) err(`roles.${rn}.config_schema`, p);
             roleConfigs.set(`${m.id}/${rn}`, { schema: parsed, validate: ajv.compile(parsed) });
           } catch (e) {
             err(`roles.${rn}.config_schema`, `невалидная JSON Schema: ${(e as Error).message}`);

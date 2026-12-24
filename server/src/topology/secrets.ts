@@ -22,7 +22,7 @@ export const isMarker = (x: unknown): x is SecretMarker => isObj(x) && x.$secret
 
 /**
  * writeOnly-поля схемы на любой глубине: properties всегда, additionalProperties-словарь по ключам из данных.
- * $ref, allOf/oneOf и массивы не обходятся: writeOnly там отклоняется при загрузке модуля (unseenWriteOnly).
+ * $ref, allOf/oneOf и массивы не обходятся: writeOnly там отклоняется при загрузке модуля (writeOnlyProblems).
  */
 export function secretFields(schema: Record<string, unknown>, data: unknown, path: string[] = []): SecretField[] {
   const out: SecretField[] = [];
@@ -57,18 +57,43 @@ export function writeOnlyInSchema(schema: Record<string, unknown>, path: string[
 // ключи, под которыми лежат имена свойств (не ключевые слова), и ключи, под которыми лежат данные (не схемы)
 const NAME_MAPS = new Set(['properties', 'patternProperties', 'definitions', '$defs', 'dependencies']);
 const DATA_KEYS = new Set(['default', 'const', 'enum', 'examples']);
+const REF_KEYS = ['$ref', '$dynamicRef', '$recursiveRef'];
 
-/** Пути `writeOnly: true` в схеме вне `seen` (найденного writeOnlyInSchema): такие поля остались бы открытым текстом. */
-export function unseenWriteOnly(node: unknown, seen: Set<unknown>, path: string[] = []): string[] {
-  if (Array.isArray(node)) return node.flatMap((x, i) => unseenWriteOnly(x, seen, [...path, String(i)]));
-  if (!isObj(node)) return [];
-  const out = node.writeOnly === true && !seen.has(node) ? [path.join('.') || '(корень)'] : [];
-  for (const [k, v] of Object.entries(node)) {
-    if (DATA_KEYS.has(k)) continue;
-    if (NAME_MAPS.has(k) && isObj(v)) for (const [name, sub] of Object.entries(v)) out.push(...unseenWriteOnly(sub, seen, [...path, k, name]));
-    else out.push(...unseenWriteOnly(v, seen, [...path, k]));
+function scanSchema(schema: unknown, seen: Set<unknown>, withData: boolean) {
+  const unseen: string[] = [];
+  const notBoolean: string[] = [];
+  const refs: { at: string; target: unknown }[] = [];
+  const walk = (node: unknown, path: string[]) => {
+    if (Array.isArray(node)) return node.forEach((x, i) => walk(x, [...path, String(i)]));
+    if (!isObj(node)) return;
+    const at = path.join('.') || '(корень)';
+    if ('writeOnly' in node && typeof node.writeOnly !== 'boolean') notBoolean.push(at);
+    if (node.writeOnly === true && !seen.has(node)) unseen.push(at);
+    for (const k of REF_KEYS) if (k in node) refs.push({ at, target: node[k] });
+    for (const [k, v] of Object.entries(node)) {
+      if (!withData && DATA_KEYS.has(k)) continue;
+      if (NAME_MAPS.has(k) && isObj(v)) for (const [name, sub] of Object.entries(v)) walk(sub, [...path, k, name]);
+      else walk(v, [...path, k]);
+    }
+  };
+  walk(schema, []);
+  return { unseen, notBoolean, refs };
+}
+
+/**
+ * Способы, которыми секрет ушёл бы от маскировки. `seen`: поля, найденные writeOnlyInSchema.
+ * `unseen`: пути `writeOnly: true` вне `seen`; `other`: прочие ошибки схемы.
+ */
+export function writeOnlyProblems(schema: unknown, seen: Set<unknown> = new Set()): { unseen: string[]; other: string[] } {
+  let r = scanSchema(schema, seen, false);
+  // $ref может указывать внутрь default и других данных: тогда это тоже схема
+  if (r.refs.length) r = scanSchema(schema, seen, true);
+  const other = r.notBoolean.map((at) => `writeOnly в ${at} должно быть true или false`);
+  for (const { at, target } of r.refs) {
+    if (typeof target !== 'string' || !target.startsWith('#')) other.push(`$ref в ${at}: допустимы только ссылки внутри схемы (#/…)`);
+    else if (seen.size || r.unseen.length) other.push(`$ref в ${at} вместе с writeOnly в схеме: ссылка увела бы секрет из-под маскировки, опишите поле без $ref`);
   }
-  return out;
+  return { unseen: r.unseen, other };
 }
 
 /** Имя секрета: путь полей в UPPER_SNAKE (всё, кроме [A-Za-z0-9], заменяется на `_`). */
