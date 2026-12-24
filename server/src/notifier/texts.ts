@@ -223,6 +223,14 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       const steps = (b.steps ?? []).map((s) => `${STEPS[s.step] ?? s.step}: ${s.note ?? (s.ok ? 'готово' : s.rolled_back ? 'сбой, откат выполнен' : 'сбой')}`);
       return card(state, icon, head, [field('Komodo', b.komodo), field('Orbit', b.orbit), updates], [list('Шаги', steps), quote(b.error)], ['обновление', 'контроллер']);
     }
+    case 'export.failed': {
+      const b = payload as { error: string; unknown?: boolean; since?: string };
+      return card(...(b.unknown ? UNKNOWN : FAILED), b.unknown ? 'Исход отправки экспорта в Git неизвестен' : 'Экспорт в Git не отправляется', [
+        time('Сбой с', b.since), links(['/settings', 'настройки']),
+      ], [quote(b.error)], ['экспорт']);
+    }
+    case 'export.ok':
+      return card(...DONE, 'Экспорт в Git снова отправляется', [field('Ревизия', (payload as { revision?: number }).revision), links(['/journal', 'журнал'])], [], ['экспорт']);
     case 'test':
       return card('ПРОВЕРКА', '🧪', 'Тестовое сообщение Orbit', [field('Тема', (payload as { topic?: string }).topic)], ['Если вы его видите, уведомления работают.'], []);
     default:

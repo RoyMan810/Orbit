@@ -36,6 +36,8 @@ import { reconcileInterrupted } from './backup/run.ts';
 import { reconcileKey } from './backup/key.ts';
 import { startRestoreWatcher, unitActive } from './setup/controller-restore.ts';
 import { serviceClient } from './backup/run.ts';
+import { createExport } from './export/service.ts';
+import { registerExport } from './export/routes.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 export async function buildApp(
@@ -88,6 +90,8 @@ export async function buildApp(
   const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch, names: moduleNames(registry) });
   const deadman = startDeadman({ db, log: app.log });
   app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
+  const exporter = createExport({ db, config, registry, log: app.log });
+  app.addHook('onClose', async () => exporter.stop());
   app.addHook('onClose', async () => db.close());
 
   // защита в глубину: сырой путь с .., %2e, %2f, %5c отклоняется до любой маршрутизации и проверок
@@ -108,6 +112,7 @@ export async function buildApp(
   });
   registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
   registerBackupSettings(app, config, db);
+  registerExport(app, db, exporter);
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });
