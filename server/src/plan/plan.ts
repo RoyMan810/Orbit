@@ -18,6 +18,8 @@ import { monitoringSteps, roleSecretsStep } from '../monitoring/step.ts';
 import type { Regrant } from '../monitoring/role-secrets.ts';
 import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
+import { checkPlan, type LostSecret } from './checks.ts';
+import type { AdoptedPin } from '../adoption/stacks.ts';
 
 export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'stack.adopt' | 'stack.release' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token' | 'topology.save';
 
@@ -68,7 +70,11 @@ export interface PlanInput {
   /** Стеки, созданные Orbit при принятии установок. */
   adoptedStacks?: AdoptedStack[];
   /** Принятые стеки, версию которых закрепил Orbit (файл закрепления входит в file_paths). */
-  adoptedPins?: Record<string, unknown>;
+  adoptedPins?: Record<string, AdoptedPin>;
+  /** Имена и id серверов Komodo; нет: наличие серверов не проверяется. */
+  servers?: string[];
+  /** Существующие тома ролей с data по серверам (collectVolumes); null: не прочитаны. */
+  volumes?: Record<string, Set<string> | null>;
   /** Итоги последнего обнаружения по серверам. */
   discovered?: Record<string, DiscoveredServer>;
   /** Последний результат хука health по имени стека; не ok = в плане повторная проверка. */
@@ -93,9 +99,12 @@ export interface PlanInput {
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
 export class PlanError extends Error {
-  constructor(message: string) {
+  /** Секреты, значения которых можно ввести через POST /api/plan/secrets. */
+  secrets?: LostSecret[];
+  constructor(message: string, secrets?: LostSecret[]) {
     super(message);
     this.name = 'PlanError';
+    this.secrets = secrets;
   }
 }
 
@@ -566,6 +575,7 @@ export function buildPlan(input: PlanInput): Plan {
       if (roleOf(st, registry).migrates_on_start) for (const s of steps) if (s.stack === st.name && (s === hit || s.kind === 'stack.deploy')) s.dangerous = true;
     }
   }
+  warnings.push(...checkPlan(input, want, steps, scheduled));
   // недоступный сервер не останавливает план остальных; план сверяется с Komodo, поэтому шаги вернутся, когда сервер ответит
   const down = input.unreachable ?? {};
   const dropped = (x: Step) => Object.hasOwn(down, x.server) && !CORE_ONLY.has(x.kind);
