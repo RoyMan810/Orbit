@@ -310,6 +310,20 @@ describe.skipIf(restoreSkip)(`orbit-backup.sh restore (${restoreSkip || 'заг�
     expect(docker).toContain('stop app');
     expect(docker).toContain('start app');
   });
+  it('контейнеры запускаются по возрастанию прежних адресов общей сети; сменившийся адрес попадает в итог', () => {
+    pack(); target();
+    // inspect: до остановки web .4, app .10, solo в своей сети; после запуска app получил .5
+    writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh
+echo "$*" >> "$STUB_DIR/docker.log"
+[ "$1" = inspect ] || exit 0
+app=10; grep -q '^start' "$STUB_DIR/docker.log" && app=5
+c() { printf '{"Name":"/%s","NetworkSettings":{"Networks":{"%s":{"IPAddress":"%s"}}}}' "$1" "$2" "$3"; }
+echo "[$(c app net 172.19.0.$app),$(c web net 172.19.0.4),$(c solo own 172.20.0.2),$(c hosted host '')]"
+`);
+    const { result, docker } = restore({ stop: ['solo', 'app', 'web'] });
+    expect(docker.split('\n').filter((l) => l.startsWith('start'))).toEqual(['start web', 'start app', 'start solo']);
+    expect(result).toMatchObject({ ok: true, moved: ['app'] });
+  });
   it('контейнер не остановлен: отказ до pg_restore', () => {
     pack(); target();
     writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh\necho "$*" >> "$STUB_DIR/docker.log"\n[ "$1" = stop ] && exit 1\nexit 0\n`);

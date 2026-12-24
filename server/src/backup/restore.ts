@@ -223,8 +223,8 @@ export async function startRestore(d: RestoreDeps, src: RestoreSource, opts: Res
 
 async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number, author: string, opts: RestoreOptions): Promise<void> {
   const target = plan.target;
-  const notify = (o: { ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[]; regrant?: string[] }) =>
-    enqueue(d.db, 'backup.restore', { server: target, file: plan.file, ok: o.ok, unknown: !!o.unknown, error: o.error ?? '', files: o.files ?? [], regrant: o.regrant ?? [], procedure_id: id });
+  const notify = (o: { ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[]; moved?: string[]; regrant?: string[] }) =>
+    enqueue(d.db, 'backup.restore', { server: target, file: plan.file, ok: o.ok, unknown: !!o.unknown, error: o.error ?? '', files: o.files ?? [], moved: o.moved ?? [], regrant: o.regrant ?? [], procedure_id: id });
   const fail = (error: string, unknown = false) => {
     finishProcedure(d.db, id, unknown ? 'unknown' : 'failed', error);
     notify({ ok: false, unknown, error });
@@ -263,10 +263,10 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
     // 4. health
     const h: HealthResult = await (opts.finish ?? (() => (d.health ?? ((s, r) => defaultHealth(d, s, r)))(target, plan.roles)))();
     if (!h.ok) return fail(`данные восстановлены, но health не прошёл: ${h.detail}`);
-    d.db.prepare('UPDATE procedures SET details = json_set(details, \'$.files\', json(?), \'$.regrant\', json(?)) WHERE id = ?').run(JSON.stringify(out.result.files ?? []), JSON.stringify(h.regrant ?? []), id);
+    d.db.prepare('UPDATE procedures SET details = json_set(details, \'$.files\', json(?), \'$.moved\', json(?), \'$.regrant\', json(?)) WHERE id = ?').run(JSON.stringify(out.result.files ?? []), JSON.stringify(out.result.moved ?? []), JSON.stringify(h.regrant ?? []), id);
     finishProcedure(d.db, id, 'succeeded');
     succeeded = true;
-    notify({ ok: true, files: out.result.files, regrant: h.regrant });
+    notify({ ok: true, files: out.result.files, moved: out.result.moved, regrant: h.regrant });
   } catch (e) {
     fail(msg(e), /исход неизвестен/.test(msg(e)));
   } finally {

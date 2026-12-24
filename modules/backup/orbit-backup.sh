@@ -29,7 +29,7 @@ cleanup() {
   [ -n "$cleaned" ] && return
   cleaned=1
   kill "$heartbeat" 2>/dev/null
-  [ -n "$verify_ct" ] && docker rm -f "$verify_ct" >/dev/null 2>&1
+  [ -n "$verify_ct" ] && docker rm -fv "$verify_ct" >/dev/null 2>&1
   for c in $stopped; do docker start "$c" >/dev/null 2>&1; done
   rm -rf "$tmp" "$key_dir"
 }
@@ -226,7 +226,7 @@ verify_one() { # $1 JSON одного postgres; печатает JSON прове
     esac
     [ -z "$mt" ] || [ -n "$mig" ] || err=${err:-"таблица миграций пуста"}
   fi
-  docker rm -f "$verify_ct" >/dev/null 2>&1; verify_ct=
+  docker rm -fv "$verify_ct" >/dev/null 2>&1; verify_ct= # -v: иначе на диске остаётся том с расшифрованной базой
   jq -nc --arg n "$name" --arg e "$err" --argjson r "$rows" --arg m "$mig" --argjson ms "$miss" \
     '{name:$n,ok:($e==""),rows:$r} + (if ($ms | length) > 0 then {missing_tables:$ms} else {} end) + (if $m!="" then {migration:$m} else {} end) + (if $e!="" then {error:$e} else {} end)'
 }
@@ -272,12 +272,29 @@ check_archive() {
   [ -z "$missing" ] || die "в manifest копии нет: $missing"
 }
 
+# «сеть адрес контейнер» по возрастанию адреса; контейнеры в сети хоста пропускаются
+addrs() {
+  # jq, а не -f: двойные фигурные скобки разобрал бы шаблонизатор Orbit
+  docker inspect "$@" 2>/dev/null | jq -r '.[] | .Name as $n | .NetworkSettings.Networks | to_entries[] | "\(.key) \(.value.IPAddress) \($n)"' 2>/dev/null |
+    awk 'NF == 3 { split($2, a, "."); sub(/^\//, "", $3); printf "%s %03d%03d%03d%03d %s\n", $1, a[1], a[2], a[3], a[4], $3 }' | sort
+}
+
 do_restore() {
   read_key; unpack; check_archive
   stopped=$(jget '.stop[]?' | tr '\n' ' ')
   stop_list=$stopped
   # no_start: приложение остаётся остановленным и при сбое, и при успехе; его поднимет выкатка стека с нужным образом (откат обновления)
   no_start=$(jget '.no_start // false'); [ "$no_start" = true ] && stopped=
+  # Docker выдаёт при запуске наименьший свободный адрес сети: контейнеры с общей сетью запускаются по возрастанию прежних адресов,
+  # иначе они меняются адресами, а чужой nginx в контейнере помнит старый и отвечает 502 (стенд M7)
+  : >"$tmp/ip.before"
+  # shellcheck disable=SC2086
+  if [ -n "$stopped" ]; then
+    addrs $stopped >"$tmp/ip.before"
+    order=$(awk 'NR == FNR { n[$1]++; next } n[$1] > 1 && !s[$3]++ { print $3 }' "$tmp/ip.before" "$tmp/ip.before" | tr '\n' ' ')
+    for c in $stopped; do case " $order " in *" $c "*) ;; *) order="$order$c " ;; esac; done
+    stopped=$order
+  fi
   # работающее приложение писало бы в БД во время pg_restore; при откате обновления контейнера может уже не быть
   for c in $stop_list; do
     docker stop "$c" >/dev/null 2>&1 || { [ "$no_start" = true ] && ! docker inspect "$c" >/dev/null 2>&1; } || die "не удалось остановить контейнер $c: восстановление не начато"
@@ -296,8 +313,10 @@ do_restore() {
     diff=$(printf %s "$diff" | jq -c --arg f "$f" --argjson s "$same" '. + [{name:$f,same:$s}]')
   done
   for c in $stopped; do docker start "$c" >/dev/null 2>&1 || die "не удалось запустить $c"; done
+  # shellcheck disable=SC2086
+  moved=$([ -z "$stopped" ] || addrs $stopped | comm -23 "$tmp/ip.before" - | cut -d' ' -f3 | sort -u | jq -R . | jq -sc .)
   stopped=
-  emit true "$(jq -nc --argjson d "$diff" '{files:$d}')"
+  emit true "$(jq -nc --argjson d "$diff" --argjson m "${moved:-[]}" '{files:$d} + (if ($m | length) > 0 then {moved:$m} else {} end)')"
 }
 
 # --- put / get: перенос копии через контроллер (одноразовая ссылка transfer_url) -------------

@@ -100,6 +100,7 @@
           "description": "restore: сравнение compare_files из копии с текущими по хешу; эти файлы не перезаписываются",
           "items": { "type": "object", "required": ["name", "same"], "properties": { "name": { "type": "string" }, "same": { "type": "boolean" } } }
         },
+        "moved": { "type": "array", "items": { "type": "string" }, "description": "restore: контейнеры, у которых после запуска сменился адрес в сети Docker" },
         "error": { "type": "string" },
         "exists": { "type": "boolean", "description": "get: файл с таким именем уже есть в /archive и не перезаписан; sha256 в итоге его, а не скачанного" }
       }
