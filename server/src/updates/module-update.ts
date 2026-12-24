@@ -446,11 +446,12 @@ export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: 
 }
 
 export function openWindow(d: UpdateDeps, p: { module: string; stacks: { server: string; role: string }[]; window_minutes: number }): number | null {
-  const t = appliedTopology(d.db);
-  const scope = p.stacks.map((s) => `service:${s.server}:${p.module}.${s.role}`);
-  if (!t) return null;
+  if (!appliedTopology(d.db)) return null;
+  return insertWindow(d, `Обновление ${p.module}`, p.stacks.map((s) => `service:${s.server}:${p.module}.${s.role}`), p.window_minutes);
+}
+export function insertWindow(d: Pick<UpdateDeps, 'db' | 'now'>, title: string, scope: string[], minutes: number): number {
   const r = d.db.prepare('INSERT INTO maintenance_windows (title, starts_at, duration_minutes, repeat, scope, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(`Обновление ${p.module}`, (d.now ?? (() => new Date()))().toISOString(), p.window_minutes, 'none', JSON.stringify(scope), new Date().toISOString());
+    .run(title, (d.now ?? (() => new Date()))().toISOString(), minutes, 'none', JSON.stringify(scope), new Date().toISOString());
   return Number(r.lastInsertRowid);
 }
 export const closeWindow = (db: Db, id: number | null) => void (id !== null && db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(id));

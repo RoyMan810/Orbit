@@ -151,11 +151,11 @@ describe('шаг firewall.apply в плане', () => {
     expect(fwStep(p)).toMatchObject({ dangerous: true, summary: expect.stringContaining('default deny incoming') });
     expect(p.warnings).toContain('IPv6 в UFW выключен (IPV6=no) на сервере main: v6 не фильтруется, правила с источником IPv6 пропущены');
   });
-  it('исходящие не allow: шаг не опасный, в сводке; nftables: предупреждение', () => {
-    const st = { ...state(), rules: [], enabled: true, defaults: { incoming: 'deny', outgoing: 'deny', routed: 'deny' }, docker: { backend: 'nftables', ip_forward: true, published: [] } };
+  it('исходящие не allow: шаг не опасный, в сводке; nftables: план отклонён (CR-52)', () => {
+    const st = { ...state(), rules: [], enabled: true, defaults: { incoming: 'deny', outgoing: 'deny', routed: 'deny' }, docker: { backend: 'iptables', ip_forward: true, published: [] } };
     const p = plan({ main: info({ state: st, desired: [] }) });
     expect(fwStep(p)).toMatchObject({ dangerous: false, summary: expect.stringContaining('default allow outgoing') });
-    expect(p.warnings!.some((w) => w.includes('бэкендом nftables'))).toBe(true);
+    expect(() => plan({ main: info({ state: { ...st, docker: { ...st.docker, backend: 'nftables' } }, desired: [] }) })).toThrow('бэкендом nftables');
   });
   it('хеш учитывает data шага', () => {
     const a = plan({ main: info({ desired: [{ ...ssh, from: '198.51.100.8' }] }) }).hash;

@@ -34,15 +34,15 @@ function invalid(add: FirewallAddLine[], remove: string[][], sshFrom: (string | 
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 
 /** Шаг файрвола сервера с manage или предупреждение, почему шага нет. Состояние не прочитано: шага нет, предупреждение (остальной план строится). */
-export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep: Set<string> = new Set()): { step?: Step; warnings: string[] } {
+export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep: Set<string> = new Set()): { step?: Step; warnings: string[]; refused?: string } {
   // один недоступный сервер не должен останавливать план остальных; правила сервера при этом не меняются
   if (f.error || !f.state) return { warnings: [`файрвол сервера ${server} не прочитан, шаг пропущен: ${f.error ?? 'нет данных'}`] };
   if (f.skip) return { warnings: [`шаг файрвола сервера ${server} пропущен: ${f.skip}`] };
   const s = f.state;
   const warnings: string[] = [];
+  // ТЗ 11, CR-52: с FORWARD DROP от UFW контейнеры теряют выход в сеть (стенд M8, E6)
+  if (s.docker?.backend === 'nftables') return { warnings, refused: `Docker на сервере ${server} работает с бэкендом nftables: при включённом UFW контейнеры теряют выход в сеть. Уберите "firewall-backend": "nftables" из /etc/docker/daemon.json, перезагрузите сервер и постройте план заново, либо выключите управление файрволом этого сервера` };
   if (s.rollback_armed) return { warnings: [`на сервере ${server} взведён откат UFW; дождитесь его (до 2 мин) и постройте план заново`] };
-
-  if (s.docker?.backend === 'nftables') warnings.push(`Docker на сервере ${server} с бэкендом nftables: DOCKER-USER не действует, опубликованные порты подчиняются FORWARD UFW (ТЗ 11)`);
   if (s.ipv6 === false) warnings.push(v6OffWarning(server));
   const diffed = diffRules(f.desired, s.rules, keep);
   const add = diffed.add.filter((r) => !v6Off(s, r.from));

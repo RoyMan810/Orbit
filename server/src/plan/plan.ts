@@ -550,6 +550,7 @@ export function buildPlan(input: PlanInput): Plan {
   const warnings: string[] = [...adoption.warnings];
   for (const [server, info] of Object.entries(input.firewall ?? {})) {
     const r = firewallStep(topology, server, info, adoption.keepRules(server));
+    if (r.refused) throw new PlanError(r.refused);
     warnings.push(...r.warnings);
     if (!r.step) continue;
     const at = steps.findIndex((x) => x.server === server && isLate(x));
