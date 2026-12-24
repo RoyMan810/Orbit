@@ -31,7 +31,7 @@ export interface ExportConfig {
   host_key: HostKey | null;
   host_pending: HostKey | null;
 }
-interface Sent { key: string; sha: string; revision: number; at: string }
+interface Sent { key: string; sha: string; revision: number; at: string; refused?: boolean }
 export interface ExportState {
   sent?: Sent | null;
   /** Отправка, исход которой ещё не подтверждён: сверяется с вершиной ветки. */
@@ -72,7 +72,11 @@ export function createExport(d: ExportDeps) {
   const keyFile = join(config.secretsDir, KEY_FILE);
   const workDir = join(config.dataDir, 'git-export');
   // всё в нём кэш: оборванный init или битые объекты не должны ломать экспорт навсегда
-  rmSync(workDir, { recursive: true, force: true });
+  try {
+    rmSync(workDir, { recursive: true, force: true });
+  } catch (e) {
+    d.log.warn({ err: scrub(msg(e)) }, 'экспорт: кэш репозитория не удалён');
+  }
 
   const readConfig = (): ExportConfig => json<ExportConfig>(db, 'export.config') ?? emptyConfig();
   const writeConfig = (c: ExportConfig) => setSetting(db, 'export.config', JSON.stringify(c));
@@ -169,12 +173,13 @@ export function createExport(d: ExportDeps) {
     patch({ failure: { ...f, notified: true } });
   }
 
+  /** Пока отправка без определённого отказа не сверена с веткой, исход остаётся неизвестным, что бы ни сломалось дальше. */
   function failed(e: unknown): void {
     const f = state().failure;
     const attempts = (f?.attempts ?? 0) + 1;
     const error = scrub(msg(e));
-    patch({ failure: { since: f?.since ?? now().toISOString(), attempts, next_at: new Date(now().getTime() + Math.min(MAX_BACKOFF_MS, 30_000 * 2 ** (attempts - 1))).toISOString(), error, // пока оборванная отправка не сверена с веткой, исход остаётся неизвестным
-    unknown: (e instanceof GitError && e.unknown) || (!!state().pending && !!f?.unknown), notified: f?.notified ?? false } });
+    const { pending } = state();
+    patch({ failure: { since: f?.since ?? now().toISOString(), attempts, next_at: new Date(now().getTime() + Math.min(MAX_BACKOFF_MS, 30_000 * 2 ** (attempts - 1))).toISOString(), error, unknown: (e instanceof GitError && e.unknown) || (!!pending && !pending.refused), notified: f?.notified ?? false } });
     d.log.warn({ err: error }, 'экспорт в Git не отправлен');
     notifyIfLong();
   }
@@ -182,6 +187,15 @@ export function createExport(d: ExportDeps) {
   function succeeded(sent: Sent): void {
     if (state().failure?.notified) enqueue(db, 'export.ok', { revision: sent.revision });
     patch({ failure: null, sent, pending: null, occupied: null });
+  }
+
+  /** Сверка неподтверждённой отправки: дошла, если её коммит в истории ветки. Возвращает последнюю отправленную. */
+  async function verifyPending(git: Awaited<ReturnType<typeof repo>>, key: string, tip: string | null): Promise<Sent | null | undefined> {
+    const { pending, sent, failure } = state();
+    if (pending?.key !== key) return sent;
+    const delivered = !!tip && (await git.isAncestor(pending.sha, tip));
+    patch({ sent: delivered ? pending : sent, pending: null, failure: failure && { ...failure, unknown: false } });
+    return delivered ? pending : sent;
   }
 
   /** Одна попытка отправки; вызывать под lock. */
@@ -196,13 +210,8 @@ export function createExport(d: ExportDeps) {
       const git = await repo(c);
       const tip = await git.tip(c.branch);
       const at = now().toISOString();
-      let { sent } = state();
-      const { pending, allow, failure } = state();
-      // оборванная отправка сверяется: дошла, если её коммит в истории ветки
-      if (pending?.key === key) {
-        if (tip && (await git.isAncestor(pending.sha, tip))) sent = pending;
-        patch({ sent, pending: null, failure: failure && { ...failure, unknown: false } });
-      }
+      const sent = await verifyPending(git, key, tip);
+      const { allow } = state();
       if (tip && sent?.key !== key && allow !== key && (await git.has(tip, 'topology.yaml'))) {
         patch({ occupied: key });
         return;
@@ -217,8 +226,8 @@ export function createExport(d: ExportDeps) {
       const next = { key, sha: commit, revision, at };
       patch({ pending: next });
       await git.push(commit, c.branch).catch((e: unknown) => {
-        // ветка прочитана, коммита в ней нет: это отказ, а не неизвестность
-        if (e instanceof GitError && !e.unknown) patch({ pending: null });
+        // коммита в ветке нет: отказ; но сервер мог ещё не дописать, поэтому pending сверит следующий проход
+        if (e instanceof GitError && !e.unknown) patch({ pending: { ...next, refused: true } });
         throw e;
       });
       succeeded(next);
@@ -232,11 +241,11 @@ export function createExport(d: ExportDeps) {
     return lock(async () => {
       const c = readConfig();
       if (blocker(c)) return;
-      notifyIfLong();
       const s = state();
       if (s.hold || s.occupied === pairOf(c)) return;
       if (s.failure) {
-        if (s.failure.next_at > now().toISOString()) return;
+        // перед самой попыткой не сообщаем: она может пройти (после импорта или «Заменить»)
+        if (s.failure.next_at > now().toISOString()) return notifyIfLong();
       } else if (s.sent?.key === pairOf(c) && s.sent.revision >= lastRevision()) return;
       await send();
     });
@@ -252,8 +261,9 @@ export function createExport(d: ExportDeps) {
       try {
         const git = await repo(c);
         const tip = await git.tip(c.branch);
+        const sent = await verifyPending(git, pairOf(c), tip);
         const s = state();
-        const foreignConfig = !!tip && s.sent?.key !== pairOf(c) && s.allow !== pairOf(c) && (await git.has(tip, 'topology.yaml'));
+        const foreignConfig = !!tip && sent?.key !== pairOf(c) && s.allow !== pairOf(c) && (await git.has(tip, 'topology.yaml'));
         patch({ occupied: foreignConfig ? pairOf(c) : null });
         return { ok: true, error: null };
       } catch (e) {
@@ -272,6 +282,8 @@ export function createExport(d: ExportDeps) {
     const missing = blocker(c);
     const status = missing ?? (s.hold ? 'hold' : occupied ? 'occupied' : s.public === 'public' ? 'public'
       : s.failure ? (s.failure.unknown ? 'unknown' : 'error') : !appliedTopology(db) ? 'waiting_apply' : sent && sent.revision >= revision ? 'ok' : 'pending');
+    // пока ждём решения или импорта, прежняя ошибка отправки не показывается
+    const failure = s.hold || occupied ? null : s.failure;
     const warn = (cond: unknown, code: string, message: string) => (cond ? [{ code, message }] : []);
     return {
       status,
@@ -284,12 +296,12 @@ export function createExport(d: ExportDeps) {
       visibility: s.public ?? null,
       revision,
       sent: sent && { revision: sent.revision, commit: sent.sha, at: sent.at },
-      error: s.failure?.error ?? null,
-      failing_since: s.failure?.since ?? null,
-      next_retry_at: s.failure?.next_at ?? null,
+      error: failure?.error ?? null,
+      failing_since: failure?.since ?? null,
+      next_retry_at: failure?.next_at ?? null,
       hold: !!s.hold,
       warnings: c.address ? [
-        ...warn(s.failure, 'failed', `Экспорт в Git не отправляется: ${s.failure?.error}`),
+        ...warn(failure, 'failed', `Экспорт в Git не отправляется: ${failure?.error}`),
         ...warn(s.public === 'public', 'public', 'Репозиторий читается всем: отправка запрещена'),
         ...warn(s.public === 'unknown', 'public_unknown', 'Не проверено, закрыт ли репозиторий от посторонних'),
         ...warn(occupied, 'occupied', 'В репозитории уже есть конфигурация: выберите «Импортировать» или «Заменить»'),

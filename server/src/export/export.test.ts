@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parse } from 'yaml';
 import type { Config } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
@@ -17,6 +17,27 @@ import { topologyYaml } from './build.ts';
 import { checkVisibility, isBranch, parseAddress, pickHostKey, run, scrub } from './git.ts';
 import { registerExport } from './routes.ts';
 import { createExport, type ExportDeps, type ExportKomodo, type ExportService } from './service.ts';
+
+/** Сбои сети вокруг настоящего git: push доходит, но кончается кодом 1; затем по желанию не читается и ветка. */
+const fault = vi.hoisted(() => ({ onPush: null as null | (() => void), lsFails: false }));
+vi.mock('node:child_process', async (load) => {
+  const real = await load<typeof import('node:child_process')>();
+  const spawn = (cmd: string, args: string[], o: object) => {
+    const push = !!fault.onPush && args.includes('push');
+    const ls = fault.lsFails && args.includes('ls-remote') && !fault.onPush;
+    const child = real.spawn(cmd, args, o);
+    if (push || ls) {
+      const emit = child.emit.bind(child);
+      child.emit = (name: string | symbol, ...rest: unknown[]) => {
+        if (name !== 'close') return emit(name, ...rest);
+        if (push) { fault.onPush?.(); fault.onPush = null; }
+        return emit(name, 128);
+      };
+    }
+    return child;
+  };
+  return { ...real, spawn };
+});
 
 const registry = loadModules(resolve(import.meta.dirname, '../../../modules'));
 const has = (cmd: string, arg: string) => !spawnSync(cmd, [arg]).error;
@@ -160,6 +181,8 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     execFileSync('git', ['init', '--bare', '--quiet', '--initial-branch=main', bare]);
     mkdirSync(join(dir, 'secrets'));
     writeFileSync(join(dir, 'secrets', 'git-export.key'), 'fake', { mode: 0o644 });
+    fault.onPush = null;
+    fault.lsFails = false;
     db = openDb(':memory:');
     clock = Date.parse('2026-12-24T10:00:00Z');
     visibility = 401;
@@ -253,6 +276,92 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     apply();
     await x.tick();
     expect((await x.view()).warnings.map((w) => w.code)).toEqual(['branch_deleted']);
+  });
+
+  const routes = (s: ExportService) => {
+    const app = Fastify();
+    app.addHook('onRequest', async (r) => { r.session = { username: 'admin', jwt: '' } as never; });
+    registerExport(app, db, s);
+    return (method: 'PUT' | 'POST' | 'DELETE', url: string, payload?: object) => app.inject({ method, url, payload });
+  };
+  const failure = (over: object = {}) => ({ since: new Date(clock).toISOString(), attempts: 1, next_at: new Date(clock).toISOString(), error: 'сбой', unknown: false, notified: false, ...over });
+  const lost = () => ({ url: join(dir, 'нет').replaceAll('\\', '/'), protocol: 'file' as const });
+
+  it('ответ на push потерян: дошедшее видно по вершине, непрочитанная ветка даёт «неизвестно»', async () => {
+    apply();
+    fault.onPush = () => undefined;
+    await x.tick();
+    expect((await x.view()).status).toBe('ok');
+    apply(emptyTopology(['203.0.113.2']));
+    await x.lock(async () => {
+      // ls-remote ломается только после push
+      fault.onPush = () => { fault.lsFails = true; };
+      await x.send();
+    });
+    expect((await x.view()).status).toBe('unknown');
+  });
+
+  it.each(['tick', 'check'] as const)('сервер дописал ветку после отказа: %s находит свою отправку, а не занятый репозиторий', async (by) => {
+    apply();
+    let sha = '';
+    fault.onPush = () => { sha = git('rev-parse', 'main'); git('update-ref', '-d', 'refs/heads/main'); };
+    await x.tick();
+    expect((await x.view()).status).toBe('error');
+    git('update-ref', 'refs/heads/main', sha);
+    clock += 60_000;
+    await x[by]();
+    expect(x.state()).toMatchObject({ sent: { sha }, pending: null });
+    expect((await x.view()).status).not.toBe('occupied');
+  });
+
+  it('перезапуск посреди push и нет сети: исход неизвестен', async () => {
+    apply();
+    x.patch({ pending: { key: x.pairOf(x.readConfig()), sha: 'a'.repeat(40), revision: 1, at: '' } });
+    const s = service({ remote: lost });
+    await s.tick();
+    expect((await s.view()).status).toBe('unknown');
+  });
+
+  it('ожидание решения и импорта: старая ошибка не показывается и не уходит в Telegram', async () => {
+    apply();
+    await x.tick();
+    for (const blocked of [{ occupied: x.pairOf(x.readConfig()) }, { occupied: null, hold: true }]) {
+      x.patch({ ...blocked, failure: failure() });
+      clock += 2 * 3600_000;
+      await x.tick();
+      expect((await x.view()).warnings.map((w) => w.code)).not.toContain('failed');
+    }
+    // после «Импорт завершён» первая же попытка проходит: сообщать не о чем
+    x.patch({ allow: x.pairOf(x.readConfig()) });
+    await routes(x)('POST', '/api/export/import-done');
+    await x.tick();
+    expect(queued()).toEqual([]);
+  });
+
+  it('действия администратора через API не забывают отправленное сообщение; PUT и DELETE сбрасывают разрешения', async () => {
+    const call = routes(x);
+    const address = x.readConfig().address;
+    apply();
+    x.patch({ failure: failure({ notified: true, next_at: new Date(clock + 600_000).toISOString() }) });
+    await call('PUT', '/api/export', { address });
+    x.writeConfig({ ...x.readConfig(), host_pending: x.readConfig().host_key });
+    await call('POST', '/api/export/host-key/confirm', { fingerprint: 'SHA256:x' });
+    expect(x.state().failure).toMatchObject({ notified: true, next_at: new Date(clock).toISOString() });
+    await x.tick();
+    expect(queued()).toEqual(['export.ok']);
+
+    x.patch({ allow: 'пара', hold: true });
+    await call('PUT', '/api/export', { address, branch: 'other' });
+    expect(x.state()).toMatchObject({ allow: null, hold: true });
+    x.patch({ allow: 'пара' });
+    await call('DELETE', '/api/export');
+    expect(x.state()).toMatchObject({ allow: null, hold: false });
+  });
+
+  it('неудалённый кэш не мешает запуску', () => {
+    const warn = vi.fn();
+    expect(() => service({ log: { warn }, config: { secretsDir: dir, dataDir: 'a\0b' } as unknown as Config })).not.toThrow();
+    expect(warn).toHaveBeenCalled();
   });
 
   it('повреждённый кэш репозитория удаляется при запуске', async () => {
@@ -366,6 +475,9 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     expect(res.body).not.toContain('PRIVATE');
     expect((await app.inject('/api/export')).body).not.toContain('PRIVATE');
     expect(existsSync(x.keyFile)).toBe(true);
+    // посторонний .pub рядом не влияет: открытая часть выводится из ключа
+    writeFileSync(`${x.keyFile}.pub`, 'ssh-ed25519 ЧУЖОЙ');
+    expect((await app.inject('/api/export')).json().public_key.split(' ')[1]).toBe(res.json().public_key.split(' ')[1]);
     if (process.platform !== 'win32') expect(statSync(x.keyFile).mode & 0o777).toBe(0o600);
     expect((await app.inject({ method: 'POST', url: '/api/export/key' })).statusCode).toBe(409);
     const before = readFileSync(x.keyFile, 'utf8');
