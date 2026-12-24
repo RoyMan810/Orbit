@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, saveDraft, useDraft, ApiError } from './api.ts';
+import { AdoptedEnv } from './AdoptedEnv.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { adoptRoles, domainKeys, manageRefusal, removeRole, restoreAdopted, roleTaken, setDomain, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Issue, type ModuleInfo, type Topology } from './lib.ts';
 import { Link, navigate } from './nav.tsx';
@@ -182,8 +183,12 @@ export function Adopt() {
   );
 }
 
+/** Имя стека Komodo принятого проекта, как adoptedStackName на сервере. */
+const stackOf = (server: string, project: string) => `${server}-adopted-${project}`;
+
 /** Принятые установки на экране Серверы: уровень и снятие с управления. Каждое действие сохраняет черновик и открывает план. */
 export function AdoptedList() {
+  const [env, setEnv] = useState<string | null>(null);
   const [data, setData] = useState<{ topology: Topology; applied: Topology | null; modules: ModuleInfo[]; servers: Adoption['servers'] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
@@ -229,6 +234,7 @@ export function AdoptedList() {
                   <td>{found ? <>{found.notes.join('; ') || '—'} <small>({t.asOf(seen!.at)})</small></> : t.notChecked}</td>
                   <td>
                     {!draft ? <button onClick={() => void change(restoreAdopted(topology, data.applied!, modules, server, a), t.undoConfirm(a.project))}>{t.undo}</button> : <>
+                    {applied && a.level === 'manage' && <button onClick={() => setEnv(env === stackOf(server, a.project) ? null : stackOf(server, a.project))}>{text.env.open}</button>}{' '}
                     {draft.level === 'observe'
                       ? <><button disabled={!!refusal} onClick={() => void change(setLevel(topology, server, a.project, 'manage'), t.manageConfirm(a.project))}>{t.manage}</button>{refusal && <small> {refusal}</small>}</>
                       : <button onClick={() => void change(setLevel(topology, server, a.project, 'observe'), `${t.observe}: ${a.project}?`)}>{t.observe}</button>}{' '}
@@ -240,6 +246,7 @@ export function AdoptedList() {
           </tbody>
         </table>
       ))}
+      {env && <AdoptedEnv key={env} stack={env} onClose={() => setEnv(null)} />}
     </>
   );
 }

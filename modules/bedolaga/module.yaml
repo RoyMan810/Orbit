@@ -73,6 +73,10 @@ detect:
         - {images: [postgres], kind: postgres, required: true}
         - {images: [redis, valkey/valkey], kind: other, required: false}
       paths: {data: /app/data, uploads: /app/uploads}
+      env:
+        - {name: ADMIN_IDS, title: Telegram ID администраторов бота, pattern: '^[0-9]+(,[0-9]+)*$'}
+        - {name: BACKUP_AUTO_ENABLED, title: Встроенный бэкап бота, pattern: '^(true|false)$', values: ['true', 'false']}
+        - {name: BACKUP_SEND_ENABLED, title: Отправка встроенного бэкапа в Telegram, pattern: '^(true|false)$', values: ['true', 'false'], note: 'при true бот шлёт в Telegram архив с данными, в том числе платёжными, без шифрования'}
     cabinet:
       images: [ghcr.io/bedolaga-dev/bedolaga-cabinet]
       # статика кабинета в /srv/cabinet по README, вариант A: файлы из public/ репозитория кабинета

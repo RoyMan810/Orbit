@@ -58,6 +58,14 @@ export function writeAdoptedPin(db: Db, stack: string, pin: Omit<AdoptedPin, 'at
   setSetting(db, PINS, JSON.stringify(pins));
 }
 
+/** Параметры .env, которые задал Orbit: стек -> имя -> значение; null: секрет, значение в Variable Komodo. */
+const ENV = 'adoption.env';
+export const readAdoptedEnv = (db: Db): Record<string, Record<string, string | null>> => JSON.parse(getSetting(db, ENV) ?? '{}') as Record<string, Record<string, string | null>>;
+export function writeAdoptedEnv(db: Db, stack: string, set: Record<string, string | null> | null): void {
+  const { [stack]: have, ...rest } = readAdoptedEnv(db);
+  setSetting(db, ENV, JSON.stringify(set ? { ...rest, [stack]: { ...have, ...set } } : rest));
+}
+
 /** Что показать перед принятием (ТЗ 15, шаг 6): отличия, что остаётся вне управления, открытые порты. */
 function discoveryWarnings(adopting: { server: string; project: string }[], all: AdoptedStack[], found: Record<string, DiscoveredServer>): string[] {
   return [...new Set(adopting.map((x) => x.server))].flatMap((server) => {
@@ -306,6 +314,7 @@ export async function applyRelease(d: AdoptDeps, s: Step, before: Snapshot | nul
       if (!(e instanceof KomodoError && e.body.includes('no variable found'))) throw new Error(`Секрет ${name} не удалён из Komodo: ${msg(e)}`, { cause: e });
     });
   }
+  writeAdoptedEnv(d.db, s.stack, null);
   writeAdoptedPin(d.db, s.stack, null); // файл закрепления остаётся на сервере, при новом принятии он попадёт в files
   record(d, s);
   return before ? undefined : `сервера ${s.server} в Komodo нет: состояние контейнеров не проверено`;

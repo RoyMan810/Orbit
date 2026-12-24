@@ -12,6 +12,7 @@ import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
 import { registerAdoption } from './adoption/routes.ts';
+import { registerAdoptedEnv } from './adoption/env.ts';
 import { maskHookUrl, registerIncidents } from './incidents/routes.ts';
 import { isPathTraversal } from './incidents/path-guard.ts';
 import { startIngressReload } from './scheduler/ingress-reload.ts';
@@ -115,6 +116,7 @@ export async function buildApp(
   registerRestore(app, ops);
   // откат обновления: восстановление копии pre_update на том же сервере только для ролей модуля, приложение не стартует до выкатки прежнего образа
   // (confirm_dangerous уже получен маршрутом rollback); сбой pre_restore не блокирует откат
+  registerAdoptedEnv(app, { db, config, registry, log: app.log, clientFor: makeClient });
   registerUpdates(app, {
     db, config, registry, log: app.log, clientFor: makeClient,
     restore: async (a) => {

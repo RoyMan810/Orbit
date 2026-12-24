@@ -134,6 +134,7 @@ export interface RoleBackup {
   /** Только у принятой роли: найденные пути на хосте вместо run_directory/<имя>. */
   paths?: Record<string, string>;
 }
+export interface EnvParam { name: string; title: string; /** Регулярное выражение всего значения. */ pattern: string; /** Выбор вместо ввода. */ values?: string[]; secret?: boolean; /** О чём предупредить в форме и в плане. */ note?: string }
 /** Признаки роли для принятия существующей установки (ADR 0008). */
 export interface DetectRole {
   /** Репозитории образа главного контейнера, без тега, docker.io и library. */
@@ -145,6 +146,8 @@ export interface DetectRole {
   companions?: { images: string[]; kind: 'postgres' | 'other'; required: boolean }[];
   /** Каталоги данных: имя из backup.files роли -> куда каталог смонтирован в главном контейнере. */
   paths?: Record<string, string>;
+  /** Параметры .env принятой установки, которые Orbit может менять на уровне «Управление» (ТЗ 15). secret: имя из secrets роли, наружу не показывается. */
+  env?: EnvParam[];
   /** Файлы, по которым узнаётся статика роли, раздаваемая своим веб-сервером (нужны все). */
   static_files?: string[];
 }
@@ -320,6 +323,10 @@ export function loadModules(dir: string): ModuleRegistry {
     for (const [rn, spec] of Object.entries(m.detect?.roles ?? {})) {
       if (!m.roles[rn]) err(`detect.roles.${rn}`, `роль не объявлена в модуле "${m.id}"`);
       for (const name of Object.keys(spec.paths ?? {})) if (!m.roles[rn]?.backup?.files?.includes(name)) err(`detect.roles.${rn}.paths`, `"${name}" нет в backup.files роли`);
+      for (const e of spec.env ?? []) {
+        if (e.secret && !m.roles[rn]?.stack?.secrets?.includes(e.name)) err(`detect.roles.${rn}.env`, `секрет "${e.name}" не объявлен в stack.secrets роли`);
+        try { new RegExp(e.pattern); } catch { err(`detect.roles.${rn}.env`, `"${e.name}": неверное регулярное выражение`); }
+      }
     }
     const ask = m.detect?.secret;
     const holder = ask && m.roles[ask.role]?.stack;

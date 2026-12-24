@@ -47,6 +47,8 @@ export interface LiveInstall extends AdoptedInstall {
   refusal: string | null;
   /** Override, который создал или исправил не Orbit. */
   foreign: string | null;
+  /** Чужой override работает, а в принятых файлах его нет (или наоборот): деплой изменил бы проект. */
+  foreign_changed: boolean;
   /** Закрепление, которое сейчас действует на сервере: совпадают учёт, файл и контейнер. */
   pin: AdoptedPin | null;
   /** Учёт, файл закрепления и контейнер расходятся. */
@@ -65,7 +67,7 @@ export async function inspect(d: InspectDeps, t: Topology, installs: AdoptedInst
   const servers = [...new Set(installs.filter((i) => i.entry.level === 'manage').map((i) => i.server))];
   const read = new Map(await Promise.all(servers.map(async (s) => [s, await collect(d.client, d.registry, t, s, discoverySalt(d.db), d.hook)] as const)));
   return Promise.all(installs.map(async (i): Promise<LiveInstall> => {
-    const no = (refusal: string): LiveInstall => ({ ...i, refusal, foreign: null, pin: null, drifted: false, before: null, live: null });
+    const no = (refusal: string): LiveInstall => ({ ...i, refusal, foreign: null, foreign_changed: false, pin: null, drifted: false, before: null, live: null });
     if (i.entry.level !== 'manage') return no('уровень «Наблюдение»: версию Orbit не меняет');
     const { discovery, error } = read.get(i.server)!;
     if (!discovery) return no(error);
@@ -101,12 +103,12 @@ export async function inspect(d: InspectDeps, t: Topology, installs: AdoptedInst
     const recorded = pins[i.stack] ?? null;
     const works = !!recorded && !role.built && c.image === `${recorded.image}:${recorded.tag}@${recorded.digest}` && file === c.image;
     const before = (file || recorded) && digest && c.image.includes('@') && ref.tag ? { tag: ref.tag, digest } : null;
-    if (!foreign && !before) {
-      // откат вернёт исходные compose-файлы: они должны запустить тот же образ
-      if (i.entry.files.includes(OVERRIDE)) return no(`проект принят вместе с файлом ${OVERRIDE}, а работает без него: снимите проект с управления и примите заново`);
-      if (value('tag') !== c.image_id) return no(`тег ${c.image} на сервере указывает не на работающий образ (новый образ скачали или собрали, но не запустили): откат поднял бы другую версию. Запустите проект на сервере с этим образом и повторите`);
+    if (!before) {
+      // деплой и откат берут исходные compose-файлы: они должны запустить тот же образ
+      if (!foreign && i.entry.files.includes(OVERRIDE)) return no(`проект принят вместе с файлом ${OVERRIDE}, а работает без него: снимите проект с управления и примите заново`);
+      if (value('tag') !== c.image_id) return no(`тег ${c.image} на сервере указывает не на работающий образ (новый образ скачали или собрали, но не запустили): деплой или откат подняли бы другую версию. Запустите проект на сервере с этим образом и повторите`);
     }
-    return { ...i, refusal: null, foreign, pin: works ? recorded : null, drifted: !works && !!(recorded || file), before, live };
+    return { ...i, refusal: null, foreign, foreign_changed: !!foreign && p.files.includes(OVERRIDE) !== i.entry.files.includes(OVERRIDE), pin: works ? recorded : null, drifted: !works && !!(recorded || file), before, live };
   }));
 }
 
@@ -156,7 +158,7 @@ function guard(entry: AdoptedProject, service: string): string[] {
     'done',
   ];
 }
-const said = (lines: string[]) => lines.map((l) => /orbit: (.*)/.exec(l)?.[1]).find(Boolean) ?? null;
+export const said = (lines: string[]) => lines.map((l) => /orbit: (.*)/.exec(l)?.[1]).find(Boolean) ?? null;
 
 /** Только чтение: версия в файле закрепления, образ под локальным тегом, --env-file последнего запуска. */
 export const stateScript = (entry: AdoptedProject, service: string, main: string, image: string): string => [
@@ -199,34 +201,45 @@ function deployError(e: unknown): string {
 
 export interface ChangeResult { state: 'ok' | 'failed' | 'unknown'; detail: string; /** false: основной контейнер прежний, файлы возвращены. */ deployed: boolean; /** Другие контейнеры проекта, которые изменились. */ others: string[] }
 
-/** Записывает закрепление и деплоит проект; back: возвращает прежнее. Пока контейнер не тронут, сбой возвращает только файлы, без деплоя. Здоровье проверяет вызывающий. */
-export async function changeVersion(d: InspectDeps & { client: StackApi; poll?: { intervalMs?: number; timeoutMs?: number } }, t: Topology, stack: string, c: AdoptedChange, back = false): Promise<ChangeResult> {
+type Adopted = ReturnType<typeof adoptedStacks>[number];
+type RunScript = (script: string, terminal: string) => Promise<string[]>;
+export type ChangeDeps = InspectDeps & { client: StackApi; poll?: { intervalMs?: number; timeoutMs?: number } };
+/** Что именно меняется у принятой установки: файлы до деплоя и проверка контейнера после него. */
+export interface Change {
+  main: string;
+  /** Контейнеры, которые деплой пересоздаёт вместе с main. */
+  also?: string[];
+  /** Последняя сверка с планом перед записью; строка: почему менять нельзя. */
+  stop(a: Adopted): Promise<string | null>;
+  /** back: вернуть прежние файлы. Скрипты с кодом выхода не 0 ничего не меняют. */
+  write(a: Adopted, back: boolean, run: RunScript): Promise<void>;
+  /** Строка: контейнер запущен не с тем, что записано; undefined: прочитать не удалось. */
+  check(a: Adopted, back: boolean): Promise<string | null | undefined>;
+}
+
+/** Записывает файлы и деплоит проект; back: возвращает прежнее. Пока контейнер не тронут, сбой возвращает только файлы, без деплоя. Здоровье проверяет вызывающий. */
+export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c: Change, back = false): Promise<ChangeResult> {
   const result = (state: ChangeResult['state'], detail: string, deployed: boolean): ChangeResult => ({ state, detail, deployed, others: [] });
   const a = adoptedStacks(t).find((x) => x.stack === stack);
   if (!a) return result('failed', 'проект снят с управления', false);
-  if (a.entry.level !== 'manage') return result('failed', 'уровень «Наблюдение»: версию Orbit не меняет', false);
+  if (a.entry.level !== 'manage') return result('failed', 'уровень «Наблюдение»: Orbit эту установку не меняет', false);
   const snapshot = () => snapshotProject({ client: d.client, topology: t }, a.server, a.project);
   let written = false;
-  const write = async (v: Version | null) => {
+  const run: RunScript = async (script, terminal) => {
+    const before = written;
     written = true; // обрыв связи: файл мог записаться
-    const r = await runScript(d.client, t, a.server, overrideScript(a.entry, c.service, v && overrideFile(c.service, c.image, v)), TERMINAL);
-    if (r.exitCode !== 0) {
-      written = r.exitCode === null;
-      throw new Error(said(r.lines) ?? `файл закрепления не записан (код ${r.exitCode ?? 'не получен'})`);
-    }
-    // учёт до UpdateStack, как при принятии: прерванную смену видит следующий план
-    writeAdoptedPin(d.db, stack, v && { image: c.image, ...v });
-    const config = adoptedConfig(a.server, a.entry, !!v);
-    const same = async () => !adoptedDiff(config, (await d.client.getStack(stack)).config).length;
-    if (!(await same())) await settle(d.client.updateStack(stack, config), same, `Komodo сохранил стек ${stack} не с теми параметрами`);
+    const r = await runScript(d.client, t, a.server, script, terminal);
+    if (r.exitCode === 0) return r.lines;
+    written = before || r.exitCode === null;
+    throw new Error(said(r.lines) ?? `файл не записан (код ${r.exitCode ?? 'не получен'})`);
   };
   const undo = async (detail: string): Promise<ChangeResult> => {
     if (back || !written) return result('failed', detail, false);
     try {
-      await write(c.before);
+      await c.write(a, true, run);
       return result('failed', `${detail}. Контейнер ${c.main} не менялся`, false);
     } catch (e) {
-      return result('unknown', `${detail}. Контейнер ${c.main} не менялся, но прежний файл закрепления вернуть не удалось: ${msg(e)}`, false);
+      return result('unknown', `${detail}. Контейнер ${c.main} не менялся, но прежний файл вернуть не удалось: ${msg(e)}`, false);
     }
   };
 
@@ -234,12 +247,11 @@ export async function changeVersion(d: InspectDeps & { client: StackApi; poll?: 
   try {
     if (!back) {
       // между планом и записью прошли подтверждение и копия: сервер и уровень могли измениться
-      const [now] = await inspect(d, t, [{ stack, server: a.server, project: a.project, role: c.role, entry: a.entry }]);
-      const stop = now.refusal ?? now.foreign ?? (JSON.stringify({ ...changeOf(now, c.image, c.target), healthy: c.healthy }) === JSON.stringify(c) ? null : 'установка изменилась после построения плана, постройте его заново');
+      const stop = await c.stop(a);
       if (stop) return result('failed', stop, false);
     }
     was = await snapshot();
-    await write(back ? c.before : c.target);
+    await c.write(a, back, run);
   } catch (e) {
     return undo(msg(e));
   }
@@ -250,17 +262,44 @@ export async function changeVersion(d: InspectDeps & { client: StackApi; poll?: 
     const now = await snapshot().catch(() => null);
     if (!now) return result('unknown', `${deployError(e)}. Состояние контейнеров прочитать не удалось`, true);
     // образ не скачался: новая версия не запускалась, базу она не меняла
-    return now.get(c.main) === was.get(c.main) ? undo(deployError(e)) : result('failed', deployError(e), true);
+    return [c.main, ...(c.also ?? [])].every((n) => now.get(n) === was.get(n)) ? undo(deployError(e)) : result('failed', deployError(e), true);
   }
   try {
     const now = await snapshot();
-    const r = await runScript(d.client, t, a.server, `docker inspect -f 'orbit-now: {{.Config.Image}} {{.Image}}' ${q(c.main)}`, TERMINAL);
-    const [, image, id] = r.lines.map((l) => /orbit-now: (\S+) (\S+)/.exec(l)).find(Boolean) ?? [];
-    if (!id) return result('unknown', `исход неизвестен: образ контейнера ${c.main} не прочитан`, true);
-    const v = back ? c.before : c.target;
-    if (v ? image !== `${c.image}:${v.tag}@${v.digest}` : id !== c.running) return result('failed', `контейнер ${c.main} после деплоя работает не на том образе: ${image}`, true);
+    const wrong = await c.check(a, back);
+    if (wrong === undefined) return result('unknown', `исход неизвестен: контейнер ${c.main} после деплоя не прочитан`, true);
+    if (wrong) return result('failed', wrong, true);
     return { state: 'ok', detail: '', deployed: true, others: changedContainers(was, now).filter((n) => n !== c.main) };
   } catch (e) {
     return result('unknown', `исход неизвестен: ${msg(e)}`, true);
   }
+}
+
+export const CHANGED = 'установка изменилась после построения плана, постройте его заново';
+
+/** Записывает закрепление и деплоит проект; back: возвращает прежнюю версию. */
+export function changeVersion(d: ChangeDeps, t: Topology, stack: string, c: AdoptedChange, back = false): Promise<ChangeResult> {
+  return changeInstall(d, t, stack, {
+    main: c.main,
+    async stop(a) {
+      const [now] = await inspect(d, t, [{ ...a, role: c.role }]);
+      return now.refusal ?? now.foreign ?? (JSON.stringify({ ...changeOf(now, c.image, c.target), healthy: c.healthy }) === JSON.stringify(c) ? null : CHANGED);
+    },
+    async write(a, undo, run) {
+      const v = undo ? c.before : c.target;
+      await run(overrideScript(a.entry, c.service, v && overrideFile(c.service, c.image, v)), TERMINAL);
+      // учёт до UpdateStack, как при принятии: прерванную смену видит следующий план
+      writeAdoptedPin(d.db, stack, v && { image: c.image, ...v });
+      const config = adoptedConfig(a.server, a.entry, !!v);
+      const same = async () => !adoptedDiff(config, (await d.client.getStack(stack)).config).length;
+      if (!(await same())) await settle(d.client.updateStack(stack, config), same, `Komodo сохранил стек ${stack} не с теми параметрами`);
+    },
+    async check(a, undo) {
+      const r = await runScript(d.client, t, a.server, `docker inspect -f 'orbit-now: {{.Config.Image}} {{.Image}}' ${q(c.main)}`, TERMINAL);
+      const [, image, id] = r.lines.map((l) => /orbit-now: (\S+) (\S+)/.exec(l)).find(Boolean) ?? [];
+      if (!id) return undefined;
+      const v = undo ? c.before : c.target;
+      return (v ? image === `${c.image}:${v.tag}@${v.digest}` : id === c.running) ? null : `контейнер ${c.main} после деплоя работает не на том образе: ${image}`;
+    },
+  }, back);
 }

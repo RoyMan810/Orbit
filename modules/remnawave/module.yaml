@@ -99,10 +99,17 @@ detect:
       companions:
         - {images: [postgres], kind: postgres, required: true}
         - {images: [valkey/valkey, redis], kind: other, required: false}
+      env:
+        - {name: IS_TELEGRAM_NOTIFICATIONS_ENABLED, title: Уведомления панели в Telegram, pattern: '^(true|false)$', values: ['true', 'false'], note: 'при true нужен TELEGRAM_BOT_TOKEN, без него панель не запустится; чаты задаются в TELEGRAM_NOTIFY_* файла .env'}
+        - {name: TELEGRAM_BOT_TOKEN, title: Токен бота уведомлений панели, pattern: '^[0-9]{5,}:[A-Za-z0-9_-]{20,}$', secret: true}
     node:
       images: [remnawave/node]
     subscription-page:
       images: [remnawave/subscription-page]
+      env:
+        # формат как у trust_proxy в subscription-page.config_schema.json
+        - {name: TRUST_PROXY, title: Доверенные прокси перед страницей подписки, pattern: '^[A-Za-z0-9.:,/_-]{1,256}$'}
+        - {name: CUSTOM_SUB_PREFIX, title: Путь страницы подписки, pattern: '^[A-Za-z0-9_-]*$', note: 'меняет адрес всех подписок: тот же путь должен стоять в SUB_PUBLIC_DOMAIN панели, сам Orbit его там не меняет'}
 hooks:
   discover: hooks/discover.ts
   adopt: hooks/adopt.ts

@@ -12,7 +12,7 @@ import { loadModules } from '../modules/registry.ts';
 import { buildPlan, PlanError, type PlanInput } from '../plan/plan.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { desiredRules, diffRules } from '../firewall/desired.ts';
-import { changedContainers, keptRuleTags, readAdoptedStacks, type AdoptedStack } from './stacks.ts';
+import { changedContainers, keptRuleTags, readAdoptedEnv, readAdoptedStacks, writeAdoptedEnv, type AdoptedStack } from './stacks.ts';
 
 const STACK = 'ext-adopted-remnawave';
 const VAR = 'TEST_PANEL_APP_SECRET';
@@ -149,6 +149,7 @@ describe('снятие с управления', () => {
   beforeEach(async () => { await setDraft(topo()); expect(await apply()).toMatchObject({ status: 'succeeded' }); k.calls.length = 0; });
 
   it('сервер убран из топологии: стек отвязан и удалён, контейнеры те же, секрет Orbit удалён, хук remove и stack.remove не запускаются', async () => {
+    writeAdoptedEnv(db, STACK, { A: '1', B: null });
     await setDraft(topo(false));
     const plan = await getPlan();
     expect(ours(plan)).toEqual([`${STACK}:stack.release`]);
@@ -160,6 +161,7 @@ describe('снятие с управления', () => {
     expect(k.calls).not.toContain(`destroyStack:${STACK}`);
     expect(k.variables.has(VAR)).toBe(false);
     expect(readAdoptedStacks(db)).toEqual([{ ...RECORD, released: true }]);
+    expect(readAdoptedEnv(db)).toEqual({});
     expect((await getPlan()).steps).toEqual([]);
   });
 

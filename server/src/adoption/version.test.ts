@@ -77,11 +77,12 @@ beforeEach(() => {
     const script = (b64 ? Buffer.from(b64, 'base64').toString('utf8') : command).replaceAll("'", '');
     if (script.includes('### orbit:')) return { lines: host.split('\n'), exitCode: 0 };
     if (script.includes('orbit-tag:')) {
-      if (foreign) return { lines: ['orbit: в каталоге проекта есть docker-compose.override.yml, созданный или исправленный не Orbit'], exitCode: 1 };
       const dir = /^cd (\S+)/m.exec(script)![1];
       const name = dir === BOT_DIR ? 'remnawave_bot' : 'remnawave';
       const file = /image: (\S+)/.exec(files.get(dir) ?? '')?.[1];
-      return { lines: [`orbit-tag: ${retagged ?? (JSON.parse(line(name)) as { image_id: string }).image_id}`, `orbit-env: ${envFile}`, ...(file ? [`orbit-file: ${file}`] : [])], exitCode: 0 };
+      const tag = `orbit-tag: ${retagged ?? (JSON.parse(line(name)) as { image_id: string }).image_id}`;
+      if (foreign) return { lines: [tag, 'orbit: в каталоге проекта есть docker-compose.override.yml, созданный или исправленный не Orbit'], exitCode: 1 };
+      return { lines: [tag, `orbit-env: ${envFile}`, ...(file ? [`orbit-file: ${file}`] : [])], exitCode: 0 };
     }
     if (script.includes('orbit-now:')) {
       const c = JSON.parse(line(/remnawave_bot/.test(script) ? 'remnawave_bot' : 'remnawave')) as { image: string; image_id: string };

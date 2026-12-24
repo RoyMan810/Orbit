@@ -1,7 +1,7 @@
 // Процедура обновления модуля (ТЗ 13, A9, ADR 0007): одна для кнопки и автообновления.
 // совместимость -> окно обслуживания -> бэкап pre_update -> upgrade_pre -> закрепление и выкатка -> health (хук и Docker) -> upgrade_post -> окно закрыто.
 import { createHash } from 'node:crypto';
-import { changeOf, changeVersion, foreignRefusal, inspect, installsOf, manualCommand, overrideFile, versionToPin, type AdoptedChange, type LiveInstall } from '../adoption/version.ts';
+import { changeOf, changeVersion, foreignRefusal, inspect, installsOf, manualCommand, overrideFile, versionToPin, type AdoptedChange, type ChangeResult, type LiveInstall } from '../adoption/version.ts';
 import { adoptedStacks, OVERRIDE } from '../adoption/stacks.ts';
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
@@ -123,7 +123,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   // возврат к images.lock относится только к стекам Orbit
   const installs = unpin ? [] : installsOf(t, d.registry, req.module, req.image).filter((i) => !pinning || i.stack === req.stack);
   // ТЗ 15: изменения принятых установок только по подтверждению администратора
-  const adopted = req.auto ? installs.map((i): LiveInstall => ({ ...i, refusal: 'автообновление принятые установки не меняет: обновите её на экране «Обновления»', foreign: null, pin: null, drifted: false, before: null, live: null })) : await inspect({ db: d.db, client: d.client, registry: d.registry, hook: d.hook }, t, installs);
+  const adopted = req.auto ? installs.map((i): LiveInstall => ({ ...i, refusal: 'автообновление принятые установки не меняет: обновите её на экране «Обновления»', foreign: null, foreign_changed: false, pin: null, drifted: false, before: null, live: null })) : await inspect({ db: d.db, client: d.client, registry: d.registry, hook: d.hook }, t, installs);
   // до первого изменения чужой установки нужна копия: роль с данными, которые Orbit скопировать не может, не меняется
   for (const i of adopted) if (!i.refusal && d.registry.get(req.module)!.roles[i.role].backup && !placedRoles(t, d.registry).some((p) => p.server.id === i.server && p.name === i.role && p.role.backup)) i.refusal = 'Orbit не может сделать копию её данных: база не определена';
   let to = { tag: lock.tag, digest: lock.digest };
@@ -241,6 +241,15 @@ const running = new Set<string>();
 export const isUpdating = (module: string) => running.has(module);
 export const anyUpdating = () => running.size > 0;
 
+/** Занимает модуль на время процедуры, которая деплоит его стеки. Возвращает освобождение; бросает UpdateRefusal, если занято. */
+export function claimModule(db: Db, module: string): () => void {
+  if (running.has(module)) throw new UpdateRefusal('busy', `Модуль ${module} уже обновляется.`);
+  if (applyLock.running) throw new UpdateRefusal('busy', 'Идёт применение черновика: обновление можно начать после него.');
+  if (isUpgrading(db)) throw new UpdateRefusal('busy', 'Идёт обновление контроллера: модули обновляются после него.');
+  running.add(module);
+  return () => void running.delete(module);
+}
+
 export interface StackOutcomeRow { stack: string; server: string; state: string }
 
 export type UpdateResult = 'succeeded' | 'partial' | 'rolled_back' | 'needs_restore' | 'failed' | 'unknown';
@@ -248,14 +257,11 @@ interface StackOutcome { stack: string; server: string; state: 'updated' | 'roll
 
 /** Запуск процедуры. Бросает UpdateRefusal, если модуль уже обновляется; возвращает id и промис завершения (не отклоняется). */
 export function startUpdate(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>, author: string): { id: number; done: Promise<UpdateResult> } {
-  if (running.has(p.module)) throw new UpdateRefusal('busy', `Модуль ${p.module} уже обновляется.`);
-  if (applyLock.running) throw new UpdateRefusal('busy', 'Идёт применение черновика: обновление можно начать после него.');
-  if (isUpgrading(d.db)) throw new UpdateRefusal('busy', 'Идёт обновление контроллера: модули обновляются после него.');
-  running.add(p.module);
+  const release = claimModule(d.db, p.module);
   const details: Record<string, unknown> = { module: p.module, image: p.image, from: p.from, to: p.to, unpin: p.unpin, before_pin: p._pins.before, adopted: p._adopted, stacks: [] };
   const id = startProcedure(d.db, 'module.update', author, details);
   const save = () => d.db.prepare('UPDATE procedures SET details = ? WHERE id = ?').run(JSON.stringify(details), id);
-  const done = execute(d, p, id, author, details, save).finally(() => running.delete(p.module));
+  const done = execute(d, p, id, author, details, save).finally(release);
   return { id, done };
 }
 
@@ -405,7 +411,7 @@ export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: 
   return { ok: true, detail: '' };
 }
 
-function openWindow(d: UpdateDeps, p: UpdatePlan): number | null {
+export function openWindow(d: UpdateDeps, p: { module: string; stacks: { server: string; role: string }[]; window_minutes: number }): number | null {
   const t = appliedTopology(d.db);
   const scope = p.stacks.map((s) => `service:${s.server}:${p.module}.${s.role}`);
   if (!t) return null;
@@ -413,7 +419,7 @@ function openWindow(d: UpdateDeps, p: UpdatePlan): number | null {
     .run(`Обновление ${p.module}`, (d.now ?? (() => new Date()))().toISOString(), p.window_minutes, 'none', JSON.stringify(scope), new Date().toISOString());
   return Number(r.lastInsertRowid);
 }
-const closeWindow = (db: Db, id: number | null) => void (id !== null && db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(id));
+export const closeWindow = (db: Db, id: number | null) => void (id !== null && db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(id));
 
 /** Бэкап pre_update сервера и ожидание итога; scope controller: копия контроллера (обновление контроллера). */
 export async function defaultBackup(d: BackupDeps, server: string, author: string, scope: 'service' | 'controller' = 'service'): Promise<BackupOutcome> {
@@ -433,12 +439,16 @@ export async function defaultBackup(d: BackupDeps, server: string, author: strin
 }
 
 /** deployed false: контейнер принятой установки не менялся. */
-interface Deployed { state: 'ok' | 'failed' | 'unknown'; detail: string; deployed?: boolean }
+export interface Deployed { state: 'ok' | 'failed' | 'unknown'; detail: string; deployed?: boolean }
 
 /** Принятая роль: файл закрепления, деплой, контейнеры роли. Хуки модуля рассчитаны на шаблоны Orbit и здесь не запускаются. */
 async function deployAdopted(d: UpdateDeps, stack: string, c: AdoptedChange, back: boolean): Promise<Deployed> {
   const t = appliedTopology(d.db)!;
-  const r = await changeVersion(d, t, stack, c, back);
+  return adoptedHealth(d, t, stack, c, await changeVersion(d, t, stack, c, back));
+}
+
+/** Итог деплоя принятой роли с учётом здоровья её контейнеров. */
+export async function adoptedHealth(d: UpdateDeps, t: Topology, stack: string, c: Pick<AdoptedChange, 'role' | 'main' | 'healthy'>, r: ChangeResult): Promise<Deployed> {
   if (r.state !== 'ok') return r;
   const { server, project, entry } = adoptedStacks(t).find((x) => x.stack === stack)!;
   try {
