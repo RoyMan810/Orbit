@@ -163,7 +163,8 @@ async function execute(d: UpdateDeps, p: Prepared): Promise<Deployed> {
   const window = openWindow(d, { module: p.module, stacks: [{ server: install.server, role: install.role }], window_minutes: p.plan.window_minutes });
   try {
     const r = await go(false);
-    if (r.state === 'unknown' || (r.state === 'failed' && r.deployed === false)) return r;
+    // .env записан и работает: учёт нужен, даже если не удался возврат адресов
+    if ((r.state === 'unknown' && !r.applied) || (r.state === 'failed' && r.deployed === false)) return r;
     if (r.state === 'failed') {
       const back = await go(true);
       return back.state === 'ok' ? { state: 'failed', detail: `${r.detail}. Прежний .env возвращён, контейнер ${c.main} работает с ним${back.detail ? `; ${back.detail}` : ''}` } : { state: back.state, detail: `${r.detail}; прежний .env вернуть не удалось: ${back.detail}` };

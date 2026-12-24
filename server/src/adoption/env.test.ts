@@ -168,16 +168,17 @@ describe.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0)('парамет�
     const at = (db: string, app: string): [string, string][] => [['remnawave-db', db], ['remnawave', app]];
     ips = () => (starts && !restarted.length ? at('172.19.0.6', '172.19.0.7') : at('172.19.0.7', '172.19.0.6'));
     expect(await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true' })).toMatchObject({ status: 'succeeded', error: null });
-    expect(restarted[0]).toMatch(/docker stop 'remnawave' 'remnawave-db'.*for c in(?:(?!while).)*done; for c in.*while/);
+    expect(restarted[0]).toMatch(/docker stop 'remnawave' 'remnawave-db'.*docker start 'remnawave' 'remnawave-db'.*for c in.*while/);
   });
 
   it('контейнер не запустился после перезапуска ради адресов: отката нет, сказано, что делать', async () => {
     const at = (db: string, app: string): [string, string][] => [['remnawave-db', db], ['remnawave', app]];
     ips = () => (starts ? at('172.19.0.3', '172.19.0.2') : at('172.19.0.2', '172.19.0.3'));
-    restart = { lines: ['orbit: контейнер remnawave остановлен Orbit и не запустился, запустите его командой docker start remnawave'], exitCode: 1 };
+    restart = { lines: ['remnawave-db', 'remnawave'].map((n) => `orbit: контейнер ${n} остановлен Orbit и не запустился, запустите его командой docker start ${n}`), exitCode: 1 };
     const r = await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true' });
-    expect(r).toMatchObject({ status: 'unknown', error: expect.stringMatching(/деплой прошёл проверку.*docker start remnawave/) });
+    expect(r).toMatchObject({ status: 'unknown', error: expect.stringMatching(/деплой прошёл проверку.*docker start remnawave-db; .*docker start remnawave$/) });
     expect(starts).toBe(1);
+    expect(readAdoptedEnv(db)[STACK]).toEqual({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true' }); // новый .env работает: это не расхождение
   });
 
   it('приложение не поднялось: прежний файл возвращён и задеплоен', async () => {

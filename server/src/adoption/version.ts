@@ -235,7 +235,8 @@ const byIp = (a: string, b: string) => a.split('.').reduce((r, x, i) => r || Num
 /** true: зависимости стоят в списке раньше зависящих от них; null: перезапускать нельзя, контейнер с network_mode: container остался бы без сети. */
 async function startOrder(d: ChangeDeps, t: Topology, server: string, list: string[]): Promise<boolean | null> {
   const label = (n: string) => `{{index .Config.Labels "com.docker.compose.${n}"}}`;
-  const r = await runScript(d.client, t, server, `docker inspect -f 'orbit-dep: {{.Name}} ${label('service')} [${label('depends_on')}]' ${list.map(q).join(' ')} && docker ps -aq | xargs docker inspect -f 'orbit-net: {{.HostConfig.NetworkMode}}'`, TERMINAL);
+  const r = await runScript(d.client, t, server, `docker inspect -f 'orbit-dep: {{.Name}} ${label('service')} [${label('depends_on')}]' ${list.map(q).join(' ')} && docker ps -aq | xargs docker inspect -f 'orbit-net: {{.HostConfig.NetworkMode}}'`, TERMINAL).catch(() => null);
+  if (!r) return null;
   const deps = new Map(r.lines.flatMap((l) => { const m = /orbit-dep: \/(\S+) (\S+) \[(.*)\]/.exec(l); return m ? [[m[1], { service: m[2], on: m[3].split(',').map((x) => x.split(':')[0]) }] as const] : []; }));
   if (r.exitCode !== 0 || deps.size !== list.length || r.lines.some((l) => l.includes('orbit-net: container:'))) return null;
   return list.every((n, i) => !list.slice(i + 1).some((later) => deps.get(n)!.on.includes(deps.get(later)!.service)));
@@ -269,12 +270,14 @@ export async function keepAddresses(d: ChangeDeps, t: Topology, server: string, 
   const ordered = c.moved.length < 2 || c.lost.length ? null : await startOrder(d, t, server, c.moved);
   if (ordered === null) return { restarted: false, note: note(c) };
   const list = c.moved.map(q).join(' ');
+  // echo: длинное молчание терминала Komodo неотличимо от обрыва
   const start = `docker start "$c" >/dev/null 2>&1 || { sleep 3; docker start "$c" >/dev/null 2>&1; } || { echo "orbit: контейнер $c остановлен Orbit и не запустился, запустите его командой docker start $c"; rc=1; };`;
-  const wait = `i=0; while [ $i -lt 30 ] && [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$c" 2>/dev/null)" = starting ]; do sleep 2; i=$((i+1)); done;`;
+  const wait = `i=0; while [ $i -lt 30 ] && [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$c" 2>/dev/null)" = starting ]; do echo .; sleep 2; i=$((i+1)); done;`;
   // приложение ждёт готовности базы. Если его прежний адрес меньше адреса базы (так бывает после перезагрузки сервера), запускаются все сразу.
   // HUP: обрыв терминала не бросает контейнеры остановленными
-  const r = await runScript(d.client, t, server, `trap '' HUP; docker stop ${list} >/dev/null 2>&1; rc=0; for c in ${list}; do ${start} ${ordered ? wait : ''} done; ${ordered ? '' : `for c in ${list}; do ${start} ${wait} done; `}exit $rc`, TERMINAL, 15 * 60_000);
-  if (r.exitCode !== 0) throw new Error(said(r.lines) ?? `перезапуск контейнеров ${c.moved.join(', ')} не подтверждён: проверьте, что они работают`);
+  const r = await runScript(d.client, t, server, `trap '' HUP; docker stop ${list} >/dev/null 2>&1; rc=0; ${ordered ? '' : `docker start ${list} >/dev/null 2>&1; `}for c in ${list}; do ${start} ${wait} done; exit $rc`, TERMINAL, 15 * 60_000);
+  const stopped = r.lines.flatMap((l) => (l.includes('orbit: ') ? [said([l])!] : []));
+  if (r.exitCode !== 0) throw new Error(stopped.join('; ') || `перезапуск контейнеров ${c.moved.join(', ')} не подтверждён: проверьте, что они работают`);
   const after = await compare();
   return { restarted: true, note: after ? note(after) : unread.note };
 }

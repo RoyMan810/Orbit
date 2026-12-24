@@ -429,7 +429,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
 export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: string; before: PinRow | null; st: { stack: string; server: string; role: string }; outcomes: StackOutcomeRow[]; parent: number; author: string; adopted?: AdoptedChange; addresses?: Addresses }): Promise<{ ok: boolean; detail: string }> {
   if (a.adopted) {
     const r = await deployAdopted(d, a.st.stack, a.adopted, true, a.addresses);
-    return r.state === 'ok' ? { ok: true, detail: r.detail } : { ok: false, detail: `выкатка прежнего образа: ${r.detail}` };
+    return r.state === 'ok' ? { ok: true, detail: r.detail } : { ok: false, detail: `выкатка прежнего образа: ${r.detail}${r.applied ? '. Прежняя версия и данные уже возвращены: восстанавливать копию ещё раз не нужно' : ''}` };
   }
   const backPins = pinsWith(readPins(d.db), a.module, a.image, a.before ? { module: a.module, image: a.image, tag: a.before.tag, digest: a.before.digest } : null);
   const r = await deployStack(d, a.module, { ...a.st, migrates_on_start: migrates(d, a.module, a.st.role) }, backPins, a.author, a.parent, true).catch((e: unknown) => ({ state: 'unknown' as const, detail: `исход неизвестен: ${msg(e)}` }));
@@ -466,7 +466,7 @@ export async function defaultBackup(d: BackupDeps, server: string, author: strin
 }
 
 /** deployed false: контейнер принятой установки не менялся. */
-export interface Deployed { state: 'ok' | 'failed' | 'unknown'; detail: string; deployed?: boolean; /** Принятая установка: адреса контейнеров до первого деплоя, с ними сверяется и откат. */ addresses?: Addresses }
+export interface Deployed { state: 'ok' | 'failed' | 'unknown'; detail: string; deployed?: boolean; /** Принятая установка: адреса контейнеров до первого деплоя, с ними сверяется и откат. */ addresses?: Addresses; /** Новое состояние работает, не удался только возврат адресов. */ applied?: boolean }
 
 /** Принятая роль: файл закрепления, деплой, контейнеры роли. Хуки модуля рассчитаны на шаблоны Orbit и здесь не запускаются. */
 async function deployAdopted(d: UpdateDeps, stack: string, c: AdoptedChange, back: boolean, first?: Addresses): Promise<Deployed> {
@@ -497,7 +497,7 @@ export async function adoptedHealth(d: UpdateDeps, t: Topology, stack: string, c
     return { state: 'unknown', detail: `исход неизвестен: ${msg(e)}` };
   }
   // деплой удался: сбой возврата адресов не повод откатывать версию или базу
-  const broke = (why: string): Deployed => ({ state: 'unknown', detail: `деплой прошёл проверку, но после перезапуска контейнеров ради прежних внутренних адресов: ${why}` });
+  const broke = (why: string): Deployed => ({ state: 'unknown', applied: true, detail: `деплой прошёл проверку, но после перезапуска контейнеров ради прежних внутренних адресов: ${why}` });
   try {
     kept = await keepAddresses(d, t, server, r.addresses ?? null);
     const bad = kept.restarted ? await healthy() : null;
