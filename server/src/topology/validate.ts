@@ -1,4 +1,5 @@
 import { isIP } from 'node:net';
+import { posix } from 'node:path';
 import { ajvText, createAjv } from '../ajv.ts';
 import { parseCron } from '../backup/cron.ts';
 import { msg } from '../util.ts';
@@ -7,7 +8,7 @@ import { autoRoles, capabilityProvider, effectiveRoles, grantNeeds, placedRoles 
 import { BUILTIN_ROLES } from './builtin.ts';
 import { configForCheck } from './secrets.ts';
 import schema from './topology.schema.json' with { type: 'json' };
-import type { Issue, IssueRule, Topology } from './types.ts';
+import { EXTERNAL_INGRESS, isAdopted, type Issue, type IssueRule, type Topology } from './types.ts';
 
 const validateShape = createAjv().compile(schema);
 
@@ -62,6 +63,8 @@ function schemaIssues(t: unknown): Issue[] {
 }
 
 /** Чистая проверка топологии по объявлениям модулей (ТЗ 6, R1-R7). Без БД и сети. */
+const SYSTEM_DIR = /^\/(?:(?:bin|boot|dev|etc|home|lib\w*|media|mnt|opt|proc|root|run|sbin|srv|sys|tmp|usr|var)\/)?$/;
+
 export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[] {
   const shape = schemaIssues(t);
   if (shape.length) return shape; // дальше доверять структуре нельзя
@@ -83,6 +86,13 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   const bySi: Placed[][] = t.servers.map(() => []);
   const seenIds = new Set<string>();
 
+  // обязательные поля нужны, чтобы развернуть роль; принятую роль администратор развернул сам (стенд M7)
+  const notRequired = (e: { keyword: string }) => e.keyword !== 'required' && e.keyword !== 'if';
+  const onlyAdopted = (id: string) => {
+    const own = t.servers.flatMap((s) => s.roles.filter((r) => registry.roleOwner(r)?.module.id === id).map((r) => isAdopted(s, r)));
+    return own.length > 0 && own.every(Boolean);
+  };
+
   // модули из modules: неизвестные id и параметры по config_schema
   for (const [id, m] of Object.entries(t.modules)) {
     if (!registry.get(id)) {
@@ -91,7 +101,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
     const schema = registry.configSchema(id);
     const sec = schema ? configForCheck(schema, m.config ?? {}) : null;
-    const errors = registry.validateConfig(id, sec?.plain ?? m.config ?? {});
+    const found = registry.validateConfig(id, sec?.plain ?? m.config ?? {});
+    const errors = onlyAdopted(id) ? found.filter(notRequired) : found;
     // writeOnly: маркер = значение задано; required по такому полю проверяем сами, `if` (if/then) из-за него пропускаем
     const secretErrors = errors.map((e) => sec?.required(e as never));
     for (const r of secretErrors) {
@@ -181,6 +192,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
         continue;
       }
       for (const e of registry.validateRoleConfig(p.moduleId, rn, structuredClone(cfg ?? {}))) {
+        if (isAdopted(s, rn) && !notRequired(e)) continue;
         const where = fmtPath(e);
         add('schema', `${path}${where ? '.' + where : ''}`, `Неверный параметр роли "${rn}" на сервере "${s.id}": ${ajvText(e)}.`, 'Исправьте значение в параметрах роли.');
       }
@@ -192,18 +204,23 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     const mine = bySi[si];
     const exposing = mine.filter((p) => asList(p.role.expose).length > 0);
     const hasIngress = s.roles.includes(INGRESS_ROLE);
-    if (exposing.length && !hasIngress) {
+    const external = s.ingress === EXTERNAL_INGRESS;
+    if (external) {
+      if (hasIngress) add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран внешний ingress и есть роль ingress: на портах 80 и 443 может быть только один ingress.`, 'Уберите роль ingress или выберите тип ingress из модулей.');
+      if (!s.adopted?.length && !s.adopted_static?.length) add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран внешний ingress, а принятой установки нет.`, 'Внешний ingress допустим только у принятой установки: выберите тип ingress из модулей.');
+    }
+    if (exposing.length && !hasIngress && !external) {
       add('R4', `servers[${si}].roles`, `Роли ${exposing.map((p) => `"${p.name}"`).join(', ')} публикуются по HTTP, но на сервере "${s.id}" нет роли ingress.`, 'Добавьте роль ingress и выберите её тип или вынесите эти роли на сервер с ingress.');
     }
-    if (s.ingress && !hasIngress) {
+    if (s.ingress && !external && !hasIngress) {
       add('R4', `servers[${si}].ingress`, `На сервере "${s.id}" выбран тип ingress "${s.ingress}", но роли ingress нет.`, 'Добавьте роль ingress или уберите тип ingress.');
     }
-    if (s.ingress && !registry.get(`ingress-${s.ingress}`)) {
+    if (s.ingress && !external && !registry.get(`ingress-${s.ingress}`)) {
       add('R4', `servers[${si}].ingress`, `Тип ingress "${s.ingress}" не поддерживается: нет модуля ingress-${s.ingress}.`, 'Выберите тип ingress из установленных модулей.');
     }
 
-    // expose.routes: роль-цель должна стоять на том же сервере (upstream только 127.0.0.1)
-    for (const p of exposing) {
+    // expose.routes: роль-цель должна стоять на том же сервере (upstream только 127.0.0.1); у принятой роли пути направляет ingress администратора
+    for (const p of exposing.filter((x) => !isAdopted(s, x.name))) {
       for (const r of new Set(asList<ExposeSpec>(p.role.expose).flatMap((e) => (e.routes ?? []).map((x) => x.role)))) {
         if (!s.roles.includes(r)) add('R4', `servers[${si}].roles`, `Роль "${p.name}" на сервере "${s.id}" направляет часть путей в роль "${r}", но её на этом сервере нет.`, `Разместите роль ${r} на том же сервере.`);
       }
@@ -246,11 +263,71 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
           ? `Смените порт роли "${knob.role}" (параметр ${knobPath(knob, si)}) или вынесите одну из ролей на другой сервер.`
           : 'Смените порт одной из ролей (для каскада: bridge_port) или вынесите одну из них на другой сервер.';
         add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимают сразу роли ${owners}.`, hint);
+      } else if (external && key === '443/tcp' && t.links.some((l) => users[0].role === `каскад ${l.id}`)) {
+        // CR-34: каскад приходит на 443 внешнего ingress, тот сам передаёт его Xray
+        continue;
       } else if (WEB_PORTS.has(key) && users[0].role !== INGRESS_ROLE) {
         const knob = users[0].configKey ? ` (параметр ${knobPath(users[0], si)})` : '';
         add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимает "${users[0].role}", а 80 и 443 принадлежат ingress.`, `Смените порт${knob} или вынесите на другой сервер.`);
       }
     }
+  });
+
+  // ---- принятые установки (ADR 0008)
+  t.servers.forEach((s, si) => {
+    const roles = new Set<string>();
+    const projects = new Set<string>();
+    const dirs = new Set<string>();
+    const containers = new Set<string>();
+    const dataPaths = new Set<string>();
+    s.adopted?.forEach((a, ai) => {
+      const path = `servers[${si}].adopted[${ai}]`;
+      if (projects.has(a.project)) add('R6', `${path}.project`, `Проект "${a.project}" на сервере "${s.id}" принят дважды.`, 'Оставьте одну запись на compose-проект.');
+      projects.add(a.project);
+      const dir = posix.normalize(`${a.run_directory}/`);
+      if (dirs.has(dir)) add('R6', `${path}.run_directory`, `Каталог "${a.run_directory}" на сервере "${s.id}" указан у двух проектов.`, 'У каждого проекта свой каталог.');
+      dirs.add(dir);
+      const names = Object.keys(a.roles);
+      if (a.level === 'manage' && names.length > 1) add('R1', `${path}.level`, `Проект "${a.project}" содержит несколько ролей: уровень «Управление» для него недоступен.`, 'Выберите уровень «Наблюдение».');
+      for (const name of names) {
+        const rolePath = `${path}.roles.${name}`;
+        const owner = registry.roleOwner(name);
+        if (!s.roles.includes(name)) add('R1', rolePath, `Роли "${name}" из принятой установки нет на сервере "${s.id}".`, 'Добавьте роль серверу или уберите её из принятой установки.');
+        else if (name === INGRESS_ROLE || !owner || owner.role.placement || !owner.role.stack) add('R1', rolePath, `Роль "${name}" нельзя принять: нужна роль модуля со своим стеком, назначаемая вручную.`, 'Уберите роль из принятой установки.');
+        if (roles.has(name)) add('R1', rolePath, `Роль "${name}" на сервере "${s.id}" указана в двух проектах.`, 'Оставьте роль в одном проекте.');
+        roles.add(name);
+        a.roles[name].containers.forEach((c, ci) => {
+          if (containers.has(c)) add('R6', `${rolePath}.containers[${ci}]`, `Контейнер "${c}" на сервере "${s.id}" указан дважды.`, 'Контейнер принадлежит одной роли одного проекта.');
+          containers.add(c);
+        });
+        const { database, paths } = a.roles[name];
+        if (database && !a.roles[name].containers.includes(database.container)) add('R6', `${rolePath}.database.container`, `Контейнер БД "${database.container}" не входит в контейнеры роли "${name}" на сервере "${s.id}".`, 'Укажите контейнер БД этой же роли: восстановление перезаписывает её данные.');
+        const known = [...(owner?.role.backup?.files ?? []), ...(owner?.role.backup?.compare_files ?? [])];
+        for (const [key, p] of Object.entries(paths ?? {})) {
+          const real = posix.normalize(`${p}/`);
+          if (!known.includes(key)) add('R6', `${rolePath}.paths["${key}"]`, `У роли "${name}" нет данных "${key}".`, `Допустимы: ${known.join(', ') || 'нет'}.`);
+          // каталог данных при восстановлении заменяется целиком; остальное (.env) только читается и у ролей одного проекта общее
+          if (!owner?.role.backup?.files?.includes(key)) continue;
+          if (SYSTEM_DIR.test(real)) add('R6', `${rolePath}.paths["${key}"]`, `Системный каталог "${p}" не может быть данными роли "${name}".`, 'Укажите каталог самой установки.');
+          if (dataPaths.has(real)) add('R6', `${rolePath}.paths["${key}"]`, `Путь "${p}" на сервере "${s.id}" указан дважды.`, 'У каждых данных свой путь.');
+          dataPaths.add(real);
+        }
+      }
+    });
+  });
+
+  // ---- роли, установленные готовыми файлами (CR-34)
+  t.servers.forEach((s, si) => {
+    const taken = new Set((s.adopted ?? []).flatMap((a) => Object.keys(a.roles)));
+    s.adopted_static?.forEach((a, ai) => {
+      const path = `servers[${si}].adopted_static[${ai}]`;
+      const owner = registry.roleOwner(a.role);
+      if (s.ingress !== EXTERNAL_INGRESS) add('R4', path, `Роль "${a.role}" на сервере "${s.id}" установлена файлами, а ingress не внешний: раздавать их некому.`, 'Выберите внешний ingress или уберите запись.');
+      if (!s.roles.includes(a.role)) add('R1', `${path}.role`, `Роли "${a.role}" из принятой установки нет на сервере "${s.id}".`, 'Добавьте роль серверу или уберите запись.');
+      else if (!owner || !asList<ExposeSpec>(owner.role.expose).some((e) => e.domain_key)) add('R1', `${path}.role`, `Роль "${a.role}" нельзя принять файлами: у неё нет сайта со своим доменом.`, 'Уберите запись.');
+      if (taken.has(a.role)) add('R1', `${path}.role`, `Роль "${a.role}" на сервере "${s.id}" принята дважды.`, 'Оставьте одну запись на роль.');
+      taken.add(a.role);
+    });
   });
 
   // ---- R6: домены, id серверов, связи, зависимости
@@ -268,6 +345,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   for (const p of placed) {
     for (const e of asList<ExposeSpec>(p.role.expose)) {
       if (!e.domain_key || Object.hasOwn(t.domains, e.domain_key) || reported.has(e.domain_key)) continue;
+      // принятая служба webhook могла и не публиковаться (бот в режиме polling): домен не требуется, проверки по нему нет
+      if (e.kind === 'webhook' && isAdopted(t.servers[p.si], p.name)) continue;
       reported.add(e.domain_key);
       add('R6', `domains.${e.domain_key}`, `Для роли "${p.name}" (сервер "${p.server}") не задан домен "${e.domain_key}".`, `Укажите домен для ключа "${e.domain_key}" в разделе доменов.`);
     }
@@ -297,6 +376,21 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   cidrs('firewall.ssh.allow_from', t.firewall.ssh?.allow_from);
   for (const [id, fw] of Object.entries(t.firewall.per_server ?? {})) cidrs(`firewall.per_server.${id}.ssh.allow_from`, fw.ssh?.allow_from);
 
+  for (const [id, fw] of Object.entries(t.firewall.per_server ?? {})) {
+    const seenPorts = new Set<string>();
+    fw.close_published?.forEach((c, i) => {
+      const path = `firewall.per_server.${id}.close_published[${i}]`;
+      const port = `${c.port}/${c.proto}`;
+      cidrs(`${path}.allow_from`, c.allow_from);
+      if (seenPorts.has(port)) add('R6', path, `Порт ${port} сервера "${id}" указан в списке закрытых дважды.`, 'Оставьте одну запись.');
+      seenPorts.add(port);
+      if ((c.allow_from ?? t.firewall.admin_allow_from).some((a) => /\/0+$/.test(a))) {
+        add('R6', `${path}.allow_from`, `Порт ${port}: подсеть /0 разрешает всех, закрывать нечего.`, c.allow_from ? 'Укажите конкретные адреса.' : 'Задайте порту allow_from или уберите /0 из адресов администратора.');
+      }
+      if (c.port === 80 || c.port === 443) issues.push({ rule: 'R6', severity: 'warning', path, message: `Порт ${port} сервера "${id}" будет закрыт: публичные сайты и VPN на нём перестанут открываться.`, hint: 'Уберите порт из списка, если он обслуживает посетителей.' });
+    });
+  }
+
   for (const id of Object.keys(t.firewall.per_server ?? {})) {
     if (!seenIds.has(id)) add('R6', `firewall.per_server.${id}`, `Правила файрвола заданы для несуществующего сервера "${id}".`, 'Выберите сервер из списка серверов топологии или удалите запись.');
   }
@@ -306,6 +400,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     const fw = t.firewall.per_server?.[s.id];
     const path = `firewall.per_server.${s.id}`;
     if (!fw?.manage) {
+      if (fw?.close_published?.length) issues.push({ rule: 'R6', severity: 'warning', path: `${path}.close_published`, message: `Закрытие портов Docker сервера "${s.id}" не применяется: Orbit не управляет его файрволом.`, hint: 'Включите управление файрволом сервера или очистите список.' });
       if (fw?.delete_foreign?.length) issues.push({ rule: 'R6', severity: 'warning', path: `${path}.delete_foreign`, message: `Для сервера "${s.id}" заданы чужие правила на удаление, но Orbit не управляет его файрволом.`, hint: 'Включите управление файрволом сервера или очистите список.' });
       return;
     }
@@ -394,6 +489,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   points.forEach((id, i) => {
     const si = t.servers.findIndex((s) => s.id === id);
     const bad = si >= 0 && bySi[si].find((p) => p.role.avoid_monitoring_point);
+    if (si >= 0 && t.links.length && !t.servers[si].address) warn(`servers[${si}].address`, `У точки наблюдения "${id}" не задан адрес: проверки каскадов C1 и C2 с неё не идут.`, 'Укажите адрес этого сервера на экране «Топология».');
     if (bad) warn(`monitoring.points[${i}]`, `Точка наблюдения "${id}" стоит на сервере с ролью ${bad.name}: сбой сервера отключит и наблюдение.`, 'Вынесите точку на отдельный сервер, а на случай недоступности всех точек задайте внешний сервис «мёртвого человека» (notifications.deadman_url, ТЗ 6 R8).');
   });
 

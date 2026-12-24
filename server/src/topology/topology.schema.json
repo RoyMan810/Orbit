@@ -127,6 +127,120 @@
           "ingress": {
             "$ref": "#/definitions/name"
           },
+          "adopted": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "project",
+                "run_directory",
+                "files",
+                "level",
+                "roles"
+              ],
+              "properties": {
+                "project": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                },
+                "run_directory": {
+                  "type": "string",
+                  "maxLength": 4096,
+                  "pattern": "^(?!.*/\\.\\.(?:/|$))/[A-Za-z0-9._@+/-]*$",
+                  "description": "Абсолютный путь Linux без ..; значение попадает в команды"
+                },
+                "files": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 200,
+                  "uniqueItems": true,
+                  "items": {
+                    "type": "string",
+                    "pattern": "^(?![/-])(?!(?:.*/)?\\.\\.(?:/|$))[A-Za-z0-9._/-]+$"
+                  }
+                },
+                "level": {
+                  "enum": [
+                    "observe",
+                    "manage"
+                  ]
+                },
+                "roles": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "propertyNames": {
+                    "$ref": "#/definitions/name"
+                  },
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "containers"
+                    ],
+                    "properties": {
+                      "containers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 200,
+                        "uniqueItems": true,
+                        "items": {
+                          "type": "string",
+                          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]+$"
+                        }
+                      },
+                      "database": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["container", "database", "user", "image"],
+                        "properties": {
+                          "container": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]+$" },
+                          "database": { "type": "string", "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" },
+                          "user": { "type": "string", "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" },
+                          "image": { "type": "string", "maxLength": 512, "pattern": "^[a-z0-9][A-Za-z0-9._/:@-]*$" }
+                        }
+                      },
+                      "paths": {
+                        "type": "object",
+                        "maxProperties": 50,
+                        "propertyNames": { "pattern": "^(?!.*\\.\\.)[A-Za-z0-9._-][A-Za-z0-9._/-]*$" },
+                        "additionalProperties": {
+                          "type": "string",
+                          "maxLength": 4096,
+                          "pattern": "^(?!.*/\\.\\.(?:/|$))/[A-Za-z0-9._@+/-]*$",
+                          "description": "Абсолютный путь Linux без ..; значение попадает в команды"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "adopted_static": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "role",
+                "root"
+              ],
+              "properties": {
+                "role": {
+                  "$ref": "#/definitions/name"
+                },
+                "root": {
+                  "type": "string",
+                  "maxLength": 4096,
+                  "pattern": "^(?!.*/\\.\\.(?:/|$))/[A-Za-z0-9._@+/-]*$",
+                  "description": "Абсолютный путь Linux без ..; значение попадает в команды"
+                }
+              }
+            }
+          },
           "role_config": {
             "type": "object",
             "propertyNames": {
@@ -257,6 +371,34 @@
                   "type": "string",
                   "maxLength": 300,
                   "pattern": "^ufw [^\\n\\r]+$"
+                }
+              },
+              "close_published": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "port",
+                    "proto"
+                  ],
+                  "properties": {
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "proto": {
+                      "enum": [
+                        "tcp",
+                        "udp"
+                      ]
+                    },
+                    "allow_from": {
+                      "$ref": "#/definitions/addrList"
+                    }
+                  }
                 }
               }
             }

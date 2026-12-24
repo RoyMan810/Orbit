@@ -8,6 +8,7 @@
   "then": { "required": ["provides"], "properties": { "provides": { "type": "array", "minItems": 1 } } },
   "definitions": {
     "relPath": { "type": "string", "minLength": 1, "description": "Относительный путь внутри каталога модуля" },
+    "repositories": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._/-]*$" } },
     "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
     "proto": { "enum": ["tcp", "udp"] },
     "capability": { "type": "string", "pattern": "^[a-z][a-z0-9-]*(\\.[a-z][a-z0-9-]*)+$", "description": "Имя возможности, например remnawave.api" },
@@ -260,7 +261,56 @@
     "provides": { "$ref": "#/definitions/provides" },
     "config_schema": { "$ref": "#/definitions/relPath", "description": "JSON Schema параметров; из неё строятся формы" },
     "checks": { "$ref": "#/definitions/relPath", "description": "Файл проверок Gatus (только endpoints)" },
-    "detect": { "type": "object", "description": "Признаки для принятия существующей установки" },
+    "detect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["roles"],
+      "description": "Признаки для принятия существующей установки (ADR 0008)",
+      "properties": {
+        "public_env": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" }, "description": "Несекретные переменные: только их значения env читаются на сервере" },
+        "secret": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "role", "title", "description"],
+          "description": "Секрет, который администратор вводит в мастере принятия (Variable модуля)",
+          "properties": { "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "role": { "type": "string" }, "title": { "type": "string" }, "description": { "type": "string" } }
+        },
+        "roles": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["images"],
+            "properties": {
+              "images": { "$ref": "#/definitions/repositories", "description": "Репозитории образа главного контейнера (без тега, docker.io и library)" },
+              "sources": { "type": "array", "items": { "type": "string", "pattern": "^https://" }, "description": "Метки org.opencontainers.image.source" },
+              "version_env": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" },
+              "companions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["images", "kind", "required"],
+                  "properties": { "images": { "$ref": "#/definitions/repositories" }, "kind": { "enum": ["postgres", "other"] }, "required": { "type": "boolean" } }
+                }
+              },
+              "paths": { "type": "object", "additionalProperties": { "type": "string", "pattern": "^/" }, "description": "Каталоги данных: имя из backup.files -> точка монтирования в главном контейнере" },
+              "env": {
+                "type": "array",
+                "description": "Параметры .env принятой установки, которые Orbit может менять на уровне «Управление»",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["name", "title", "pattern"],
+                  "properties": { "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "title": { "type": "string" }, "pattern": { "type": "string", "pattern": "^\\^.*\\$$" }, "values": { "type": "array", "minItems": 1, "items": { "type": "string" } }, "secret": { "type": "boolean" }, "note": { "type": "string" } }
+                }
+              },
+              "static_files": { "type": "array", "items": { "type": "string", "pattern": "^(?!.*\\.\\.)[A-Za-z0-9_][A-Za-z0-9._/-]*$" }, "description": "Файлы статики роли относительно root сайта" }
+            }
+          }
+        }
+      }
+    },
     "hooks": {
       "type": "object",
       "additionalProperties": false,

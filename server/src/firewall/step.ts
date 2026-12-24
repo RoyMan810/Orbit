@@ -2,8 +2,10 @@
 import { isIP } from 'node:net';
 import type { PortOrRange } from '../hooks/runner.ts';
 import type { Step } from '../plan/plan.ts';
-import type { Topology } from '../topology/types.ts';
+import { EXTERNAL_INGRESS, type Topology } from '../topology/types.ts';
 import { sshPort, sshSources } from '../topology/validate.ts';
+import { coversAddr } from './check.ts';
+import { closeList, dockerPlan } from './docker.ts';
 import { diffRules, ORBIT_PREFIX, ruleKey, ruleSource, v6Off, v6OffWarning, type RuleLine } from './desired.ts';
 import type { FirewallInfo } from './observe.ts';
 
@@ -32,7 +34,7 @@ function invalid(add: FirewallAddLine[], remove: string[][], sshFrom: (string | 
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 
 /** Шаг файрвола сервера с manage или предупреждение, почему шага нет. Состояние не прочитано: шага нет, предупреждение (остальной план строится). */
-export function firewallStep(t: Topology, server: string, f: FirewallInfo): { step?: Step; warnings: string[] } {
+export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep: Set<string> = new Set()): { step?: Step; warnings: string[] } {
   // один недоступный сервер не должен останавливать план остальных; правила сервера при этом не меняются
   if (f.error || !f.state) return { warnings: [`файрвол сервера ${server} не прочитан, шаг пропущен: ${f.error ?? 'нет данных'}`] };
   if (f.skip) return { warnings: [`шаг файрвола сервера ${server} пропущен: ${f.skip}`] };
@@ -42,7 +44,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
 
   if (s.docker?.backend === 'nftables') warnings.push(`Docker на сервере ${server} с бэкендом nftables: DOCKER-USER не действует, опубликованные порты подчиняются FORWARD UFW (ТЗ 11)`);
   if (s.ipv6 === false) warnings.push(v6OffWarning(server));
-  const diffed = diffRules(f.desired, s.rules);
+  const diffed = diffRules(f.desired, s.rules, keep);
   const add = diffed.add.filter((r) => !v6Off(s, r.from));
   // правило без разобранной формы удаления автоматически не удаляется
   const deletable = <T extends { raw: string; delete_argv?: string[] | null }>(list: T[]) =>
@@ -57,7 +59,24 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
   const incomingChange = !enabling && s.defaults?.incoming !== 'deny';
   const outgoingChange = !!s.defaults && s.defaults.outgoing !== 'allow';
   const defaultsChange = incomingChange || outgoingChange;
-  if (!enabling && !defaultsChange && !add.length && !remove.length && !foreign.length) return { warnings };
+  const docker = dockerPlan(closeList(t, server), s, server);
+  warnings.push(...docker.warnings);
+  // порт Docker идёт мимо UFW: правило Orbit для панели, мониторинга или всех его не откроет
+  for (const c of closeList(t, server)) {
+    if (!s.docker?.published.some((p) => p.port === c.port && p.proto === c.proto)) continue;
+    const allowed = c.allow_from.map(ruleSource);
+    const lost = f.desired.filter((r) => r.proto === c.proto && (typeof r.port === 'number' ? r.port === c.port : r.port[0] <= c.port && c.port <= r.port[1]))
+      .filter((r) => r.from === null || !allowed.some((a) => a !== null && (a === r.from || coversAddr(a, r.from!))));
+    if (lost.length) warnings.push(`порт Docker ${c.port}/${c.proto} на сервере ${server} закроется и для тех, кому он нужен по правилам Orbit: ${[...new Set(lost.map((r) => `${r.from ?? 'всем'} (${r.tag})`))].join(', ')}. Добавьте их адреса к этому порту на экране Файрвол или не закрывайте его`);
+  }
+  if (!enabling && !defaultsChange && !add.length && !remove.length && !foreign.length && !docker.change) return { warnings };
+
+  // кому открыт чужой ingress, Orbit не знает: действующие правила остаются, а их отсутствие видно до применения
+  if (t.servers.find((x) => x.id === server)?.ingress === EXTERNAL_INGRESS) {
+    const covers = (r: { port: PortOrRange; proto: string }, p: number) => r.proto !== 'udp' && (typeof r.port === 'number' ? r.port === p : r.port[0] <= p && p <= r.port[1]);
+    const closed = [80, 443].filter((p) => ![...f.desired, ...s.rules.filter((r) => /^ufw (allow|limit) /.test(r.raw) && ![...foreign, ...remove].some((x) => x.raw === r.raw))].some((r) => covers(r, p)));
+    if (closed.length) warnings.push(`на сервере ${server} внешний ingress, а правила UFW для ${closed.join(' и ')}/tcp не найдены (правила по имени приложения, например «Nginx Full», и списки портов не разбираются): если сайты или сертификаты используют эти порты, после применения они закроются. Добавьте правила на сервере сами`);
+  }
 
   const addLines: FirewallAddLine[] = add.map((a) => ({ port: a.port, proto: a.proto, from: a.from, comment: ORBIT_PREFIX + a.tag }));
   const removeArgv = [...remove, ...foreign].map((r) => r.delete_argv!);
@@ -78,8 +97,9 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
     ...add.map((a: RuleLine) => `+ ${lineText(a, a.tag)}`),
     ...remove.map((r) => `- ${r.raw}`),
     ...foreign.map((r) => `- ${r.raw} (чужое правило)`),
+    ...docker.diff,
   ].join('\n');
-  const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(incomingChange ? ['default deny incoming'] : []), ...(outgoingChange ? ['default allow outgoing'] : [])];
+  const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(incomingChange ? ['default deny incoming'] : []), ...(outgoingChange ? ['default allow outgoing'] : []), ...(docker.change ? ['порты Docker'] : [])];
   return {
     step: {
       id: `${server}-firewall:firewall.apply`,
@@ -89,8 +109,8 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo): { st
       summary: `Файрвол ${server}: ${parts.join(', ')}`,
       diff,
       restarts: [],
-      dangerous: enabling || incomingChange || foreign.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
-      data: { install: !s.installed, add: addLines, remove: removeArgv, ssh_port, ssh_from },
+      dangerous: !!docker.change || enabling || incomingChange || foreign.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
+      data: { install: !s.installed, add: addLines, remove: removeArgv, ssh_port, ssh_from, ...(docker.change ? { docker: docker.change } : {}) },
     },
     warnings,
   };

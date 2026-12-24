@@ -1,6 +1,7 @@
 // API экрана Файрвол (контракт: console/src/lib.ts, FirewallServer).
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db/index.ts';
+import { adoptedStacks, keptRuleTags, readAdoptedStacks } from '../adoption/stacks.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { PlanError } from '../plan/plan.ts';
 import type { ClientFactory } from '../servers.ts';
@@ -31,7 +32,7 @@ export function registerFirewall(app: FastifyInstance, db: Db, registry: ModuleR
         if (!f) return { ...base, desired: [], warnings: [], diff: null, drift: [] };
         const desired = f.desired.filter((r) => !state || !v6Off(state, r.from)); // как в плане: пропущенное правило не показывается как «будет добавлено»
         // хук роли не ok: желаемое неполно, различия показали бы удаление нужных правил
-        return { ...base, desired, warnings: [...f.warnings, ...(state?.ipv6 === false ? [v6OffWarning(s.id)] : []), ...(f.skip ? [`шаг файрвола пропущен: ${f.skip}`] : [])], diff: state && !f.skip ? diffRules(desired, state.rules) : null, drift: f.drift };
+        return { ...base, desired, warnings: [...f.warnings, ...(state?.ipv6 === false ? [v6OffWarning(s.id)] : []), ...(f.skip ? [`шаг файрвола пропущен: ${f.skip}`] : [])], diff: state && !f.skip ? diffRules(desired, state.rules, keptRuleTags(topology, registry, s.id, [...readAdoptedStacks(db), ...adoptedStacks(storedTopology(db, 'applied'))])) : null, drift: f.drift };
       }),
     );
     return { servers };

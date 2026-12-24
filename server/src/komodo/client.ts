@@ -124,6 +124,10 @@ export interface StackConfig {
   pre_deploy?: { path: string; command: string; shell_mode: boolean };
   /** То же после compose up (стенд M2: этап «Post Deploy», рабочий каталог run_directory). */
   post_deploy?: { path: string; command: string; shell_mode: boolean };
+  /** Только у принятых стеков (ADR 0008): pull перед compose up (в Komodo по умолчанию true), сборка и автообновление. */
+  auto_pull?: boolean;
+  run_build?: boolean;
+  auto_update?: boolean;
 }
 
 /** Нужные Orbit поля GetStack (стенд M2): config и info.remote_contents. */
@@ -150,6 +154,15 @@ export function isUnknownOutcome(e: unknown): boolean {
 
 /** Хвост очереди терминала «сервер/имя»: общий для всех клиентов процесса. */
 const terminalQueue = new Map<string, Promise<void>>();
+
+/**
+ * Komodo пишет команду в терминал, не дожидаясь готовности bash. Пока он запускается, ядро обрезает строку до 4095 символов:
+ * конец команды теряется, и запрос висит до таймаута (стенд M7). Поэтому длинная команда идёт короткими строками base64.
+ */
+export function shortLines(command: string): string {
+  if (Buffer.byteLength(command) <= 3000) return command;
+  return `eval "$(echo '${Buffer.from(command, 'utf8').toString('base64').replace(/.{1000}(?=.)/g, '$&\n')}' | base64 -d)"`;
+}
 
 export class KomodoClient {
   private readonly opts: KomodoOptions;
@@ -251,6 +264,7 @@ export class KomodoClient {
     return this.call('write', 'UpdateStack', { id, config });
   }
 
+  /** Работающий стек Komodo перед удалением останавливает (compose down); принятый сначала отвязывают от сервера (adoption/stacks.ts). */
   deleteStack(id: string) {
     return this.call('write', 'DeleteStack', { id });
   }
@@ -332,6 +346,11 @@ export class KomodoClient {
     return this.call('write', 'UpdateVariableValue', p);
   }
 
+  // DeleteVariable {name} (исходники Komodo 2.3.4, api/write/variable.rs)
+  deleteVariable(name: string) {
+    return this.call('write', 'DeleteVariable', { name });
+  }
+
   // Alerters (T6a). Формы запросов из исходников Komodo 2.3.4 (docs/m5/research-gatus-komodo-telegram.md, 2.1); List, Get и Create проверены на стенде (A7, docs/m5/stand-results.md).
   // ListAlerters без параметров отвечает [{id, name, ...}].
   listAlerters() {
@@ -366,7 +385,7 @@ export class KomodoClient {
     const res = await this.post('/terminal/execute', {
       target: { type: 'Server', params: { server } },
       terminal,
-      command,
+      command: shortLines(command),
       init: { command: 'bash', recreate: 'Always' },
     }, timeoutMs);
     // TODO(не подтверждено): потоковое чтение по мере прихода; здесь читаем тело целиком
@@ -395,5 +414,5 @@ export type StackApi = Partial<Pick<KomodoClient, 'listAlerters' | 'getAlerter' 
   KomodoClient,
   | 'listStacks' | 'getStack' | 'createStack' | 'updateStack' | 'deleteStack' | 'writeStackFileContents'
   | 'deployStack' | 'restartStack' | 'destroyStack' | 'waitUpdate'
-  | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'executeTerminal' | 'listServers'
+  | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'deleteVariable' | 'executeTerminal' | 'listServers'
 >;

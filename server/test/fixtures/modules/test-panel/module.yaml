@@ -15,5 +15,6 @@ provides:
   - {capability: test.api}
 hooks:
   install: hooks/install.ts
+  adopt: hooks/adopt.ts
   health: hooks/health.ts
   grant: hooks/grant.ts

@@ -48,6 +48,20 @@ describe('пометка перевыпуска ключей потребите�
     expect(await defaultHealth(deps(registry), 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, regrant: ['test-consumer.test-consumer на main (API_TOKEN)'] });
   });
 
+  it('принятая панель: смотрятся только её контейнеры, хуки wire и health не вызываются, ключи потребителей перевыпускаются', async () => {
+    const t = topo();
+    t.servers[0].adopted = [{ project: 'rw', run_directory: '/srv/rw', files: ['compose.yaml'], level: 'manage', roles: { 'test-panel': { containers: ['my-panel', 'my-db'] } } }];
+    db.prepare("UPDATE drafts SET body = ? WHERE id = 'applied'").run(JSON.stringify(t));
+    const registry = fixtureRegistry();
+    Object.assign(registry.get('test-panel')!.hooks!, { wire: 'hooks/missing.ts', health: 'hooks/missing.ts' });
+    const commands: string[] = [];
+    const d = deps(registry);
+    d.client = { ...k.api, executeTerminal: async (_s: string, cmd: string) => { commands.push(cmd); return { lines: ['/my-panel running 0', '/my-db running 0'], exitCode: 0 }; } } as never;
+    expect(await defaultHealth(d, 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, regrant: [expect.stringContaining('test-consumer')] });
+    expect(commands).toHaveLength(2);
+    expect(commands[0]).toMatch(/ 'my-panel' 'my-db'$/);
+  });
+
   it('потребителей нет: пометок нет', async () => {
     db.prepare("UPDATE drafts SET body = ? WHERE id = 'applied'").run(JSON.stringify(singleServer()));
     expect(await defaultHealth(deps(), 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, regrant: [] });
@@ -58,7 +72,7 @@ describe('пометка перевыпуска ключей потребите�
 describe('итог восстановления', () => {
   it('говорит, какие ключи будут перевыпущены и что нужен план', () => {
     const text = formatMessage('backup.restore', { server: 'main', ok: true, regrant: ['bot.web на main (REMNAWAVE_API_KEY)'] });
-    expect(text).toContain('Ключи будут перевыпущены: bot.web на main (REMNAWAVE_API_KEY)');
+    expect(text).toContain('Ключи будут перевыпущены:</b> bot.web на main (REMNAWAVE_API_KEY)');
     expect(text).toContain('Примените план');
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -132,6 +132,7 @@ describe('firewall helpers', () => {
     expect(telegramFormError('bad', '1', '')).toContain('Токен');
     expect(telegramFormError('', 'abc', '')).toContain('Chat ID');
     expect(telegramFormError('', '1', '0')).toContain('Topic');
+    expect(telegramFormError('', '1', '', '5', '1.5')).toContain('Topic');
   });
 });
 
@@ -235,7 +236,7 @@ describe('бэкапы и обновления', () => {
     expect(pct(5, 0)).toBe(0);
   });
   it('needsDecision и countUpdates', () => {
-    const img = (status: UpdateImage['status']): UpdateImage => ({ image: 'i', role: 'r', current_tag: '1', current_digest: null, pin_id: null, available_tag: '2', available_digest: null, verified: true, checked_at: null, error: null, status });
+    const img = (status: UpdateImage['status']): UpdateImage => ({ adopted: [], image: 'i', role: 'r', current_tag: '1', current_digest: null, pin_id: null, available_tag: '2', available_digest: null, verified: true, checked_at: null, error: null, status });
     const m = { module: 'm', auto_update: false, updating: false, roles: [{ role: 'r', migrates_on_start: true, auto_update_risk: false, images: [img('update_available'), img('unknown'), img('current')] }], last_update: null, pending: [{ id: 1, status: 'failed', error: null, details: { needs_restore: true, backup_id: 4 } }] } satisfies UpdateModule;
     expect(needsDecision(m)).toBe(true);
     expect(needsDecision({ ...m, pending: [] })).toBe(false);
@@ -255,4 +256,85 @@ describe('updateResultKey', () => {
 it('assignableRoles: без повторов и без ролей, которые ядро ставит само', () => {
   const m = (...roles: [string, string?][]) => ({ id: 'm', version: '1', config_schema: null, roles: roles.map(([name, placement]) => ({ name, optional: false, placement })) });
   expect(assignableRoles([m(['monitoring'], ['cascade-probe', 'link-from']), m(['ingress']), m(['ingress']), m(['backup', 'has-backup'])])).toEqual(['controller', 'monitoring', 'ingress']);
+});
+
+describe('принятие установок', () => {
+  const role = (name: string, domain?: string, placement?: string) => ({ name, optional: false, placement, ...(domain ? { expose: { domain_key: domain } } : {}) });
+  const modules = [
+    { id: 'rw', version: '1', config_schema: null, roles: [role('panel', 'panel'), role('node')] },
+    { id: 'bot', version: '1', config_schema: null, roles: [role('bot', 'bot'), role('cabinet', 'cabinet')] },
+    { id: 'bk', version: '1', config_schema: null, roles: [role('backup', undefined, 'has-backup')] },
+  ] as ModuleInfo[];
+  const empty: Topology = { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
+  const entry = (project: string, ...roles: string[]) => ({ entry: { project, run_directory: `/opt/${project}`, files: ['c.yml'], level: 'observe' as const, roles: Object.fromEntries(roles.map((r) => [r, { containers: [r] }])) } });
+
+  it('принятие добавляет сервер, роль, внешний ingress, модули и единственный найденный домен', () => {
+    const t = adoptRoles(empty, modules, 'main', entry('remnawave', 'panel'), { panel: ['p.example.com'] });
+    expect(t).toMatchObject({ servers: [{ id: 'main', roles: ['panel'], ingress: 'external', adopted: [{ project: 'remnawave' }] }], modules: { rw: {}, bk: {} }, domains: { panel: 'p.example.com' } });
+    expect(empty.servers).toEqual([]);
+    const two = adoptRoles(t, modules, 'main', entry('tg', 'bot'), { bot: ['a.example.com', 'b.example.com'] });
+    expect(two.domains).toEqual({ panel: 'p.example.com' }); // доменов два: выбирает администратор
+    expect(two.servers[0].adopted).toHaveLength(2);
+    // нода ничего не публикует: ingress не трогается; заданный ingress, домен и параметры модуля не затираются
+    expect(adoptRoles(empty, modules, 'n', entry('remnanode', 'node'), {}).servers[0].ingress).toBeUndefined();
+    const mine = adoptRoles({ ...empty, modules: { rw: { auto_update: true } }, domains: { panel: 'old.example.com' }, servers: [{ id: 'main', roles: [], ingress: 'nginx' }] }, modules, 'main', entry('remnawave', 'panel'), { panel: ['p.example.com'] });
+    expect(mine).toMatchObject({ modules: { rw: { auto_update: true } }, domains: { panel: 'old.example.com' }, servers: [{ ingress: 'nginx' }] });
+  });
+  it('снятие последней роли убирает запись, внешний ingress и модуль; модуль с ролями на других серверах остаётся', () => {
+    let t = adoptRoles(empty, modules, 'main', entry('remnawave', 'panel'), {});
+    t = adoptRoles(t, modules, 'main', { static: { role: 'cabinet', root: '/srv/cabinet' } }, {});
+    t = adoptRoles(t, modules, 'n', entry('remnanode', 'node'), {});
+    const one = removeRole(t, modules, 'main', 'panel');
+    expect(one.servers[0]).toEqual({ id: 'main', roles: ['cabinet'], ingress: 'external', adopted: [], adopted_static: [{ role: 'cabinet', root: '/srv/cabinet' }] });
+    expect(Object.keys(one.modules).sort()).toEqual(['bk', 'bot', 'rw']);
+    const none = removeRole(one, modules, 'main', 'cabinet');
+    expect(none.servers[0].ingress).toBeUndefined();
+    expect(none.modules.bot).toBeUndefined();
+    // роль, развёрнутая Orbit: параметры модуля остаются, как раньше
+    expect(removeRole({ ...empty, servers: [{ id: 'a', roles: ['bot'] }], modules: { bot: {} } }, modules, 'a', 'bot').modules).toEqual({ bot: {} });
+  });
+  it('роль, занятая Orbit или другим проектом, для принятия недоступна', () => {
+    const s = { id: 'n', roles: ['node', 'bot'], adopted: [entry('bot1', 'bot').entry] };
+    expect(roleTaken(s, 'x', ['node'])).toBe('node');
+    expect(roleTaken(s, 'bot2', ['bot'])).toBe('bot');
+    expect(roleTaken(s, 'bot1', ['bot'])).toBeUndefined();
+    expect(roleTaken(undefined, 'x', ['node'])).toBeUndefined();
+  });
+  it('снятие убирает домен роли, но не заполненные параметры модуля; отмена снятия возвращает всё', () => {
+    const t = adoptRoles(empty, modules, 'main', { entry: { ...entry('tg', 'bot').entry, level: 'manage' } }, { bot: ['b.example.com'] });
+    t.servers[0].role_config = { bot: { a: 1 } };
+    const off = removeRole(t, modules, 'main', 'bot');
+    expect(off).toMatchObject({ domains: {}, servers: [{ roles: [] }] });
+    expect(off.modules.bot).toBeUndefined();
+    expect(restoreAdopted(off, t, modules, 'main', t.servers[0].adopted![0])).toEqual(t);
+    expect(removeRole({ ...t, modules: { bot: { config: { x: 1 } } } }, modules, 'main', 'bot').modules).toEqual({ bot: { config: { x: 1 } } });
+  });
+  it('уровень меняется у одного проекта; частично распознанный и проект с несколькими ролями на «Управление» не переводятся', () => {
+    const t = adoptRoles(adoptRoles(empty, modules, 'main', entry('a', 'panel'), {}), modules, 'main', entry('b', 'bot'), {});
+    expect(setLevel(t, 'main', 'b', 'manage').servers[0].adopted!.map((a) => a.level)).toEqual(['observe', 'manage']);
+    const ok = entry('a', 'panel').entry;
+    expect(manageRefusal(ok, undefined)).toContain('выполните обнаружение');
+    expect(manageRefusal(ok, { name: 'a', status: 'recognized', notes: [] })).toBeNull();
+    expect(manageRefusal(ok, { name: 'a', status: 'partial', notes: ['нет БД'] })).toContain('нет БД');
+    expect(manageRefusal(entry('a', 'panel', 'node').entry, undefined)).toContain('несколько ролей');
+  });
+});
+
+describe('порты Docker на экране Файрвол', () => {
+  const drop = '-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8080 -j DROP';
+  const state = (chain: string[], block: string[] | null = null) => ({
+    ipv6: true,
+    docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'a', port: 8080, proto: 'tcp' as const, host_ip: '0.0.0.0' }], user_chain: { v4: chain, v6: null }, after: { v4: { block }, v6: { block: null } } },
+  }) as unknown as FirewallState;
+  it('состояние по живой цепочке; отмеченный и закрытый порт без публикации тоже в списке', () => {
+    expect(dockerPortRows(state([]))).toMatchObject([{ port: 8080, state: 'open', entry: undefined }]);
+    const rows = dockerPortRows(state([drop], [drop.replace('8080', '9000')]), [{ port: 53, proto: 'udp' }]);
+    expect(rows.map((r) => [r.port, r.state, r.publications.length, !!r.entry])).toEqual([[8080, 'closed', 1, false], [53, 'open', 0, true], [9000, 'open', 0, false]]);
+  });
+  it('флажок сохраняет allow_from соседей', () => {
+    const list = [{ port: 1, proto: 'tcp' as const, allow_from: ['10.0.0.1'] }];
+    expect(toggleClose(list, 2, 'tcp', true)).toEqual([...list, { port: 2, proto: 'tcp' }]);
+    expect(toggleClose(list, 1, 'tcp', true)).toEqual(list);
+    expect(toggleClose(list, 1, 'tcp', false)).toEqual([]);
+  });
 });

@@ -224,6 +224,13 @@ describe('сервис пробы', () => {
     // runOnce во время первого цикла ждёт его, а не запускает второй параллельно
     expect(seen).toHaveLength(1);
   });
+  it('цель со skip не проверяется: в ответе skipped с причиной', async () => {
+    const targets = [{ link: 'a', from: 'n', protocol: 'vless', skip: 'проверить нечем' }];
+    const probe = await startProbe({ PROBE_MODE: 'point', PROBE_TARGETS: Buffer.from(JSON.stringify(targets)).toString('base64'), PROBE_STATUS_PORT: String(await freePort()), PROBE_IP_PORT: String(await freePort()), PROBE_IP_HOST: '203.0.113.10', PROBE_INTERVAL_S: '3600' }, () => {});
+    closers.push(() => probe.close());
+    await probe.runOnce();
+    expect(probe.status().a.c2).toMatchObject({ status: 'skipped', message: 'проверить нечем' });
+  });
   it('до первого цикла статус skipped «ожидание»; ни URL подписки, ни секрет не попадают в статус и лог', async () => {
     const p = await base(() => ({ status: 403, body: {} }));
     const all = JSON.stringify(p.probe.status()) + logs.join('\n');

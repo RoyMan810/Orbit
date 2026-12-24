@@ -1,6 +1,10 @@
 // Исполнитель хуков модулей (ТЗ 7): исполняемый файл, JSON на stdin и stdout, код выхода 0 / 10 / иное.
 import { spawn } from 'node:child_process';
+import type { Inventory } from '../adoption/inventory.ts';
+import type { FoundRole } from '../adoption/match.ts';
+import type { DetectSpec } from '../modules/registry.ts';
 import type { RenderContext } from '../render/context.ts';
+import type { LockImage } from '../updates/pins.ts';
 
 /** Источник правила файрвола (CR-25): any, admin, managed (все серверы), role:<роль>, server:<id>. */
 export type FirewallFrom = 'any' | 'admin' | 'managed' | 'link-exit' | `role:${string}` | `server:${string}`;
@@ -32,8 +36,16 @@ export interface FirewallState {
   rollback_armed: boolean;
   /** Правила из `ufw show added` в порядке вывода. */
   rules: ObservedRule[];
-  docker: { backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[] } | null;
+  docker: {
+    backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[];
+    /** Правила `-A` живой цепочки DOCKER-USER; null: нет цепочки или программы. */
+    user_chain?: { v4: string[] | null; v6: string[] | null };
+    /** after.rules и after6.rules. */
+    after?: { v4: DockerAfter; v6: DockerAfter };
+  } | null;
 }
+/** block: строки блока Orbit без маркеров (null: блока нет); foreign: есть строки DOCKER-USER вне блока. */
+export interface DockerAfter { block: string[] | null; foreign: boolean }
 
 export interface HookInput {
   hook: string;
@@ -46,6 +58,8 @@ export interface HookInput {
   secrets: Record<string, string>;
   /** Только хук discover поставщика firewall: сырой вывод скрипта чтения состояния. */
   observed?: string;
+  /** Только хук discover остальных модулей (ADR 0008): прочитанное на сервере, detect модуля и его images.lock. */
+  discover?: { inventory: Inventory; detect: DetectSpec; images: LockImage[] };
   /** Только хук grant (CR-22): возможность, права и потребитель. */
   grant?: { capability: string; scopes: string[]; consumer: { module: string; role: string; server: string } };
 }
@@ -61,21 +75,27 @@ export interface HookOutput {
   firewall?: { rules: HookFirewallRule[]; drift?: string[] };
   /** Только хук discover поставщика firewall. */
   firewall_state?: FirewallState;
+  /** Только хук discover модуля с detect: найденные роли. */
+  discovered?: FoundRole[];
   /** Только хук checks: цели пробы и сигналы проверок Orbit. */
   checks?: HookChecks;
 }
 
 export interface HookChecks {
   probe_targets?: { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string; depends?: string[] }[];
-  signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; message: string }[];
+  /** Связи, которые проба не проверяет: в ответе пробы skipped с этой причиной. */
+  probe_skipped?: { link: string; reason: string }[];
+  /** unchecked: проверить нечем, состояние «неизвестно» (инцидент не открывается, ok не учитывается). */
+  signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; unchecked?: boolean; message: string }[];
 }
 const SIGNAL_ID = /^[a-z0-9.-]+$/;
 const str = (x: unknown) => typeof x === 'string';
 const validChecks = (c: HookChecks): boolean =>
   !!c && typeof c === 'object' &&
   (c.probe_targets === undefined || (Array.isArray(c.probe_targets) && c.probe_targets.every((t) => t && [t.link, t.subscription_url, t.entry_address, t.expected_exit_ip].every(str) && (t.depends === undefined || (Array.isArray(t.depends) && t.depends.every(str)))))) &&
+  (c.probe_skipped === undefined || (Array.isArray(c.probe_skipped) && c.probe_skipped.every((t) => t && str(t.link) && str(t.reason)))) &&
   (c.signals === undefined || (Array.isArray(c.signals) && c.signals.every((s) =>
-    s && str(s.id) && SIGNAL_ID.test(s.id) && str(s.object) && str(s.title) && str(s.message) && typeof s.ok === 'boolean' &&
+    s && str(s.id) && SIGNAL_ID.test(s.id) && str(s.object) && str(s.title) && str(s.message) && typeof s.ok === 'boolean' && (s.unchecked === undefined || typeof s.unchecked === 'boolean') &&
     (s.location === undefined || str(s.location)) && (s.depends === undefined || (Array.isArray(s.depends) && s.depends.every(str))))));
 
 /** Хук отказал определённо (ненулевой код, не JSON, status fail, вывод больше лимита); таймаут и код 10 сюда не относятся: исход известен, это ошибка. */
@@ -98,6 +118,13 @@ export interface RunOptions {
   timeoutMs?: number;
   maxOutputBytes?: number;
 }
+
+const strings = (x: unknown) => Array.isArray(x) && x.every(str);
+const nullable = (x: unknown) => x === null || str(x);
+const validFound = (r: FoundRole): boolean =>
+  !!r && nullable(r.project) && str(r.role) && str(r.image) && nullable(r.version) && nullable(r.version_from) && typeof r.floating === 'boolean' && typeof r.built === 'boolean' &&
+  strings(r.containers) && r.containers.length > 0 && strings(r.differences) && strings(r.partial) && !!r.data && strings(r.data.volumes) && strings(r.data.binds) &&
+  (r.data.database === null || (!!r.data.database && [r.data.database.container, r.data.database.database, r.data.database.user].every(str)));
 
 const validPort = (p: unknown) => Number.isInteger(p) && (p as number) >= 1 && (p as number) <= 65535;
 const validFwRule = (r: HookFirewallRule): boolean =>
@@ -181,6 +208,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         if (parsed.firewall_state !== undefined && !(parsed.firewall_state && typeof parsed.firewall_state === 'object' && Array.isArray(parsed.firewall_state.rules) && parsed.firewall_state.rules.every((r) => r && (r.delete_argv === null || (Array.isArray(r.delete_argv) && r.delete_argv.every((x) => typeof x === 'string')))))) {
           return reject(new HookError(`${label}: поле firewall_state неверной формы`));
         }
+        if (parsed.discovered !== undefined && !(Array.isArray(parsed.discovered) && parsed.discovered.every(validFound))) return reject(new HookError(`${label}: поле discovered неверной формы`));
         // выданные хуком секреты не должны попасть в message (и далее в журнал и SSE)
         if (typeof parsed.message === 'string') parsed.message = mask(parsed.message, [...Object.values(parsed.secrets ?? {}), ...(typeof parsed.secret === 'string' ? [parsed.secret] : [])]);
         resolve(parsed);

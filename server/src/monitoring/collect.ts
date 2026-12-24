@@ -94,6 +94,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
 
   // цели пробы от хука checks (панель отдаёт их один раз)
   let fromHook: ProbeTarget[] | undefined;
+  const skipped = new Map<string, string>();
   if (t.links.length) {
     for (const p of placed.filter((x) => x.moduleId && registry.get(x.moduleId)?.hooks?.checks && x.role.stack)) {
       const m = registry.get(p.moduleId!)!;
@@ -103,6 +104,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
           { hook: 'checks', module: m.id, role: p.name, server: p.server.id, context: buildContext(t, registry, p.server.id, p.name), secrets: await loadRoleSecrets(client, registry, m.id, p.name, undefined, fresh) },
           hookRunOptions(m, d.hookOptions),
         );
+        if (out.status !== 'fail') for (const x of out.checks?.probe_skipped ?? []) skipped.set(x.link, x.reason);
         if (out.status !== 'fail' && out.checks?.probe_targets) fromHook = [...(fromHook ?? []), ...out.checks.probe_targets];
       } catch (e) {
         warnings.push(`цели пробы: хук checks роли ${p.name} (${m.id}) на ${p.server.id}: ${msg(e)}`);
@@ -158,16 +160,19 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   // Прежние цели не затираются: связь, для которой хук цель не отдал (панель недоступна, подписки нет), сохраняет прежнюю запись из Variable.
   const c2 = (cur: string | null): unknown[] | undefined => {
     if (!t.links.length) return [];
-    let prev: { link: string }[] = [];
+    let prev: { link: string; skip?: string }[] = [];
     try {
-      prev = cur ? (JSON.parse(Buffer.from(cur, 'base64').toString('utf8')) as { link: string }[]) : [];
+      prev = cur ? (JSON.parse(Buffer.from(cur, 'base64').toString('utf8')) as { link: string; skip?: string }[]) : [];
     } catch {
       // прежнее значение не разобрано: сохранять нечего
     }
     if (fromHook === undefined && !prev.length) return undefined;
     return links.flatMap((l) => {
+      const skip = skipped.get(l.id);
+      if (skip) return [{ link: l.id, from: l.from, protocol: l.outbound, skip }];
       const h = fromHook?.find((x) => x.link === l.id);
-      if (!h) return prev.filter((p) => p.link === l.id);
+      // хук ответил без пропуска: прежняя причина пропуска устарела
+      if (!h) return prev.filter((p) => p.link === l.id && !(p.skip && fromHook));
       return [{ link: l.id, from: l.from, protocol: l.outbound, entry_address: h.entry_address, ...(addr(l.to) ? { bridge_host: addr(l.to) } : {}), bridge_port: l.bridge_port, subscription_url: h.subscription_url, expected_exit_ip: h.expected_exit_ip }];
     });
   };

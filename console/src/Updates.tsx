@@ -13,13 +13,13 @@ const t = text.updates;
 interface UPlan {
   module: string; image: string; from: { tag: string; digest: string }; to: { tag: string; digest: string }; unpin: boolean; verified: boolean; role: string;
   stacks: { stack: string; server: string; role: string; migrates_on_start: boolean }[]; backup_servers: string[]; window_minutes: number;
-  steps: { id: string; stack: string; summary: string; diff?: string; dangerous: boolean }[]; hash: string;
+  notes: string[]; steps: { id: string; stack: string; summary: string; diff?: string; dangerous: boolean }[]; hash: string;
 }
-/** Что именно делаем: обновление образа до тега или снятие закрепления. */
-type Job = { kind: 'update'; module: string; image: string; tag: string; digest: string | null; verified: boolean } | { kind: 'unpin'; module: string; image: string; pinId: number };
+/** Что именно делаем: обновление образа до тега, снятие закрепления или закрепление работающей версии принятой установки. */
+type Job = { kind: 'update'; module: string; image: string; tag: string; digest: string | null; verified: boolean } | { kind: 'unpin'; module: string; image: string; pinId: number } | { kind: 'pin'; module: string; image: string; stack: string; restore?: boolean };
 
 /** План -> подтверждение (непроверенная версия и опасные шаги отдельно) -> ход процедуры. */
-function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
+export function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
   const [plan, setPlan] = useState<UPlan | null>(null);
   const [unverifiedOk, setUnverifiedOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -30,8 +30,9 @@ function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
       const q = confirm ? `?confirm=true&hash=${confirm.hash}${confirm.dangerous ? '&confirm_dangerous=true' : ''}` : '';
       return api<{ plan?: UPlan; procedure_id?: number }>(`/api/updates/pins/${job.pinId}${q}`, 'DELETE');
     }
-    return api<{ plan?: UPlan; procedure_id?: number }>('/api/updates', 'POST', {
-      module: job.module, image: job.image, tag: job.tag, ...(job.digest ? { digest: job.digest } : {}), ...(needUnverified ? { confirm_unverified: true } : {}),
+    const what = job.kind === 'pin' ? { stack: job.stack, ...(job.restore ? { restore: true } : {}) } : { tag: job.tag, ...(job.digest ? { digest: job.digest } : {}), ...(needUnverified ? { confirm_unverified: true } : {}) };
+    return api<{ plan?: UPlan; procedure_id?: number }>(job.kind === 'pin' ? '/api/updates/pin' : '/api/updates', 'POST', {
+      module: job.module, image: job.image, ...what,
       ...(confirm ? { confirm: true, hash: confirm.hash, ...(confirm.dangerous ? { confirm_dangerous: true } : {}) } : {}),
     });
   }, [job, needUnverified]);
@@ -56,7 +57,7 @@ function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
   const dangerous = plan?.steps.filter((s) => s.dangerous) ?? [];
   return (
     <div style={{ border: '1px solid #888', padding: 12, margin: '8px 0' }}>
-      <strong>{job.kind === 'unpin' ? t.unpinTitle : t.planTitle}: {job.module} / {job.image}</strong>
+      <strong>{job.kind === 'unpin' ? t.unpinTitle : job.kind === 'pin' ? (job.restore ? t.restoreTitle : t.pinTitle) : t.planTitle}: {job.module} / {job.image}</strong>
       {needUnverified && !plan && (
         <p role="alert"><label><input type="checkbox" checked={unverifiedOk} onChange={(e) => setUnverifiedOk(e.target.checked)} /> {t.unverified}. {t.confirmUnverified}</label>{' '}
           <button disabled={!unverifiedOk} onClick={() => void show()}>{text.backups.showPlan}</button></p>
@@ -71,6 +72,7 @@ function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
             {plan.backup_servers.length > 0 && <li>{t.backupServers}: {plan.backup_servers.join(', ')}</li>}
             <li>{t.window(plan.window_minutes)}</li>
           </ul>
+          {plan.notes.length > 0 && <ul>{plan.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
           {plan.steps.map((s) => (
             <div key={s.id} style={s.dangerous ? { borderLeft: '4px solid #b00020', paddingLeft: 8 } : { paddingLeft: 12 }}>
               {s.dangerous && <strong style={{ color: '#b00020' }}>{text.plan.dangerous} </strong>}{s.stack}: {s.summary}
@@ -200,6 +202,20 @@ export function Updates() {
       </td>
     </tr>
   );
+  const adoptedList = (m: UpdateModule, i: UpdateImage) => i.adopted.length > 0 && (
+    <div key={i.image}>
+      <p>{t.adopted}:</p>
+      <ul>
+        {i.adopted.map((a) => (
+          <li key={a.stack}>
+            {a.server}, {a.project}: {a.tag ?? t.unknownVersion}{a.pinned ? ` (${t.pinned})` : a.built ? ` (${t.built})` : ''}{a.seen_at && ` (${t.seenAt(new Date(a.seen_at).toLocaleString('ru-RU'))})`}{a.drifted && <strong> {t.drifted}</strong>}{a.outdated && <strong> {t.status.update_available}</strong>}.{' '}
+            {a.level === 'observe' ? <small>{t.observeOnly} <Link href="/servers">{text.nav.servers}</Link></small>
+              : <><button disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'pin', module: m.module, image: i.image, stack: a.stack })}>{a.built ? t.pinBuilt : a.pinned || a.drifted ? t.pinAgain : t.pin}</button>{!a.pinned && <small> {t.pinHint}</small>}</>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
   return (
     <>
       <h2>{text.nav.updates}</h2>
@@ -209,7 +225,7 @@ export function Updates() {
       <ControllerUpdates />
       <WindowEditor def={winDef} />
       <h3>{text.nav.modules}</h3>
-      {job && <Flow key={`${job.kind}${job.module}${job.image}`} job={job} onClose={close} />}
+      {job && <Flow key={`${job.kind}${job.module}${job.image}${job.kind === 'pin' ? job.stack : ''}`} job={job} onClose={close} />}
       {mods.length === 0 && <p>{t.none}</p>}
       {mods.map((m) => (
         <section key={m.module}>
@@ -225,6 +241,7 @@ export function Updates() {
                 <thead><tr>{Object.values(t.cols).map((c) => <th key={c}>{c}</th>)}</tr></thead>
                 <tbody>{r.images.map((i) => imgRow(m, i))}</tbody>
               </table>
+              {r.images.map((i) => adoptedList(m, i))}
             </div>
           ))}
           {m.last_update && (() => {

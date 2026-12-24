@@ -4,7 +4,7 @@ import { isIP } from 'node:net';
 import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
-import { canonAddr } from './desired.ts';
+import { canonAddr, ruleSource } from './desired.ts';
 import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
 import { allStatuses } from '../monitoring/statuses.ts';
@@ -16,7 +16,7 @@ const ANY_HOST = new Set(['', '0.0.0.0', '::']);
 const RESULTS = new Set(['open', 'closed', 'filtered-pass', 'unknown']);
 
 /** Источник (адрес или CIDR в каноне ufw) содержит адрес: правило пускает адрес мониторинга. */
-function coversAddr(from: string, addr: string): boolean {
+export function coversAddr(from: string, addr: string): boolean {
   const [net, len] = from.split('/');
   if (isIP(net) !== isIP(addr)) return false;
   if (len === undefined) return net === addr;
@@ -25,7 +25,8 @@ function coversAddr(from: string, addr: string): boolean {
 }
 
 /**
- * Ожидания по серверу: правило для всех = open; только для других источников = closed; публикация Docker в обход UFW = closed (риск обхода).
+ * Ожидания по серверу: правило для всех = open; только для других источников = closed; публикация Docker в обход UFW = closed (риск обхода),
+ * кроме 80 и 443/tcp: это вход сайтов у чужого nginx в контейнере.
  * Одинаковые (порт, proto) схлопываются: open сильнее; порт, открытый адресу мониторинга, не проверяется. Диапазоны портов не проверяются.
  */
 export function expectations(f: FirewallInfo, address: string, monitorAddress: string | null): Omit<CheckResult, 'result'>[] {
@@ -41,7 +42,20 @@ export function expectations(f: FirewallInfo, address: string, monitorAddress: s
   }
   for (const p of f.state?.docker?.published ?? []) {
     const key = `${p.port}/${p.proto}`;
+    // чужой nginx или Caddy в контейнере; порт, который своё правило UFW открывает только части адресов, Docker открывает всем
+    const allow = f.state!.rules.filter((r) => r.port === p.port && (r.proto === p.proto || r.proto === 'any') && /^ufw (allow|limit)\b/.test(r.raw));
+    const limited = allow.length > 0 && allow.every((r) => r.from !== null);
+    if (p.proto === 'tcp' && (p.port === 80 || p.port === 443) && !limited) continue;
     if (ANY_HOST.has(p.host_ip) && !byKey.has(key) && !skipped.has(key)) byKey.set(key, { address, port: p.port, proto: p.proto, expect: 'closed' });
+  }
+  // close_published: опубликованный порт закрыт DOCKER-USER, даже если правило UFW открывает его всем
+  for (const c of f.close ?? []) {
+    const key = `${c.port}/${c.proto}`;
+    const published = f.state?.docker?.published.some((p) => p.port === c.port && p.proto === c.proto);
+    if (!published && (byKey.get(key)?.expect === 'open' || skipped.has(key))) continue;
+    skipped.delete(key); // правило UFW для мониторинга на порт Docker не действует
+    if (monitor && c.allow_from.some((a) => coversAddr(ruleSource(a) ?? monitor, monitor))) byKey.delete(key);
+    else byKey.set(key, { address, port: c.port, proto: c.proto, expect: 'closed' });
   }
   for (const k of skipped) if (byKey.get(k)?.expect === 'closed') byKey.delete(k);
   return [...byKey.values()];

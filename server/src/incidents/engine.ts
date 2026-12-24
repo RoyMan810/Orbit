@@ -87,15 +87,16 @@ function suppressed(db: Db, now: Date, object: string, depends: string[]): boole
 
 function notify(db: Db, ctx: Ctx, kind: string, inc: Incident, extra: Record<string, unknown> = {}) {
   const cause = getCheck(db, inc.cause_check);
-  const skipped = rows<{ title: string; location: string }>(
+  const skipped = rows<{ title: string }>(
     db,
-    "SELECT c.title, c.location FROM incident_signals s JOIN checks c ON c.id = s.check_id WHERE s.incident_id = ? AND s.role = 'skipped'",
+    "SELECT c.title FROM incident_signals s JOIN checks c ON c.id = s.check_id WHERE s.incident_id = ? AND s.role = 'skipped'",
     inc.id,
-  ).map((s) => ({ check_title: s.title, location: s.location }));
+  ).map((s) => ({ check_title: s.title }));
   const payload: Record<string, unknown> = {
-    incident_id: inc.id, object: inc.object, title: inc.title, check_title: cause?.title ?? inc.title, location: cause?.location ?? '',
+    incident_id: inc.id, object: inc.object, title: inc.title, location: cause?.location ?? '',
     started_at: inc.started_at, ...extra,
   };
+  if (inc.state === 'open') payload.message = row<{ message: string }>(db, "SELECT message FROM signals WHERE check_id = ? AND state = 'fail' AND message <> ''", inc.cause_check)?.message;
   if (skipped.length) payload.skipped = skipped;
   if (inc.closed_at && inc.state === 'closed') {
     payload.closed_at = inc.closed_at;
@@ -239,7 +240,7 @@ function recordGatusImpl(db: Db, ctx: Ctx, e: { point: string; group?: string; n
 }
 
 export interface OrbitSignal {
-  id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; message: string;
+  id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; unchecked?: boolean; message: string;
   first_fail_at?: string; failure?: number; success?: number; interval_s?: number;
 }
 function recordOrbitImpl(db: Db, ctx: Ctx, s: OrbitSignal): void {
@@ -253,6 +254,15 @@ function recordOrbitImpl(db: Db, ctx: Ctx, s: OrbitSignal): void {
   ).run(s.id, s.object, JSON.stringify(s.depends ?? []), s.title, s.location ?? '', s.interval_s ?? ctx.defaults.interval_s,
     s.failure ?? ctx.defaults.failure, s.success ?? ctx.defaults.success, iso(ctx.now));
   const c = getCheck(db, s.id)!;
+  if (s.unchecked) {
+    if (heldBy(db, s.id)) {
+      // проверить больше нечем: инцидент без других живых причин закрывается, остальные держат его сами
+      setSignal(db, ctx, s.id, '', 'ok', { message: s.message, fails: 0, oks: 0 });
+      reevaluate(db, ctx, s.id, 'проверка больше не выполняется');
+      db.prepare("UPDATE incident_signals SET role = 'skipped' WHERE check_id = ? AND role IN ('cause', 'member') AND incident_id IN (SELECT id FROM incidents WHERE state IN ('open', 'absorbed'))").run(s.id);
+    }
+    return setSignal(db, ctx, s.id, '', 'unknown', { message: s.message, fails: 0, oks: 0 });
+  }
   const prev = row<Sig>(db, "SELECT * FROM signals WHERE check_id = ? AND point = ''", s.id);
   // неудачи, накопленные при лежащем предке, его следствие: после восстановления серия начинается заново
   const stale = prev?.state !== 'fail' && !!prev?.fails && !!prev.first_fail_at && Date.parse(prev.first_fail_at) <= parentRecoveredAt(db, c);
@@ -399,6 +409,13 @@ function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null,
     setSignal(db, ctx, k.id, '', k.state);
     reevaluate(db, ctx, k.id);
   }
+  // стека больше нет в топологии (снят с управления, роль убрана): Komodo о нём уже не сообщит
+  if (ctx.stackObject) {
+    for (const c of rows<Check>(db, "SELECT * FROM checks WHERE id LIKE 'komodo.stack.%'")) {
+      const server = dependsOf(c).find((d) => d.startsWith('server:'))?.slice('server:'.length);
+      if (server && !ctx.stackObject(server, c.id.slice('komodo.stack.'.length))) dropCheck(db, ctx, c.id);
+    }
+  }
   const serverChecks = rows<Check>(db, "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')");
   if (openAlerts === null) {
     for (const c of serverChecks) { setSignal(db, ctx, c.id, '', 'unknown'); reevaluate(db, ctx, c.id); }
@@ -445,17 +462,21 @@ function orbitUnknownImpl(db: Db, ctx: Ctx, object: string, message: string): vo
  *  удалена связь): удаляются, иначе экран навсегда показывает последний итог. Инцидент, который держит такая проверка,
  *  закрывается с пометкой «проверка снята» (уведомление уходит как обычно); если его держат ещё и живые проверки, она остаётся. */
 function pruneOrbitImpl(db: Db, ctx: Ctx, keep: Set<string>): void {
-  for (const { id } of rows<{ id: string }>(db, "SELECT id FROM checks WHERE source = 'orbit'")) {
-    if (keep.has(id)) continue;
-    const heldBy = () => row(db, "SELECT 1 AS x FROM incident_signals s JOIN incidents i ON i.id = s.incident_id WHERE s.check_id = ? AND s.role IN ('cause', 'member') AND i.state IN ('open', 'absorbed')", id);
-    if (heldBy()) {
-      setSignal(db, ctx, id, '', 'ok', { message: 'проверка снята', fails: 0, oks: 0 });
-      reevaluate(db, ctx, id, 'проверка снята');
-      if (heldBy()) continue;
-    }
-    db.prepare('DELETE FROM signals WHERE check_id = ?').run(id);
-    db.prepare('DELETE FROM checks WHERE id = ?').run(id);
+  for (const { id } of rows<{ id: string }>(db, "SELECT id FROM checks WHERE source = 'orbit'")) if (!keep.has(id)) dropCheck(db, ctx, id);
+}
+
+function heldBy(db: Db, id: string): boolean {
+  return !!row(db, "SELECT 1 AS x FROM incident_signals s JOIN incidents i ON i.id = s.incident_id WHERE s.check_id = ? AND s.role IN ('cause', 'member') AND i.state IN ('open', 'absorbed')", id);
+}
+
+function dropCheck(db: Db, ctx: Ctx, id: string): void {
+  if (heldBy(db, id)) {
+    setSignal(db, ctx, id, '', 'ok', { message: 'проверка снята', fails: 0, oks: 0 });
+    reevaluate(db, ctx, id, 'проверка снята');
+    if (heldBy(db, id)) return;
   }
+  db.prepare('DELETE FROM signals WHERE check_id = ?').run(id);
+  db.prepare('DELETE FROM checks WHERE id = ?').run(id);
 }
 export const pruneOrbit = (db: Db, ctx: Ctx, keep: Set<string>) => atomic(db, () => pruneOrbitImpl(db, ctx, keep));
 export const recordOrbitUnknown = (db: Db, ctx: Ctx, object: string, message: string) => atomic(db, () => orbitUnknownImpl(db, ctx, object, message));

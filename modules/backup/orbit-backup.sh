@@ -29,7 +29,7 @@ cleanup() {
   [ -n "$cleaned" ] && return
   cleaned=1
   kill "$heartbeat" 2>/dev/null
-  [ -n "$verify_ct" ] && docker rm -f "$verify_ct" >/dev/null 2>&1
+  [ -n "$verify_ct" ] && docker rm -fv "$verify_ct" >/dev/null 2>&1
   for c in $stopped; do docker start "$c" >/dev/null 2>&1; done
   rm -rf "$tmp" "$key_dir"
 }
@@ -72,16 +72,21 @@ unpack() {
 TG_BUDGET=${ORBIT_TG_BUDGET:-1200}
 left() { echo $((tg_deadline - $(date +%s))); }
 # sendDocument одной части; токен только через конфиг curl со stdin (не в argv и не в сообщениях об ошибках)
-tg_part() { # $1 файл части $2 подпись; возврат 0 ok, 1 сбой (текст в tg_err)
-  attempts=$(jget '.telegram.attempts // 5'); chat=$(jget '.telegram.chat_id // empty'); thread=$(jget '.telegram.thread_id // empty')
+tg_part() { # $1 файл части $2 подпись (HTML); возврат 0 ok, 1 сбой (текст в tg_err)
+  attempts=$(jget '.telegram.attempts // 5'); chat=$(jget '.telegram.chat_id // empty')
   k=0; code=000
   while [ "$k" -lt "$attempts" ]; do
     rem=$(left)
     [ "$rem" -gt 0 ] || { tg_err="бюджет времени отправки исчерпан (чат $chat)"; return 1; }
     [ "$rem" -lt 600 ] && mt=$rem || mt=600
     code=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$TELEGRAM_BOT_TOKEN" |
-      curl -sS -m "$mt" -K - -o "$tmp/tg.json" -w '%{http_code}' --form-string "chat_id=$chat" --form-string "caption=$2" \
-        ${thread:+--form-string "message_thread_id=$thread"} -F "document=@$1" 2>/dev/null) || code=000
+      curl -sS -m "$mt" -K - -o "$tmp/tg.json" -w '%{http_code}' --form-string "chat_id=$chat" --form-string parse_mode=HTML --form-string "caption=$2" \
+        ${tg_thread:+--form-string "message_thread_id=$tg_thread"} -F "document=@$1" 2>/dev/null) || code=000
+    # тема удалена или закрыта: эта и следующие части идут в чат без темы (тексты ошибок: server/src/notifier/topics.ts)
+    if [ -n "$tg_thread" ] && [ "$code" != 200 ] && jq -e '.description // "" | test("message thread not found|TOPIC_(CLOSED|DELETED)"; "i")' "$tmp/tg.json" >/dev/null 2>&1; then
+      tg_thread=; tg_topic_failed=true
+      continue
+    fi
     k=$((k + 1))
     case $code in
       200) return 0 ;;
@@ -105,14 +110,27 @@ tg_send() { # $1 файл копии; печатает JSON telegram
   tg_deadline=$((start + TG_BUDGET)) # от старта скрипта: весь запуск укладывается в таймаут терминала Orbit (30 мин)
   mkdir -p "$tmp/parts"
   split -b "${mib}M" -d -a 3 "$1" "$tmp/parts/$base.part."
-  n=$(ls "$tmp/parts" | wc -l); i=0; tg_err=
+  n=$(ls "$tmp/parts" | wc -l); i=0; tg_err=; tg_thread=$(jget '.telegram.thread_id // empty'); tg_topic_failed=false
   whole=$(sha256sum "$1" | cut -d' ' -f1) # весь архив целиком: сверка после ручной сборки частей
+  case $level in
+    daily) type=ежедневный ;; weekly) type=еженедельный ;; monthly) type=ежемесячный ;; manual) type=ручной ;;
+    pre_update) type="перед обновлением" ;; pre_restore) type="перед восстановлением" ;; *) type=$level ;;
+  esac
+  [ "$scope" = ctl ] && what=контроллер || what=сервисы
   for p in "$tmp/parts"/*; do
     i=$((i + 1))
     sum=$(sha256sum "$p" | cut -c1-16)
-    tg_part "$p" "$base часть $i/$n sha256 $sum архив sha256 $whole" || { jq -nc --arg e "$tg_err" --argjson n "$n" '{status:"failed",parts:$n,error:$e}'; return; }
+    # server, level и scope проверены схемой задания (латиница, цифры, дефис): экранировать нечего
+    cap="📦 <b>Бэкап: $server</b>
+
+<b>Данные:</b> $what
+<b>Тип:</b> $type
+<b>Часть:</b> $i из $n
+<b>sha256 части:</b> <code>$sum</code>
+<b>sha256 архива:</b> <code>$whole</code>"
+    tg_part "$p" "$cap" || { jq -nc --arg e "$tg_err" --argjson n "$n" --argjson t "$tg_topic_failed" '{status:"failed",parts:$n,error:$e} + (if $t then {topic_failed:true} else {} end)'; return; }
   done
-  jq -nc --argjson n "$n" '{status:"sent",parts:$n}'
+  jq -nc --argjson n "$n" --argjson t "$tg_topic_failed" '{status:"sent",parts:$n} + (if $t then {topic_failed:true} else {} end)'
 }
 
 # Маскировка значений в тексте лога (хвост pre.log попадает в итог): ключи password/pass/pwd/token/secret/key в любом регистре
@@ -226,7 +244,7 @@ verify_one() { # $1 JSON одного postgres; печатает JSON прове
     esac
     [ -z "$mt" ] || [ -n "$mig" ] || err=${err:-"таблица миграций пуста"}
   fi
-  docker rm -f "$verify_ct" >/dev/null 2>&1; verify_ct=
+  docker rm -fv "$verify_ct" >/dev/null 2>&1; verify_ct= # -v: иначе на диске остаётся том с расшифрованной базой
   jq -nc --arg n "$name" --arg e "$err" --argjson r "$rows" --arg m "$mig" --argjson ms "$miss" \
     '{name:$n,ok:($e==""),rows:$r} + (if ($ms | length) > 0 then {missing_tables:$ms} else {} end) + (if $m!="" then {migration:$m} else {} end) + (if $e!="" then {error:$e} else {} end)'
 }
@@ -272,19 +290,54 @@ check_archive() {
   [ -z "$missing" ] || die "в manifest копии нет: $missing"
 }
 
+# «сеть адрес контейнер» по возрастанию адреса; контейнеры в сети хоста пропускаются
+addrs() {
+  # jq, а не -f: двойные фигурные скобки разобрал бы шаблонизатор Orbit
+  docker inspect "$@" 2>/dev/null | jq -r '.[] | .Name as $n | .NetworkSettings.Networks | to_entries[] | "\(.key) \(.value.IPAddress) \($n)"' 2>/dev/null |
+    awk 'NF == 3 { split($2, a, "."); sub(/^\//, "", $3); printf "%s %03d%03d%03d%03d %s\n", $1, a[1], a[2], a[3], a[4], $3 }' | sort
+}
+
+# База заменяется целиком: --clean убирает только то, что есть в дампе, и таблицы новой версии мешали бы повторной миграции.
+# Всё в одной транзакции: при любом сбое commit не доходит до psql, и база остаётся прежней.
+restore_db() { # $1 контейнер $2 пользователь $3 БД $4 дамп
+  [ "$({
+    cat <<'SQL'
+begin;
+do $$ declare s name; begin
+  for s in select nspname from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema' loop
+    execute format('drop schema %I cascade', s);
+  end loop;
+end $$;
+create schema public;
+grant usage on schema public to public;
+SQL
+    docker exec -i "$1" pg_restore --clean --if-exists --no-owner --no-acl -f - <"$4" && printf 'commit;\n\\echo restored\n'
+  } 2>/dev/null | docker exec -i "$1" psql -X -qAt -v ON_ERROR_STOP=1 -U "$2" -d "$3" 2>/dev/null | tail -n 1)" = restored ]
+}
+
 do_restore() {
   read_key; unpack; check_archive
   stopped=$(jget '.stop[]?' | tr '\n' ' ')
   stop_list=$stopped
   # no_start: приложение остаётся остановленным и при сбое, и при успехе; его поднимет выкатка стека с нужным образом (откат обновления)
   no_start=$(jget '.no_start // false'); [ "$no_start" = true ] && stopped=
+  # Docker выдаёт при запуске наименьший свободный адрес сети: контейнеры с общей сетью запускаются по возрастанию прежних адресов,
+  # иначе они меняются адресами, а чужой nginx в контейнере помнит старый и отвечает 502 (стенд M7)
+  : >"$tmp/ip.before"
+  # shellcheck disable=SC2086
+  if [ -n "$stopped" ]; then
+    addrs $stopped >"$tmp/ip.before"
+    order=$(awk 'NR == FNR { n[$1]++; next } n[$1] > 1 && !s[$3]++ { print $3 }' "$tmp/ip.before" "$tmp/ip.before" | tr '\n' ' ')
+    for c in $stopped; do case " $order " in *" $c "*) ;; *) order="$order$c " ;; esac; done
+    stopped=$order
+  fi
   # работающее приложение писало бы в БД во время pg_restore; при откате обновления контейнера может уже не быть
   for c in $stop_list; do
     docker stop "$c" >/dev/null 2>&1 || { [ "$no_start" = true ] && ! docker inspect "$c" >/dev/null 2>&1; } || die "не удалось остановить контейнер $c: восстановление не начато"
   done
   printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' >"$tmp/pg.tsv"
   while IFS="$(printf '\t')" read -r name ct user db; do
-    docker exec -i "$ct" pg_restore -U "$user" -d "$db" --clean --if-exists --no-owner --no-acl <"$root/dumps/$name.dump" >/dev/null 2>&1 || die "pg_restore $name завершился с ошибкой"
+    restore_db "$ct" "$user" "$db" "$root/dumps/$name.dump" || die "восстановление БД $name завершилось с ошибкой, прежние данные этой БД сохранены"
   done <"$tmp/pg.tsv"
   for v in $(jget '.volumes[]?'); do restore_dir "$root/volumes/$v" "$BDIR/volumes/$v" || die "не удалось восстановить том $v"; done
   for f in $(jget '.files[]?'); do restore_dir "$root/files/$f" "$BDIR/files/$f" || die "не удалось восстановить $f"; done
@@ -296,8 +349,10 @@ do_restore() {
     diff=$(printf %s "$diff" | jq -c --arg f "$f" --argjson s "$same" '. + [{name:$f,same:$s}]')
   done
   for c in $stopped; do docker start "$c" >/dev/null 2>&1 || die "не удалось запустить $c"; done
+  # shellcheck disable=SC2086
+  moved=$([ -z "$stopped" ] || addrs $stopped | comm -23 "$tmp/ip.before" - | cut -d' ' -f3 | sort -u | jq -R . | jq -sc .)
   stopped=
-  emit true "$(jq -nc --argjson d "$diff" '{files:$d}')"
+  emit true "$(jq -nc --argjson d "$diff" --argjson m "${moved:-[]}" '{files:$d} + (if ($m | length) > 0 then {moved:$m} else {} end)')"
 }
 
 # --- put / get: перенос копии через контроллер (одноразовая ссылка transfer_url) -------------

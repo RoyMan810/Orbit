@@ -323,6 +323,12 @@ describe('восстановление', () => {
     expect(p.warnings.join(' ')).toContain('пропадут');
     expect(JSON.stringify(p)).not.toContain(privateKey);
   });
+  it('принятая установка на соседнем сервере восстановлению не мешает', async () => {
+    const t = topo();
+    t.servers[1].adopted = [{ project: 'p', run_directory: '/opt/p', files: ['docker-compose.yml'], level: 'observe', roles: { bpanel: { containers: ['ab'] } } }];
+    setApplied(t);
+    expect(await planRestore(deps(), { kind: 'backup', id: addCopy() })).toMatchObject({ target: 'main' });
+  });
   it('другой сервер с теми же ролями: перенос; нет ролей на цели: отказ; нет роли backup: отказ', async () => {
     const id = addCopy({ roles: ['test-bpanel.bpanel'] });
     expect(await planRestore(deps(), { kind: 'backup', id }, 'sub')).toMatchObject({ target: 'sub', transfer: true });

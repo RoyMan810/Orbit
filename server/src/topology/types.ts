@@ -1,12 +1,43 @@
 import type { Db } from '../db/index.ts';
 // Модель топологии (ТЗ 6). Секретов здесь нет: токены и пароли живут в секретах Komodo.
 
+/** Значение servers[].ingress: на сервере работает чужой ingress (контейнер или служба хоста). */
+export const EXTERNAL_INGRESS = 'external';
+
+export interface AdoptedProject {
+  project: string;
+  run_directory: string;
+  /** Compose-файлы относительно run_directory. */
+  files: string[];
+  level: 'observe' | 'manage';
+  roles: Record<string, AdoptedRole>;
+}
+
+/** Найденные при обнаружении контейнеры и данные роли: по ним, а не по манифесту, идут бэкап и восстановление. */
+export interface AdoptedRole {
+  /** Первый контейнер главный, остальные спутники (БД, кэш). */
+  containers: string[];
+  database?: { container: string; database: string; user: string; image: string };
+  /** Имя из backup.files или backup.compare_files манифеста -> путь на хосте. */
+  paths?: Record<string, string>;
+}
+
+/** Роль, установленная готовыми файлами без контейнера (CR-34): только наблюдение по домену. */
+export interface AdoptedStatic {
+  role: string;
+  /** Каталог, который раздаёт внешний ingress. */
+  root: string;
+}
+
 export interface TopologyServer {
   id: string;
   address?: string;
   roles: string[];
-  /** Тип ingress (nginx, caddy): модуль ingress-<тип> должен быть в реестре (R4). */
+  /** Тип ingress (nginx, caddy): модуль ingress-<тип> должен быть в реестре (R4). EXTERNAL_INGRESS: чужой ingress, Orbit его не меняет. */
   ingress?: string;
+  /** Принятые установки (ADR 0008). */
+  adopted?: AdoptedProject[];
+  adopted_static?: AdoptedStatic[];
   /** Параметры экземпляра роли на этом сервере (профиль конфигурации ноды, порт и т. п.); форма: config_schema роли. */
   role_config?: Record<string, Record<string, unknown>>;
 }
@@ -43,6 +74,15 @@ export interface ServerFirewall {
   manage?: boolean;
   /** Строки raw чужих правил (без метки orbit:), которые администратор разрешил удалить. */
   delete_foreign?: string[];
+  /** Опубликованные порты Docker, закрываемые через DOCKER-USER; действует только при manage. */
+  close_published?: ClosePort[];
+}
+
+export interface ClosePort {
+  port: number;
+  proto: 'tcp' | 'udp';
+  /** Кому порт остаётся открыт (IP или CIDR); не задано: firewall.admin_allow_from. */
+  allow_from?: string[];
 }
 
 export interface Topology {
@@ -96,6 +136,12 @@ export function storedTopology(db: Db, id: 'applied' | 'topology'): Topology | n
   return row ? parseStoredTopology(row.body) : null;
 }
 export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
+
+/** Стек Komodo принятого compose-проекта. */
+export const adoptedStackName = (server: string, project: string) => `${server}-adopted-${project}`;
+
+/** Роль сервера принята (проектом или файлами): шаблоны Orbit к ней не применяются. */
+export const isAdopted = (s: TopologyServer, role: string): boolean => !!s.adopted?.some((a) => Object.hasOwn(a.roles, role)) || !!s.adopted_static?.some((a) => a.role === role);
 
 export function emptyTopology(adminAllowFrom: string[] = []): Topology {
   return { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: adminAllowFrom } };

@@ -16,6 +16,7 @@ import { BackupError, FILE_PATTERN } from './job.ts';
 import { readPrivateKey } from './key.ts';
 import { buildOp, runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology, isBusy, startBackup, tryLock } from './run.ts';
+import { isAdopted } from '../topology/types.ts';
 import { backupServers } from './scheduler.ts';
 import { getTransfer, pullFromServer, pushToServer, removeFromTarget, type TransferRow } from './transfer.ts';
 import { msg } from '../util.ts';
@@ -86,15 +87,25 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   // роли копии: записаны при бэкапе; у старых копий и загруженных файлов считаем ролями копии то, что стоит на цели (проверка ролей невозможна)
   const allRoles = copy.roles ?? (copy.server ? placedRoles(t, d.registry).filter((p) => p.server.id === copy.server && p.moduleId && p.role.backup).map((p) => `${p.moduleId}.${p.name}`) : have);
   // only: откат обновления восстанавливает роли одного модуля, соседние на сервере не трогаются
-  const roles = only ? allRoles.filter((r) => only.includes(r)) : allRoles;
+  const asked = only ? allRoles.filter((r) => only.includes(r)) : allRoles;
+  // ADR 0008: «Наблюдение» данных не меняет; соседние роли копии при этом восстанавливаются
+  const observed = placed.filter((p) => p.server.adopted?.some((a) => a.level === 'observe' && Object.hasOwn(a.roles, p.name))).map((p) => `${p.moduleId}.${p.name}`).filter((r) => asked.includes(r));
+  const roles = asked.filter((r) => !observed.includes(r));
+  if (observed.length && !roles.length) throw new RestoreRefusal('adopted', `Роли ${observed.join(', ')} на сервере "${target}" приняты на уровне «Наблюдение»: Orbit не меняет их данные. Восстановление доступно на уровне «Управление».`);
   const missing = roles.filter((r) => !have.includes(r));
   if (!roles.length) throw new RestoreRefusal('no_roles', 'В копии нет данных ролей: восстанавливать нечего.');
+  // ADR 0008: перенос принятой роли между серверами не поддерживается
+  const adopted = placedRoles(t, d.registry).filter((p) => (p.server.id === target || p.server.id === copy.server) && p.moduleId && roles.includes(`${p.moduleId}.${p.name}`) && isAdopted(p.server, p.name));
+  if (adopted.length && copy.server && copy.server !== target) throw new RestoreRefusal('adopted', `Роль ${adopted[0].name} принята на сервере "${adopted[0].server.id}": перенос принятой роли между серверами не поддерживается.`);
   if (missing.length) throw new RestoreRefusal('roles_missing', `На сервере "${target}" не стоят роли из копии: ${missing.join(', ')}. Перенесите роли в Топологии и примените план, затем повторите.`);
   const built = buildOp(d, { server: target, mode: 'restore', file: copy.file, roles }, { key: 'https://x/api/backup/key/' + 'A'.repeat(43) });
   // файл уже лежит на цели, если это копия самой цели: запись backups живая (для файла из каталога передачи проверяем, что копию не удалила ротация)
   const onTarget = copy.server === target && (src.kind === 'backup' || !!d.db.prepare('SELECT 1 FROM backups WHERE server = ? AND file = ? AND deleted_at IS NULL').get(target, copy.file));
   const transfer = !onTarget;
   const warnings = ['Данные, записанные после создания копии, пропадут.', 'Файлы стека (.env) из копии не перезаписывают текущие: секреты живут в Komodo; результат сравнения (отличается или совпадает, без значений) будет в итоге.'];
+  if (observed.length) warnings.push(`Не восстанавливаются роли на уровне «Наблюдение»: ${observed.join(', ')}.`);
+  const untested = adopted.map((p) => `${p.moduleId}.${p.name}`);
+  if (untested.length) warnings.push(`После восстановления у принятых ролей (${untested.join(', ')}) проверяется только работа контейнеров, ответ службы проверьте сами.`);
   if (pre === 'skip') warnings.push('Копия текущего состояния pre_restore не делается по вашему запросу.');
   if (copy.server && copy.server !== target) warnings.push(`Копия снята на сервере ${copy.server}, восстановление идёт на ${target}.`);
   if (built.job.files.length) warnings.push(`Каталоги данных из копии заменяются целиком: ${built.job.files.join(', ')}.`);
@@ -106,7 +117,7 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
       ...(transfer ? [copy.server && !(src.kind === 'transfer') ? `перенос копии с ${copy.server} через контроллер на ${target}` : `передача файла из каталога контроллера на ${target}`] : []),
       ...(pre === 'skip' ? [] : [`копия текущего состояния pre_restore на ${target}${pre === 'try' ? ' (сбой не останавливает откат)' : ''}`]),
       `остановка контейнеров: ${built.job.stop?.join(', ') || 'нет'}`,
-      `pg_restore --clean --if-exists: ${built.job.postgres.map((x) => x.name).join(', ') || 'нет БД'}`,
+      `базы данных (заменяются целиком): ${built.job.postgres.map((x) => x.name).join(', ') || 'нет БД'}`,
       `тома: ${built.job.volumes.join(', ') || 'нет'}`,
       ...(built.job.files.length ? [`каталоги данных (заменяются целиком): ${built.job.files.join(', ')}`] : []),
       'запуск контейнеров и проверка health (хук health, RestartCount не растёт 60 с)',
@@ -151,10 +162,12 @@ export async function defaultHealth(d: RestoreDeps, server: string, roles: strin
   for (const p of all.filter((x) => x.server.id === server && x.moduleId && roles.includes(`${x.moduleId}.${x.name}`))) {
     const project = p.role.stack?.project_name;
     if (project) {
-      const dh = await dockerHealth({ client, healthWatchMs: d.healthWatchMs, sleep: d.sleep, terminal: RESTORE_TERMINAL }, server, project);
+      const own = p.server.adopted?.find((a) => Object.hasOwn(a.roles, p.name))?.roles[p.name].containers;
+      const dh = await dockerHealth({ client, healthWatchMs: d.healthWatchMs, sleep: d.sleep, terminal: RESTORE_TERMINAL }, server, project, own);
       if (!dh.ok) return { ok: false, detail: `${p.moduleId}.${p.name}: ${dh.detail}` };
     }
-    const hooks = d.registry.get(p.moduleId!)?.hooks;
+    // принятая роль: wire меняет панель под Orbit, а health ждёт порты и /health своего шаблона; остаётся проверка контейнеров
+    const hooks = isAdopted(p.server, p.name) ? undefined : d.registry.get(p.moduleId!)?.hooks;
     // восстановленная БД не знает токен, выпущенный после копии (перенос A11, ротация): сначала wire, затем health; секреты из файлов ролей (CR-30)
     const steps: Step[] = (['wire', 'health'] as const).filter((h) => hooks?.[h]).map((h) => ({ id: `${server}-${p.name}:hook:${h}`, server, stack: `${server}-${p.name}`, kind: 'hook', summary: `Хук ${h} роли ${p.name}`, restarts: [], dangerous: false, data: { hook: h, module: p.moduleId, role: p.name } }));
     if (steps.length) {
@@ -178,7 +191,7 @@ export async function defaultHealth(d: RestoreDeps, server: string, roles: strin
 function regrantOf(d: RestoreDeps, all: ReturnType<typeof placedRoles>, p: ReturnType<typeof placedRoles>[number]): { variable: string; who: string }[] {
   const out = new Map<string, string>();
   if (!d.registry.get(p.moduleId!)?.hooks?.grant) return [];
-  for (const c of all.filter((x) => x.moduleId)) {
+  for (const c of all.filter((x) => x.moduleId && !isAdopted(x.server, x.name))) {
     for (const n of grantNeeds(d.registry, c.moduleId!, c.role)) {
       const prov = capabilityProvider(all, d.registry, n.capability, c.server.id);
       const variable = variableName(c.moduleId!, n.secret);
@@ -210,8 +223,8 @@ export async function startRestore(d: RestoreDeps, src: RestoreSource, opts: Res
 
 async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number, author: string, opts: RestoreOptions): Promise<void> {
   const target = plan.target;
-  const notify = (o: { ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[]; regrant?: string[] }) =>
-    enqueue(d.db, 'backup.restore', { server: target, file: plan.file, ok: o.ok, unknown: !!o.unknown, error: o.error ?? '', files: o.files ?? [], regrant: o.regrant ?? [], procedure_id: id });
+  const notify = (o: { ok: boolean; unknown?: boolean; error?: string; files?: { name: string; same: boolean }[]; moved?: string[]; regrant?: string[] }) =>
+    enqueue(d.db, 'backup.restore', { server: target, file: plan.file, ok: o.ok, unknown: !!o.unknown, error: o.error ?? '', files: o.files ?? [], moved: o.moved ?? [], regrant: o.regrant ?? [], procedure_id: id });
   const fail = (error: string, unknown = false) => {
     finishProcedure(d.db, id, unknown ? 'unknown' : 'failed', error);
     notify({ ok: false, unknown, error });
@@ -250,10 +263,10 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
     // 4. health
     const h: HealthResult = await (opts.finish ?? (() => (d.health ?? ((s, r) => defaultHealth(d, s, r)))(target, plan.roles)))();
     if (!h.ok) return fail(`данные восстановлены, но health не прошёл: ${h.detail}`);
-    d.db.prepare('UPDATE procedures SET details = json_set(details, \'$.files\', json(?), \'$.regrant\', json(?)) WHERE id = ?').run(JSON.stringify(out.result.files ?? []), JSON.stringify(h.regrant ?? []), id);
-    finishProcedure(d.db, id, 'succeeded');
+    d.db.prepare('UPDATE procedures SET details = json_set(details, \'$.files\', json(?), \'$.moved\', json(?), \'$.regrant\', json(?)) WHERE id = ?').run(JSON.stringify(out.result.files ?? []), JSON.stringify(out.result.moved ?? []), JSON.stringify(h.regrant ?? []), id);
+    finishProcedure(d.db, id, 'succeeded', h.detail || undefined);
     succeeded = true;
-    notify({ ok: true, files: out.result.files, regrant: h.regrant });
+    notify({ ok: true, files: out.result.files, moved: out.result.moved, regrant: h.regrant });
   } catch (e) {
     fail(msg(e), /исход неизвестен/.test(msg(e)));
   } finally {

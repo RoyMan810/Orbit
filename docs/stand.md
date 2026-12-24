@@ -39,6 +39,7 @@ VirtualBox 7.2.22 (`D:\VirtualBox\VBoxManage.exe`), VM в группе `/orbit-l
 | `pre-M2`, `pre-M3` | Все 6 VM перед этапом |
 | `a3-nginx` | orbit-main: T1 на nginx (A3) |
 | `a4-nginx` | orbit-ctl, main, node1, node2: T2 на nginx (A4) |
+| `pre-M7` | orbit-ctl, main, node1, node2 перед M7 (установка второго аудита) |
 | `pre-audit2` | Все 6 VM перед проверкой второго аудита (состояние после M6) |
 
 Снимать выключенные VM: живой снимок на этом хосте зависал, а однажды выключил все работающие VM (VBoxManage код 4).

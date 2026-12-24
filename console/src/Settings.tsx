@@ -75,27 +75,33 @@ function BackupKey() {
 // Токен в Orbit уже сохранён, а секрет Komodo не обновлён: предупреждение, не отказ
 const SAVED_WITH_WARNING = ['komodo_failed', 'variable_not_secret'];
 
+type TopicKey = keyof typeof t.topics;
+const TOPIC_KEYS = Object.keys(t.topics) as TopicKey[];
+const NO_TOPICS: Record<TopicKey, string> = { incidents: '', backups: '', updates: '' };
+
 function Telegram() {
-  const [cfg, setCfg] = useState<{ chat_id: string | null; topic_id: number | null; token_set: boolean } | null>(null);
+  const [cfg, setCfg] = useState<{ chat_id: string | null; topic_id: number | null; topics: Record<TopicKey, number | null>; failed_topics: number[]; token_set: boolean } | null>(null);
   const [token, setToken] = useState('');
   const [chat, setChat] = useState('');
   const [topic, setTopic] = useState('');
+  const [topics, setTopics] = useState(NO_TOPICS);
   const [msg, setMsg] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const load = () => api<NonNullable<typeof cfg>>('/api/settings/notifications').then((c) => {
     setCfg(c);
     setChat(c.chat_id ?? '');
     setTopic(c.topic_id ? String(c.topic_id) : '');
+    setTopics({ incidents: String(c.topics.incidents ?? ''), backups: String(c.topics.backups ?? ''), updates: String(c.topics.updates ?? '') });
   }, (e: Error) => setMsg({ kind: 'err', text: e.message }));
   useEffect(() => void load(), []);
 
   const save = async () => {
-    const bad = telegramFormError(token, chat.trim(), topic);
+    const bad = telegramFormError(token, chat.trim(), topic, ...Object.values(topics));
     if (bad) return setMsg({ kind: 'err', text: bad });
     setBusy(true);
     setMsg(null);
     try {
-      await api('/api/settings/telegram', 'PUT', { ...(token ? { token } : {}), chat_id: chat.trim(), topic_id: numOrUndef(topic) ?? null });
+      await api('/api/settings/telegram', 'PUT', { ...(token ? { token } : {}), chat_id: chat.trim(), topic_id: numOrUndef(topic) ?? null, topics: Object.fromEntries(TOPIC_KEYS.map((x) => [x, numOrUndef(topics[x]) ?? null])) });
       setMsg({ kind: 'ok', text: t.telegramOk });
       void load();
     } catch (e) {
@@ -110,6 +116,7 @@ function Telegram() {
       setBusy(false);
     }
   };
+  const failed = cfg ? [...(cfg.topic_id && cfg.failed_topics.includes(cfg.topic_id) ? [t.topicCommon] : []), ...TOPIC_KEYS.filter((x) => cfg.failed_topics.includes(cfg.topics[x] ?? 0)).map((x) => t.topics[x])] : [];
   const colors = { ok: '#1b5e20', warn: '#8a6d00', err: '#b00020' } as const;
   return (
     <>
@@ -118,6 +125,9 @@ function Telegram() {
       <div><label>{t.token} <input type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} size={40} /></label> <em>{cfg?.token_set ? t.tokenSet : t.tokenNone}</em></div>
       <div><label>{t.chatId} <input value={chat} onChange={(e) => setChat(e.target.value)} /></label>{' '}
         <label>{t.topicId} <input type="number" min={1} value={topic} onChange={(e) => setTopic(e.target.value)} style={{ width: 90 }} /></label></div>
+      <p>{t.topicsHint}</p>
+      <div>{TOPIC_KEYS.map((x) => <label key={x}>{t.topics[x]} <input type="number" min={1} value={topics[x]} onChange={(e) => setTopics({ ...topics, [x]: e.target.value })} style={{ width: 90 }} />{' '}</label>)}</div>
+      {failed.length > 0 && <p role="alert" style={{ color: '#8a6d00' }}>{t.topicFailed(failed)}</p>}
       <button disabled={busy || !chat.trim()} onClick={() => void save()}>{busy ? t.sending : t.saveTest}</button>
       {msg && <p role={msg.kind === 'ok' ? 'status' : 'alert'} style={{ color: colors[msg.kind] }}>{msg.text}</p>}
     </>

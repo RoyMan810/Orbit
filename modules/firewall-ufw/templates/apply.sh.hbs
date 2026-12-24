@@ -5,8 +5,19 @@ command -v ufw >/dev/null || { apt-get update && DEBIAN_FRONTEND=noninteractive 
 {{/if}}
 # идёт окно отката прошлого неподтверждённого применения: копию (точку возврата) не затираем
 [ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" = infinity ] || { echo "идёт окно отката прошлого применения: подтвердите или дождитесь отката"; exit 3; }
+{{#if docker}}
+{{#if docker.ports.length}}
+# внешний интерфейс среди мостов Docker: RETURN для сетей Docker пропустил бы всех
+! { ip -o route show default; ip -6 -o route show default; } 2>/dev/null | grep -qE ' dev (docker0|br-)' || { echo "внешний интерфейс сервера сам является мостом br-*: порты Docker так не закрыть"; exit 3; }
+iptables -S FORWARD | grep -q -- '-j DOCKER-USER' || { echo "Docker не направляет трафик в DOCKER-USER (iptables выключен в настройках Docker?): порты так не закрыть"; exit 3; }
+{{/if}}
+{{/if}}
 B=/var/lib/orbit/ufw-backup
 rm -rf $B; mkdir -p $B
+{{#if docker}}
+# живая цепочка: файлы её не заменяют, ufw disable правил DOCKER-USER не снимает (стенд M4, U6)
+for t in iptables ip6tables; do $t-save -t filter 2>/dev/null | grep -E '^(\*filter|COMMIT|:DOCKER-USER |-A DOCKER-USER )' > $B/$t.docker || :; done
+{{/if}}
 cp -a /etc/ufw/*.rules /etc/ufw/ufw.conf $B/
 cp -a /etc/default/ufw $B/default-ufw
 cat > /usr/local/sbin/orbit-ufw-rollback <<'ORBIT_ROLLBACK_EOF'
@@ -16,6 +27,12 @@ B=/var/lib/orbit/ufw-backup
 cp -a $B/*.rules $B/ufw.conf /etc/ufw/
 cp -a $B/default-ufw /etc/default/ufw
 if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw --force disable; ufw --force enable; else ufw --force disable; fi
+{{#if docker}}
+# --noflush заменяет только цепочки, названные в файле
+for t in iptables ip6tables; do
+  if grep -q '^:DOCKER-USER ' $B/$t.docker; then $t-restore --noflush < $B/$t.docker; else $t -F DOCKER-USER 2>/dev/null; fi
+done
+{{/if}}
 systemctl disable --now orbit-ufw-rollback.timer
 rm -f /etc/systemd/system/orbit-ufw-rollback.timer /etc/systemd/system/orbit-ufw-rollback.service
 systemctl daemon-reload
@@ -56,5 +73,46 @@ ufw allow {{#if from}}from {{sh from}} to any port {{#if port.length}}{{#each po
 {{#each remove}}
 ufw {{#each this}}{{sh this}} {{/each}}
 {{/each}}
+{{#if docker}}
+# замена блока Orbit в конце файла новым из stdin (пустой stdin: блок убрать); копия cp -p сохраняет права и владельца
+orbit_block() {
+  t=$(mktemp "$1.orbit.XXXXXX")
+  cp -p "$1" "$t"
+  # блок без конца: не трогаем файл, иначе стёрли бы всё после начала
+  awk '$0=="# orbit-docker-begin"{skip=1;next} skip{if($0=="# orbit-docker-end")skip=0;next} {print} END{if(skip)exit 1}' "$1" > "$t" || { rm -f "$t"; return 1; }
+  cat >> "$t"
+  mv "$t" "$1"
+}
+{{#if docker.v4}}
+orbit_block /etc/ufw/after.rules <<'ORBIT_DOCKER_EOF'
+# orbit-docker-begin
+{{#each docker.v4}}
+{{this}}
+{{/each}}
+# orbit-docker-end
+ORBIT_DOCKER_EOF
+orbit_block /etc/ufw/after6.rules <<'ORBIT_DOCKER_EOF'
+# orbit-docker-begin
+{{#each docker.v6}}
+{{this}}
+{{/each}}
+# orbit-docker-end
+ORBIT_DOCKER_EOF
+{{else}}
+orbit_block /etc/ufw/after.rules </dev/null
+orbit_block /etc/ufw/after6.rules </dev/null
+# без flush правила остались бы в ядре (стенд M4, U6); цепочки может не быть
+! iptables -S DOCKER-USER >/dev/null 2>&1 || iptables -F DOCKER-USER
+! ip6tables -S DOCKER-USER >/dev/null 2>&1 || ip6tables -F DOCKER-USER
+{{/if}}
+{{/if}}
 ufw --force enable
+{{#if docker}}
+# на уже включённом ufw enable может не перечитать after.rules
+ufw reload
+{{#each docker.ports}}
+iptables -S DOCKER-USER | grep -qE '^-A DOCKER-USER -p {{proto}} .*--ctorigdstport {{port}}( .*)? -j DROP$' || { echo "порт Docker {{port}}/{{proto}} не закрыт"; exit 1; }
+! grep -q '^IPV6=yes' /etc/default/ufw || ! ip6tables -S INPUT >/dev/null 2>&1 || ip6tables -S DOCKER-USER | grep -qE '^-A DOCKER-USER -p {{proto}} .*--ctorigdstport {{port}}( .*)? -j DROP$' || { echo "порт Docker {{port}}/{{proto}} не закрыт по IPv6"; exit 1; }
+{{/each}}
+{{/if}}
 ufw status verbose

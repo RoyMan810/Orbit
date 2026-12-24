@@ -251,7 +251,7 @@ ctl: Gatus по официальному примеру `.examples/docker-compos
 | С-П1-1 | **подтверждено** | сразу после `CreateStack` стек `running` без развёртывания. `DeployStackIfChanged` → `DeployStack` (успех): Komodo выполнил `docker compose -p remnawave -f docker-compose.yml --env-file .env config`, `… pull`, `… up -d`; контейнеры `remnawave`, `remnawave-db`, `remnawave-redis` **не пересозданы** (ID, `Created`, `StartedAt` совпадают до и после), `docker-compose.yml` и `.env` не изменены (sha256 и время) |
 | С-П1-1 | **оговорка, важно** | Komodo делает `compose pull` перед `up -d`: при плавающем теге (`:3`, `latest`) новый образ приведёт к пересозданию контейнера. Принятие без пересоздания гарантировано только при закреплённых тегах; иначе Orbit сначала показывает план «будет обновлён образ» (или отключает pull для первого развёртывания, не проверялось) |
 | С-П1-2 | подтверждено | стек на тот же каталог без `project_name` (по умолчанию имя стека) **тоже показан `running`**: состояние Komodo берёт по совпадению compose-файла, а развёртывание шло бы под проектом `adopt-wrongname` (конфликт имён контейнеров). Документация типов Komodo: `project_name` «can be used to import pre-existing stacks». Orbit при принятии всегда задаёт `project_name` = имени проекта из `docker compose ls`. Развёртывание с неверным именем не запускалось |
-| `DeleteStack` | подтверждено | удаление стека в Komodo не трогает контейнеры (проверено на стеке с другим именем проекта) |
+| `DeleteStack` | **опровергнуто в M7** | проверялось на стеке с другим именем проекта, контейнеры остались. При верном `project_name` Komodo сначала выполняет `compose down` (docs/m7/stand-results.md, Q2) |
 
 ## Фаза F, часть 3. Контейнер бэкапа (П8)
 

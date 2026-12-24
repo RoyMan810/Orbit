@@ -9,6 +9,7 @@ import { capabilityProvider, grantNeeds, grantScopes, placedRoles, variableName 
 import { renderTopology, type ImagePin, type RenderedStack } from '../render/render.ts';
 import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
+import { adoptedStacks, adoptionSteps, type AdoptedStack, type DiscoveredServer } from '../adoption/stacks.ts';
 import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 import type { BackupTokenInfo } from '../backup/token.ts';
@@ -18,7 +19,7 @@ import type { Regrant } from '../monitoring/role-secrets.ts';
 import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token' | 'topology.save';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'stack.adopt' | 'stack.release' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token' | 'topology.save';
 
 /** Шаги без обращения к серверу (только API Komodo и БД Orbit): недоступный сервер им не мешает. */
 const CORE_ONLY = new Set<StepKind>(['topology.save', 'service.permissions', 'monitoring.role-secrets']);
@@ -64,6 +65,12 @@ export interface PlanInput {
   komodo: KomodoState;
   /** Стеки, созданные Orbit, но ещё не попавшие в applied (частичное применение). */
   orbitStacks?: string[];
+  /** Стеки, созданные Orbit при принятии установок. */
+  adoptedStacks?: AdoptedStack[];
+  /** Принятые стеки, версию которых закрепил Orbit (файл закрепления входит в file_paths). */
+  adoptedPins?: Record<string, unknown>;
+  /** Итоги последнего обнаружения по серверам. */
+  discovered?: Record<string, DiscoveredServer>;
   /** Последний результат хука health по имени стека; не ok = в плане повторная проверка. */
   health?: Record<string, { status: string; message?: string | null }>;
   /** Файрвол серверов с manage (собирается до buildPlan: чтение серверов и хуки асинхронны). */
@@ -98,7 +105,7 @@ const stacksOf = (t: Topology, registry: ModuleRegistry, pins: ImagePin[] = []):
 /** Стеки Orbit = стеки желаемого и применённого состояния; чужие стеки Komodo не читаются и не трогаются. */
 export function orbitStackNames(topology: Topology, applied: Topology | null, registry: ModuleRegistry, extra: string[] = []): string[] {
   const names = [...stacksOf(topology, registry), ...(applied ? stacksOf(applied, registry) : [])].map((s) => s.name);
-  return [...new Set([...extra, ...names])];
+  return [...new Set([...extra, ...names, ...[...adoptedStacks(topology), ...adoptedStacks(applied)].map((s) => s.stack)])];
 }
 
 /** Читает из Komodo то, что нужно плану. */
@@ -173,7 +180,7 @@ function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>, 
 }
 
 /** Поля, по которым фактическая конфигурация стека отличается от желаемой (server_id не сравниваем: Komodo может хранить id). */
-function configDiff(want: StackConfig, have: Partial<StackConfig>): string[] {
+export function configDiff(want: StackConfig, have: Partial<StackConfig>): (keyof StackConfig)[] {
   const norm = (c: Partial<StackConfig>) => ({
     files_on_host: !!c.files_on_host,
     run_directory: c.run_directory ?? '',
@@ -442,6 +449,7 @@ export function buildPlan(input: PlanInput): Plan {
   const { topology, applied, registry, komodo } = input;
   const want = orderStacks(stacksOf(topology, registry, input.pins), registry);
   const appliedStacks = applied ? stacksOf(applied, registry) : [];
+  const adoption = adoptionSteps(input, want, appliedStacks);
   const scheduled = new Set<string>();
   const steps: Step[] = [];
   // шаги ingress сервера идут перед первым хуком wire/health любой роли этого сервера: домен попадает в ingress до проверки
@@ -527,10 +535,12 @@ export function buildPlan(input: PlanInput): Plan {
       dangerous: true,
     });
   }
+  steps.push(...adoption.tail);
+  for (const x of steps) if (x.kind === 'stack.create' && adoption.over.has(x.stack)) x.dangerous = true;
   // шаг файрвола сервера перед его первым wire/health (правила ролей к тому времени уже стоят), иначе в конец
-  const warnings: string[] = [];
+  const warnings: string[] = [...adoption.warnings];
   for (const [server, info] of Object.entries(input.firewall ?? {})) {
-    const r = firewallStep(topology, server, info);
+    const r = firewallStep(topology, server, info, adoption.keepRules(server));
     warnings.push(...r.warnings);
     if (!r.step) continue;
     const at = steps.findIndex((x) => x.server === server && isLate(x));
@@ -543,6 +553,8 @@ export function buildPlan(input: PlanInput): Plan {
   if (input.roleSecrets?.length) steps.push(roleSecretsStep(input.roleSecrets, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? ''));
   const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
   if (sp) steps.unshift(sp);
+  // права токена и контейнеры принятых проектов проверяются до создания любых других ресурсов
+  steps.unshift(...adoption.head);
   warnings.push(...(input.monitoring?.warnings ?? []), ...(input.backupToken?.warnings ?? []));
   // закрепление осталось после частичного обновления, а этот стек пропущен или откатан: обычный план доведёт его до закреплённой версии
   // без процедуры обновления (без бэкапа pre_update); для роли с миграциями при старте такой шаг опасен

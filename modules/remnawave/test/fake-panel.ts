@@ -29,6 +29,8 @@ export function fakePanel(opts: { base?: string } = {}) {
     tokenCreateFails: false,
     /** GET /api/users отвечает 500 (проверка degraded в options). */
     usersListFails: false,
+    /** GET /api/hosts отвечает 500. */
+    hostsFail: false,
     sub: { status: 200, body: JSON.stringify([{ outbounds: [{ protocol: 'vless', settings: { vnext: [{ address: 'node.example.com', port: 443 }] } }] }]) },
   };
   const calls: Call[] = [];
@@ -85,6 +87,7 @@ export function fakePanel(opts: { base?: string } = {}) {
     if (method === 'GET' && path === '/api/config-profiles/inbounds') {
       return needScope('config-profiles:read') ?? json(200, { total: 1, inbounds: state.inbounds ?? [{ uuid: 'in-1', profileUuid: state.profiles[0].uuid, rawInbound: { privateKey: 'SECRET-REALITY-KEY' } }] });
     }
+    if (method === 'GET' && path === '/api/hosts') return needScope('hosts:read') ?? (state.hostsFail ? json(500) : null) ?? json(200, [{ remark: 'DE 1' }, { remark: 'FI' }]);
     if (method === 'GET' && path === '/api/nodes') return needScope('nodes:read') ?? json(200, state.nodes);
     if (method === 'POST' && path === '/api/nodes') {
       const denied = needScope('nodes:write');
@@ -110,6 +113,8 @@ export function fakePanel(opts: { base?: string } = {}) {
     }
     if (method === 'GET' && path === '/api/users') {
       if (state.usersListFails) return json(500);
+      const denied = needScope('users:read');
+      if (denied) return denied;
       const q = new URLSearchParams(search);
       const start = Number(q.get('start') ?? 0);
       return json(200, { total: state.users.length, users: state.users.slice(start, start + Number(q.get('size') ?? 100)) });

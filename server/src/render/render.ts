@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { shellQuote } from '../util.ts';
 import Handlebars from 'handlebars';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import type { Topology } from '../topology/types.ts';
+import { isAdopted, type Topology } from '../topology/types.ts';
 import { buildContext, effectiveRoles, placedRoles, variableName } from './context.ts';
 
 export interface RenderedFile {
@@ -141,11 +141,12 @@ export function renderRole(topology: Topology, registry: ModuleRegistry, serverI
   };
 }
 
+/** Стеки по шаблонам Orbit. Принятых ролей здесь нет: иначе план, обновления или удаление стеков тронули бы чужую установку. */
 export function renderTopology(topology: Topology, registry: ModuleRegistry, pins: ImagePin[] = []): DesiredState {
   const servers: DesiredState['servers'] = {};
   for (const s of topology.servers) {
     const stacks: RenderedStack[] = [];
-    for (const r of effectiveRoles(topology, registry, s)) {
+    for (const r of effectiveRoles(topology, registry, s).filter((x) => !isAdopted(s, x))) {
       const st = renderRole(topology, registry, s.id, r, pins);
       if (st) stacks.push(st);
     }

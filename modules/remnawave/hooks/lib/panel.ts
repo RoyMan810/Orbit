@@ -189,6 +189,16 @@ export class PanelClient {
       throw e;
     }
   }
+  /** false: 403, у токена нет права на запрос. 401 (токен отозван или истёк) и прочие отказы бросаются. */
+  async permitted(token: string, path: string): Promise<boolean> {
+    try {
+      await this.call('GET', path, { token });
+      return true;
+    } catch (e) {
+      if (e instanceof PanelError && e.status === 403) return false;
+      throw e;
+    }
+  }
   async keygen(token: string): Promise<string> {
     return (await this.call<{ secretKey: string }>('GET', '/api/keygen', { token })).secretKey;
   }
@@ -225,6 +235,10 @@ export class PanelClient {
   /** Inbound всех профилей вместе с rawInbound (секреты!): только для разбора портов хуком firewall, дальше не передавать. */
   async inboundsRaw(token: string): Promise<{ uuid: string; profileUuid: string; tag?: string; port?: number; rawInbound?: unknown }[]> {
     return (await this.call<{ inbounds: { uuid: string; profileUuid: string; tag?: string; port?: number; rawInbound?: unknown }[] }>('GET', '/api/config-profiles/inbounds', { token })).inbounds;
+  }
+  /** Имена хостов (remark). */
+  async listHosts(token: string): Promise<string[]> {
+    return ((await this.call<{ remark: string }[]>('GET', '/api/hosts', { token })) ?? []).map((h) => h.remark);
   }
   // TODO(не проверено на стенде): форма ответа GET /api/nodes (ожидается массив), поля uuid/name/address/port/isConnected (по контракту 3.4.21)
   async listNodes(token: string): Promise<PanelNode[]> {

@@ -65,6 +65,9 @@ export function fakeKomodo() {
     }),
     createVariable: rec('createVariable', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
     updateVariableValue: rec('updateVariableValue', (p: { name: string; value: string }) => void variables.set(p.name, p.value)),
+    deleteVariable: rec('deleteVariable', (name: string) => {
+      if (!variables.delete(name)) throw new KomodoError('/write', 500, 'no variable found with given name');
+    }),
     listAlerters: rec('listAlerters', () => [...alerters.keys()].map((name) => ({ id: `id-${name}`, name }))),
     getAlerter: rec('getAlerter', (n: string) => ({ name: n, config: structuredClone(alerters.get(n)) })),
     createAlerter: rec('createAlerter', (n: string, config: Record<string, unknown>) => void alerters.set(n, structuredClone(config))),

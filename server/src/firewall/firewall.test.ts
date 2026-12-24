@@ -134,6 +134,17 @@ describe('шаг firewall.apply в плане', () => {
     expect(s.data!.remove).toEqual([]);
     expect((s.data!.add as { comment: string }[]).map((a) => a.comment)).toEqual(['orbit:ingress']);
   });
+  it('внешний ingress: действующие правила 80 и 443 сохраняются, об отсутствующих предупреждение', () => {
+    const t = topo();
+    t.servers.find((x) => x.id === 'main')!.ingress = 'external';
+    const run = (rules: string[], topology = t) => plan({ main: info({ state: { ...enabled, enabled: false, rules: rules.map((r) => parseRule(r)) } }) }, topology);
+    expect(run(['ufw allow 443/tcp']).warnings!.join()).toContain('правила UFW для 80/tcp не найдены');
+    const both = run(['ufw allow 80/tcp', 'ufw allow from 192.0.2.7 to any port 443 proto tcp']);
+    expect(both.warnings?.join() ?? '').not.toContain('внешний ingress');
+    expect(fwStep(both)!.data!.remove).toEqual([]);
+    expect(run(['ufw allow 80/tcp', 'ufw deny 443/tcp']).warnings!.join()).toContain('443/tcp не найдены');
+    expect(run([], topo()).warnings?.join() ?? '').not.toContain('внешний ingress');
+  });
   it('UFW включён, но incoming не deny: шаг есть, опасный; IPv6 выключен: предупреждение', () => {
     const enabledAllow = { ...state(), rules: [], enabled: true, defaults: { incoming: 'allow', outgoing: 'allow', routed: 'deny' }, ipv6: false };
     const p = plan({ main: info({ state: enabledAllow, desired: [] }) });
@@ -226,6 +237,11 @@ describe('применение firewall.apply', () => {
     await collectFirewall({ client: kk.api as never, registry: registry().registry, topology: t }, ['sub']).catch(() => {});
     expect(log.map((x) => [x.kind, x.terminal])).toEqual([['check', 'orbit-firewall-check'], ['read', 'orbit-firewall-read']]);
   });
+  it('связь пропала посреди применения: исход неизвестен, сказано про таймер', async () => {
+    const r = await run({ apply: () => { throw new TypeError('terminated'); } });
+    expect(r.status).toBe('unknown');
+    expect(r.error).toMatch(/сервер не ответил \(terminated\).*таймер отката/);
+  });
   it('apply код 1: без метки правила не менялись (failed), с меткой исход неизвестен; код null: unknown', async () => {
     const a = await run({ apply: () => ({ lines: ['apt: нет сети'], exitCode: 1 }) });
     expect(a.status).toBe('failed');
@@ -277,6 +293,14 @@ describe('проверка снаружи', () => {
       state: state({ docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'a', port: 8082, proto: 'tcp', host_ip: '0.0.0.0' }, { container: 'a', port: 443, proto: 'tcp', host_ip: '::' }, { container: 'b', port: 9000, proto: 'tcp', host_ip: '127.0.0.1' }] } }),
     });
     expect(expectations(f, '203.0.113.12', '10.0.0.9').map((x) => `${x.port}/${x.proto}:${x.expect}`)).toEqual(['443/tcp:open', '2222/tcp:closed', '8082/tcp:closed']);
+    // чужой nginx в контейнере: вход сайтов открыт намеренно
+    const own = info({ desired: [], state: state({ docker: { backend: 'iptables', ip_forward: true, published: [443, 8443].map((port) => ({ container: 'nginx', port, proto: 'tcp' as const, host_ip: '0.0.0.0' })) } }) });
+    expect(expectations(own, '203.0.113.12', null).map((x) => x.port)).toEqual([8443]);
+    // администратор открыл 443 одному адресу, а Docker открывает всем
+    own.state!.rules = [{ port: 443, proto: 'tcp', from: '192.0.2.7', comment: null, v6: false, raw: 'ufw allow from 192.0.2.7 to any port 443 proto tcp', delete_argv: null }];
+    expect(expectations(own, '203.0.113.12', null).map((x) => x.port)).toEqual([443, 8443]);
+    own.state!.rules[0].raw = 'ufw deny from 192.0.2.7 to any port 443 proto tcp';
+    expect(expectations(own, '203.0.113.12', null).map((x) => x.port)).toEqual([8443]);
   });
   it('адрес мониторинга в каноне и внутри CIDR источника: порт не проверяется как closed', () => {
     const f = info({ desired: [{ port: 9100, proto: 'tcp', from: '10.0.0.0/24', tag: 'mon' }, { port: 2222, proto: 'tcp', from: '10.1.0.0/24', tag: 'n' }] });

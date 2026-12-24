@@ -9,7 +9,11 @@ export interface Issue {
   hint: string;
 }
 
-export interface TServer { id: string; address?: string; roles: string[]; ingress?: string; role_config?: Record<string, Record<string, unknown>> }
+/** Чужой ingress на сервере принятой установки; то же значение, что в server/src/topology/types.ts (Docker-сборка консоли сервер не видит). */
+export const EXTERNAL_INGRESS = 'external';
+/** Запись принятого compose-проекта: приходит готовой из обнаружения, Console её не собирает. */
+export interface AdoptedEntry { project: string; run_directory: string; files: string[]; level: 'observe' | 'manage'; roles: Record<string, unknown> }
+export interface TServer { id: string; address?: string; roles: string[]; ingress?: string; adopted?: AdoptedEntry[]; adopted_static?: { role: string; root: string }[]; role_config?: Record<string, Record<string, unknown>> }
 export interface TModule { version?: string; auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
 export interface TLink { id: string; kind: 'cascade'; from: string; to: string; outbound: 'vless' | 'hysteria2'; bridge_port: number; expected_exit_ip: string; thresholds?: Thresholds; service_user?: string }
 export interface Thresholds { failure?: number; success?: number }
@@ -130,7 +134,7 @@ export function secretUiSchema(schema: Record<string, unknown>, value: unknown, 
   return ui;
 }
 
-/** Добавляет роль серверу (без дублей) либо убирает её вместе с role_config. Возвращает новую топологию. */
+/** Добавляет роль серверу (без дублей) либо убирает её вместе с role_config и записью о принятии. Возвращает новую топологию. */
 export function setRole(t: Topology, serverId: string, role: string, on: boolean): Topology {
   return {
     ...t,
@@ -140,9 +144,88 @@ export function setRole(t: Topology, serverId: string, role: string, on: boolean
       const left = omit(s.role_config ?? {}, role) as Record<string, Record<string, unknown>>;
       const next = { ...s, roles: s.roles.filter((r) => r !== role) };
       if (s.role_config) next.role_config = left;
+      if (s.adopted) next.adopted = s.adopted.map((a) => ({ ...a, roles: omit(a.roles, role) })).filter((a) => Object.keys(a.roles).length);
+      if (s.adopted_static) next.adopted_static = s.adopted_static.filter((a) => a.role !== role);
+      // внешний ingress допустим только рядом с принятой установкой (R4)
+      if (s.ingress === EXTERNAL_INGRESS && !next.adopted?.length && !next.adopted_static?.length) delete next.ingress;
       return next;
     }),
   };
+}
+
+// Принятие существующих установок (ТЗ 15)
+export const adoptedProject = (s: TServer | undefined, role: string): string | undefined => s?.adopted?.find((a) => Object.hasOwn(a.roles, role))?.project ?? s?.adopted_static?.find((a) => a.role === role)?.root;
+const ownerOf = (modules: ModuleInfo[], role: string) => modules.find((m) => m.roles.some((r) => r.name === role));
+
+const domainKeysOf = (m: ModuleInfo | undefined, role: string): string[] => [m?.roles.find((r) => r.name === role)?.expose ?? []].flat().flatMap((e) => (e as { domain_key?: string }).domain_key ?? []);
+
+/** Убирает роль; если она была принята, убирает её домены и выключает модуль без ролей и параметров: его обязательные параметры не дали бы сохранить черновик. */
+export function removeRole(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {
+  const was = adoptedProject(t.servers.find((s) => s.id === serverId), role) !== undefined;
+  const next = setRole(t, serverId, role, false);
+  const m = ownerOf(modules, role);
+  if (!was || !m) return next;
+  if (!next.servers.some((s) => s.roles.includes(role))) next.domains = domainKeysOf(m, role).reduce((d, k) => omit(d, k) as Record<string, string>, next.domains);
+  if (next.servers.some((s) => m.roles.some((r) => s.roles.includes(r.name))) || Object.keys(next.modules[m.id]?.config ?? {}).length) return next;
+  return { ...next, modules: omit(next.modules, m.id) as Record<string, TModule> };
+}
+
+/** Роль, которая уже стоит на сервере и этой установке не принадлежит: принять вторую значило бы вытеснить первую. */
+export const roleTaken = (s: TServer | undefined, owner: string, roles: string[]): string | undefined => roles.find((r) => s?.roles.includes(r) && adoptedProject(s, r) !== owner);
+
+/** Записывает принятые роли в черновик: сервер, роли, внешний ingress, модули (и бэкап), домен, если на сервере он найден один. */
+export function adoptRoles(t: Topology, modules: ModuleInfo[], serverId: string, what: { entry: AdoptedEntry } | { static: { role: string; root: string } }, domains: Record<string, string[]>): Topology {
+  const roles = 'entry' in what ? Object.keys(what.entry.roles) : [what.static.role];
+  let next = t.servers.some((s) => s.id === serverId) ? t : { ...t, servers: [...t.servers, { id: serverId, roles: [] }] };
+  for (const r of roles) next = setRole(next, serverId, r, true);
+  const exposes = roles.flatMap((role) => domainKeysOf(ownerOf(modules, role), role).map((key) => ({ role, key })));
+  next = {
+    ...next,
+    servers: next.servers.map((s) => {
+      if (s.id !== serverId) return s;
+      const x = { ...s };
+      if ('entry' in what) x.adopted = [...(s.adopted ?? []).filter((a) => a.project !== what.entry.project), what.entry];
+      else x.adopted_static = [...(s.adopted_static ?? []).filter((a) => a.role !== what.static.role), what.static];
+      if (!s.ingress && exposes.length) x.ingress = EXTERNAL_INGRESS;
+      return x;
+    }),
+  };
+  const enable = modules.filter((m) => m.roles.some((r) => roles.includes(r.name) || r.placement === 'has-backup'));
+  next.modules = { ...Object.fromEntries(enable.map((m) => [m.id, {}])), ...next.modules };
+  for (const { role, key } of exposes) if (!next.domains[key] && domains[role]?.length === 1) next = setDomain(next, key, domains[role][0]);
+  return next;
+}
+/** Расхождение принятой установки (GET /api/adoption/drift). */
+export interface DriftItem { id: string; project: string | null; stack: string | null; text: string; accept: 'record' | 'draft' | 'repin' | null; restore: 'env' | 'pin' | 'plan' | null; entry?: AdoptedEntry; pin?: { module: string; image: string } }
+export interface ServerDrift { server: string; at: string | null; error: { at: string; message: string } | null; items: DriftItem[]; risks: string[] }
+
+/** «Принять» новый состав проекта: запись меняется в черновике, действует после плана. */
+export const replaceAdopted = (t: Topology, serverId: string, entry: AdoptedEntry): Topology => ({
+  ...t, servers: t.servers.map((s) => (s.id !== serverId ? s : { ...s, adopted: s.adopted?.map((a) => (a.project === entry.project ? { ...entry, level: a.level } : a)) })),
+});
+
+export const setLevel = (t: Topology, serverId: string, project: string, level: AdoptedEntry['level']): Topology => ({
+  ...t, servers: t.servers.map((s) => (s.id === serverId ? { ...s, adopted: s.adopted?.map((a) => (a.project === project ? { ...a, level } : a)) } : s)),
+});
+/** Возвращает в черновик принятый проект, снятие которого ещё не применено: запись, параметры ролей и модулей, домены. */
+export function restoreAdopted(t: Topology, applied: Topology, modules: ModuleInfo[], serverId: string, entry: AdoptedEntry): Topology {
+  const next = adoptRoles(t, modules, serverId, { entry }, {});
+  const was = applied.servers.find((s) => s.id === serverId);
+  for (const role of Object.keys(entry.roles)) {
+    const m = ownerOf(modules, role);
+    if (m && !t.modules[m.id] && applied.modules[m.id]) next.modules[m.id] = applied.modules[m.id];
+    for (const k of domainKeysOf(m, role)) if (!next.domains[k] && applied.domains[k]) next.domains = { ...next.domains, [k]: applied.domains[k] };
+    const config = was?.role_config?.[role];
+    if (config) next.servers = next.servers.map((s) => (s.id === serverId ? { ...s, role_config: { ...s.role_config, [role]: config } } : s));
+  }
+  return next;
+}
+export interface DiscoveredProject { name: string; status: 'recognized' | 'partial' | 'unrecognized'; notes: string[] }
+/** Почему «Управление» недоступно; null: доступно. */
+export function manageRefusal(a: AdoptedEntry, found: DiscoveredProject | undefined): string | null {
+  if (Object.keys(a.roles).length > 1) return 'в проекте несколько ролей';
+  if (!found) return 'сначала выполните обнаружение';
+  return found.status !== 'recognized' ? `проект распознан не полностью: ${found.notes.join('; ')}` : null;
 }
 
 /** Ключи доменов, нужные размещённым ролям (domain_key из expose), плюс уже заданные. */
@@ -183,7 +266,11 @@ export interface FirewallState {
   installed: boolean; enabled: boolean; ipv6: boolean | null;
   defaults: { incoming: string; outgoing: string; routed: string } | null;
   sshd_ports: number[]; rollback_armed: boolean; rules: ObservedRule[];
-  docker: { backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[] } | null;
+  docker: {
+    backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[];
+    user_chain?: { v4: string[] | null; v6: string[] | null };
+    after?: { v4: { block: string[] | null }; v6: { block: string[] | null } };
+  } | null;
 }
 export interface CheckResult { address: string; port: number; proto: 'tcp' | 'udp'; expect: 'open' | 'closed'; result: 'open' | 'closed' | 'filtered-pass' | 'unknown' }
 export interface FirewallServer {
@@ -209,7 +296,45 @@ export function checkVerdict(c: CheckResult): 'ok' | 'mismatch' | 'unknown' {
   return c.result === 'open' || c.result === 'filtered-pass' ? 'ok' : 'mismatch';
 }
 
-type FwPerServer = { manage?: boolean; delete_foreign?: string[]; [k: string]: unknown };
+export interface ClosePort { port: number; proto: 'tcp' | 'udp'; allow_from?: string[] }
+export interface DockerPortRow {
+  port: number; proto: 'tcp' | 'udp';
+  publications: { container: string; host_ip: string }[];
+  /** Наблюдаемое: closed, когда в живой DOCKER-USER есть DROP порта. */
+  state: 'closed' | 'open' | 'unknown';
+  /** Запись черновика close_published. */
+  entry: ClosePort | undefined;
+}
+/** Порты Docker для экрана: опубликованные, отмеченные в черновике и оставшиеся в блоке Orbit на сервере. */
+export function dockerPortRows(o: FirewallState, close: ClosePort[] = []): DockerPortRow[] {
+  const d = o.docker;
+  if (!d) return [];
+  const drop = (lines: string[] | null | undefined) => (lines ?? []).flatMap((l) => {
+    const m = / -p (tcp|udp) .*--ctorigdstport (\d+)( .*)? -j DROP$/.exec(l);
+    return m ? [{ proto: m[1] as 'tcp' | 'udp', port: Number(m[2]) }] : [];
+  });
+  const key = (p: { port: number; proto: string }) => `${p.port}/${p.proto}`;
+  const closed4 = new Set(drop(d.user_chain?.v4).map(key));
+  const closed6 = new Set(drop(d.user_chain?.v6).map(key));
+  const all = new Map([...d.published, ...close, ...drop(d.after?.v4.block), ...drop(d.after?.v6.block)].map((p) => [key(p), { port: p.port, proto: p.proto }]));
+  return [...all].map(([k, p]) => ({
+    ...p,
+    publications: d.published.filter((x) => key(x) === k),
+    state: !d.user_chain ? 'unknown' : d.backend === 'iptables' && closed4.has(k) && (o.ipv6 === false || d.user_chain.v6 === null || closed6.has(k)) ? 'closed' : 'open',
+    entry: close.find((x) => key(x) === k),
+  }));
+}
+/** Флажок порта: снятие убирает запись, установка добавляет без allow_from; чужие записи не меняются. */
+export function toggleClose(list: ClosePort[] = [], port: number, proto: ClosePort['proto'], on: boolean): ClosePort[] {
+  const has = list.some((c) => c.port === port && c.proto === proto);
+  return on ? (has ? list : [...list, { port, proto }]) : list.filter((c) => c.port !== port || c.proto !== proto);
+}
+
+/** Кому порт остаётся открыт; пустой список: адреса администратора. */
+export const setCloseAllow = (list: ClosePort[] = [], port: number, proto: ClosePort['proto'], allow: string[]): ClosePort[] =>
+  list.map((c) => (c.port !== port || c.proto !== proto ? c : { port, proto, ...(allow.length ? { allow_from: allow } : {}) }));
+
+type FwPerServer = { manage?: boolean; delete_foreign?: string[]; close_published?: ClosePort[]; [k: string]: unknown };
 export const fwPerServer = (t: Topology, id: string): FwPerServer => ((t.firewall.per_server as Record<string, FwPerServer> | undefined)?.[id] ?? {});
 /** Копия топологии с изменённым firewall.per_server.<id>. */
 export function setFwPerServer(t: Topology, id: string, patch: FwPerServer): Topology {
@@ -237,10 +362,10 @@ export const effectivePoints = (t: Topology, candidates: string[]): string[] => 
 const TG_TOKEN = /^[0-9]{3,20}:[A-Za-z0-9_-]{20,128}$/;
 const TG_CHAT = /^(-?[0-9]{1,20}|@[A-Za-z0-9_]{3,64})$/;
 /** Проверка полей Telegram до отправки (те же правила, что у сервера): текст ошибки по-русски или null. Пустой токен допустим: остаётся прежний. */
-export function telegramFormError(token: string, chat: string, topic: string): string | null {
+export function telegramFormError(token: string, chat: string, ...topics: string[]): string | null {
   if (token && !TG_TOKEN.test(token)) return 'Токен бота выглядит неверно: ожидается вид 123456:ABC-DEF…';
   if (!TG_CHAT.test(chat)) return 'Chat ID: число (для групп с минусом) или @имя канала.';
-  if (topic.trim() && !(Number.isInteger(Number(topic)) && Number(topic) >= 1)) return 'Topic ID: целое число от 1.';
+  if (topics.some((x) => x.trim() && !(Number.isInteger(Number(x)) && Number(x) >= 1))) return 'Topic ID: целое число от 1.';
   return null;
 }
 /** Включает/снимает отметку «удалить» у чужого правила. */
@@ -339,7 +464,10 @@ export interface BackupsData {
   servers: { server: string; running: boolean; controller: boolean; backups: BackupCopy[] }[]; orphans: BackupCopy[];
 }
 export interface TransferItem { id: number; file: string; source: string; bytes: number; created_at: string }
+/** Принятая установка с этим образом. */
+export interface AdoptedVersion { stack: string; server: string; project: string; level: 'observe' | 'manage'; pinned: boolean; /** Работает не та версия, которую закрепил Orbit. */ drifted: boolean; /** Когда версию видело обнаружение; null: она закреплена. */ seen_at: string | null; built: boolean; tag: string | null; digest: string | null; outdated: boolean }
 export interface UpdateImage {
+  adopted: AdoptedVersion[];
   image: string; role: string; current_tag: string | null; current_digest: string | null; pin_id: number | null;
   available_tag: string | null; available_digest: string | null; verified: boolean; checked_at: string | null; error: string | null;
   status: 'current' | 'update_available' | 'unknown' | 'unused';

@@ -12,8 +12,8 @@
       "properties": {
         "name": { "$ref": "#/definitions/name" },
         "container": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$", "description": "Имя контейнера БД (docker exec)" },
-        "database": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
-        "user": { "type": "string", "pattern": "^[a-zA-Z0-9_]+$" },
+        "database": { "type": "string", "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" },
+        "user": { "type": "string", "pattern": "^[a-zA-Z0-9_][a-zA-Z0-9_-]*$" },
         "verify_image": { "type": "string", "description": "verify: образ postgres того же digest для временного восстановления" },
         "verify_tables": { "type": "array", "items": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$" }, "description": "verify: таблицы, которые должны быть непустыми" },
         "migrations_table": { "type": "string", "pattern": "^[a-zA-Z0-9_.]+$", "description": "verify: таблица ревизии миграций (_prisma_migrations, alembic_version)" }
@@ -76,7 +76,8 @@
           "properties": {
             "status": { "enum": ["sent", "failed", "disabled"] },
             "parts": { "type": "integer" },
-            "error": { "type": "string", "description": "Без токена и без полного ответа Telegram (в ответе имя чата)" }
+            "error": { "type": "string", "description": "Без токена и без полного ответа Telegram (в ответе имя чата)" },
+            "topic_failed": { "const": true, "description": "Telegram отклонил тему thread_id: части отправлены в чат без темы" }
           }
         },
         "checks": {
@@ -100,6 +101,7 @@
           "description": "restore: сравнение compare_files из копии с текущими по хешу; эти файлы не перезаписываются",
           "items": { "type": "object", "required": ["name", "same"], "properties": { "name": { "type": "string" }, "same": { "type": "boolean" } } }
         },
+        "moved": { "type": "array", "items": { "type": "string" }, "description": "restore: контейнеры, у которых после запуска сменился адрес в сети Docker" },
         "error": { "type": "string" },
         "exists": { "type": "boolean", "description": "get: файл с таким именем уже есть в /archive и не перезаписан; sha256 в итоге его, а не скачанного" }
       }

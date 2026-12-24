@@ -1,8 +1,9 @@
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
-import type { FirewallDecl } from '../modules/registry.ts';
+import { loadModules, type FirewallDecl } from '../modules/registry.ts';
 import { effectiveRoles } from '../render/context.ts';
-import { parseStoredTopology, type Topology } from './types.ts';
+import { parseStoredTopology, type AdoptedProject, type Topology } from './types.ts';
 import { validateTopology } from './validate.ts';
 
 const reg = fixtureRegistry();
@@ -52,6 +53,12 @@ describe('validateTopology: expose.routes', () => {
   it('R4: роль-цель маршрута на другом сервере', () => {
     const issues = check(withCabinet('test-cabinet-api'));
     expect(issues[0]).toMatchObject({ rule: 'R4', path: 'servers[0].roles', severity: 'error', hint: 'Разместите роль test-cabinet-api на том же сервере.' });
+  });
+  it('принятая роль: пути направляет ingress администратора, роль-цель может стоять где угодно', () => {
+    const t = withCabinet('test-node');
+    t.servers[1] = { id: 'other', address: '203.0.113.12', roles: ['test-cabinet'], ingress: 'external', adopted_static: [{ role: 'test-cabinet', root: '/srv/cabinet' }] };
+    t.servers[0].roles = ['controller', 'ingress'];
+    expect(check(t).filter((i) => i.message.includes('направляет часть путей'))).toEqual([]);
   });
   it('на том же сервере без замечаний', () => {
     const t = withCabinet('test-node');
@@ -352,6 +359,7 @@ describe('M5: link-from, мониторинг, схема', () => {
   });
   it('R8: одна точка и точка на сервере с нодой дают предупреждение, неизвестная точка ошибку', () => {
     const t = twoServers();
+    t.servers[2].address = '203.0.113.99';
     t.monitoring = { points: ['ctl'] };
     expect(check(t).filter((i) => i.rule === 'R8').map((i) => i.severity)).toEqual(['warning']);
     t.monitoring = { points: ['ctl', 'ru1'] };
@@ -365,8 +373,18 @@ describe('M5: link-from, мониторинг, схема', () => {
     t.monitoring = { points: ['zz'] };
     expect(check(t).some((i) => i.severity === 'error' && i.path === 'monitoring.points[0]')).toBe(true);
   });
+  it('R8: точка без адреса при каскаде: C1 и C2 не идут, без каскада предупреждения нет', () => {
+    const t = twoServers();
+    delete t.servers[0].address;
+    const seen = () => check(t).filter((i) => i.message.includes('C1 и C2')).map((i) => [i.rule, i.path]);
+    expect(seen()).toEqual([['R8', 'servers[0].address']]);
+    t.links = [];
+    expect(seen()).toEqual([]);
+  });
+
   it('R8: пустые points: проверяются серверы с ролью monitoring', () => {
     const t = twoServers();
+    t.servers[2].address = '203.0.113.99';
     t.servers[2].roles = ['test-node', 'monitoring'];
     reg.roleOwner('test-node')!.role.avoid_monitoring_point = true;
     t.monitoring = { points: [] };
@@ -413,5 +431,190 @@ describe('validateTopology: расписание бэкапов и тексты 
   it('ошибка схемы по-русски', () => {
     const t = { ...singleServer(), maintenance: { update_window_minutes: -5 } } as unknown as Topology;
     expect(check(t)).toMatchObject([{ path: 'maintenance.update_window_minutes', message: expect.stringContaining('не меньше 0') }]);
+  });
+});
+
+/** Пример ТЗ 6: сервер ext1 с внешним ingress и принятой панелью. */
+function adoptedTopology(patch: Partial<AdoptedProject> = {}): Topology {
+  const t = singleServer();
+  t.servers.push({
+    id: 'ext1',
+    address: '203.0.113.30',
+    roles: ['test-node'],
+    ingress: 'external',
+    adopted: [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-node': { containers: ['remnawave', 'remnawave-db'] } }, ...patch }],
+  });
+  t.modules['test-node'] = {};
+  return t;
+}
+
+describe('validateTopology: обязательные параметры принятых ролей (стенд M7)', () => {
+  const real = loadModules(join(import.meta.dirname, '../../../modules'));
+  const topology = (): Topology => {
+    const t = singleServer();
+    const adopt = (project: string, role: string): AdoptedProject => ({ project, run_directory: `/opt/${project}`, files: ['docker-compose.yml'], level: 'observe', roles: { [role]: { containers: [project] } } });
+    t.servers = [
+      { id: 'main', address: '203.0.113.30', roles: ['panel', 'bot'], ingress: 'external', adopted: [adopt('remnawave', 'panel'), adopt('bedolaga', 'bot')] },
+      { id: 'n1', address: '203.0.113.31', roles: ['node'], adopted: [adopt('remnanode', 'node')] },
+    ];
+    t.modules = { remnawave: {}, bedolaga: {} };
+    return t;
+  };
+  const schema = (t: Topology) => validateTopology(t, real).filter((i) => i.rule === 'schema').map((i) => i.path);
+  it('у принятых ролей не требуются', () => expect(schema(topology())).toEqual([]));
+  it('у ролей Orbit требуются, в том числе рядом с принятыми', () => {
+    const t = topology();
+    t.servers.push({ id: 'n2', address: '203.0.113.32', roles: ['node'] });
+    t.servers[0].adopted!.pop();
+    expect(schema(t).sort()).toEqual(['modules.bedolaga.config', 'modules.bedolaga.config.bot_token', 'servers[2].role_config.node']);
+  });
+  it('заданные значения проверяются и у принятых', () => {
+    const t = topology();
+    t.servers[1].role_config = { node: { config_profile: 'не uuid' } };
+    expect(schema(t)).toEqual(['servers[1].role_config.node.config_profile']);
+  });
+});
+
+describe('validateTopology: CR-34', () => {
+  const paths = (t: Topology) => check(t).map((i) => `${i.rule}:${i.path}`);
+  const bridge = (patch: Partial<Topology['links'][number]> = {}) => {
+    const t = adoptedTopology();
+    t.links.push({ id: 'main-ext1', kind: 'cascade', from: t.servers[0].id, to: 'ext1', outbound: 'vless', bridge_port: 443, expected_exit_ip: '203.0.113.30', ...patch });
+    return t;
+  };
+  const r5 = (t: Topology) => paths(t).filter((x) => x.startsWith('R5'));
+  it('R5: каскад vless на 443 разрешён при внешнем ingress', () => expect(r5(bridge())).toEqual([]));
+  it('R5: 80 для каскада по-прежнему запрещён', () => expect(r5(bridge({ bridge_port: 80 }))).toEqual(['R5:servers[1].roles']));
+  it('R5: 443 одновременно у каскада и у роли запрещён', () => {
+    const t = bridge();
+    t.servers[1].role_config = { 'test-node': { node_port: 443 } };
+    expect(r5(t)).toEqual(['R5:servers[1].roles']);
+  });
+
+  const withStatic = (list: { role: string; root: string }[]) => {
+    const t = adoptedTopology();
+    t.servers[1].roles.push('test-sub');
+    t.servers[0].roles = t.servers[0].roles.filter((x) => x !== 'test-sub');
+    t.servers[1].adopted_static = list;
+    return t;
+  };
+  it('роль, установленная файлами, проходит, в том числе без adopted', () => {
+    const t = withStatic([{ role: 'test-sub', root: '/srv/site' }]);
+    expect(check(t)).toEqual([]);
+    delete t.servers[1].adopted;
+    expect(check(t)).toEqual([]);
+  });
+  it('R4: без внешнего ingress', () => {
+    const t = withStatic([{ role: 'test-sub', root: '/srv/site' }]);
+    delete t.servers[1].ingress;
+    expect(paths(t)).toContain('R4:servers[1].adopted_static[0]');
+  });
+  it('R1: роли нет, роль без сайта, повтор', () => {
+    expect(paths(withStatic([{ role: 'test-panel', root: '/srv/site' }]))).toEqual(['R1:servers[1].adopted_static[0].role']);
+    expect(paths(withStatic([{ role: 'test-node', root: '/srv/site' }]))).toContain('R1:servers[1].adopted_static[0].role');
+    expect(paths(withStatic([{ role: 'test-sub', root: '/a' }, { role: 'test-sub', root: '/b' }]))).toEqual(['R1:servers[1].adopted_static[1].role']);
+  });
+  it.each(['srv/site', '/srv/../etc', '/srv/a;id'])('схема отклоняет каталог %s', (root) => {
+    expect(check(withStatic([{ role: 'test-sub', root }]))).toMatchObject([{ rule: 'schema' }]);
+  });
+});
+
+describe('validateTopology: принятые установки', () => {
+  const paths = (t: Topology) => check(t).map((i) => `${i.rule}:${i.path}`);
+
+  it('пример ТЗ проходит', () => {
+    const t = singleServer();
+    t.servers = [{ id: 'ext1', address: '203.0.113.30', roles: ['test-panel'], ingress: 'external', adopted: [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-panel': { containers: ['remnawave', 'remnawave-db', 'remnawave-redis'] } } }] }];
+    t.modules = { 'test-panel': {} };
+    t.domains = { panel: 'panel.example.com' };
+    expect(check(t)).toEqual([]);
+  });
+  it('вложенные пути, @ и + в каталоге проходят', () => {
+    expect(check(adoptedTopology({ run_directory: '/home/u@h/a+b', files: ['docker-compose.yml', 'deploy/compose.prod.yml'] }))).toEqual([]);
+  });
+
+  it.each([
+    ['project с заглавной', { project: 'Remna' }],
+    ['project с дефисом в начале', { project: '-x' }],
+    ['относительный каталог', { run_directory: 'opt/remnawave' }],
+    ['.. в каталоге', { run_directory: '/opt/../etc' }],
+    ['пробел в каталоге', { run_directory: '/opt/a b' }],
+    ['; в каталоге', { run_directory: '/opt/a;id' }],
+    ['$( в каталоге', { run_directory: '/opt/$(id)' }],
+    ['перевод строки в каталоге', { run_directory: '/opt/a\n' }],
+    ['пустой список файлов', { files: [] }],
+    ['повтор файла', { files: ['a.yml', 'a.yml'] }],
+    ['абсолютный файл', { files: ['/etc/passwd'] }],
+    ['.. в файле', { files: ['../a.yml'] }],
+    ['пробел в файле', { files: ['a b.yml'] }],
+    ['; в файле', { files: ['a.yml;id'] }],
+    ['@ в файле', { files: ['a@b.yml'] }],
+    ['файл похож на ключ команды', { files: ['-rf'] }],
+    ['уровень вне списка', { level: 'full' }],
+    ['пустые роли', { roles: {} }],
+    ['пустой список контейнеров', { roles: { 'test-node': { containers: [] } } }],
+    ['повтор контейнера', { roles: { 'test-node': { containers: ['ab', 'ab'] } } }],
+    ['имя контейнера из одного знака', { roles: { 'test-node': { containers: ['a'] } } }],
+    ['$ в имени контейнера', { roles: { 'test-node': { containers: ['a$(id)'] } } }],
+    ['лишнее поле проекта', { extra: 1 }],
+    ['лишнее поле роли', { roles: { 'test-node': { containers: ['ab'], extra: 1 } } }],
+  ])('схема отклоняет: %s', (_name, patch) => {
+    const issues = check(adoptedTopology(patch as never));
+    expect(issues.length).toBeGreaterThan(0);
+    expect(issues.every((i) => i.rule === 'schema' && i.path.startsWith('servers[1].adopted[0]'))).toBe(true);
+  });
+
+  it('R4: external с ролью ingress', () => {
+    const t = adoptedTopology();
+    t.servers[1].roles.push('ingress');
+    expect(paths(t)).toEqual(['R4:servers[1].ingress']);
+  });
+  it.each([['нет adopted', undefined], ['пустой adopted', []]])('R4: external без принятой установки (%s)', (_name, adopted) => {
+    const t = adoptedTopology();
+    t.servers[1].adopted = adopted;
+    expect(paths(t)).toEqual(['R4:servers[1].ingress']);
+  });
+  it('R5: 443 занят ingress и при external', () => {
+    const t = adoptedTopology();
+    t.servers[1].role_config = { 'test-node': { node_port: 443 } };
+    expect(paths(t)).toContain('R5:servers[1].roles');
+  });
+
+  it('R1: роли проекта нет на сервере', () => {
+    const t = adoptedTopology({ roles: { 'test-panel': { containers: ['ab'] } } });
+    expect(paths(t)).toEqual(['R1:servers[1].adopted[0].roles.test-panel']);
+  });
+  it.each(['controller', 'ingress', 'dummy-agent', 'no-such'])('R1: роль %s принять нельзя', (role) => {
+    const t = adoptedTopology({ roles: { [role]: { containers: ['ab'] } } });
+    t.servers[1].roles.push(role);
+    t.modules['test-dummy'] = {};
+    expect(paths(t)).toContain(`R1:servers[1].adopted[0].roles.${role}`);
+  });
+  it('R1: автоматическую роль принять нельзя', () => {
+    const r = fixtureRegistry();
+    r.get('test-node')!.roles['test-node'].placement = 'has-backup';
+    expect(validateTopology(adoptedTopology(), r).map((i) => i.path)).toContain('servers[1].adopted[0].roles.test-node');
+  });
+
+  const second = (patch: Partial<AdoptedProject>) => {
+    const t = adoptedTopology();
+    t.servers[1].roles.push('dummy-agent', 'test-sub');
+    t.domains.subscription = 'sub2.example.com';
+    t.servers[0].roles = t.servers[0].roles.filter((x) => x !== 'test-sub');
+    t.servers[1].adopted!.push({ project: 'other', run_directory: '/opt/other', files: ['compose.yml'], level: 'observe', roles: { 'test-sub': { containers: ['sub'] } }, ...patch });
+    return check(t).filter((i) => i.path.startsWith('servers[1].adopted')).map((i) => `${i.rule}:${i.path}`);
+  };
+  it('два разных проекта проходят', () => expect(second({})).toEqual([]));
+  it('R1: роль в двух проектах', () => expect(second({ roles: { 'test-node': { containers: ['x1'] } } })).toEqual(['R1:servers[1].adopted[1].roles.test-node']));
+  it('R6: повтор project', () => expect(second({ project: 'remnawave' })).toEqual(['R6:servers[1].adopted[1].project']));
+  it('R6: повтор run_directory, в том числе с косой чертой в конце', () => expect(second({ run_directory: '/opt/remnawave/' })).toEqual(['R6:servers[1].adopted[1].run_directory']));
+  it('R6: повтор контейнера', () => expect(second({ roles: { 'test-sub': { containers: ['sub', 'remnawave'] } } })).toEqual(['R6:servers[1].adopted[1].roles.test-sub.containers[1]']));
+
+  it('R1: manage только при одной роли в проекте', () => {
+    expect(check(adoptedTopology({ level: 'manage' }))).toEqual([]);
+    const t = adoptedTopology({ level: 'manage', roles: { 'test-node': { containers: ['ab'] }, 'test-sub': { containers: ['cd'] } } });
+    t.servers[1].roles.push('test-sub');
+    t.servers[0].roles = t.servers[0].roles.filter((x) => x !== 'test-sub');
+    expect(paths(t)).toEqual(['R1:servers[1].adopted[0].level']);
   });
 });

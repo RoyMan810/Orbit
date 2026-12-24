@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { AdoptedList } from './Adopt.tsx';
 
 interface Server { id: string; name: string; status: 'online' | 'offline' | 'disabled' | 'unknown'; version: string | null; err: string | null }
 
@@ -65,6 +66,7 @@ export function Servers() {
           </tbody>
         </table>
       )}
+      <AdoptedList />
       <h3>Добавить сервер</h3>
       <form onSubmit={(e) => void add(e)}>
         <input value={name} onChange={(e) => setName(e.target.value)} placeholder="имя (a-z, 0-9, -)" pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" required />

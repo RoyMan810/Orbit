@@ -12,6 +12,7 @@ import { addRevision } from '../journal.ts';
 import { KomodoClient, KomodoError } from '../komodo/client.ts';
 import * as komodoAuth from '../komodo/auth.ts';
 import { routeOf } from '../auth/index.ts';
+import { formatMessage } from '../notifier/texts.ts';
 import { writeToken } from '../notifier/token.ts';
 import { controllerOptions, ensureControllerDraft } from '../topology/controller.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -388,12 +389,12 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     async (request, reply) => {
       const s = sess(request);
       const { token, chat_id, topic_id, lang } = request.body;
-      const text = lang === 'en' ? 'Orbit: test message. If you see it, notifications work.' : 'Orbit: тестовое сообщение. Если вы его видите, уведомления работают.';
+      const text = lang === 'en' ? '🧪 <b>Orbit test message</b>\n\nIf you see it, notifications work.' : formatMessage('test', {});
       try {
         const res = await deps.fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id, text, ...(topic_id ? { message_thread_id: topic_id } : {}) }),
+          body: JSON.stringify({ chat_id, text, parse_mode: 'HTML', ...(topic_id ? { message_thread_id: topic_id } : {}) }),
           redirect: 'error',
           signal: AbortSignal.timeout(10_000),
         });

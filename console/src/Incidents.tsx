@@ -22,6 +22,11 @@ function Table({ list, all }: { list: Incident[]; all: Incident[] }) {
     setErr(null);
     api<Detail>(`/api/incidents/${id}`).then((d) => { if (wanted.current === id) setDetail(d); }, (e: Error) => { if (wanted.current === id) setErr(e.message); });
   };
+  // ссылка из Telegram: /incidents/<id>
+  useEffect(() => {
+    const id = Number(location.pathname.split('/')[2]);
+    if (list.some((i) => i.id === id)) toggle(id);
+  }, []);
   if (!list.length) return <p>{t.none}</p>;
   const now = Date.now();
   return (

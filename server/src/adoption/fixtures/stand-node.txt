@@ -1,0 +1,23 @@
+# Фикстура формата read.sh. Со стенда (прототип этапа 0, M7): проекты, контейнеры, образы, монтирования, порты, метки compose, имена .env (часть).
+# Составлено руками: все id и хеши, env, метки version/source, digest, версии Docker, секции git, listen, web, static.
+### orbit:docker
+engine 28.5.2
+compose 5.8.1
+### orbit:projects
+[{"Name":"remnanode","Status":"running(1)","ConfigFiles":"/opt/remnanode/docker-compose.yml"}]
+### orbit:containers
+{"id":"32f0246ae63dd94c25b9de0c87b87c986d9df6059d4053bd7ace89918eee9008","name":"/remnanode","image":"remnawave/node:latest","image_id":"sha256:2c1162527b4679e88fe2accf0d24e440c7970fe39dbcbd010863972916a2eaff","created":"2026-12-23T20:34:07.996575093Z","started":"2026-12-23T20:34:13.866027607Z","status":"running","health":"","restarts":0,"network_mode":"host","ports":{},"mounts":[],"project":"remnanode","service":"remnanode","files":"/opt/remnanode/docker-compose.yml","dir":"/opt/remnanode","version_label":"","source_label":""}
+### orbit:env
+32f0246ae63dd94c25b9de0c87b87c986d9df6059d4053bd7ace89918eee9008	NODE_PORT	2222
+### orbit:images
+sha256:2c1162527b4679e88fe2accf0d24e440c7970fe39dbcbd010863972916a2eaff	["remnawave/node@sha256:b98d8951d30900a12a6330e404a05a3edcd09fc59a4e99c2fdcf02d91d07f4b8"]
+### orbit:files
+/opt/remnanode	/opt/remnanode/.env	-
+/opt/remnanode	/opt/remnanode/docker-compose.yml	924610a4db10cd5b79c33ade7fd6fd45f57dd875f6786c655a8947220e29b854
+### orbit:dotenv
+### orbit:git
+### orbit:listen
+443	*	rw-core	32f0246ae63dd94c25b9de0c87b87c986d9df6059d4053bd7ace89918eee9008
+### orbit:web
+### orbit:static
+### orbit:end

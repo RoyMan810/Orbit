@@ -121,7 +121,8 @@ export interface RoleSpec {
   checks?: string;
 }
 export interface RoleBackup {
-  postgres?: { name: string; container: string; database: string; user: string; verify_tables?: string[]; migrations_table?: string }[];
+  /** image: только у принятой роли (render/context.ts), образ её работающей БД. */
+  postgres?: { name: string; container: string; database: string; user: string; image?: string; verify_tables?: string[]; migrations_table?: string }[];
   /** Имена томов Docker (как в шаблоне стека). */
   volumes?: string[];
   /** Данные для восстановления: пути файлов и каталогов относительно run_directory стека (например data, uploads); каталоги заменяются целиком. */
@@ -130,6 +131,32 @@ export interface RoleBackup {
   compare_files?: string[];
   /** Контейнеры приложения, которые останавливаются на время восстановления. */
   stop?: string[];
+  /** Только у принятой роли: найденные пути на хосте вместо run_directory/<имя>. */
+  paths?: Record<string, string>;
+}
+export interface EnvParam { name: string; title: string; /** Регулярное выражение всего значения. */ pattern: string; /** Выбор вместо ввода. */ values?: string[]; secret?: boolean; /** О чём предупредить в форме и в плане. */ note?: string }
+/** Признаки роли для принятия существующей установки (ADR 0008). */
+export interface DetectRole {
+  /** Репозитории образа главного контейнера, без тега, docker.io и library. */
+  images: string[];
+  /** Значения метки org.opencontainers.image.source (образ, собранный на сервере). */
+  sources?: string[];
+  /** Переменная env контейнера с версией; должна быть в public_env. */
+  version_env?: string;
+  companions?: { images: string[]; kind: 'postgres' | 'other'; required: boolean }[];
+  /** Каталоги данных: имя из backup.files роли -> куда каталог смонтирован в главном контейнере. */
+  paths?: Record<string, string>;
+  /** Параметры .env принятой установки, которые Orbit может менять на уровне «Управление» (ТЗ 15). secret: имя из secrets роли, наружу не показывается. */
+  env?: EnvParam[];
+  /** Файлы, по которым узнаётся статика роли, раздаваемая своим веб-сервером (нужны все). */
+  static_files?: string[];
+}
+export interface DetectSpec {
+  /** Имена несекретных переменных: только их значения читаются на сервере. */
+  public_env?: string[];
+  /** Секрет, который администратор вводит при принятии: name из hook_secrets или secrets роли role. */
+  secret?: { name: string; role: string; title: string; description: string };
+  roles: Record<string, DetectRole>;
 }
 export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options' | 'checks';
 export interface ModuleManifest {
@@ -140,7 +167,7 @@ export interface ModuleManifest {
   provides?: Provision[];
   config_schema?: string;
   checks?: string;
-  detect?: Record<string, unknown>;
+  detect?: DetectSpec;
   hooks?: Partial<Record<HookName, string>>;
   /** Таймаут хука модуля, секунды (по умолчанию в runHook 60). */
   hooks_timeout_s?: number;
@@ -293,6 +320,17 @@ export function loadModules(dir: string): ModuleRegistry {
         }
       }
     }
+    for (const [rn, spec] of Object.entries(m.detect?.roles ?? {})) {
+      if (!m.roles[rn]) err(`detect.roles.${rn}`, `роль не объявлена в модуле "${m.id}"`);
+      for (const name of Object.keys(spec.paths ?? {})) if (!m.roles[rn]?.backup?.files?.includes(name)) err(`detect.roles.${rn}.paths`, `"${name}" нет в backup.files роли`);
+      for (const e of spec.env ?? []) {
+        if (e.secret && !m.roles[rn]?.stack?.secrets?.includes(e.name)) err(`detect.roles.${rn}.env`, `секрет "${e.name}" не объявлен в stack.secrets роли`);
+        try { new RegExp(e.pattern); } catch { err(`detect.roles.${rn}.env`, `"${e.name}": неверное регулярное выражение`); }
+      }
+    }
+    const ask = m.detect?.secret;
+    const holder = ask && m.roles[ask.role]?.stack;
+    if (ask && ![...(holder?.secrets ?? []), ...(holder?.hook_secrets ?? [])].includes(ask.name)) err('detect.secret', `секрет "${ask.name}" не объявлен у роли "${ask.role}"`);
     for (const [h, rel] of Object.entries(m.hooks ?? {})) checkFile(`hooks.${h}`, rel);
     for (const k of ['checks', 'images', 'compatibility'] as const) if (m[k]) checkFile(k, m[k]);
     if (m.config_schema) {

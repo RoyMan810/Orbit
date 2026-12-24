@@ -67,6 +67,15 @@ describe('KomodoClient', () => {
     expect((await b).exitCode).toBe(0);
   });
 
+  it('executeTerminal: длинная команда уходит короткими строками без потерь (стенд M7)', async () => {
+    const f = mockFetch(new Response('__KOMODO_EXIT_CODE:0\n'));
+    const command = `echo 'я${'x'.repeat(20_000)}' | wc -c`;
+    await keyClient.executeTerminal('srv', command);
+    const sent = (JSON.parse(f.mock.calls[0][1].body) as { command: string }).command;
+    expect(Math.max(...sent.split('\n').map((l) => l.length))).toBeLessThan(1100);
+    expect(Buffer.from(/^eval "\$\(echo '([A-Za-z0-9+/=\n]+)' \| base64 -d\)"$/.exec(sent)![1], 'base64').toString()).toBe(command);
+  });
+
   it('executeTerminal: тело запроса и разбор потока', async () => {
     const f = mockFetch(new Response('Linux x\n__KOMODO_EXIT_CODE:0\n'));
     expect(await keyClient.executeTerminal('srv', 'uname -a')).toEqual({ lines: ['Linux x'], exitCode: 0 });

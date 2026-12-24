@@ -7,8 +7,10 @@ import { parse } from 'yaml';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { enqueue } from '../notifier/queue.ts';
+import { knownVersions } from '../adoption/version.ts';
 import { appliedTopology } from '../backup/run.ts';
 import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, loadControllerCompat } from './controller-compat.ts';
+import { stacksUsing } from './module-update.ts';
 import { currentOf, readLock } from './pins.ts';
 
 type Fetch = typeof fetch;
@@ -144,6 +146,15 @@ export function updatableModules(db: Db, registry: ModuleRegistry): string[] {
   return Object.keys(t?.modules ?? {}).filter((m) => registry.get(m)?.updates?.sources.length);
 }
 
+/** Версия, с которой сравнивается доступная: у образа только принятых ролей самая старая из работающих, иначе та, что ставит Orbit. */
+function inUse(d: VersionDeps, moduleId: string, image: string) {
+  const cur = currentOf(d.db, d.registry, moduleId, image);
+  const t = appliedTopology(d.db);
+  if (!cur || !t || stacksUsing(t, d.registry, moduleId, image).length) return cur;
+  const seen = knownVersions(d.db, d.registry, t, moduleId, image).flatMap((i) => i.current ?? []);
+  return seen.length ? { ...cur, ...seen.reduce((a, b) => (isOlder(b.tag, a.tag) ? b : a)) } : cur;
+}
+
 export interface CheckSummary { checked: number; errors: number; rate_limited: boolean }
 
 /** Проверка всех образов с источником. Ошибка одного образа не мешает остальным; лимит GitHub прекращает обращения к GitHub. */
@@ -154,7 +165,7 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
   const sum: CheckSummary = { checked: 0, errors: 0, rate_limited: false };
   for (const moduleId of updatableModules(d.db, d.registry)) {
     for (const src of d.registry.get(moduleId)!.updates!.sources) {
-      const cur = currentOf(d.db, d.registry, moduleId, src.image);
+      const cur = inUse(d, moduleId, src.image);
       if (!cur) {
         d.log.warn({ module: moduleId, image: src.image }, 'версии: образ источника не найден в images.lock');
         continue;

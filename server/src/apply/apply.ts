@@ -2,6 +2,8 @@
 import { request } from 'node:https';
 import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
+import { dropBaseline, fillBaseline, noteFirewall } from '../adoption/drift.ts';
+import { applyAdopt, applyRelease, readAdoptedStacks, sameInstall, snapshotProject, type Snapshot } from '../adoption/stacks.ts';
 import { applyFirewall, type FirewallApplyDeps } from '../firewall/apply.ts';
 import { runCheck } from '../firewall/check.ts';
 import { collectFirewall } from '../firewall/observe.ts';
@@ -251,10 +253,33 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     clearRotated(db, synced);
     return hidden;
   };
+  // принятие и снятие (ADR 0008): контейнеры проектов до первого шага процедуры, сверяются после каждого своего шага
+  let snapshots: Map<string, Snapshot | null> | undefined;
+  const takeSnapshots = async (): Promise<void> => {
+    const out = new Map<string, Snapshot | null>();
+    try {
+      const mine = plan.steps.filter((y) => y.kind === 'stack.adopt' || y.kind === 'stack.release');
+      const servers = mine.length ? new Set((await client.listServers()).map((x) => x.name)) : new Set<string>();
+      // сервер удалён из Komodo: снять с управления всё равно нужно, иначе не прошло бы ни одно применение
+      for (const x of mine) if (x.kind === 'stack.release' && !servers.has(x.server)) out.set(x.stack, null); else out.set(x.stack, await snapshotProject(d, x.server, x.data!.project as string));
+    } catch (e) {
+      throw new PlanError(`Ничего не изменено: ${msg(e)}`);
+    }
+    snapshots = out;
+  };
   const exec = async (s: Step): Promise<string | undefined> => {
+    if (!snapshots) await takeSnapshots();
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
+    // второй рубеж после плана: стек чужой установки этими шагами не меняется никогда
+    if (['stack.create', 'stack.update', 'stack.deploy', 'stack.remove', 'file.write', 'ingress.switch', 'reload'].includes(s.kind) && readAdoptedStacks(db).some((x) => !x.released && (x.stack === s.stack || (data.config && sameInstall(x, s.server, data.config))))) throw new PlanError(`Стек ${s.stack} принадлежит принятой установке: шаг ${s.kind} для него запрещён`);
     switch (s.kind) {
+      case 'stack.adopt':
+        await applyAdopt(d, s, snapshots!.get(s.stack)!);
+        fillBaseline(db, d.topology, s.stack);
+        return;
+      case 'stack.release':
+        return await applyRelease(d, s, snapshots!.get(s.stack) ?? null).then((note) => (dropBaseline(db, d.topology, s.stack, s.server), note));
       case 'variable.create': {
         const value = produced.get(data.name as string);
         if (value === undefined) throw new PlanError(`Хук install не вернул значение секрета ${String(data.secret)} (нужна роль с хуком install)`);
@@ -316,12 +341,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       }
       case 'firewall.apply':
         await applyFirewall({ client, registry, topology: d.topology, confirm: d.firewallConfirm, note: (message) => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message }) }, s);
+        noteFirewall(db, d.topology, s.server, null);
         // Момент после фактического применения правил: результаты Gatus старше него (при прежних правилах) для проверки снаружи не годятся.
         // +30 с запаса: часы точки (время результата Gatus) и контроллера могут расходиться, а результат прежних правил не должен пройти как новый.
         db.prepare('INSERT INTO firewall_apply (server, started_at) VALUES (?, ?) ON CONFLICT (server) DO UPDATE SET started_at = excluded.started_at').run(s.server, new Date(Date.now() + 30_000).toISOString());
         // проверка снаружи исход шага не меняет
         try {
-          await runCheck({ db, client, registry, topology: d.topology }, await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions, fresh: d.secretsDir ? { db, secretsDir: d.secretsDir } : undefined }, [s.server]));
+          const seen = await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions, fresh: d.secretsDir ? { db, secretsDir: d.secretsDir } : undefined }, [s.server]);
+          noteFirewall(db, d.topology, s.server, seen[s.server]?.state ?? null);
+          await runCheck({ db, client, registry, topology: d.topology }, seen);
         } catch {
           // результат прошлой проверки остаётся, экран покажет его время
         }
@@ -400,7 +428,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             else await saveVariable(client, variableName(moduleId, k), v);
           }
         }
-        return out.status === 'degraded' ? out.message : undefined;
+        return out.status === 'degraded' || data.hook === 'adopt' ? out.message : undefined;
       }
     }
   };
@@ -563,9 +591,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
   if (status === 'succeeded' && record && plan.steps.length) {
-    const shown = plan.steps.slice(0, 8).map((s) => s.summary);
-    if (plan.steps.length > 8) shown.push(`и ещё ${plan.steps.length - 8}`);
-    enqueue(db, 'config.applied', { summary: shown.join('; ') });
+    enqueue(db, 'config.applied', { steps: plan.steps.map((s) => s.summary) });
   }
   emit({ type: 'done', status, ...(error ? { error } : {}) });
   return status;

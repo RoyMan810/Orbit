@@ -8,6 +8,7 @@ import { resolveKmImage } from '../updates/controller-compat.ts';
 import { KomodoClient } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { enqueue } from '../notifier/queue.ts';
+import { markTopic } from '../notifier/topics.ts';
 import { renderRole, RenderError } from '../render/render.ts';
 import { getSetting } from '../setup/index.ts';
 import { appliedTopology, type Topology } from '../topology/types.ts';
@@ -182,6 +183,8 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
     if (out.state === 'failed') return fail(out.result.error ?? 'бэкап завершился с ошибкой');
     recordCopy(d, server, scope, level, out.result, built.localDir, rolesOf(built.job));
     finishProcedure(d.db, id, 'succeeded');
+    const topic = built.job.telegram.thread_id;
+    if (topic && (out.result.telegram?.topic_failed || out.result.telegram?.status === 'sent')) markTopic(d.db, topic, !!out.result.telegram.topic_failed);
     if (out.result.telegram?.status === 'failed') enqueue(d.db, 'backup.no_external', { server, level, file: out.result.file, error: out.result.telegram.error ?? '' });
     else if (getSetting(d.db, 'backup.notify_success') === '1') enqueue(d.db, 'backup.ok', { server, level, file: out.result.file, bytes: out.result.bytes, seconds: out.result.seconds });
   } catch (e) {

@@ -8,16 +8,18 @@ const script = resolve(import.meta.dirname, '../orbit-backup.sh');
 const have = (cmd: string) => spawnSync('sh', ['-c', `command -v ${cmd}`]).status === 0;
 const skipReason = !have('sh') ? 'нет sh' : !have('jq') ? 'нет jq (в образе он есть)' : !have('split') || !have('sha256sum') ? 'нет coreutils' : '';
 
+// psql при восстановлении: SQL со stdin в restore.sql, «restored» только если до него дошёл commit
+const psqlStub = `case "$*" in *'psql -X'*) cat > "$STUB_DIR/restore.sql"; grep -q 'commit;$' "$STUB_DIR/restore.sql" && echo restored;; esac`;
 // Заглушки внешних программ образа: docker, backup (offen), curl, sleep
 const stubs: Record<string, string> = {
-  docker: `echo "$*" >> "$STUB_DIR/docker.log"; case "$1" in exec) case "$*" in *pg_dump*) echo "dump-$2";; esac;; esac; exit 0`,
+  docker: `echo "$*" >> "$STUB_DIR/docker.log"; case "$1" in exec) case "$*" in *pg_dump*) echo "dump-$2";; *pg_restore*) cat;; esac;; esac; ${psqlStub}; exit 0`,
   backup: `head -c "\${STUB_BYTES:-100}" /dev/zero > "$ORBIT_ARCHIVE_DIR/$BACKUP_FILENAME.age"`,
   // age -d -i <ключ> <файл>: «расшифровка» = содержимое файла как есть (в тестах копия лежит как обычный tar.gz)
   age: `cat "$4"`,
   sleep: `echo "$1" >> "$STUB_DIR/sleep.log"`,
   // ответ из очереди curl.codes ("код|тело"); токен в URL приходит через -K - со stdin
   // как настоящий curl: код в stdout только с -w, с -f при коде >= 400 выход 22
-  curl: `cat > "$STUB_DIR/curl.stdin"; echo "$*" >> "$STUB_DIR/curl.log"
+  curl: `cat > "$STUB_DIR/curl.stdin"; echo "$*" | tr '\\n' ' ' >> "$STUB_DIR/curl.log"; echo >> "$STUB_DIR/curl.log"
 line=$(head -n 1 "$STUB_DIR/curl.codes"); sed -i 1d "$STUB_DIR/curl.codes"
 out=; w=; f=; while [ $# -gt 0 ]; do case "$1" in -o) out=$2;; -w) w=1;; -f*) f=1;; esac; shift; done
 code=\${line%%|*}; echo "\${line#*|}" > "$out"; [ -n "$w" ] && printf %s "$code"
@@ -154,9 +156,15 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(log[0]).toContain('message_thread_id=7');
     expect(log[0]).toMatch(/\.tar\.gz\.age\.part\.000/);
     expect(log[2]).toMatch(/\.tar\.gz\.age\.part\.002/);
-    expect(log[2]).toContain('часть 3/3 sha256 ');
+    expect(log[2]).toContain('<b>Часть:</b> 3 из 3 <b>sha256 части:</b> <code>');
     expect(r.stdout + r.stderr).not.toContain('SECRET-TOKEN');
     expect(log.join('')).not.toContain('SECRET-TOKEN');
+  });
+
+  it('тема отклонена: эта и следующие части идут без темы, попытка не тратится, topic_failed в итоге', () => {
+    const { result } = run({ telegram: { enabled: true, chat_id: '-100', thread_id: 7, part_mib: 1, attempts: 1 } }, { STUB_BYTES: String(Math.floor(1.5 * 1024 * 1024)) }, ['400|{"description":"Bad Request: message thread not found"}', '200|{}', '200|{}']);
+    expect(result.telegram).toEqual({ status: 'sent', parts: 2, topic_failed: true });
+    expect(curlLog().map((l) => l.includes('message_thread_id'))).toEqual([true, false, false]);
   });
 
   it('429: ждёт retry_after и повторяет', () => {
@@ -190,7 +198,7 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
 
   it('подпись части содержит sha256 всего архива', () => {
     const { result } = run({ telegram: { enabled: true, chat_id: '-100' } }, {}, ['200|{}']);
-    expect(curlLog()[0]).toContain(`архив sha256 ${result.sha256}`);
+    expect(curlLog()[0]).toContain(`<b>sha256 архива:</b> <code>${result.sha256}</code>`);
   });
 
   it('бюджет времени отправки исчерпан: telegram failed, копия остаётся, ok=true, паузы нет', () => {
@@ -309,6 +317,36 @@ describe.skipIf(restoreSkip)(`orbit-backup.sh restore (${restoreSkip || 'заг�
     expect(readFileSync(join(bdir, 'files/a.b.env'), 'utf8')).toBe('SECRET=current');
     expect(docker).toContain('stop app');
     expect(docker).toContain('start app');
+  });
+  it('контейнеры запускаются по возрастанию прежних адресов общей сети; сменившийся адрес попадает в итог', () => {
+    pack(); target();
+    // inspect: до остановки web .4, app .10, solo в своей сети; после запуска app получил .5
+    writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh
+echo "$*" >> "$STUB_DIR/docker.log"
+${psqlStub}
+[ "$1" = inspect ] || exit 0
+app=10; grep -q '^start' "$STUB_DIR/docker.log" && app=5
+c() { printf '{"Name":"/%s","NetworkSettings":{"Networks":{"%s":{"IPAddress":"%s"}}}}' "$1" "$2" "$3"; }
+echo "[$(c app net 172.19.0.$app),$(c web net 172.19.0.4),$(c solo own 172.20.0.2),$(c hosted host '')]"
+`);
+    const { result, docker } = restore({ stop: ['solo', 'app', 'web'] });
+    expect(docker.split('\n').filter((l) => l.startsWith('start'))).toEqual(['start web', 'start app', 'start solo']);
+    expect(result).toMatchObject({ ok: true, moved: ['app'] });
+  });
+  it('база заменяется целиком одной транзакцией; сбой pg_restore: commit не отправлен, данные не тронуты, приложение запущено', () => {
+    pack(); target();
+    expect(restore().result.ok).toBe(true);
+    const sql = readFileSync(join(dir, 'restore.sql'), 'utf8');
+    expect(sql).toMatch(/^begin;\n[^]*drop schema[^]*create schema public;[^]*DUMPcommit;/);
+    writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh\necho "$*" >> "$STUB_DIR/docker.log"\ncase "$*" in *pg_restore*) echo part; exit 1;; esac\n${psqlStub}\nexit 0\n`);
+    rmSync(join(dir, 'pack'), { recursive: true, force: true });
+    pack(); target();
+    const { r, result, docker } = restore();
+    expect(r.status).toBe(1);
+    expect(result.error).toContain('прежние данные этой БД сохранены');
+    expect(readFileSync(join(dir, 'restore.sql'), 'utf8')).not.toContain('commit;');
+    expect(existsSync(join(bdir, 'files/a.b.data/stale.txt'))).toBe(true);
+    expect(docker.trim().split('\n').at(-1)).toBe('start app');
   });
   it('контейнер не остановлен: отказ до pg_restore', () => {
     pack(); target();

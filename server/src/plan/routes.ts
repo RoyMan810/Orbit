@@ -18,6 +18,7 @@ import { readPins } from '../updates/pins.ts';
 import { collectServicePermissions } from './service-permissions.ts';
 import { collectRoleSecrets, readRegrant } from '../monitoring/role-secrets.ts';
 import { collectMonitoring, type MonitoringInfo } from '../monitoring/collect.ts';
+import { readAdoptedPins, readAdoptedStacks, readDiscovered } from '../adoption/stacks.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
 import { msg } from '../util.ts';
 
@@ -54,11 +55,12 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       let monitoring: MonitoringInfo | null | undefined = null;
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
+        const adoptedStacks = readAdoptedStacks(db);
         const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook, fresh: opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined });
         monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
         const roleSecrets = await collectRoleSecrets({ db, client, registry, topology, secretsDir: opts.secretsDir });
         const unreachable = Object.fromEntries((await client.listServers()).filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
-        return buildPlan({ topology, applied, registry, unreachable, orbitStacks, health: readHealth(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, orbitStacks)) });
+        return buildPlan({ topology, applied, registry, unreachable, orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, [...orbitStacks, ...adoptedStacks.map((s) => s.stack)])) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };

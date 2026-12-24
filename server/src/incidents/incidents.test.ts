@@ -209,7 +209,8 @@ describe('A8: связи и точки', () => {
   });
 
   it('недоступная точка не считается: fail в оставшейся даёт инцидент', () => {
-    recordOrbit(db, at(0), { id: 'mon.p2', object: 'monitoring:p2', title: 'p2', ok: false, message: '', failure: 1 });
+    recordOrbit(db, at(0), { id: 'mon.p2', object: 'monitoring:p2', title: 'p2', ok: false, message: 'нет ответа', failure: 1 });
+    expect(queue().at(-1)).toMatchObject({ kind: 'incident.open', message: 'нет ответа' });
     gatus(at(1), 'svc.a', 'TRIGGERED', 'p1');
     expect(incidents().map((i) => i.object)).toEqual(['monitoring:p2', 'service:n1:app.web']);
   });
@@ -317,7 +318,7 @@ describe('окна, дребезг, дубли', () => {
     expect(incidents().map((i) => i.state)).toEqual(['open']);
     pruneOrbit(db, at(1), new Set());
     expect(incidents().map((i) => i.state)).toEqual(['closed']);
-    expect(queue().at(-1)).toMatchObject({ kind: 'incident.close', reason: 'проверка снята', check_title: 'o3' });
+    expect(queue().at(-1)).toMatchObject({ kind: 'incident.close', reason: 'проверка снята', title: 'o3' });
     expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'o.3'").get()).toEqual({ n: 0 });
     // проверка в keep остаётся нетронутой
     recordOrbit(db, at(2), { id: 'o.4', object: 'server:n8', title: 'o4', ok: false, message: 'x', failure: 1 });
@@ -431,13 +432,44 @@ describe('окна обслуживания: объекты', () => {
 });
 
 describe('контекст из применённой топологии', () => {
-  const applied = (t: unknown) => db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
+  const applied = (t: unknown) => db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
   const topo = { servers: [{ id: 'main', roles: ['controller', 'monitoring'] }, { id: 'node2', roles: ['node'] }], links: [], modules: { remnawave: {} } };
 
   it('пустые points: серверы с ролью monitoring; черновик игнорируется', () => {
     db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('topology', ?, 'a', 'x')").run(JSON.stringify({ monitoring: { points: ['draft'] } }));
     applied(topo);
     expect(ctxFromDb(db, registry).points).toEqual(['main']);
+  });
+
+  it('сигнал unchecked: состояние «неизвестно» с причиной, инцидента нет даже после порога', () => {
+    for (let i = 0; i < 5; i++) recordOrbit(db, at(i), { id: 'o.u', object: 'server:n7', title: 'u', ok: false, unchecked: true, message: 'проверить нечем' });
+    expect(db.prepare("SELECT state, message FROM signals WHERE check_id = 'o.u'").get()).toEqual({ state: 'unknown', message: 'проверить нечем' });
+    expect(incidents()).toHaveLength(0);
+  });
+
+  it('unchecked при открытом инциденте: закрывается, если других причин нет; иначе его держат остальные', () => {
+    const s = (id: string, m: number, o: { ok: boolean; unchecked?: boolean }) => recordOrbit(db, at(m), { id, object: 'server:n6', title: id, message: 'x', failure: 1, success: 1, ...o });
+    s('u.1', 0, { ok: false });
+    expect(incidents()[0].state).toBe('open');
+    s('u.1', 1, { ok: false, unchecked: true });
+    expect(incidents()[0].state).toBe('closed');
+    s('u.1', 30, { ok: false });
+    s('u.2', 30, { ok: false });
+    s('u.1', 31, { ok: false, unchecked: true });
+    expect(incidents().at(-1)!.state).toBe('open');
+    s('u.2', 32, { ok: true });
+    expect(incidents().every((i) => i.state === 'closed')).toBe(true);
+  });
+
+  it('стек снят с управления: его проверка и открытый инцидент снимаются', () => {
+    applied(topo);
+    const c = ctxFromDb(db, registry, new Date(T0));
+    reconcileKomodo(db, c, [], [{ server: 'node2', stack: 'node2-node', state: 'stopped' }]);
+    expect(incidents()[0].state).toBe('open');
+    applied({ ...topo, servers: topo.servers.map((x) => ({ ...x, roles: x.roles.filter((r) => r !== 'node') })) });
+    reconcileKomodo(db, ctxFromDb(db, registry, new Date(T0)), [], []);
+    expect(incidents()[0].state).toBe('closed');
+    expect(db.prepare("SELECT 1 FROM checks WHERE id = 'komodo.stack.node2-node'").get()).toBeUndefined();
   });
 
   it('стек Komodo сопоставляется с service:<сервер>:<модуль>.<роль>; чужой стек и переходные состояния игнорируются', async () => {

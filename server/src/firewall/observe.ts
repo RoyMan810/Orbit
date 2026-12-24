@@ -9,6 +9,7 @@ import { buildContext, placedRoles } from '../render/context.ts';
 import type { Db } from '../db/index.ts';
 import type { Topology } from '../topology/types.ts';
 import { desiredRules, type RuleLine } from './desired.ts';
+import { closeList, type CloseEntry } from './docker.ts';
 import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
 import { msg } from '../util.ts';
 
@@ -30,6 +31,8 @@ export interface FirewallInfo {
   drift: string[];
   /** Причина, по которой шаг файрвола сервера не строится (хук роли не ok). */
   skip: string | null;
+  /** Порты Docker, которые должны быть закрыты (close_published). */
+  close?: CloseEntry[];
   /** Правила хуков firewall по `${модуль}.${роль}`: нужны мониторингу (firewall_ports в checks). */
   hook_rules?: Record<string, HookFirewallRule[]>;
 }
@@ -87,5 +90,5 @@ export async function collectFirewall(d: FirewallDeps, only?: string[]): Promise
   } catch (e) {
     throw new PlanError(`не удалось вычислить правила файрвола: ${msg(e)}`);
   }
-  return Object.fromEntries(parts.map((p) => [p.id, { state: p.obs.state, error: p.obs.error, desired: desired[p.id].rules, warnings: desired[p.id].warnings, drift: p.hooks.drift, skip: p.hooks.skip, hook_rules: p.hooks.rules }]));
+  return Object.fromEntries(parts.map((p) => [p.id, { state: p.obs.state, error: p.obs.error, desired: desired[p.id].rules, warnings: desired[p.id].warnings, drift: p.hooks.drift, skip: p.hooks.skip, close: closeList(d.topology, p.id), hook_rules: p.hooks.rules }]));
 }

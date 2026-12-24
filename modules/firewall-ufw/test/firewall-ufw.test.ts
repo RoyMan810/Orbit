@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -95,6 +96,7 @@ const applyCtx = {
   apply_id: '11111111-2222-3333-4444-555555555555',
   rollback_seconds: 120,
   install: true,
+  docker: null,
   add: [
     { port: 22, proto: 'tcp', from: '192.168.56.1', comment: 'orbit:ssh' },
     { port: 443, proto: 'tcp', from: null, comment: 'orbit:ingress' },
@@ -111,7 +113,7 @@ describe('шаблоны', () => {
   it('golden', () => {
     expectGolden(join(modDir, 'test/golden'), {
       'apply.sh': render('apply.sh.hbs', applyCtx),
-      'apply-plain.sh': render('apply.sh.hbs', { apply_id: '11111111-2222-3333-4444-555555555555', rollback_seconds: 60, install: false, add: [], remove: [] }),
+      'apply-plain.sh': render('apply.sh.hbs', { apply_id: '11111111-2222-3333-4444-555555555555', rollback_seconds: 60, install: false, add: [], remove: [], docker: null }),
       'confirm.sh': render('confirm.sh.hbs', { apply_id: '11111111-2222-3333-4444-555555555555', ssh_port: 22, ssh_from: ['192.168.56.1', 'fd17::1'] }),
       'check.sh': render('check.sh.hbs', { targets: [{ address: '192.168.56.12', port: 22, proto: 'tcp' }, { address: 'fd17::2', port: 443, proto: 'tcp' }, { address: '192.168.56.12', port: 1234, proto: 'udp' }] }),
     });
@@ -134,5 +136,50 @@ describe('read.sh', () => {
     const lines = readFileSync(join(modDir, 'templates/read.sh'), 'utf8').split('\n').filter((l) => /systemctl\s/.test(l) && !l.startsWith('#'));
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) expect(l).toContain('--no-pager');
+  });
+});
+
+describe('закрытие портов Docker', () => {
+  const block = ['*filter', ':DOCKER-USER - [0:0]', '-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8080 -j DROP', 'COMMIT'];
+  const ctx = (docker: unknown) => ({ ...applyCtx, install: false, add: [], remove: [], docker });
+  const closed = render('apply.sh.hbs', ctx({ v4: block, v6: block, ports: [{ port: 8080, proto: 'tcp' }] }));
+  const opened = render('apply.sh.hbs', ctx({ v4: null, v6: null, ports: [] }));
+
+  it('golden скрипта', () => {
+    expectGolden(join(modDir, 'test/golden-docker'), { 'apply-close.sh': closed, 'apply-open.sh': opened });
+  });
+
+  it('discover: цепочка, блок, чужие строки, блок без конца', () => {
+    const read = (chain: string, after: string) => parseObserved(fx('debian-13-mixed-rules').replace('### orbit:end', `### orbit:docker-user\n${chain}\n### orbit:docker-user6\nnone\n### orbit:after-rules\n${after}\n### orbit:after6-rules\n\n### orbit:end`)).docker!;
+    const mine = ['*filter', 'COMMIT', '# orbit-docker-begin', ...block, '# orbit-docker-end'].join('\n');
+    const d = read('-N DOCKER-USER\n-A DOCKER-USER -j RETURN', mine);
+    expect(d.user_chain).toEqual({ v4: ['-A DOCKER-USER -j RETURN'], v6: null });
+    expect(d.after).toEqual({ v4: { block, foreign: false }, v6: { block: null, foreign: false } });
+    expect(read('none', `-A DOCKER-USER -j DROP\n${mine}`).after!.v4.foreign).toBe(true);
+    expect(read('none', '# DOCKER-USER в комментарии').after!.v4.foreign).toBe(false);
+    expect(read('none', '# orbit-docker-begin\n*filter').after!.v4.foreign).toBe(true);
+  });
+
+  // настоящий bash: замена блока над временными файлами (скрипт через stdin)
+  const bash = (script: string) => spawnSync('bash', ['-s'], { input: script, encoding: 'utf8' });
+  const dir = mkdtempSync(join(tmpdir(), 'orbit-block-')).replaceAll('\\', '/');
+  const fn = /^orbit_block\(\) \{\n[\s\S]*?\n\}\n/m.exec(closed)![0];
+  it.skipIf(bash(`[ -d '${dir}' ]`).status !== 0)('orbit_block: вставка, замена, удаление, без перевода строки в конце, чужое не меняется', () => {
+    const file = `${dir}/after.rules`;
+    const run = (body: string) => bash(`set -eu\n${fn}orbit_block '${file}' <<'EOF'\n${body}EOF\n`);
+    const own = '# чужое\n*filter\n-A ufw-after-input -j DROP\nCOMMIT';
+    const wrap = (x: string) => `# orbit-docker-begin\n${x}\n# orbit-docker-end\n`;
+    writeFileSync(file, own); // без перевода строки в конце
+    expect(run(wrap('one')).status).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(`${own}\n${wrap('one')}`);
+    expect(run(wrap('two')).status).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(`${own}\n${wrap('two')}`);
+    expect(run('').status).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(`${own}\n`);
+    const broken = `${own}\n# orbit-docker-begin\nхвост\n`;
+    writeFileSync(file, broken);
+    expect(run(wrap('x')).status).not.toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe(broken);
+    expect(readdirSync(dir)).toEqual(['after.rules']);
   });
 });

@@ -5,7 +5,7 @@ import { buildContext } from '../../../server/src/render/context.ts';
 import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
-import { firewall, grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
+import { adopt, firewall, grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
 import { PanelClient, redactInbound } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
@@ -373,6 +373,46 @@ describe('вспомогательное', () => {
   });
   it('топология T3: страница на отдельном сервере получает адрес панели по домену', () => {
     expect(buildContext(t3(), registry, 'sub', 'subscription-page').endpoints['remnawave.api']).toBe('https://panel.example.com');
+  });
+});
+
+describe('adopt (ADR 0008)', () => {
+  const ALL = ['system:read', 'nodes:read', 'config-profiles:read', 'users:read'];
+  const panelWith = (scopes: string[]) => {
+    const p = fakePanel();
+    p.state.tokens.set('tok', scopes);
+    return p;
+  };
+  const go = (p: ReturnType<typeof fakePanel>, role: string, server: string, secrets: Record<string, string> = { API_TOKEN: 'tok' }) => run(adopt, p, input('adopt', role, server, t1(), secrets)).then(out);
+
+  it('права есть: ноды сопоставлены по адресу, в панель ничего не записано', async () => {
+    const p = panelWith(ALL);
+    const own = t1().servers.find((s) => s.roles.includes('node'))!;
+    p.state.nodes.push({ uuid: 'n1', name: 'fra', address: own.address }, { uuid: 'n2', name: 'чужая', address: '192.0.2.99' });
+    const r = await go(p, 'panel', 'main');
+    expect(r).toMatchObject({ status: 'ok' });
+    expect(r.message).toContain(`fra на сервере ${own.id}`);
+    expect(r.message).toContain('без сервера в Orbit: чужая');
+    expect(r.message).toContain('Хосты: не прочитаны');
+    expect((await go(panelWith([...ALL, 'hosts:read']), 'panel', 'main')).message).toMatch(/Профили: \S+.*Хосты: DE 1, FI/);
+    const broken = panelWith([...ALL, 'hosts:read']);
+    broken.state.hostsFail = true;
+    expect(await go(broken, 'panel', 'main')).toMatchObject({ status: 'ok', message: expect.stringContaining('Хосты: не прочитаны') });
+    expect((await go(p, 'node', own.id)).status).toBe('ok');
+    expect(p.calls.every((c) => c.method === 'GET')).toBe(true);
+  });
+  it('недостающие права названы', async () => {
+    const r = await go(panelWith(['system:read', 'nodes:read']), 'panel', 'main');
+    expect(r).toMatchObject({ status: 'fail' });
+    expect(r.message).toContain('config-profiles:read, users:read');
+  });
+  it('токена нет или он отклонён: отказ', async () => {
+    expect(await go(panelWith(ALL), 'panel', 'main', {})).toMatchObject({ status: 'fail', message: expect.stringContaining('Не задан') });
+    expect(await go(panelWith(ALL), 'panel', 'main', { API_TOKEN: 'чужой' })).toMatchObject({ status: 'fail' });
+  });
+  it('ноды в панели нет: degraded, принятие не блокируется', async () => {
+    const own = t1().servers.find((s) => s.roles.includes('node'))!;
+    expect(await go(panelWith(ALL), 'node', own.id)).toMatchObject({ status: 'degraded' });
   });
 });
 

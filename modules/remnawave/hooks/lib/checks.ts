@@ -118,11 +118,16 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
   const prefix = String(ctx.module.config.subscription_prefix || '');
   const subBase = ctx.domains.subscription ? `https://${ctx.domains.subscription}${prefix ? `/${prefix}` : ''}` : null;
 
+  // на принятой панели Orbit сам пользователя не создаёт (ADR 0008): его отсутствие не отказ, проверить просто нечем
+  const unchecked = !monitor && ctx.adopted ? `Не проверяется: в панели нет пользователя ${MONITOR_USER}, а в принятой установке Orbit его не создаёт` : null;
+  const probe_skipped: NonNullable<HookChecks['probe_skipped']> = unchecked ? links.map((l) => ({ link: l.id, reason: unchecked })) : [];
+
   for (const l of links) {
     const object = `link:${l.id}`;
     const sig = (id: string, title: string, problem: string | null, okMessage: string): Signal => ({ id, object, depends: panelDep, title, ok: !problem, message: problem ?? okMessage });
     const mp = userProblem(monitor, MONITOR_USER, now);
-    signals.push(sig(`c3.${slug(l.id)}.monitor`, `C3 связь ${l.id}: пользователь ${MONITOR_USER}`, mp, `Пользователь ${MONITOR_USER} активен${limitNote(monitor)}`));
+    const ms = sig(`c3.${slug(l.id)}.monitor`, `C3 связь ${l.id}: пользователь ${MONITOR_USER}`, mp, `Пользователь ${MONITOR_USER} активен${limitNote(monitor)}`);
+    signals.push(unchecked ? { ...ms, unchecked: true, message: unchecked } : ms);
     const entry = ctx.server_addresses[l.from];
     if (monitor && !mp && subBase && entry) {
       probe_targets.push({ link: l.id, subscription_url: `${subBase}/${monitor.shortUuid}/json`, entry_address: entry, expected_exit_ip: l.expected_exit_ip, depends: [`service:${input.server}:remnawave.panel`, `service:${l.from}:remnawave.node`, `service:${l.to}:remnawave.node`] });
@@ -138,6 +143,7 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
     const profile = profiles.find((p) => p.uuid === profileUuid);
     let problem: string | null;
     let okMessage = 'Учётные данные outbound совпадают с пользователем';
+    let undecided = false;
     // пользователя нет: сигнал credentials остаётся (в отказе), иначе чистка сочла бы проверку снятой и закрыла инцидент
     if (!user) problem = `Пользователя ${l.service_user} нет в панели: сверка учётных данных невозможна`;
     else if (!entryNode || !profile) problem = `Не удалось найти профиль ноды-входа ${l.from} в панели: сверка учётных данных невозможна`;
@@ -145,12 +151,13 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
       const found = findOutboundId(profile.config, { address: ctx.server_addresses[l.to] ?? null, port: l.bridge_port }, l.outbound);
       if (found.id === null && found.undecided) {
         problem = null;
+        undecided = true;
         okMessage = 'Адрес задан доменом, сверка не выполнена';
       } else if (found.id === null) problem = `В профиле ноды-входа ${l.from} нет ${l.outbound === 'hysteria2' ? 'hysteria' : 'vless'} outbound к ${ctx.server_addresses[l.to] ?? l.to}:${l.bridge_port}${found.seen.length ? ` (есть: ${found.seen.join(', ')})` : ''}`;
       else if (found.id !== (user.vlessUuid ?? '').toLowerCase()) problem = `Учётные данные outbound профиля ${profile.name} не совпадают с vlessUuid пользователя ${l.service_user}: пароль или пользователь выхода сменились, каскад не работает`;
       else problem = null;
     }
-    signals.push(sig(`c3.${slug(l.id)}.credentials`, `Связь ${l.id}: учётные данные outbound и пользователь ${l.service_user}`, problem, okMessage));
+    signals.push({ ...sig(`c3.${slug(l.id)}.credentials`, `Связь ${l.id}: учётные данные outbound и пользователь ${l.service_user}`, problem, okMessage), ...(undecided ? { unchecked: true } : {}) });
   }
-  return { probe_targets, signals };
+  return { probe_targets, probe_skipped, signals };
 }

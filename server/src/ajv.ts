@@ -24,6 +24,9 @@ export function ajvText(e: Pick<ErrorObject, 'keyword' | 'params' | 'message'>):
     case 'minLength': return `нужно символов не меньше ${p.limit}`;
     case 'maxLength': return `нужно символов не больше ${p.limit}`;
     case 'maxItems': return `нужно элементов не больше ${p.limit}`;
+    case 'minItems': return `нужно элементов не меньше ${p.limit}`;
+    case 'minProperties': return `нужно записей не меньше ${p.limit}`;
+    case 'uniqueItems': return 'значения не должны повторяться';
     case 'type': return `неверный тип значения, нужен ${p.type}`;
     case 'enum': return `допустимы только значения: ${(p.allowedValues as unknown[]).join(', ')}`;
     default: return e.message ?? 'ошибка';

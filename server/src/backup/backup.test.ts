@@ -11,6 +11,7 @@ import { setSetting } from '../setup/index.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { formatMessage } from '../notifier/texts.ts';
+import { failedTopics } from '../notifier/topics.ts';
 import { twoServers, singleServer } from '../../test/topology-fixtures.ts';
 import { DEFAULT_SCHEDULE, nextRun, parseCron } from './cron.ts';
 import { backupCommand, buildJob, keepFor, labelCommand, levelFor, validateJob, BackupError } from './job.ts';
@@ -94,6 +95,8 @@ describe('сборка задания', () => {
       files: ['test-bpanel.bpanel.data_conf.json'], compare_files: ['test-bpanel.bpanel.env'],
       telegram: { enabled: true, chat_id: '-1001', thread_id: 7 },
     });
+    setSetting(db, 'telegram.topic_backups', '12');
+    expect(buildJob(db, t, registry, 'main', 'daily').job.telegram.thread_id).toBe(12);
     expect(b.job.postgres[0]).toEqual({ name: 'test-bpanel.bpanel.db', container: 'bpanel-db', database: 'app', user: 'app', verify_image: `postgres:18.4@sha256:${'2'.repeat(64)}`, verify_tables: ['users'], migrations_table: '_prisma_migrations' });
     expect(b.mounts).toEqual([
       'bpanel_data:/backup/volumes/test-bpanel.bpanel.bpanel_data:ro',
@@ -259,6 +262,11 @@ describe('выполнение и планировщик', () => {
     await runScheduledBackups(deps(terminal(label, ok([result({ telegram: { status: 'failed', error: 'x' } })]))), new Date(2026, 11, 17, 3, 0));
     expect(queued()).toEqual(['backup.no_external']);
     expect(formatMessage('backup.no_external', { server: 'main', level: 'daily' })).toContain('Нет внешней копии');
+    // тема отклонена: копия отправлена в чат, экран Настройки предупредит; удачная отправка в тему снимает отметку
+    await runScheduledBackups(deps(terminal(label, ok([result({ telegram: { status: 'sent', parts: 1, topic_failed: true } })]))), new Date(2026, 11, 18, 3, 0));
+    expect(failedTopics(db)).toEqual([7]);
+    await runScheduledBackups(deps(terminal(label)), new Date(2026, 11, 19, 3, 0));
+    expect(failedTopics(db)).toEqual([]);
   });
 
   it('без ключа: отказ в журнале и уведомление', async () => {

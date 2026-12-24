@@ -13,4 +13,9 @@ s rollback-timer; systemctl --no-pager show orbit-ufw-rollback.timer -p ActiveSt
 s docker-backend; docker info --format '{{json .FirewallBackend}}' 2>&1
 s ip-forward; sysctl -n net.ipv4.ip_forward
 s docker-published; for c in $(docker ps -q 2>/dev/null); do docker inspect -f '{{.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}' $c; done
+s docker-user; iptables -S DOCKER-USER 2>/dev/null || echo none
+s docker-user6; ip6tables -S DOCKER-USER 2>/dev/null || echo none
+# echo после cat: файл без перевода строки в конце не должен склеиться с заголовком следующей секции
+s after-rules; cat /etc/ufw/after.rules 2>/dev/null; echo
+s after6-rules; cat /etc/ufw/after6.rules 2>/dev/null; echo
 s end
