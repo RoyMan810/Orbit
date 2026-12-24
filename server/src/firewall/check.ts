@@ -25,7 +25,8 @@ export function coversAddr(from: string, addr: string): boolean {
 }
 
 /**
- * Ожидания по серверу: правило для всех = open; только для других источников = closed; публикация Docker в обход UFW = closed (риск обхода).
+ * Ожидания по серверу: правило для всех = open; только для других источников = closed; публикация Docker в обход UFW = closed (риск обхода),
+ * кроме 80 и 443/tcp: это вход сайтов у чужого nginx в контейнере.
  * Одинаковые (порт, proto) схлопываются: open сильнее; порт, открытый адресу мониторинга, не проверяется. Диапазоны портов не проверяются.
  */
 export function expectations(f: FirewallInfo, address: string, monitorAddress: string | null): Omit<CheckResult, 'result'>[] {
@@ -41,6 +42,7 @@ export function expectations(f: FirewallInfo, address: string, monitorAddress: s
   }
   for (const p of f.state?.docker?.published ?? []) {
     const key = `${p.port}/${p.proto}`;
+    if (p.proto === 'tcp' && (p.port === 80 || p.port === 443)) continue;
     if (ANY_HOST.has(p.host_ip) && !byKey.has(key) && !skipped.has(key)) byKey.set(key, { address, port: p.port, proto: p.proto, expect: 'closed' });
   }
   // close_published: опубликованный порт закрыт DOCKER-USER, даже если правило UFW открывает его всем

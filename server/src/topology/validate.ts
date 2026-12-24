@@ -489,6 +489,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   points.forEach((id, i) => {
     const si = t.servers.findIndex((s) => s.id === id);
     const bad = si >= 0 && bySi[si].find((p) => p.role.avoid_monitoring_point);
+    if (si >= 0 && t.links.length && !t.servers[si].address) warn(`servers[${si}].address`, `У точки наблюдения "${id}" не задан адрес: проверки каскадов C1 и C2 с неё не идут.`, 'Укажите адрес этого сервера на экране «Топология».');
     if (bad) warn(`monitoring.points[${i}]`, `Точка наблюдения "${id}" стоит на сервере с ролью ${bad.name}: сбой сервера отключит и наблюдение.`, 'Вынесите точку на отдельный сервер, а на случай недоступности всех точек задайте внешний сервис «мёртвого человека» (notifications.deadman_url, ТЗ 6 R8).');
   });
 

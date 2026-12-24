@@ -173,7 +173,7 @@ async function execute(d: UpdateDeps, p: Prepared): Promise<Deployed> {
     writeAdoptedEnv(d.db, install.stack, Object.fromEntries(Object.entries(set).map(([k, v]) => [k, secret(k) ? null : v])));
     for (const [k, v] of Object.entries(set)) {
       // текст ошибки Komodo не пересказывается: в нём может оказаться значение
-      if (secret(k)) await saveVariable(d.client, variableName(p.module, k), v).catch(() => { r.detail = `${k} записан на сервере, но не сохранён в Komodo: повторите сохранение`; });
+      if (secret(k)) await saveVariable(d.client, variableName(p.module, k), v).catch(() => { r.detail = [r.detail, `${k} записан на сервере, но не сохранён в Komodo: повторите сохранение`].filter(Boolean).join('; '); });
     }
     return r;
   } finally {

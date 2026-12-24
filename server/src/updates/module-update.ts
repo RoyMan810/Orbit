@@ -482,7 +482,7 @@ export async function adoptedHealth(d: UpdateDeps, t: Topology, stack: string, c
   } catch (e) {
     return { state: 'unknown', detail: `исход неизвестен: ${msg(e)}` };
   }
-  return { state: 'ok', detail: r.others.length ? `вместе с ${c.main} изменились контейнеры ${r.others.join(', ')}` : '' };
+  return { state: 'ok', detail: [r.others.length ? `вместе с ${c.main} изменились контейнеры ${r.others.join(', ')}` : '', r.detail].filter(Boolean).join('; ') };
 }
 
 /** Итог healthcheck, когда он вышел из starting (до 5 минут). */

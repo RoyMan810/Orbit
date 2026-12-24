@@ -235,6 +235,13 @@ describe('collect и параметры скрипта', () => {
   it('результат, ненулевой код, неизвестный исход, обрезанный вывод, сбой запроса', async () => {
     expect((await collect(client(0, fixture('stand-node.txt').split('\n')), registry, topology, 'main', salt)).discovery?.projects).toHaveLength(1);
     expect((await collect(client(1, ['orbit: docker ps']), registry, topology, 'main', salt)).error).toContain('docker ps');
+    // контейнер исчез посреди чтения: одна осечка не ошибка, постоянная = ошибка
+    let calls = 0;
+    const flaky = (bad: number) => ({ executeTerminal: async () => (++calls <= bad ? { exitCode: 1, lines: ['orbit: docker inspect mounts'] } : { exitCode: 0, lines: fixture('stand-node.txt').split('\n') }) });
+    expect((await collect(flaky(2), registry, topology, 'main', salt)).discovery?.projects).toHaveLength(1);
+    calls = 0;
+    expect((await collect(flaky(9), registry, topology, 'main', salt)).error).toContain('docker inspect');
+    expect(calls).toBe(3);
     expect((await collect(client(null, []), registry, topology, 'main', salt)).error).toContain('не получен');
     expect((await collect(client(0, ['### orbit:docker']), registry, topology, 'main', salt)).error).toContain('не удалось проверить');
     expect((await collect({ executeTerminal: async () => Promise.reject(new Error('нет связи')) }, registry, topology, 'main', salt)).error).toContain('нет связи');

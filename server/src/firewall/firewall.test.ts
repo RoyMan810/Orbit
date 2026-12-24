@@ -237,6 +237,11 @@ describe('применение firewall.apply', () => {
     await collectFirewall({ client: kk.api as never, registry: registry().registry, topology: t }, ['sub']).catch(() => {});
     expect(log.map((x) => [x.kind, x.terminal])).toEqual([['check', 'orbit-firewall-check'], ['read', 'orbit-firewall-read']]);
   });
+  it('связь пропала посреди применения: исход неизвестен, сказано про таймер', async () => {
+    const r = await run({ apply: () => { throw new TypeError('terminated'); } });
+    expect(r.status).toBe('unknown');
+    expect(r.error).toMatch(/сервер не ответил \(terminated\).*таймер отката/);
+  });
   it('apply код 1: без метки правила не менялись (failed), с меткой исход неизвестен; код null: unknown', async () => {
     const a = await run({ apply: () => ({ lines: ['apt: нет сети'], exitCode: 1 }) });
     expect(a.status).toBe('failed');
@@ -288,6 +293,9 @@ describe('проверка снаружи', () => {
       state: state({ docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'a', port: 8082, proto: 'tcp', host_ip: '0.0.0.0' }, { container: 'a', port: 443, proto: 'tcp', host_ip: '::' }, { container: 'b', port: 9000, proto: 'tcp', host_ip: '127.0.0.1' }] } }),
     });
     expect(expectations(f, '203.0.113.12', '10.0.0.9').map((x) => `${x.port}/${x.proto}:${x.expect}`)).toEqual(['443/tcp:open', '2222/tcp:closed', '8082/tcp:closed']);
+    // чужой nginx в контейнере: вход сайтов открыт намеренно
+    const own = info({ desired: [], state: state({ docker: { backend: 'iptables', ip_forward: true, published: [443, 8443].map((port) => ({ container: 'nginx', port, proto: 'tcp' as const, host_ip: '0.0.0.0' })) } }) });
+    expect(expectations(own, '203.0.113.12', null).map((x) => x.port)).toEqual([8443]);
   });
   it('адрес мониторинга в каноне и внутри CIDR источника: порт не проверяется как closed', () => {
     const f = info({ desired: [{ port: 9100, proto: 'tcp', from: '10.0.0.0/24', tag: 'mon' }, { port: 2222, proto: 'tcp', from: '10.1.0.0/24', tag: 'n' }] });

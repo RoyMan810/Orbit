@@ -58,7 +58,7 @@ export const envHash = (db: Db, value: string): string => createHash('sha256').u
 export function recordFailure(db: Db, server: string, message: string | null): void {
   const { [server]: _old, ...rest } = read<Record<string, { at: string; message: string }>>(db, FAILED, {});
   void _old;
-  setSetting(db, FAILED, JSON.stringify(message === null ? rest : { ...rest, [server]: { at: new Date().toISOString(), message } }));
+  setSetting(db, FAILED, JSON.stringify(message === null ? rest : { ...rest, [server]: { at: new Date().toISOString(), message: message.replace(/^не удалось проверить: /, '') } }));
 }
 
 const seenOf = (db: Db, server: string, project: string) => readDiscovered(db)[server]?.projects.find((p) => p.name === project);

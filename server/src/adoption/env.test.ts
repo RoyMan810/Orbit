@@ -38,6 +38,9 @@ let dbEnv: string;
 let broken: (env: string) => boolean;
 /** Чужой docker-compose.override.yml, с которым запущен проект. */
 let foreign: boolean;
+let ips: () => [name: string, ip: string][];
+/** Скрипты, которыми Orbit перезапускал контейнеры ради прежних адресов. */
+let restarted: string[];
 let app: ReturnType<typeof Fastify>;
 const file = (name = '.env') => join(dir, name);
 const env = () => readFileSync(file(), 'utf8');
@@ -55,6 +58,8 @@ beforeEach(() => {
   dbEnv = 'POSTGRES_USER=postgres';
   broken = () => false;
   foreign = false;
+  ips = () => [];
+  restarted = [];
   db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(topo('manage')));
   k.stacks.set(STACK, { config: {}, files: new Map(), running: true });
   k.api.executeTerminal.mockImplementation(async (_s?: string, command = '') => {
@@ -72,6 +77,8 @@ beforeEach(() => {
       return { lines: r.stdout.split('\n'), exitCode: r.status };
     }
     if (script.includes('compose.project=')) return { lines: [`c /remnawave id${starts} t t 0 running`, `c /remnawave-db id${dbEnv.includes('APP_PORT') ? starts : ''} t t 0 running`], exitCode: 0 };
+    if (script.includes('orbit-ip:')) return { lines: ips().map(([n, ip]) => `orbit-ip: remnawave-network /${n} ${ip}`), exitCode: 0 };
+    if (script.includes('docker stop')) { restarted.push(script); return { lines: [], exitCode: 0 }; }
     if (script.includes('docker inspect')) return { lines: [`/remnawave ${broken(container) ? 'restarting' : 'running'} 0`], exitCode: 0 };
     return { lines: [], exitCode: 0 };
   });
@@ -117,6 +124,17 @@ describe.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0)('парамет�
     const r = await apply({ TELEGRAM_BOT_TOKEN: TOKEN });
     expect(r.plan.steps[0].summary).toContain('контейнеры remnawave, remnawave-db будут пересозданы');
     expect(r).toMatchObject({ status: 'succeeded', error: null });
+  });
+
+  it('контейнеры поменялись адресами: запускаются по прежнему порядку, иначе итог предупреждает', async () => {
+    const at = (db: string, app: string): [string, string][] => [['remnawave-db', db], ['remnawave', app]];
+    ips = () => (starts && !restarted.length ? at('172.19.0.10', '172.19.0.9') : at('172.19.0.9', '172.19.0.10'));
+    const r = await apply({ TELEGRAM_BOT_TOKEN: TOKEN });
+    expect(r).toMatchObject({ status: 'succeeded', error: null });
+    expect(restarted).toHaveLength(1);
+    expect(restarted[0]).toContain("docker stop 'remnawave-db' 'remnawave'"); // 9 раньше 10: сравниваются числа
+    ips = () => (starts > 1 ? at('172.19.0.10', '172.19.0.9') : at('172.19.0.9', '172.19.0.10'));
+    expect((await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true' })).error).toContain('502');
   });
 
   it('приложение не поднялось: прежний файл возвращён и задеплоен', async () => {

@@ -165,7 +165,11 @@ export async function collect(
   hookOptions?: RunOptions,
 ): Promise<{ discovery: Discovery; error?: never } | { discovery?: never; error: string }> {
   try {
-    const r = await runScript(client, topology, server, readScript(registry, salt), DISCOVER_TERMINAL);
+    // Временный контейнер (docker run --rm, проверка копии) может исчезнуть между docker ps и docker inspect: читаем заново.
+    let r: Awaited<ReturnType<typeof runScript>>;
+    let attempts = 3;
+    do r = await runScript(client, topology, server, readScript(registry, salt), DISCOVER_TERMINAL);
+    while (r.exitCode !== 0 && r.lines.some((l) => l.includes('orbit: docker inspect')) && --attempts > 0);
     if (r.exitCode !== 0) return { error: `чтение сервера не удалось (код ${r.exitCode ?? 'не получен'}): ${r.lines.slice(-3).join(' ').slice(-300)}` };
     return { discovery: await analyze(registry, server, r.lines.join('\n'), hookOptions) };
   } catch (e) {

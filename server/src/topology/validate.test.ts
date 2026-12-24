@@ -359,6 +359,7 @@ describe('M5: link-from, мониторинг, схема', () => {
   });
   it('R8: одна точка и точка на сервере с нодой дают предупреждение, неизвестная точка ошибку', () => {
     const t = twoServers();
+    t.servers[2].address = '203.0.113.99';
     t.monitoring = { points: ['ctl'] };
     expect(check(t).filter((i) => i.rule === 'R8').map((i) => i.severity)).toEqual(['warning']);
     t.monitoring = { points: ['ctl', 'ru1'] };
@@ -372,8 +373,18 @@ describe('M5: link-from, мониторинг, схема', () => {
     t.monitoring = { points: ['zz'] };
     expect(check(t).some((i) => i.severity === 'error' && i.path === 'monitoring.points[0]')).toBe(true);
   });
+  it('R8: точка без адреса при каскаде: C1 и C2 не идут, без каскада предупреждения нет', () => {
+    const t = twoServers();
+    delete t.servers[0].address;
+    const seen = () => check(t).filter((i) => i.message.includes('C1 и C2')).map((i) => [i.rule, i.path]);
+    expect(seen()).toEqual([['R8', 'servers[0].address']]);
+    t.links = [];
+    expect(seen()).toEqual([]);
+  });
+
   it('R8: пустые points: проверяются серверы с ролью monitoring', () => {
     const t = twoServers();
+    t.servers[2].address = '203.0.113.99';
     t.servers[2].roles = ['test-node', 'monitoring'];
     reg.roleOwner('test-node')!.role.avoid_monitoring_point = true;
     t.monitoring = { points: [] };

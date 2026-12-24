@@ -1,9 +1,10 @@
 // Применение шага firewall.apply (ADR 0005): скрипт с таймером отката, затем подтверждение связи с повторами.
 import { randomUUID } from 'node:crypto';
 import { PlanError, type Step } from '../plan/plan.ts';
-import type { StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
+import { msg } from '../util.ts';
 import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
 
 export const ROLLBACK_SECONDS = 120;
@@ -30,7 +31,10 @@ export async function applyFirewall(d: FirewallApplyDeps, s: Step): Promise<void
   const apply_id = randomUUID();
   if (!/^[0-9a-f-]{36}$/.test(apply_id)) throw new PlanError('недопустимый id применения');
   const script = providerScript(d.registry, mod, 'apply.sh.hbs', { apply_id, rollback_seconds: ROLLBACK_SECONDS, install: data.install, add: data.add, remove: data.remove, docker: data.docker ?? null });
-  const r = await runScript(d.client, d.topology, s.server, script, TERMINAL.apply);
+  const r = await runScript(d.client, d.topology, s.server, script, TERMINAL.apply).catch((e: unknown) => {
+    if (!isUnknownOutcome(e)) throw e;
+    throw new Error(`исход неизвестен: сервер не ответил (${msg(e)}). Если правила успели измениться, таймер отката вернёт прежние в течение ${ROLLBACK_SECONDS} с; постройте план заново`, { cause: e });
+  });
   // метка печатается после взвода таймера: до неё правила не менялись, после таймер вернёт прежние
   const armed = r.lines.some((l) => l.trim() === 'ORBIT-ROLLBACK-ARMED');
   if (r.exitCode === null) {

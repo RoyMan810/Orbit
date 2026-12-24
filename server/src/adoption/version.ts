@@ -212,12 +212,38 @@ export interface Change {
   main: string;
   /** Контейнеры, которые деплой пересоздаёт вместе с main. */
   also?: string[];
+  /** Адреса до первого деплоя: возврат прежних файлов сверяется с ними же. */
+  addresses?: Map<string, string>;
   /** Последняя сверка с планом перед записью; строка: почему менять нельзя. */
   stop(a: Adopted): Promise<string | null>;
   /** back: вернуть прежние файлы. Скрипты с кодом выхода не 0 ничего не меняют. */
   write(a: Adopted, back: boolean, run: RunScript, /** Деплоя не было и не будет: вернуть и учёт. */ untouched?: boolean): Promise<void>;
   /** Строка: контейнер запущен не с тем, что записано; undefined: прочитать не удалось. */
   check(a: Adopted, back: boolean): Promise<string | null | undefined>;
+}
+
+/** Адреса контейнеров в сетях Docker: «сеть имя» -> адрес. Не прочитаны: пусто, деплою это не мешает. */
+async function addresses(d: ChangeDeps, t: Topology, server: string, names: string[]): Promise<Map<string, string>> {
+  const script = `docker inspect -f '{{$n := .Name}}{{range $net, $v := .NetworkSettings.Networks}}orbit-ip: {{$net}} {{$n}} {{$v.IPAddress}}{{println}}{{end}}' ${names.map(q).join(' ')}`;
+  const r = await runScript(d.client, t, server, script, TERMINAL).catch(() => null);
+  return new Map((r?.lines ?? []).flatMap((l) => { const m = /orbit-ip: (\S+) \/(\S+) (\d[\d.]*)/.exec(l); return m ? [[`${m[1]} ${m[2]}`, m[3]] as const] : []; }));
+}
+const byIp = (a: string, b: string) => a.split('.').reduce((r, x, i) => r || Number(x) - Number(b.split('.')[i]), 0);
+
+/**
+ * Docker выдаёт при запуске наименьший свободный адрес сети: контейнеры, пересозданные вместе, меняются адресами, а чужой nginx
+ * в контейнере помнит старый и отвечает 502 (стенд M7). Возвращает адреса запуском по их прежнему порядку; ответ: чьи адреса всё же сменились.
+ */
+async function keepAddresses(d: ChangeDeps, t: Topology, server: string, before: Map<string, string>): Promise<string[]> {
+  const names = [...new Set([...before.keys()].map((k) => k.split(' ')[1]))];
+  if (!names.length) return [];
+  const moved = async () => { const now = await addresses(d, t, server, names); return [...before].filter(([k, ip]) => now.has(k) && now.get(k) !== ip).sort((a, b) => byIp(a[1], b[1])); };
+  const unique = (m: [string, string][]) => [...new Set(m.map(([k]) => k.split(' ')[1]))];
+  const list = unique(await moved());
+  if (list.length < 2) return list;
+  const r = await runScript(d.client, t, server, `docker stop ${list.map(q).join(' ')} >/dev/null 2>&1; rc=0; for c in ${list.map(q).join(' ')}; do docker start "$c" >/dev/null 2>&1 || { echo "orbit: контейнер $c не запустился"; rc=1; }; done; exit $rc`, TERMINAL);
+  if (r.exitCode !== 0) throw new Error(said(r.lines) ?? 'перезапуск контейнеров не подтверждён');
+  return unique(await moved());
 }
 
 /** Записывает файлы и деплоит проект; back: возвращает прежнее. Пока контейнер не тронут, сбой возвращает только файлы, без деплоя. Здоровье проверяет вызывающий. */
@@ -254,6 +280,7 @@ export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c
       if (stop) return result('failed', stop, false);
     }
     was = await snapshot();
+    c.addresses ??= await addresses(d, t, a.server, [...was.keys()]);
     await c.write(a, back, run);
   } catch (e) {
     return undo(msg(e));
@@ -268,11 +295,13 @@ export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c
     return [c.main, ...(c.also ?? [])].every((n) => now.get(n) === was.get(n)) ? undo(deployError(e)) : result('failed', deployError(e), true);
   }
   try {
+    const moved = await keepAddresses(d, t, a.server, c.addresses ?? new Map());
     const now = await snapshot();
     const wrong = await c.check(a, back);
     if (wrong === undefined) return result('unknown', `исход неизвестен: контейнер ${c.main} после деплоя не прочитан`, true);
     if (wrong) return result('failed', wrong, true);
-    return { state: 'ok', detail: '', deployed: true, others: changedContainers(was, now).filter((n) => n !== c.main) };
+    const detail = moved.length ? `сменился внутренний адрес контейнеров ${moved.join(', ')}: если nginx или Caddy стоит в контейнере, перезагрузите его конфигурацию, иначе возможен ответ 502` : '';
+    return { state: 'ok', detail, deployed: true, others: changedContainers(was, now).filter((n) => n !== c.main) };
   } catch (e) {
     return result('unknown', `исход неизвестен: ${msg(e)}`, true);
   }
