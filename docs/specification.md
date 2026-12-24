@@ -1,6 +1,6 @@
 # Техническое задание: Orbit, платформа управления VPN-инфраструктурой на Remnawave и Bedolaga
 
-Версия 1.16 · 24.12.2026 · Адресат: разработчик. Изменения относительно 1.0 (09.12.2026), 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.12, 1.13, 1.14 и 1.15 перечислены в конце, в разделе «История изменений».
+Версия 1.17 · 24.12.2026 · Адресат: разработчик. Изменения относительно 1.0 (09.12.2026), 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 1.10, 1.11, 1.12, 1.13, 1.14, 1.15 и 1.16 перечислены в конце, в разделе «История изменений».
 
 ## 1. Цель и пользователь
 
@@ -215,7 +215,7 @@ backup:
   postgres: [{service: db, database: bedolaga}]
   volumes: [bedolaga_data]
 checks: checks/gatus.yaml           # только endpoints
-detect: {public_env: [POSTGRES_USER, POSTGRES_DB], roles: {bot: {images: [ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot], sources: ["https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot"]}}}   # признаки для принятия по ролям
+detect: {public_env: [POSTGRES_USER, POSTGRES_DB], roles: {bot: {images: [ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot], sources: ["https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot"]}}}   # признаки для принятия по ролям; необязательное поле secret {name, role, title, description}: секрет, который спрашивает мастер принятия (у remnawave API-токен панели)
 hooks: {install: hooks/install, wire: hooks/wire, health: hooks/health, discover: hooks/discover, adopt: hooks/adopt, upgrade_pre: hooks/upgrade_pre, upgrade_post: hooks/upgrade_post, remove: hooks/remove, options: hooks/options, firewall: hooks/firewall, checks: hooks/checks}
 images: images.lock                 # образы, закреплённые по digest
 compatibility: compat.yaml          # проверенные версии зависимостей
@@ -617,6 +617,12 @@ compatibility: compat.yaml          # проверенные версии зав
 - **Ревизия.** Сохранённая версия конфигурации в журнале.
 
 ## История изменений
+
+**1.17 (24.12.2026), секрет для принятия в манифесте.** Основание: ADR 0008 (работа 5), решение заказчика 24.12.2026.
+
+| CR | Суть | Разделы |
+| --- | --- | --- |
+| CR-37 | Модуль сам объявляет в `detect.secret`, какой секрет мастер принятия спрашивает у администратора | 7 |
 
 **1.16 (24.12.2026), состав поля `adopted`.** Основание: ADR 0008 (работа 4), решение заказчика 24.12.2026.
 
