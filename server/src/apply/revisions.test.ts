@@ -1,0 +1,68 @@
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildApp } from '../app.ts';
+import { loadConfig } from '../config.ts';
+import { openDb, type Db } from '../db/index.ts';
+import { addRevision } from '../journal.ts';
+import { fakeKomodo } from '../../test/fake-komodo.ts';
+import { singleServer, twoServers } from '../../test/topology-fixtures.ts';
+import type { Topology } from '../topology/types.ts';
+
+const config = {
+  ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
+  dataDir: ':memory:',
+  consoleDir: process.cwd(),
+  modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules'),
+  adminAllow: ['198.51.100.7'],
+};
+
+let app: Awaited<ReturnType<typeof buildApp>>;
+let db: Db;
+let k: ReturnType<typeof fakeKomodo>;
+let cookie = '';
+const send = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
+const apply = async (t: Topology) => {
+  expect((await send('PUT', '/api/draft', t)).statusCode).toBe(200);
+  const { hash } = (await send('GET', '/api/plan')).json() as { hash: string };
+  const id = ((await send('POST', '/api/apply', { hash, confirm_dangerous: true })).json() as { procedure_id: number }).procedure_id;
+  await vi.waitFor(() => expect(db.prepare('SELECT status FROM procedures WHERE id = ?').get(id)).toEqual({ status: 'succeeded' }), { timeout: 5000 });
+};
+const applied = () => JSON.parse((db.prepare("SELECT body FROM drafts WHERE id = 'applied'").get() as { body: string }).body) as Topology;
+const last = () => db.prepare('SELECT topology, versions, diff FROM revisions ORDER BY id DESC LIMIT 1').get() as { topology: string; versions: string; diff: string };
+
+beforeEach(async () => {
+  k = fakeKomodo();
+  db = openDb(':memory:');
+  app = await buildApp(config, db, { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) } as never, () => k.api as never);
+  cookie = `orbit_session=${(await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } })).cookies[0].value}`;
+});
+afterEach(() => app.close());
+
+describe('ревизии со снимком', () => {
+  it('снимок равен применённому; список отдаёт различия и can_rollback без топологии', async () => {
+    addRevision(db, 'admin', 'настройка без снимка');
+    await apply(singleServer());
+    expect(JSON.parse(last().topology)).toEqual(applied());
+    expect(JSON.parse(last().versions)).toEqual({ modules: expect.any(Object), adopted: {} });
+    const { revisions } = (await send('GET', '/api/journal')).json() as { revisions: Record<string, unknown>[] };
+    expect(revisions.map((r) => r.can_rollback)).toEqual([true, false]);
+    expect(revisions[0].diff).toContain('"panel\\": \\"panel.');
+    expect(revisions[0]).not.toHaveProperty('topology');
+    expect(revisions[0]).not.toHaveProperty('versions');
+  });
+
+  it('недоступный сервер: в снимке то, что записано применённым', async () => {
+    k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: 'Ok' } }, { id: '2', name: 'sub', info: { state: 'NotOk' } }]);
+    await apply(twoServers());
+    expect(JSON.parse(last().topology)).toEqual(applied());
+    expect((JSON.parse(last().topology) as Topology).servers.map((s) => s.id)).toEqual(['main']);
+  });
+
+  it('deadman_url не попадает в таблицу revisions', async () => {
+    const t = singleServer();
+    t.notifications = { deadman_url: 'https://hc.example.com/ping/secret-token' };
+    await apply(t);
+    expect(applied().notifications?.deadman_url).toContain('secret-token');
+    expect(JSON.stringify(db.prepare('SELECT * FROM revisions').all())).not.toContain('secret-token');
+  });
+});

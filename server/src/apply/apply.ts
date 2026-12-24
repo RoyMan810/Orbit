@@ -20,6 +20,7 @@ import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
+import { effectiveVersions } from '../updates/pins.ts';
 import type { Topology } from '../topology/types.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
@@ -568,12 +569,14 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
     // прежде всего фиксируем применённое состояние: оно нужно следующему плану
     const next = appliedAfter(d.topology, d.applied, plan.skipped_servers ?? [], registry);
-    const before = d.applied ? JSON.stringify(d.applied, null, 2) : '';
-    const after = JSON.stringify(next, null, 2);
+    // deadman_url секрет: в тексте различий виден только факт изменения
+    const masked = (t: Topology, note = '') => JSON.stringify(t.notifications?.deadman_url ? { ...t, notifications: { ...t.notifications, deadman_url: `***${note}` } } : t, null, 2);
+    const before = d.applied ? masked(d.applied) : '';
+    const after = masked(next, d.applied?.notifications?.deadman_url === next.notifications?.deadman_url ? '' : ' (изменён)');
     db.prepare(
       'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
     ).run('applied', JSON.stringify(next), d.author, new Date().toISOString());
-    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
+    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) }, { topology: next, versions: effectiveVersions(db, registry) });
   }
   // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
   // monitoring === null: мониторинга в топологии нет (точек нет), строки gatus убираются; undefined: применение без мониторинга (тесты)

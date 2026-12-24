@@ -10,7 +10,7 @@ import { applyLock, runApply } from '../apply/apply.ts';
 import { MASKED, readRoleSecrets } from '../monitoring/role-secrets.ts';
 import type { Db } from '../db/index.ts';
 import type { RunOptions } from '../hooks/runner.ts';
-import { finishProcedure, startProcedure } from '../journal.ts';
+import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import type { StackApi } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
@@ -20,7 +20,7 @@ import { renderTopology, type ImagePin } from '../render/render.ts';
 import { type Topology, isAdopted } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { isUpgrading } from './controller.ts';
-import { currentOf, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
+import { currentOf, effectiveVersions, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
 import { fetchDigest, isOlder, isVerified } from './versions.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
@@ -285,6 +285,7 @@ export function startUpdate(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpda
 }
 
 async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>, id: number, author: string, details: Record<string, unknown>, save: () => void): Promise<UpdateResult> {
+  const versionsBefore = JSON.stringify(effectiveVersions(d.db, d.registry));
   const windowId = openWindow(d, p);
   const outcomes: StackOutcome[] = [];
   const warnings: string[] = [];
@@ -412,6 +413,12 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
   details.backup_ids = backupIds;
   if (result === 'needs_restore') Object.assign(details, { needs_restore: true, backup_id: backupId ?? null });
   save();
+  // ревизия показывает только работающее: сменившиеся действующие версии после успеха (вручную и автообновлением)
+  const applied = appliedTopology(d.db);
+  const versions = effectiveVersions(d.db, d.registry);
+  if (applied && (result === 'succeeded' || result === 'partial') && JSON.stringify(versions) !== versionsBefore) {
+    addRevision(d.db, author, `Обновления: ${p.module}, ${p.image} ${p.from.tag} → ${p.to.tag}`, { module: p.module, image: p.image, from: p.from.tag, to: p.to.tag, procedure: id }, { topology: applied, versions });
+  }
   if (result === 'succeeded') {
     finishProcedure(d.db, id, 'succeeded');
     // модуль обновлён (вручную или автоматически): отказ автообновления устарел

@@ -324,6 +324,13 @@ describe('процедура обновления', () => {
     expect(readPins(db)).toEqual([]);
     expect(webFile('main-web')).toContain(`1.0.0@${OLD_WEB}`);
   });
+  it('успешная смена версии, в том числе автообновлением, создаёт одну ревизию со снимком', async () => {
+    const rows = () => db.prepare("SELECT author, topology, versions FROM revisions WHERE summary LIKE 'Обновления: test-upd%'").all() as { author: string; topology: string; versions: string }[];
+    expect((await update()).result).toBe('succeeded');
+    expect(rows()).toHaveLength(1);
+    expect(JSON.parse(rows()[0].versions).modules['test-upd']['example/web'].tag).toBe('1.1.0');
+    expect(JSON.parse(rows()[0].topology).version).toBe(1);
+  });
   it('повторный запуск того же модуля во время обновления отклоняется', async () => {
     const d = deps();
     const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
