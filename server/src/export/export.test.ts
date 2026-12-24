@@ -14,7 +14,7 @@ import { setSetting } from '../setup/index.ts';
 import { secretFields, writeOnlyInSchema } from '../topology/secrets.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { topologyYaml } from './build.ts';
-import { checkVisibility, isBranch, parseAddress, pickHostKey, run, scrub } from './git.ts';
+import { checkVisibility, GitError, isBranch, parseAddress, pickHostKey, run, scrub } from './git.ts';
 import { registerExport } from './routes.ts';
 import { createExport, type ExportDeps, type ExportKomodo, type ExportService } from './service.ts';
 
@@ -107,6 +107,11 @@ describe('проверки входа', () => {
     expect(out).not.toMatch(/token|AAAA/);
     expect(out).not.toContain('\u001b');
     expect(out).toContain('https://***@host/x');
+  });
+  it('частые отказы ssh объясняются без советов про терминал, остальное как есть', () => {
+    expect(new GitError("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\n  remove with:\n  ssh-keygen -f '/x' -R 'h'\nHost key verification failed.").message).toMatch(/^Ключ сервера Git изменился[^\n]*$/);
+    expect(new GitError('remote: error: User permission denied for writing.').message).toContain('нет права записи');
+    expect(new GitError('fatal: что-то новое').message).toBe('fatal: что-то новое');
   });
   it('ключ хоста: ed25519 в первую очередь, отпечаток SHA256', () => {
     const k = pickHostKey('# h:22 SSH-2.0\nh ssh-rsa AAAA\nh ssh-ed25519 AAAAC3NzaC1lZDI1NTE5\n');
@@ -266,7 +271,7 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     await x.tick();
     const { sent } = x.state();
     git('update-ref', 'refs/heads/main', git('commit-tree', 'main^{tree}', '-p', 'main', '-m', 'чужой'));
-    x.patch({ sent: null, pending: sent, failure: { since: new Date(clock).toISOString(), attempts: 1, next_at: new Date(clock).toISOString(), error: 'обрыв', unknown: true, notified: false } });
+    x.patch({ sent: null, pending: sent, failure: { key: x.pairOf(x.readConfig()), since: new Date(clock).toISOString(), attempts: 1, next_at: new Date(clock).toISOString(), error: 'обрыв', unknown: true, notified: false } });
     const offline = service({ remote: () => ({ url: join(dir, 'нет').replaceAll('\\', '/'), protocol: 'file' }) });
     await offline.lock(offline.send);
     expect((await offline.view()).status).toBe('unknown');
@@ -284,7 +289,7 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     registerExport(app, db, s);
     return (method: 'PUT' | 'POST' | 'DELETE', url: string, payload?: object) => app.inject({ method, url, payload });
   };
-  const failure = (over: object = {}) => ({ since: new Date(clock).toISOString(), attempts: 1, next_at: new Date(clock).toISOString(), error: 'сбой', unknown: false, notified: false, ...over });
+  const failure = (over: object = {}) => ({ key: x.pairOf(x.readConfig()), since: new Date(clock).toISOString(), attempts: 1, next_at: new Date(clock).toISOString(), error: 'сбой', unknown: false, notified: false, ...over });
   const lost = () => ({ url: join(dir, 'нет').replaceAll('\\', '/'), protocol: 'file' as const });
 
   it('ответ на push потерян: дошедшее видно по вершине, непрочитанная ветка даёт «неизвестно»', async () => {
@@ -350,6 +355,11 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     await x.tick();
     expect(queued()).toEqual(['export.ok']);
 
+    x.patch({ failure: failure() });
+    expect(await x.view()).toMatchObject({ status: 'error', error: expect.any(String) as string });
+    // сбой прежней ветки не выдаётся за сбой новой
+    await call('PUT', '/api/export', { address, branch: 'third' });
+    expect(await x.view()).toMatchObject({ status: 'pending', error: null });
     x.patch({ allow: 'пара', hold: true });
     await call('PUT', '/api/export', { address, branch: 'other' });
     expect(x.state()).toMatchObject({ allow: null, hold: true });
@@ -439,7 +449,7 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     rmSync(join(bare, 'hooks', 'pre-receive'));
     await x.lock(x.send);
     const { sent } = x.state();
-    x.patch({ sent: null, pending: sent, failure: { since: new Date(clock).toISOString(), attempts: 1, next_at: new Date(clock).toISOString(), error: 'обрыв', unknown: true, notified: false } });
+    x.patch({ sent: null, pending: sent, failure: { key: x.pairOf(x.readConfig()), since: new Date(clock).toISOString(), attempts: 1, next_at: new Date(clock).toISOString(), error: 'обрыв', unknown: true, notified: false } });
     await x.tick();
     expect(await x.view()).toMatchObject({ status: 'ok', sent: { commit: sent!.sha } });
     expect(log()).toHaveLength(1);

@@ -41,7 +41,8 @@ export interface ExportState {
   occupied?: string | null;
   /** Идёт импорт: отправка стоит. */
   hold?: boolean;
-  failure?: { since: string; attempts: number; next_at: string; error: string; unknown: boolean; notified: boolean } | null;
+  /** key: пара «адрес и ветка», на которой случился сбой; о другой паре его текст ничего не говорит. */
+  failure?: { key: string; since: string; attempts: number; next_at: string; error: string; unknown: boolean; notified: boolean } | null;
   foreign?: { sha: string; at: string } | null;
   public?: Visibility | null;
   komodo_error?: string | null;
@@ -179,7 +180,7 @@ export function createExport(d: ExportDeps) {
     const attempts = (f?.attempts ?? 0) + 1;
     const error = scrub(msg(e));
     const { pending } = state();
-    patch({ failure: { since: f?.since ?? now().toISOString(), attempts, next_at: new Date(now().getTime() + Math.min(MAX_BACKOFF_MS, 30_000 * 2 ** (attempts - 1))).toISOString(), error, unknown: (e instanceof GitError && e.unknown) || (!!pending && !pending.refused), notified: f?.notified ?? false } });
+    patch({ failure: { key: pairOf(readConfig()), since: f?.since ?? now().toISOString(), attempts, next_at: new Date(now().getTime() + Math.min(MAX_BACKOFF_MS, 30_000 * 2 ** (attempts - 1))).toISOString(), error, unknown: (e instanceof GitError && e.unknown) || (!!pending && !pending.refused), notified: f?.notified ?? false } });
     d.log.warn({ err: error }, 'экспорт в Git не отправлен');
     notifyIfLong();
   }
@@ -280,10 +281,10 @@ export function createExport(d: ExportDeps) {
     const sent = s.sent?.key === pairOf(c) ? s.sent : null;
     const revision = lastRevision();
     const missing = blocker(c);
+    // пока ждём решения или импорта и после смены адреса прежняя ошибка отправки не показывается
+    const failure = s.hold || occupied || s.failure?.key !== pairOf(c) ? null : s.failure;
     const status = missing ?? (s.hold ? 'hold' : occupied ? 'occupied' : s.public === 'public' ? 'public'
-      : s.failure ? (s.failure.unknown ? 'unknown' : 'error') : !appliedTopology(db) ? 'waiting_apply' : sent && sent.revision >= revision ? 'ok' : 'pending');
-    // пока ждём решения или импорта, прежняя ошибка отправки не показывается
-    const failure = s.hold || occupied ? null : s.failure;
+      : failure ? (failure.unknown ? 'unknown' : 'error') : !appliedTopology(db) ? 'waiting_apply' : sent && sent.revision >= revision ? 'ok' : 'pending');
     const warn = (cond: unknown, code: string, message: string) => (cond ? [{ code, message }] : []);
     return {
       status,

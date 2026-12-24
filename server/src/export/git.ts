@@ -32,11 +32,23 @@ export const scrub = (s: string): string =>
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
     .trim().slice(-1000);
 
+/** Частые отказы ssh и git словами: исходный текст английский и советует команды терминала (стенд, работа 12). */
+const REASONS: [RegExp, string][] = [
+  [/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/, 'Ключ сервера Git изменился. Если сервер меняли вы, получите ключ заново, сверьте отпечаток и подтвердите; если нет, соединение могли подменить.'],
+  [/denied for writing|marked as read only/i, 'У ключа Orbit нет права записи в репозиторий.'],
+  [/Permission denied \(/, 'Сервер Git не принял ключ Orbit: добавьте открытый ключ в репозиторий с правом записи.'],
+  [/Could not resolve hostname/, 'Имя сервера Git не найдено: проверьте адрес и DNS.'],
+  [/Connection refused/, 'Сервер Git не принимает соединения: проверьте адрес и порт и работает ли он.'],
+  [/Connection timed out|Operation timed out|No route to host|Network is unreachable/, 'Сервер Git недоступен по сети.'],
+  [/Repository not found|Cannot find repository|does not appear to be a git repository/i, 'Репозиторий не найден, или ключу Orbit к нему нет доступа.'],
+];
+const explain = (s: string): string => REASONS.find(([re]) => re.test(s))?.[1] ?? s;
+
 export class GitError extends Error {
   /** true: push оборвался, дошёл ли он, неизвестно. */
   readonly unknown: boolean;
   constructor(message: string, unknown = false) {
-    super(scrub(message));
+    super(scrub(explain(message)));
     this.name = 'GitError';
     this.unknown = unknown;
   }
