@@ -74,6 +74,15 @@ export interface ServerFirewall {
   manage?: boolean;
   /** Строки raw чужих правил (без метки orbit:), которые администратор разрешил удалить. */
   delete_foreign?: string[];
+  /** Опубликованные порты Docker, закрываемые через DOCKER-USER; действует только при manage. */
+  close_published?: ClosePort[];
+}
+
+export interface ClosePort {
+  port: number;
+  proto: 'tcp' | 'udp';
+  /** Кому порт остаётся открыт (IP или CIDR); не задано: firewall.admin_allow_from. */
+  allow_from?: string[];
 }
 
 export interface Topology {

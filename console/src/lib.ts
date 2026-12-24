@@ -266,7 +266,11 @@ export interface FirewallState {
   installed: boolean; enabled: boolean; ipv6: boolean | null;
   defaults: { incoming: string; outgoing: string; routed: string } | null;
   sshd_ports: number[]; rollback_armed: boolean; rules: ObservedRule[];
-  docker: { backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[] } | null;
+  docker: {
+    backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[];
+    user_chain?: { v4: string[] | null; v6: string[] | null };
+    after?: { v4: { block: string[] | null }; v6: { block: string[] | null } };
+  } | null;
 }
 export interface CheckResult { address: string; port: number; proto: 'tcp' | 'udp'; expect: 'open' | 'closed'; result: 'open' | 'closed' | 'filtered-pass' | 'unknown' }
 export interface FirewallServer {
@@ -292,7 +296,41 @@ export function checkVerdict(c: CheckResult): 'ok' | 'mismatch' | 'unknown' {
   return c.result === 'open' || c.result === 'filtered-pass' ? 'ok' : 'mismatch';
 }
 
-type FwPerServer = { manage?: boolean; delete_foreign?: string[]; [k: string]: unknown };
+export interface ClosePort { port: number; proto: 'tcp' | 'udp'; allow_from?: string[] }
+export interface DockerPortRow {
+  port: number; proto: 'tcp' | 'udp';
+  publications: { container: string; host_ip: string }[];
+  /** Наблюдаемое: closed, когда в живой DOCKER-USER есть DROP порта. */
+  state: 'closed' | 'open' | 'unknown';
+  /** Запись черновика close_published. */
+  entry: ClosePort | undefined;
+}
+/** Порты Docker для экрана: опубликованные, отмеченные в черновике и оставшиеся в блоке Orbit на сервере. */
+export function dockerPortRows(o: FirewallState, close: ClosePort[] = []): DockerPortRow[] {
+  const d = o.docker;
+  if (!d) return [];
+  const drop = (lines: string[] | null | undefined) => (lines ?? []).flatMap((l) => {
+    const m = / -p (tcp|udp) .*--ctorigdstport (\d+)( .*)? -j DROP$/.exec(l);
+    return m ? [{ proto: m[1] as 'tcp' | 'udp', port: Number(m[2]) }] : [];
+  });
+  const key = (p: { port: number; proto: string }) => `${p.port}/${p.proto}`;
+  const closed4 = new Set(drop(d.user_chain?.v4).map(key));
+  const closed6 = new Set(drop(d.user_chain?.v6).map(key));
+  const all = new Map([...d.published, ...close, ...drop(d.after?.v4.block), ...drop(d.after?.v6.block)].map((p) => [key(p), { port: p.port, proto: p.proto }]));
+  return [...all].map(([k, p]) => ({
+    ...p,
+    publications: d.published.filter((x) => key(x) === k),
+    state: !d.user_chain ? 'unknown' : d.backend === 'iptables' && closed4.has(k) && (o.ipv6 === false || d.user_chain.v6 === null || closed6.has(k)) ? 'closed' : 'open',
+    entry: close.find((x) => key(x) === k),
+  }));
+}
+/** Флажок порта: снятие убирает запись, установка добавляет без allow_from; чужие записи не меняются. */
+export function toggleClose(list: ClosePort[] = [], port: number, proto: ClosePort['proto'], on: boolean): ClosePort[] {
+  const has = list.some((c) => c.port === port && c.proto === proto);
+  return on ? (has ? list : [...list, { port, proto }]) : list.filter((c) => c.port !== port || c.proto !== proto);
+}
+
+type FwPerServer = { manage?: boolean; delete_foreign?: string[]; close_published?: ClosePort[]; [k: string]: unknown };
 export const fwPerServer = (t: Topology, id: string): FwPerServer => ((t.firewall.per_server as Record<string, FwPerServer> | undefined)?.[id] ?? {});
 /** Копия топологии с изменённым firewall.per_server.<id>. */
 export function setFwPerServer(t: Topology, id: string, patch: FwPerServer): Topology {

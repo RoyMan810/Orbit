@@ -36,8 +36,16 @@ export interface FirewallState {
   rollback_armed: boolean;
   /** Правила из `ufw show added` в порядке вывода. */
   rules: ObservedRule[];
-  docker: { backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[] } | null;
+  docker: {
+    backend: string | null; ip_forward: boolean | null; published: { container: string; port: number; proto: 'tcp' | 'udp'; host_ip: string }[];
+    /** Правила `-A` живой цепочки DOCKER-USER; null: нет цепочки или программы. */
+    user_chain?: { v4: string[] | null; v6: string[] | null };
+    /** after.rules и after6.rules. */
+    after?: { v4: DockerAfter; v6: DockerAfter };
+  } | null;
 }
+/** block: строки блока Orbit без маркеров (null: блока нет); foreign: есть строки DOCKER-USER вне блока. */
+export interface DockerAfter { block: string[] | null; foreign: boolean }
 
 export interface HookInput {
   hook: string;

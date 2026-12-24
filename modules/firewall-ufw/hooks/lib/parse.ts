@@ -72,7 +72,32 @@ function parseDocker(s: Record<string, string[]>): FirewallState['docker'] {
     }
   }
   if (!backendOk && published.length === 0) return null; // docker не установлен или не отвечает
-  return { backend, ip_forward: fwd === '' ? null : fwd === '1', published };
+  const chain = (lines: string[] = []) => {
+    const l = lines.map((x) => x.trim()).filter(Boolean);
+    return !l.length || l.includes('none') ? null : l.filter((x) => x.startsWith('-A '));
+  };
+  return {
+    backend, ip_forward: fwd === '' ? null : fwd === '1', published,
+    user_chain: { v4: chain(s['docker-user']), v6: chain(s['docker-user6']) },
+    after: { v4: parseAfter(s['after-rules']), v6: parseAfter(s['after6-rules']) },
+  };
+}
+
+/** Блок Orbit и чужие строки DOCKER-USER в after*.rules. Блок без конца считается чужим: замена стёрла бы остаток файла. */
+function parseAfter(lines: string[] = []): { block: string[] | null; foreign: boolean } {
+  let block: string[] | null = null;
+  let inside = false;
+  let foreign = false;
+  for (const line of lines.map((x) => x.trim())) {
+    if (line === '# orbit-docker-begin') {
+      inside = true;
+      block ??= [];
+    } else if (line === '# orbit-docker-end') inside = false;
+    else if (inside) {
+      if (line) block!.push(line);
+    } else if (!line.startsWith('#') && line.includes('DOCKER-USER')) foreign = true;
+  }
+  return { block, foreign: foreign || inside };
 }
 
 export function parseObserved(text: string): FirewallState {

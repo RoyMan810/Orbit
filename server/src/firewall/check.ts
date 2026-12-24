@@ -4,7 +4,7 @@ import { isIP } from 'node:net';
 import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
-import { canonAddr } from './desired.ts';
+import { canonAddr, ruleSource } from './desired.ts';
 import { firewallProvider, providerScript, runScript, TERMINAL } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
 import { allStatuses } from '../monitoring/statuses.ts';
@@ -42,6 +42,14 @@ export function expectations(f: FirewallInfo, address: string, monitorAddress: s
   for (const p of f.state?.docker?.published ?? []) {
     const key = `${p.port}/${p.proto}`;
     if (ANY_HOST.has(p.host_ip) && !byKey.has(key) && !skipped.has(key)) byKey.set(key, { address, port: p.port, proto: p.proto, expect: 'closed' });
+  }
+  // close_published: опубликованный порт закрыт DOCKER-USER, даже если правило UFW открывает его всем
+  for (const c of f.close ?? []) {
+    const key = `${c.port}/${c.proto}`;
+    const published = f.state?.docker?.published.some((p) => p.port === c.port && p.proto === c.proto);
+    if (!published && byKey.get(key)?.expect === 'open') continue;
+    if (monitor && c.allow_from.some((a) => coversAddr(ruleSource(a) ?? monitor, monitor))) byKey.delete(key);
+    else byKey.set(key, { address, port: c.port, proto: c.proto, expect: 'closed' });
   }
   for (const k of skipped) if (byKey.get(k)?.expect === 'closed') byKey.delete(k);
   return [...byKey.values()];

@@ -1,0 +1,70 @@
+# Применение правил UFW (ADR 0005): копия состояния, юниты отката, правила, включение. Сначала add, потом remove.
+set -eu
+# идёт окно отката прошлого неподтверждённого применения: копию (точку возврата) не затираем
+[ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" = infinity ] || { echo "идёт окно отката прошлого применения: подтвердите или дождитесь отката"; exit 3; }
+B=/var/lib/orbit/ufw-backup
+rm -rf $B; mkdir -p $B
+cp -a /etc/ufw/*.rules /etc/ufw/ufw.conf $B/
+cp -a /etc/default/ufw $B/default-ufw
+cat > /usr/local/sbin/orbit-ufw-rollback <<'ORBIT_ROLLBACK_EOF'
+#!/bin/sh
+# Orbit: возврат UFW к копии /var/lib/orbit/ufw-backup, затем удаление своих юнитов
+B=/var/lib/orbit/ufw-backup
+cp -a $B/*.rules $B/ufw.conf /etc/ufw/
+cp -a $B/default-ufw /etc/default/ufw
+if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw --force disable; ufw --force enable; else ufw --force disable; fi
+# удаление блока из файла правила из ядра не снимает (стенд M4, U6)
+grep -qx '# orbit-docker-begin' /etc/ufw/after.rules || iptables -F DOCKER-USER
+grep -qx '# orbit-docker-begin' /etc/ufw/after6.rules || ip6tables -F DOCKER-USER
+systemctl disable --now orbit-ufw-rollback.timer
+rm -f /etc/systemd/system/orbit-ufw-rollback.timer /etc/systemd/system/orbit-ufw-rollback.service
+systemctl daemon-reload
+ORBIT_ROLLBACK_EOF
+chmod 755 /usr/local/sbin/orbit-ufw-rollback
+cat > /etc/systemd/system/orbit-ufw-rollback.service <<'ORBIT_UNIT_EOF'
+[Unit]
+Description=Orbit: UFW rollback
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orbit-ufw-rollback
+ORBIT_UNIT_EOF
+cat > /etc/systemd/system/orbit-ufw-rollback.timer <<'ORBIT_UNIT_EOF'
+[Unit]
+Description=Orbit: UFW rollback timer
+[Timer]
+OnActiveSec=120
+AccuracySec=1s
+RemainAfterElapse=false
+[Install]
+WantedBy=timers.target
+ORBIT_UNIT_EOF
+systemctl daemon-reload
+systemctl enable orbit-ufw-rollback.timer
+# restart, не enable --now: уже сработавший или активный в памяти таймер enable не перевзводит (стенд U2)
+systemctl restart orbit-ufw-rollback.timer
+[ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" != infinity ] || { echo "таймер отката не взведён, правила не тронуты"; exit 3; }
+# метка для ядра: дальше ненулевой код значит «правила могли измениться, вернёт таймер»; id нужен confirm.sh
+echo '11111111-2222-3333-4444-555555555555' > /var/lib/orbit/ufw-apply-id
+echo ORBIT-ROLLBACK-ARMED
+# сбой после взвода: вернуть прежние правила сразу, не ждать таймер (откат идемпотентен: если его прервут, таймер повторит)
+trap 'rc=$?; if [ $rc -ne 0 ]; then /usr/local/sbin/orbit-ufw-rollback && echo ORBIT-ROLLED-BACK; fi' EXIT
+ufw default deny incoming
+ufw default allow outgoing
+# замена блока Orbit в конце файла новым из stdin (пустой stdin: блок убрать); копия cp -p сохраняет права и владельца
+orbit_block() {
+  t=$(mktemp "$1.orbit.XXXXXX")
+  cp -p "$1" "$t"
+  # блок без конца: не трогаем файл, иначе стёрли бы всё после начала
+  awk '$0=="# orbit-docker-begin"{skip=1;next} skip{if($0=="# orbit-docker-end")skip=0;next} {print} END{if(skip)exit 1}' "$1" > "$t" || { rm -f "$t"; return 1; }
+  cat >> "$t"
+  mv "$t" "$1"
+}
+orbit_block /etc/ufw/after.rules </dev/null
+orbit_block /etc/ufw/after6.rules </dev/null
+# без flush правила остались бы в ядре (стенд M4, U6); цепочки может не быть
+! iptables -S DOCKER-USER >/dev/null 2>&1 || iptables -F DOCKER-USER
+! ip6tables -S DOCKER-USER >/dev/null 2>&1 || ip6tables -F DOCKER-USER
+ufw --force enable
+# на уже включённом ufw enable может не перечитать after.rules
+ufw reload
+ufw status verbose
