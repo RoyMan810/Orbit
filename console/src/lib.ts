@@ -14,7 +14,7 @@ export const EXTERNAL_INGRESS = 'external';
 /** Запись принятого compose-проекта: приходит готовой из обнаружения, Console её не собирает. */
 export interface AdoptedEntry { project: string; run_directory: string; files: string[]; level: 'observe' | 'manage'; roles: Record<string, unknown> }
 export interface TServer { id: string; address?: string; roles: string[]; ingress?: string; adopted?: AdoptedEntry[]; adopted_static?: { role: string; root: string }[]; role_config?: Record<string, Record<string, unknown>> }
-export interface TModule { version?: string; auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
+export interface TModule { auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
 export interface TLink { id: string; kind: 'cascade'; from: string; to: string; outbound: 'vless' | 'hysteria2'; bridge_port: number; expected_exit_ip: string; thresholds?: Thresholds; service_user?: string }
 export interface Thresholds { failure?: number; success?: number }
 export interface TMonitoring { points?: string[]; interval_seconds?: number; thresholds?: Thresholds }

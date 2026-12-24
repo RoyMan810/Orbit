@@ -1,0 +1,26 @@
+# Показательный модуль (приёмка A17): добавляется одним каталогом, без изменений ядра. В релизный образ не входит. Описание: README.md
+id: demo-page
+version: 1.0.0
+config_schema: config_schema.json
+images: images.lock
+compatibility: compat.yaml
+roles:
+  page:
+    description: Демонстрационная страница на nginx, закрытая паролем; только на 127.0.0.1
+    expose: {port: {config_key: page_port, default: 8095}, kind: http, domain_key: demo}
+    checks: templates/checks/page.yaml.hbs
+    # том с журналом посещений
+    backup:
+      volumes: [demo-page-data]
+      stop: [orbit-demo-page]
+    stack:
+      run_directory: /opt/orbit/demo-page
+      project_name: orbit-demo-page
+      # вводит администратор в форме модуля (writeOnly-поле page_password): хуки install и wire не нужны
+      secrets: [PAGE_PASSWORD]
+      env_template: templates/page.env.hbs
+      files:
+        - {template: templates/compose.yaml.hbs, path: compose.yaml, compose: true}
+        # каталоги монтируются целиком: однофайловый bind-mount теряет обновления при замене файла
+        - {template: templates/default.conf.hbs, path: conf/default.conf, on_change: restart, services: [page]}
+        - {template: templates/index.html.hbs, path: html/index.html, on_change: restart, services: [page]}
