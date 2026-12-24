@@ -90,7 +90,7 @@ function checkVariables(input: PlanInput, want: RenderedStack[], scheduled: Set<
   };
   // недоступный сервер и модуль без ролей план остальных не закрывают
   const up = (server: string) => !Object.hasOwn(input.unreachable ?? {}, server);
-  const used = new Set(placedRoles(topology, registry).filter((p) => up(p.server.id)).map((p) => p.moduleId));
+  const used = new Set(input.viaUpdate ? want.map((st) => st.module) : placedRoles(topology, registry).filter((p) => up(p.server.id)).map((p) => p.moduleId));
   for (const module of Object.keys(topology.modules).filter((m) => used.has(m))) {
     for (const f of fields(module)) if (isMarker(f.value) && !komodo.variables.includes(f.name)) problems.set(f.name, f.field);
   }
@@ -151,8 +151,10 @@ export function checkPlan(input: PlanInput, want: RenderedStack[], steps: Step[]
   // тома и Variables проверяются у планов по живому Komodo (план черновика и обновление модуля); расчёты без volumes их не имеют.
   // Обновление модуля тома не читает, поэтому пропавший секрет там отказ.
   if (input.volumes || input.viaUpdate) {
-    checkData(input, want, steps);
-    checkVariables(input, want, scheduled);
+    // обновление не закрывают секреты чужих стеков: иначе сорвался бы и откат после восстановления копии
+    const mine = input.viaUpdate ? want.filter((st) => input.viaUpdate!.includes(st.name)) : want;
+    checkData(input, mine, steps);
+    checkVariables(input, mine, scheduled);
   }
   return checkRequired(input);
 }

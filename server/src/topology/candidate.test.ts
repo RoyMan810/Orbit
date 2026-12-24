@@ -82,6 +82,22 @@ describe('кандидат отката', () => {
     expect(run(gatus('old.example.com'), gatus('new.example.com'), { registry: reg }).topology.domains.monitoring).toBe('new.example.com');
   });
 
+  it('адрес Orbit сменился: настройка ingress остаётся нынешней с предупреждением; адрес прежний: откатывается', () => {
+    const at = (domain: string, auto_update: boolean) => { const t = singleServer(); t.domains.controller = domain; t.modules['ingress-test'] = { auto_update }; return t; };
+    const moved = run(at('old.example.com', true), at('new.example.com', false));
+    expect(moved.topology.modules['ingress-test']).toEqual({ auto_update: false });
+    expect(moved.warnings.join()).toContain('модуля ingress-test');
+    const same = run(at('a.example.com', true), at('a.example.com', false));
+    expect(same.topology.modules['ingress-test']).toEqual({ auto_update: true });
+    expect(same.warnings).toEqual([]);
+  });
+
+  it('свой сертификат сменили после ревизии: цепочка берётся вместе с ключом', () => {
+    const at = (chain: string, rev: number) => { const t = singleServer(); t.modules['test-secret'] = { config: { certs: { 'panel.example.com': { chain, key: { $secret: 'set', rev } } } } }; return t; };
+    expect(run(at('старая', 1), at('новая', 2)).topology.modules['test-secret']).toEqual(at('новая', 2).modules['test-secret']);
+    expect(run(at('старая', 1), at('правка', 1)).topology.modules['test-secret']).toEqual(at('старая', 1).modules['test-secret']);
+  });
+
   it('роль сейчас принята, а в ревизии её ставил Orbit: ошибка', () => {
     const draft = singleServer();
     draft.servers[0].adopted = [panel];

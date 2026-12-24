@@ -183,7 +183,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   const names = new Set(stacks.map((s) => s.name));
   let plan: Plan;
   try {
-    plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, viaUpdate: true, komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
+    plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, viaUpdate: [...names], komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
   } catch (e) {
     if (e instanceof PlanError) throw new UpdateRefusal('plan_failed', e.message);
     throw new UpdateRefusal('komodo_unavailable', `Komodo не ответил, план не построен: ${msg(e)}`);
@@ -533,7 +533,7 @@ async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks
   const manifest = d.registry.get(module)!;
   const stackPlan = async (): Promise<Plan> => {
     const t = appliedTopology(d.db)!;
-    const plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, viaUpdate: true, komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
+    const plan = buildPlan({ topology: t, applied: t, registry: d.registry, pins, viaUpdate: [st.stack], komodo: await fetchKomodoState(d.client, orbitStackNames(t, t, d.registry)) });
     const mine = plan.steps.filter((s) => s.stack === st.stack);
     // force (откат): повтор после сбоя health даёт пустой план, но контейнеры могут быть остановлены: deploy принудительный
     const at = mine.findIndex((s) => s.kind === 'stack.deploy');

@@ -191,8 +191,10 @@ describe('общий секрет и недоступные серверы', () 
     const t = singleServer();
     t.servers = [{ id: 'main', address: '203.0.113.11', roles: ['controller', 'ingress', 'monitoring'], ingress: 'nginx' }];
     t.modules = { 'monitoring-gatus': {} };
-    const update = () => buildPlan({ topology: t, applied: t, registry: real, viaUpdate: true, komodo: { stacks: {}, variables: [] } });
+    const update = (stacks = ['main-monitoring', 'main-backup']) => buildPlan({ topology: t, applied: t, registry: real, viaUpdate: stacks, komodo: { stacks: {}, variables: [] } });
     expect(update).toThrow('MONITORING_GATUS_HOOK_GATUS');
+    // стек другого модуля в обновлении не участвует
+    expect(() => update(['main-ingress'])).not.toThrow();
     t.servers[0].roles = ['controller'];
     t.modules = { backup: {} };
     expect(update).not.toThrow();

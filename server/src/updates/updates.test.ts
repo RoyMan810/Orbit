@@ -626,7 +626,7 @@ describe('API', () => {
 });
 
 describe('закрепление после частичного успеха (план)', () => {
-  const planNow = async (viaUpdate = false) => {
+  const planNow = async (viaUpdate?: string[]) => {
     const t = topo();
     return buildPlan({ topology: t, applied: t, registry, pins: readPins(db), viaUpdate, komodo: await fetchKomodoState(k.api as never, orbitStackNames(t, t, registry)) });
   };
@@ -650,7 +650,7 @@ describe('закрепление после частичного успеха (�
     expect(plan.steps.filter((s) => s.stack === 'main-core' && s.dangerous).length).toBeGreaterThan(0);
     expect(plan.steps.filter((s) => s.stack === 'n2-web').every((s) => !s.dangerous)).toBe(true);
     // процедура обновления сама строит план с pin: предупреждений нет
-    expect((await planNow(true)).warnings).toBeUndefined();
+    expect((await planNow(['main-core', 'main-web', 'n2-web'])).warnings).toBeUndefined();
   });
 });
 

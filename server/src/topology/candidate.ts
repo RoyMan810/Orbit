@@ -2,7 +2,7 @@
 // Чистая функция: ничего не читает и не пишет, черновик сохраняет только PUT /api/draft.
 import { isDeepStrictEqual } from 'node:util';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { variableName } from '../render/context.ts';
+import { placedRoles, variableName } from '../render/context.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
 import type { RevisionVersions } from '../updates/pins.ts';
 import { getAt, isMarker, secretFields, secretName, setAt } from './secrets.ts';
@@ -115,12 +115,13 @@ export function buildCandidate(input: CandidateInput): Candidate {
 
   // модули и домены принятых ролей
   const warnings: string[] = [];
-  const adoptedModules = new Set<string>();
+  /** Модули, чей раздел остаётся нынешним, и почему. */
+  const keep = new Map<string, string>();
   for (const s of draft.servers) {
     for (const role of adoptedRoles(s)) {
       const owner = registry.roleOwner(role);
       if (!owner) continue;
-      adoptedModules.add(owner.module.id);
+      keep.set(owner.module.id, 'у него есть принятые роли, раздел описывает работающую установку');
       for (const e of [owner.role.expose ?? []].flat()) {
         if (!e.domain_key) continue;
         if (draft.domains[e.domain_key] === undefined) delete out.domains[e.domain_key];
@@ -129,18 +130,23 @@ export function buildCandidate(input: CandidateInput): Candidate {
     }
   }
 
-  // раздел модуля с принятой ролью целиком нынешний: его параметры описывают работающую установку
-  for (const id of adoptedModules) {
-    if (!draft.modules[id]) continue;
-    if (!isDeepStrictEqual(target.modules[id], draft.modules[id])) warnings.push(`Параметры модуля ${id} не откатываются: у него есть принятые роли`);
-    out.modules[id] = structuredClone(draft.modules[id]);
+  // адреса интерфейсов контроллера остаются нынешними (ТЗ 16.3): старый домен закрыл бы вход в Orbit
+  const ctl = draft.servers.find((s) => s.roles.includes('controller'));
+  for (const role of ctl?.roles ?? []) {
+    for (const e of [(BUILTIN_ROLES[role] ?? registry.roleOwner(role)?.role)?.expose ?? []].flat()) {
+      const now = e.domain_key && (BUILTIN_ROLES[role] || e.admin_only) ? draft.domains[e.domain_key] : undefined;
+      if (now === undefined || out.domains[e.domain_key!] === now) continue;
+      out.domains[e.domain_key!] = now;
+      // сертификат нового адреса описан в нынешнем разделе ingress: с прежним он перестал бы выпускаться
+      const ingress = placedRoles(draft, registry).find((p) => p.server.id === ctl!.id && p.name === 'ingress')?.moduleId;
+      if (ingress && !keep.has(ingress)) keep.set(ingress, 'адрес Orbit с тех пор сменился, сертификат выпускает нынешняя настройка');
+    }
   }
 
-  // адреса интерфейсов контроллера остаются нынешними (ТЗ 16.3): старый домен закрыл бы вход в Orbit
-  for (const role of draft.servers.find((s) => s.roles.includes('controller'))?.roles ?? []) {
-    for (const e of [(BUILTIN_ROLES[role] ?? registry.roleOwner(role)?.role)?.expose ?? []].flat()) {
-      if (e.domain_key && (BUILTIN_ROLES[role] || e.admin_only) && draft.domains[e.domain_key] !== undefined) out.domains[e.domain_key] = draft.domains[e.domain_key];
-    }
+  for (const [id, why] of keep) {
+    if (!draft.modules[id]) continue;
+    if (!isDeepStrictEqual(target.modules[id], draft.modules[id])) warnings.push(`Параметры модуля ${id} не откатываются: ${why}`);
+    out.modules[id] = structuredClone(draft.modules[id]);
   }
 
   const url = draft.notifications?.deadman_url;
@@ -158,7 +164,10 @@ export function buildCandidate(input: CandidateInput): Candidate {
       const cur = getAt(mine, path);
       if (isMarker(cur)) {
         if (path.length === 1) m.config ??= {};
-        if (m.config) setAt(m.config, path, { ...cur });
+        const old = m.config && getAt(m.config, path);
+        // вложенный секрет меняется вместе с соседями: прежняя цепочка сертификата к новому ключу не подойдёт
+        if (path.length > 1 && isMarker(old) && old.rev !== cur.rev) setAt(m.config!, path.slice(0, -1), structuredClone(getAt(mine, path.slice(0, -1))));
+        else if (m.config) setAt(m.config, path, { ...cur });
         continue;
       }
       const name = variableName(id, secretName(path));
