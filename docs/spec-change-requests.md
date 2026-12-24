@@ -18,15 +18,7 @@
 
 ## Открытые
 
-## CR-41. Закрытие портов Docker: поле топологии и форма правила (6, 11) · предложено 24.12.2026
-
-1. **Раздел 11, «Закрытие».**
-   - Сейчас: «по подтверждению правило в цепочке DOCKER-USER в форме `-p tcp -m conntrack --ctorigdstport <порт> ! --ctorigsrc <IP> -j DROP` (форма `! -s <IP>` режет ответы контейнера).»
-   - Предлагается: «по подтверждению правила в цепочке DOCKER-USER: пакеты из сетей Docker пропускаются (`-i docker0` и `-i br-+`, `RETURN`), затем для порта `-p tcp -m conntrack --ctstate DNAT --ctorigdstport <порт>`: `RETURN` на каждый разрешённый адрес (`--ctorigsrc <IP>`) и `DROP` остальным. Порты перечисляет `per_server.<id>.close_published`; адреса задаёт `allow_from` порта, без него адреса администратора. Правила применяются вместе с UFW сервера, с тем же таймером отката, и только при `manage: true`. Если в DOCKER-USER или `after*.rules` есть чужие правила для этой цепочки, Orbit её не меняет и показывает причину.» Остальной текст пункта без изменений.
-2. **Раздел 6, пример топологии, `per_server`.**
-   - Сейчас: `{ssh: {port: 2222}, manage: true, delete_foreign: []}`.
-   - Предлагается: добавить `close_published: [{port: 8080, proto: tcp}]` и пояснение «close_published: порты Docker, закрытые для всех, кроме allow_from».
-- Основание: одно правило с `! --ctorigsrc` не выражает несколько адресов: второе такое же правило отбросило бы адрес, разрешённый первым. Без `--ctstate DNAT` условие по порту совпадает и с исходящими соединениями контейнеров на такой же внешний порт. Блок начинается с `:DOCKER-USER - [0:0]`, эта строка при каждом `ufw reload` очищает цепочку, поэтому чужие правила пропали бы. На стенде проверены блок в `after*.rules` и `! --ctorigsrc` (docs/m4/stand-results.md, U6); новая форма правил на стенде ещё не проверена.
+(нет)
 
 ## Внесённые в ТЗ
 
@@ -59,5 +51,6 @@
 | CR-38 | Темы Telegram для инцидентов, бэкапов и обновлений | 1.18 (24.12.2026) |
 | CR-39 | Закрытие инцидента приходит ответом на открытие | 1.19 (24.12.2026) |
 | CR-40 | Автообновление не меняет принятые установки; параметры `.env` в манифесте (`detect.roles.<роль>.env`) | 1.20 (24.12.2026) |
+| CR-41 | Закрытие портов Docker: `close_published`, форма правил DOCKER-USER | 1.21 (24.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-37: `git show 3d07701:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. CR-38: ADR 0006, раздел «Уточнения по CR-38». CR-39: `git show 2df5538:docs/spec-change-requests.md`. CR-40: ADR 0008, раздел «Уточнения по работе 7». Следующий номер: CR-41.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-37: `git show 3d07701:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. CR-38: ADR 0006, раздел «Уточнения по CR-38». CR-39: `git show 2df5538:docs/spec-change-requests.md`. CR-40: ADR 0008, раздел «Уточнения по работе 7». CR-41: `git show d10dc25:docs/spec-change-requests.md`. Следующий номер: CR-42.
