@@ -372,6 +372,34 @@
                   "maxLength": 300,
                   "pattern": "^ufw [^\\n\\r]+$"
                 }
+              },
+              "close_published": {
+                "type": "array",
+                "maxItems": 200,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "port",
+                    "proto"
+                  ],
+                  "properties": {
+                    "port": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 65535
+                    },
+                    "proto": {
+                      "enum": [
+                        "tcp",
+                        "udp"
+                      ]
+                    },
+                    "allow_from": {
+                      "$ref": "#/definitions/addrList"
+                    }
+                  }
+                }
               }
             }
           },

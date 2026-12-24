@@ -7,7 +7,7 @@
 | Файл | Назначение |
 | --- | --- |
 | `templates/read.sh` | Чтение состояния, только чтение. Секции `### orbit:<имя>`, в конце `### orbit:end`. Без ufw секции `status` и `added` пусты, `ufw-version` равна `none` |
-| `templates/apply.sh.hbs` | Применение. Контекст: `{apply_id, rollback_seconds, install, add: [{port: number \| [a,b], proto, from: string \| null, comment}], remove: string[][]}` |
+| `templates/apply.sh.hbs` | Применение. Контекст: `{apply_id, rollback_seconds, install, add: [{port: number \| [a,b], proto, from: string \| null, comment}], remove: string[][], docker}` |
 | `templates/confirm.sh.hbs` | Подтверждение связи (CR-26). Контекст: `{apply_id, ssh_port, ssh_from: string[]}` (адреса в каноне ufw), ожидаемые строки `ufw show added` шаблон собирает сам |
 | `templates/check.sh.hbs` | Проверка портов снаружи с хоста мониторинга. Контекст: `{targets: [{address, port, proto}]}` |
 | `hooks/discover.ts` | Разбор вывода `read.sh` (`input.observed`) в `FirewallState`. Нет `observed` или нет `### orbit:end`: `status: fail` |
@@ -30,6 +30,15 @@
 ## Свои и чужие правила
 
 Правило с комментарием `orbit:` считается своим, даже если его добавили руками (ADR 0005): ядро может изменить или удалить его по плану. Ключ сравнения: порт, протокол, источник, метка в ключ не входит. Повторный `ufw allow` с тем же ключом и другой меткой переписывает метку (стенд, ufw 0.36.2), поэтому смена метки это только `add`. Адреса источников ядро приводит к канону ufw (без `/32` и `/128`, биты хоста CIDR обнулены, IPv6 сжат), иначе `show added` не совпал бы с желаемым. Правила без метки `orbit:` не трогаются, кроме отмеченных в `delete_foreign`.
+
+## Порты Docker (`close_published`, ТЗ 11, ADR 0008)
+
+`firewall.per_server.<id>.close_published: [{port, proto, allow_from?}]` действует только при `manage: true`; без `allow_from` порт открыт адресам администратора. Правила строит `server/src/firewall/docker.ts`, они входят в шаг `firewall.apply` с тем же таймером отката.
+
+- Блок между `# orbit-docker-begin` и `# orbit-docker-end` в конце `after.rules` (IPv4) и `after6.rules` (IPv6): для каждого порта `RETURN` разрешённым адресам, затем `DROP`, только для `--ctstate DNAT`. Контекст `apply.sh`: `docker: {v4, v6, ports} | null` (`v4: null`: блок убрать и очистить цепочку).
+- `read.sh` читает `iptables -S DOCKER-USER`, `ip6tables -S DOCKER-USER` и оба файла.
+- Порты не меняются (остальные правила применяются): бэкенд nftables или неизвестен; в цепочке или файлах есть чужие правила `DOCKER-USER`.
+- Не проверено на стенде: `RETURN` по `--ctorigsrc`, `--ctstate DNAT`, интерфейс `br-+`, форма вывода `iptables -S` для этих правил (сравнение не зависит от порядка условий и маски `/32`), `ufw reload` после `enable`. На стенде M4 (U6) проверены только блок в `after*.rules`, `! --ctorigsrc` и `flush`.
 
 ## Требования к ядру
 

@@ -4,6 +4,7 @@ import type { PortOrRange } from '../hooks/runner.ts';
 import type { Step } from '../plan/plan.ts';
 import { EXTERNAL_INGRESS, type Topology } from '../topology/types.ts';
 import { sshPort, sshSources } from '../topology/validate.ts';
+import { closeList, dockerPlan } from './docker.ts';
 import { diffRules, ORBIT_PREFIX, ruleKey, ruleSource, v6Off, v6OffWarning, type RuleLine } from './desired.ts';
 import type { FirewallInfo } from './observe.ts';
 
@@ -57,7 +58,9 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
   const incomingChange = !enabling && s.defaults?.incoming !== 'deny';
   const outgoingChange = !!s.defaults && s.defaults.outgoing !== 'allow';
   const defaultsChange = incomingChange || outgoingChange;
-  if (!enabling && !defaultsChange && !add.length && !remove.length && !foreign.length) return { warnings };
+  const docker = dockerPlan(closeList(t, server), s, server);
+  warnings.push(...docker.warnings);
+  if (!enabling && !defaultsChange && !add.length && !remove.length && !foreign.length && !docker.change) return { warnings };
 
   // кому открыт чужой ingress, Orbit не знает: действующие правила остаются, а их отсутствие видно до применения
   if (t.servers.find((x) => x.id === server)?.ingress === EXTERNAL_INGRESS) {
@@ -85,8 +88,9 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
     ...add.map((a: RuleLine) => `+ ${lineText(a, a.tag)}`),
     ...remove.map((r) => `- ${r.raw}`),
     ...foreign.map((r) => `- ${r.raw} (чужое правило)`),
+    ...docker.diff,
   ].join('\n');
-  const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(incomingChange ? ['default deny incoming'] : []), ...(outgoingChange ? ['default allow outgoing'] : [])];
+  const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(incomingChange ? ['default deny incoming'] : []), ...(outgoingChange ? ['default allow outgoing'] : []), ...(docker.change ? ['порты Docker'] : [])];
   return {
     step: {
       id: `${server}-firewall:firewall.apply`,
@@ -96,8 +100,8 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
       summary: `Файрвол ${server}: ${parts.join(', ')}`,
       diff,
       restarts: [],
-      dangerous: enabling || incomingChange || foreign.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
-      data: { install: !s.installed, add: addLines, remove: removeArgv, ssh_port, ssh_from },
+      dangerous: !!docker.change || enabling || incomingChange || foreign.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
+      data: { install: !s.installed, add: addLines, remove: removeArgv, ssh_port, ssh_from, ...(docker.change ? { docker: docker.change } : {}) },
     },
     warnings,
   };

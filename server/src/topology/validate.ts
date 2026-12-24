@@ -376,6 +376,21 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   cidrs('firewall.ssh.allow_from', t.firewall.ssh?.allow_from);
   for (const [id, fw] of Object.entries(t.firewall.per_server ?? {})) cidrs(`firewall.per_server.${id}.ssh.allow_from`, fw.ssh?.allow_from);
 
+  for (const [id, fw] of Object.entries(t.firewall.per_server ?? {})) {
+    const seenPorts = new Set<string>();
+    fw.close_published?.forEach((c, i) => {
+      const path = `firewall.per_server.${id}.close_published[${i}]`;
+      const port = `${c.port}/${c.proto}`;
+      cidrs(`${path}.allow_from`, c.allow_from);
+      if (seenPorts.has(port)) add('R6', path, `Порт ${port} сервера "${id}" указан в списке закрытых дважды.`, 'Оставьте одну запись.');
+      seenPorts.add(port);
+      if ((c.allow_from ?? t.firewall.admin_allow_from).some((a) => /\/0+$/.test(a))) {
+        add('R6', `${path}.allow_from`, `Порт ${port}: подсеть /0 разрешает всех, закрывать нечего.`, c.allow_from ? 'Укажите конкретные адреса.' : 'Задайте порту allow_from или уберите /0 из адресов администратора.');
+      }
+      if (c.port === 80 || c.port === 443) issues.push({ rule: 'R6', severity: 'warning', path, message: `Порт ${port} сервера "${id}" будет закрыт: публичные сайты и VPN на нём перестанут открываться.`, hint: 'Уберите порт из списка, если он обслуживает посетителей.' });
+    });
+  }
+
   for (const id of Object.keys(t.firewall.per_server ?? {})) {
     if (!seenIds.has(id)) add('R6', `firewall.per_server.${id}`, `Правила файрвола заданы для несуществующего сервера "${id}".`, 'Выберите сервер из списка серверов топологии или удалите запись.');
   }
@@ -385,6 +400,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     const fw = t.firewall.per_server?.[s.id];
     const path = `firewall.per_server.${s.id}`;
     if (!fw?.manage) {
+      if (fw?.close_published?.length) issues.push({ rule: 'R6', severity: 'warning', path: `${path}.close_published`, message: `Закрытие портов Docker сервера "${s.id}" не применяется: Orbit не управляет его файрволом.`, hint: 'Включите управление файрволом сервера или очистите список.' });
       if (fw?.delete_foreign?.length) issues.push({ rule: 'R6', severity: 'warning', path: `${path}.delete_foreign`, message: `Для сервера "${s.id}" заданы чужие правила на удаление, но Orbit не управляет его файрволом.`, hint: 'Включите управление файрволом сервера или очистите список.' });
       return;
     }

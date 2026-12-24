@@ -26,10 +26,10 @@ export interface FirewallApplyDeps {
 export async function applyFirewall(d: FirewallApplyDeps, s: Step): Promise<void> {
   const mod = firewallProvider(d.registry);
   if (!mod) throw new PlanError('нет модуля-поставщика файрвола');
-  const data = s.data as { install: boolean; add: unknown[]; remove: string[][]; ssh_port: number; ssh_from: (string | null)[] };
+  const data = s.data as { install: boolean; add: unknown[]; remove: string[][]; ssh_port: number; ssh_from: (string | null)[]; docker?: unknown };
   const apply_id = randomUUID();
   if (!/^[0-9a-f-]{36}$/.test(apply_id)) throw new PlanError('недопустимый id применения');
-  const script = providerScript(d.registry, mod, 'apply.sh.hbs', { apply_id, rollback_seconds: ROLLBACK_SECONDS, install: data.install, add: data.add, remove: data.remove });
+  const script = providerScript(d.registry, mod, 'apply.sh.hbs', { apply_id, rollback_seconds: ROLLBACK_SECONDS, install: data.install, add: data.add, remove: data.remove, docker: data.docker ?? null });
   const r = await runScript(d.client, d.topology, s.server, script, TERMINAL.apply);
   // метка печатается после взвода таймера: до неё правила не менялись, после таймер вернёт прежние
   const armed = r.lines.some((l) => l.trim() === 'ORBIT-ROLLBACK-ARMED');
