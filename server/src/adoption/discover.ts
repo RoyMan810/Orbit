@@ -76,7 +76,12 @@ export function summarize(registry: ModuleRegistry, inventory: Inventory, roles:
   const projects = [...groups.values()].map((containers): ProjectResult => {
     const compose = containers[0].compose;
     const names = containers.map((c) => c.name);
-    const own = roles.filter((r) => (compose ? r.project === compose.project : r.project === null && r.containers[0] === names[0]));
+    const own = roles.filter((r) => (compose ? r.project === compose.project : r.project === null && r.containers[0] === names[0])).map((r) => {
+      // топология принимает только пути, которые роль бэкапит
+      const b = registry.get(r.module)?.roles[r.role]?.backup;
+      const known = [...(b?.files ?? []), ...(b?.compare_files ?? [])];
+      return { ...r, data: { ...r.data, paths: Object.fromEntries(Object.entries(r.data.paths).filter(([k]) => known.includes(k))) } };
+    });
     const reasons = [...new Set(own.flatMap((r) => r.partial))];
     if (own.length > 1) reasons.unshift(`в проекте несколько ролей: ${own.map((r) => r.role).join(', ')}`);
     let status: ProjectResult['status'] = !own.length ? 'unrecognized' : reasons.length ? 'partial' : 'recognized';

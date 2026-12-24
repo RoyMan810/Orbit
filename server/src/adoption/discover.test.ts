@@ -85,6 +85,8 @@ describe('стенд', () => {
     expect(b.roles[0].data.paths).toEqual({ data: '/opt/remnawave-bedolaga-telegram-bot/data', uploads: '/opt/remnawave-bedolaga-telegram-bot/uploads', '.env': '/opt/remnawave-bedolaga-telegram-bot/.env' });
     // локаль времени смонтирована только на чтение: не данные
     expect(b.roles[0].data.binds).not.toContain('/etc/localtime');
+    // роль без бэкапа: путь к .env не отдаётся, топология его не приняла бы
+    expect(project(d, 'subscription').roles[0].data.paths).toEqual({});
     expect(project(d, 'subscription').roles[0]).toMatchObject({ role: 'subscription-page', version: null, version_from: null, floating: true });
     expect(d.ingress.listeners).toEqual([{ port: 443, process: 'docker-proxy', container: 'remnawave-nginx' }]);
     expect(d.ingress.sites).toEqual([{ source: 'remnawave-nginx', file: '/opt/remnawave/nginx/nginx.conf', stream: false, listen: ['443 ssl'], server_names: ['panel.example.com'], root: null, proxy: ['http://remnawave'] }]);
