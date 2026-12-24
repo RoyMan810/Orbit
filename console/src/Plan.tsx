@@ -5,6 +5,7 @@ import { groupSteps, parseDiff, type Issue } from './lib.ts';
 import { text } from './text.ts';
 
 interface Step { id: string; server: string; stack: string; kind: string; summary: string; diff?: string; restarts: string[]; dangerous: boolean }
+interface LostSecret { name: string; module: string; role: string; server: string; secret: string }
 interface PlanData { steps: Step[]; hash: string; warnings?: string[] }
 type Ev = { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string } | { type: 'done'; status: 'succeeded' | 'failed' | 'unknown'; error?: string };
 
@@ -13,15 +14,43 @@ const lineStyle = { add: { background: '#e6ffec', color: '#116329' }, del: { bac
 /** Unified diff с подсветкой +/− (без библиотек). */
 export function Diff({ diff }: { diff: string }) {
   return (
-    <pre style={{ margin: 0, overflowX: 'auto', fontSize: 12 }}>
+    <pre style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12 }}>
       {parseDiff(diff).map((l, i) => <div key={i} data-kind={l.kind} style={lineStyle[l.kind]}>{l.text || ' '}</div>)}
     </pre>
+  );
+}
+
+/** Прежнее значение секрета для данных, оставшихся на сервере; значение живёт только в поле ввода и стирается при отправке. */
+function LostSecretForm({ s, onSaved }: { s: LostSecret; onSaved: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const send = async (form: HTMLFormElement) => {
+    const value = String(new FormData(form).get('value'));
+    form.reset();
+    setBusy(true);
+    setError(null);
+    try {
+      await api('/api/plan/secrets', 'POST', { name: s.name, value });
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setBusy(false);
+  };
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); void send(e.currentTarget); }}>
+      <label>{text.plan.oldSecret(s)} <input name="value" type="password" autoComplete="new-password" required /></label>{' '}
+      <button type="submit" disabled={busy}>{text.plan.oldSecretSave}</button>
+      <div><small>{text.plan.oldSecretHint}</small></div>
+      {error && <p role="alert">{error}</p>}
+    </form>
   );
 }
 
 export function Plan() {
   const [plan, setPlan] = useState<PlanData | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
+  const [lost, setLost] = useState<LostSecret[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -37,12 +66,17 @@ export function Plan() {
     setLoading(true);
     try {
       setPlan(await api<PlanData>('/api/plan'));
+      setLost([]);
     } catch (e) {
       setPlan(null);
+      // список меняется только по ответу: перестроение плана не стирает введённое в соседнем поле
+      setLost(e instanceof ApiError && Array.isArray(e.body.secrets) ? (e.body.secrets as LostSecret[]) : []);
       if (e instanceof ApiError && Array.isArray(e.body.issues)) {
         setIssues(e.body.issues as Issue[]);
         setError(text.plan.invalid);
-      } else setError((e as Error).message);
+      } else {
+        setError((e as Error).message);
+      }
     } finally {
       setLoading(false);
     }
@@ -104,7 +138,10 @@ export function Plan() {
       } else if (e instanceof ApiError && e.status === 409 && e.body.error === 'plan_stale') {
         setNotice(text.plan.stale);
         await load();
-      } else setError((e as Error).message);
+      } else {
+        setError((e as Error).message);
+        if (e instanceof ApiError && Array.isArray(e.body.secrets)) setLost(e.body.secrets as LostSecret[]);
+      }
     }
   };
 
@@ -114,6 +151,7 @@ export function Plan() {
       <h2>{text.nav.plan}</h2>
       {error && <p role="alert">{error}</p>}
       {issues.length > 0 && <IssueList issues={issues} />}
+      {lost.map((s) => <LostSecretForm key={`${s.server}/${s.role}/${s.name}`} s={s} onSaved={() => void load()} />)}
       {notice && <p role="status">{notice}</p>}
       {plan?.warnings && plan.warnings.length > 0 && <ul role="status">{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
       {loading && <p role="status">{text.loading}</p>}
