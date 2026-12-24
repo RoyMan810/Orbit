@@ -1,5 +1,6 @@
 # Модуль firewall-ufw: поставщик возможности firewall (ADR 0005). Документация: README.md
 id: firewall-ufw
+title: Файрвол UFW
 version: 1.0.0
 roles: {}
 provides:

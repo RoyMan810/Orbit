@@ -7,7 +7,7 @@ import { defaultKomodo, registerAuth, type KomodoDeps } from './auth/index.ts';
 import { KomodoClient } from './komodo/client.ts';
 import { registerServers, type ClientFactory } from './servers.ts';
 import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index.ts';
-import { loadModules } from './modules/registry.ts';
+import { loadModules, moduleNames } from './modules/registry.ts';
 import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
@@ -85,7 +85,7 @@ export async function buildApp(
   app.addHook('onClose', async () => updates.stop());
   const drift = startDriftChecker({ db, registry, log: app.log, client: async () => (await serviceClient({ config })) as unknown as StackApi });
   app.addHook('onClose', async () => drift.stop());
-  const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
+  const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch, names: moduleNames(registry) });
   const deadman = startDeadman({ db, log: app.log });
   app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
   app.addHook('onClose', async () => db.close());

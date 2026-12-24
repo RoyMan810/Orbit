@@ -1,5 +1,6 @@
 # Модуль monitoring-gatus: Gatus, проба каскада, точки наблюдения (ADR 0006). Документация и отклонения: README.md
 id: monitoring-gatus
+title: Мониторинг Gatus
 version: 0.1.0
 config_schema: config_schema.json
 # Имена секретов и роль веба Gatus для ядра (сборка каталога, цели пробы, чтение statuses)
@@ -10,6 +11,7 @@ monitoring:
   web_port_key: gatus_port
 roles:
   monitoring:
+    title: Мониторинг Gatus
     description: "Точка наблюдения: Gatus и проба в режиме точки (C2, сервис IP)"
     network_mode: host
     # Порты, которые роль держит на хосте (R5): статус пробы на 127.0.0.1, сервис IP открыт нодам-выходам.
@@ -38,11 +40,13 @@ roles:
         - {template: probe/lib.ts, path: probe/lib.ts}
         - {template: probe/probe.ts, path: probe/probe.ts}
   monitoring-ui:
+    title: Веб-страница Gatus
     description: "Публикует веб Gatus этого сервера через ingress (нужны роль monitoring, ingress и domains.monitoring); сайт открыт только администратору"
     optional: true
     requires_role: monitoring
     expose: {port: {config_key: gatus_port, default: 8081}, kind: http, domain_key: monitoring, admin_only: true}
   cascade-probe:
+    title: Проба каскада
     description: "Проба каскада на ноде-входе связи (C1); ставится ядром на серверы links[].from"
     placement: link-from
     network_mode: host

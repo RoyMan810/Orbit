@@ -1,11 +1,13 @@
 # Модуль bedolaga: бот Telegram Bedolaga (с PostgreSQL и Redis) и веб-кабинет. Отклонения и хуки: README.md
 id: bedolaga
+title: Bedolaga
 version: 1.0.0
 config_schema: config_schema.json
 images: images.lock
 compatibility: compat.yaml
 roles:
   bot:
+    title: Бот Bedolaga
     description: Бот Bedolaga, PostgreSQL и Redis одним стеком по docker-compose.local.yml; веб-сервер бота только на 127.0.0.1
     restart_dangerous: true
     # Бот мигрирует БД (Alembic) при старте, пути отката нет (ADR 0007)
@@ -48,6 +50,7 @@ roles:
       files:
         - {template: templates/bot.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   cabinet:
+    title: Кабинет Bedolaga
     description: Веб-кабинет Bedolaga (готовый образ, nginx внутри); /api/ на своём домене ingress направляет в бот
     checks: templates/checks/cabinet.yaml.hbs
     expose:

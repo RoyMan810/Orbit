@@ -97,6 +97,7 @@ function notify(db: Db, ctx: Ctx, kind: string, inc: Incident, extra: Record<str
     started_at: inc.started_at, ...extra,
   };
   if (inc.state === 'open') payload.message = row<{ message: string }>(db, "SELECT message FROM signals WHERE check_id = ? AND state = 'fail' AND message <> ''", inc.cause_check)?.message;
+  if (kind === 'incident.open' || kind === 'incident.reopen') payload.count_7d = row<{ n: number }>(db, 'SELECT COUNT(*) AS n FROM incidents WHERE object = ? AND started_at >= ?', inc.object, iso(new Date(ctx.now.getTime() - 7 * 86_400_000)))!.n;
   if (skipped.length) payload.skipped = skipped;
   if (inc.closed_at && inc.state === 'closed') {
     payload.closed_at = inc.closed_at;

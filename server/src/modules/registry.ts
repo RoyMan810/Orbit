@@ -62,6 +62,8 @@ export interface Provision {
   capability: string;
 }
 export interface RoleSpec {
+  /** Название для сообщений: «Панель Remnawave»; согласуется с «не работает». */
+  title?: string;
   description?: string;
   stack?: {
     run_directory: string;
@@ -169,6 +171,8 @@ export interface DetectSpec {
 export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options' | 'checks';
 export interface ModuleManifest {
   id: string;
+  /** Название модуля для сообщений: «Remnawave». */
+  title?: string;
   version: string;
   roles: Record<string, RoleSpec>;
   requires?: Requirement[];
@@ -236,6 +240,10 @@ function fmt(e: ErrorObject): string {
   if (e.keyword === 'required') return `${where}: нет обязательного поля "${(e.params as { missingProperty: string }).missingProperty}"`;
   return `${where}: ${e.message}`;
 }
+
+/** Названия для сообщений: 'remnawave' и 'remnawave.panel'; без title остаётся идентификатор. */
+export const moduleNames = (registry: ModuleRegistry): Record<string, string> =>
+  Object.fromEntries(registry.list().flatMap((m) => [[m.id, m.title ?? m.id], ...Object.entries(m.roles).map(([r, x]) => [`${m.id}.${r}`, x.title ?? `${m.id}.${r}`])]));
 
 export function loadModules(dir: string): ModuleRegistry {
   const errors: string[] = [];

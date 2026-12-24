@@ -21,6 +21,11 @@ describe('waitUpdate', () => {
     expect(e.message).toContain('port is already allocated');
     expect(isUnknownOutcome(e)).toBe(false);
   });
+  it('обрыв скачивания образа: в тексте причина, а не прогресс', async () => {
+    const stderr = ` Image a Pulling \n${' 5ece5b46f4f0 Downloading [==>  ]  8.389MB\n'.repeat(5000)} 5ece5b46f4f0 Pull complete \nfailed to copy: read: connection timed out`;
+    const e = await client().waitUpdate({ _id: { $oid: 'u' }, status: 'Complete', success: false, logs: [{ stage: 'Compose Pull', stderr }] }).catch((x) => x);
+    expect(e.message).toBe('Komodo: операция не удалась: Compose Pull Image a Pulling failed to copy: read: connection timed out');
+  });
   it('K10: Core не дождался Periphery: исход неизвестен, HTML журнала Komodo убран из текста', async () => {
     const c = client();
     const stderr = '<span style="color: red">ERROR</span>: Timed out waiting for message.\n\n<span>TRACE</span>:\n\t<span>1</span>: deadline has elapsed';

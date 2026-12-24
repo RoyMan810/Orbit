@@ -98,6 +98,10 @@ export interface KomodoUpdate {
   logs?: { stage?: string; command?: string; stdout?: string; stderr?: string; success?: boolean }[];
 }
 
+/** Строки прогресса docker compose pull: при обрыве скачивания их сотни КБ, а причина стоит в самом конце. */
+const PULL_PROGRESS = /^\s*[0-9a-f]{12} (Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete|Already exists)\b.*$/gm;
+const LOG_MAX = 4000;
+
 /** Update завершился с success:false: отказ определённый, не «исход неизвестен». */
 export class UpdateFailedError extends Error {
   /** K10: Core не дождался ответа Periphery («Timed out waiting for message»), а операция на сервере продолжается: исход неизвестен. */
@@ -105,8 +109,8 @@ export class UpdateFailedError extends Error {
   constructor(update: KomodoUpdate) {
     const last = update.logs?.at(-1);
     // Komodo размечает журнал HTML (span со стилями): в текст ошибки Orbit идёт только текст
-    const text = (last?.stderr || last?.stdout || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
-    super(`Komodo: операция не удалась${last ? `: ${last.stage ?? ''} ${text}`.trimEnd() : ''}`);
+    const text = (last?.stderr || last?.stdout || '').replace(/<[^>]*>/g, '').replace(/\r/g, '\n').replace(PULL_PROGRESS, '').replace(/\s+/g, ' ').trim();
+    super(`Komodo: операция не удалась${last ? `: ${last.stage ?? ''} ${text.length > LOG_MAX ? `…${text.slice(-LOG_MAX)}` : text}`.trimEnd() : ''}`);
     this.name = 'UpdateFailedError';
     this.timedOut = /Timed out waiting for message/i.test(text);
   }

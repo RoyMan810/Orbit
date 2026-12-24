@@ -1,8 +1,10 @@
 # Модуль backup: образ бэкапа Orbit на каждом сервере с данными и на контроллере (ADR 0007). Документация и отклонения: README.md
 id: backup
+title: Бэкапы
 version: 0.1.0
 roles:
   backup:
+    title: Служба бэкапов
     description: "Контейнер бэкапа Orbit (offen/docker-volume-backup + age): ставится ядром на серверы, где у ролей есть backup, и на контроллер"
     placement: has-backup
     stack:
