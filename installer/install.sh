@@ -76,7 +76,9 @@ valid_domain() { [[ $1 =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2
 
 # Порты 80/443 заняты не нашим nginx? (0 = заняты чужим)
 port_busy_by_other() {
+  # shellcheck disable=SC2337  # вывод мал и помещается в буфер канала: SIGPIPE при pipefail не случится
   if docker ps --filter name='^orbit-nginx$' --filter status=running -q | grep -q .; then return 1; fi
+  # shellcheck disable=SC2337  # вывод мал и помещается в буфер канала: SIGPIPE при pipefail не случится
   ss -ltnpH "( sport = :80 or sport = :443 )" | grep -q .
 }
 
@@ -202,6 +204,7 @@ OWN_INGRESS=1
 if [ -n "$INSTALLED" ]; then
   log "Контроллер уже установлен: файлы не перерендериваются, параметры и --orbit-image не применяются (обновления и настройки в интерфейсе Orbit), только запуск"
   # ingress сменили на Caddy или его не ставили (порты 80/443 были заняты): nginx установщика не трогаем
+  # shellcheck disable=SC2337  # вывод мал и помещается в буфер канала: SIGPIPE при pipefail не случится
   if [ ! -e "$ROOT/ingress/.orbit-installed" ] || docker ps -a --filter name='^orbit-caddy$' -q | grep -q .; then OWN_INGRESS=0; fi
 elif port_busy_by_other; then
   OWN_INGRESS=0
