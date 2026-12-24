@@ -264,7 +264,7 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
     const h: HealthResult = await (opts.finish ?? (() => (d.health ?? ((s, r) => defaultHealth(d, s, r)))(target, plan.roles)))();
     if (!h.ok) return fail(`данные восстановлены, но health не прошёл: ${h.detail}`);
     d.db.prepare('UPDATE procedures SET details = json_set(details, \'$.files\', json(?), \'$.moved\', json(?), \'$.regrant\', json(?)) WHERE id = ?').run(JSON.stringify(out.result.files ?? []), JSON.stringify(out.result.moved ?? []), JSON.stringify(h.regrant ?? []), id);
-    finishProcedure(d.db, id, 'succeeded');
+    finishProcedure(d.db, id, 'succeeded', h.detail || undefined);
     succeeded = true;
     notify({ ok: true, files: out.result.files, moved: out.result.moved, regrant: h.regrant });
   } catch (e) {

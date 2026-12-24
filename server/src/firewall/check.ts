@@ -42,7 +42,9 @@ export function expectations(f: FirewallInfo, address: string, monitorAddress: s
   }
   for (const p of f.state?.docker?.published ?? []) {
     const key = `${p.port}/${p.proto}`;
-    if (p.proto === 'tcp' && (p.port === 80 || p.port === 443)) continue;
+    // чужой nginx или Caddy в контейнере; порт, который своё правило UFW открывает только части адресов, Docker открывает всем
+    const limited = f.state!.rules.some((r) => r.port === p.port && r.from !== null) && !f.state!.rules.some((r) => r.port === p.port && r.from === null);
+    if (p.proto === 'tcp' && (p.port === 80 || p.port === 443) && !limited) continue;
     if (ANY_HOST.has(p.host_ip) && !byKey.has(key) && !skipped.has(key)) byKey.set(key, { address, port: p.port, proto: p.proto, expect: 'closed' });
   }
   // close_published: опубликованный порт закрыт DOCKER-USER, даже если правило UFW открывает его всем

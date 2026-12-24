@@ -296,6 +296,9 @@ describe('проверка снаружи', () => {
     // чужой nginx в контейнере: вход сайтов открыт намеренно
     const own = info({ desired: [], state: state({ docker: { backend: 'iptables', ip_forward: true, published: [443, 8443].map((port) => ({ container: 'nginx', port, proto: 'tcp' as const, host_ip: '0.0.0.0' })) } }) });
     expect(expectations(own, '203.0.113.12', null).map((x) => x.port)).toEqual([8443]);
+    // администратор открыл 443 одному адресу, а Docker открывает всем
+    own.state!.rules = [{ port: 443, proto: 'tcp', from: '192.0.2.7', comment: null, v6: false, raw: 'ufw allow from 192.0.2.7 to any port 443 proto tcp', delete_argv: null }];
+    expect(expectations(own, '203.0.113.12', null).map((x) => x.port)).toEqual([443, 8443]);
   });
   it('адрес мониторинга в каноне и внутри CIDR источника: порт не проверяется как closed', () => {
     const f = info({ desired: [{ port: 9100, proto: 'tcp', from: '10.0.0.0/24', tag: 'mon' }, { port: 2222, proto: 'tcp', from: '10.1.0.0/24', tag: 'n' }] });

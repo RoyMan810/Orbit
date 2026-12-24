@@ -1,7 +1,7 @@
 // Процедура обновления модуля (ТЗ 13, A9, ADR 0007): одна для кнопки и автообновления.
 // совместимость -> окно обслуживания -> бэкап pre_update -> upgrade_pre -> закрепление и выкатка -> health (хук и Docker) -> upgrade_post -> окно закрыто.
 import { createHash } from 'node:crypto';
-import { changeOf, changeVersion, foreignRefusal, inspect, installsOf, manualCommand, overrideFile, tagOf, versionToPin, type AdoptedChange, type ChangeResult, type LiveInstall } from '../adoption/version.ts';
+import { changeOf, changeVersion, foreignRefusal, inspect, installsOf, keepAddresses, manualCommand, overrideFile, tagOf, versionToPin, type AdoptedChange, type Addresses, type ChangeResult, type LiveInstall } from '../adoption/version.ts';
 import { imageRef } from '../adoption/match.ts';
 import { adoptedStacks, OVERRIDE, readAdoptedPins } from '../adoption/stacks.ts';
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
@@ -302,9 +302,17 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
     let ctlBackup: BackupOutcome | null = null;
     if (p.controller_backup && !down.has(p.controller_backup)) ctlBackup = await (d.backupController ?? ((sv, a) => defaultBackup(d, sv, a, 'controller')))(p.controller_backup, author);
     const pinsBefore = p._pins.before;
-    const apply = (back: boolean, st: UpdatePlan['stacks'][number]): Promise<Deployed> => {
+    // адреса до первого деплоя: с ними сверяются откат и «прежний digest с восстановлением копии»
+    const first: Record<string, Addresses> = {};
+    details.addresses = first;
+    const apply = async (back: boolean, st: UpdatePlan['stacks'][number]): Promise<Deployed> => {
       const c = p._adopted[st.stack];
-      return c ? deployAdopted(d, st.stack, c, back) : deployStack(d, p.module, st, back ? backPins : toPins, author, id);
+      if (c) {
+        const r = await deployAdopted(d, st.stack, c, back, first[st.stack]);
+        if (r.addresses !== undefined && !(st.stack in first)) first[st.stack] = r.addresses;
+        return r;
+      }
+      return deployStack(d, p.module, st, back ? backPins : toPins, author, id);
     };
     let pinned = false;
     const pinTarget = () => {
@@ -368,7 +376,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
         break stop;
       }
       const back = await apply(true, st);
-      if (back.state === 'ok') push({ state: 'rolled_back', detail: r.detail });
+      if (back.state === 'ok') push({ state: 'rolled_back', detail: [r.detail, back.detail].filter(Boolean).join('; после отката: ') });
       else {
         push({ state: back.state === 'unknown' ? 'unknown' : 'failed', detail: `${r.detail}; откат не удался: ${back.detail}` });
         error = `${st.stack}: ${r.detail}; откат на прежний digest не удался: ${back.detail}`;
@@ -418,10 +426,10 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
  * Образ берётся из прежнего закрепления (или images.lock) явным списком закреплений, затем docker health. Закрепление в хранилище
  * возвращается только после успеха и только если нет других стеков на новой версии (иначе им грозит возврат без процедуры, см. план).
  */
-export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: string; before: PinRow | null; st: { stack: string; server: string; role: string }; outcomes: StackOutcomeRow[]; parent: number; author: string; adopted?: AdoptedChange }): Promise<{ ok: boolean; detail: string }> {
+export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: string; before: PinRow | null; st: { stack: string; server: string; role: string }; outcomes: StackOutcomeRow[]; parent: number; author: string; adopted?: AdoptedChange; addresses?: Addresses }): Promise<{ ok: boolean; detail: string }> {
   if (a.adopted) {
-    const r = await deployAdopted(d, a.st.stack, a.adopted, true);
-    return r.state === 'ok' ? { ok: true, detail: '' } : { ok: false, detail: `выкатка прежнего образа: ${r.detail}` };
+    const r = await deployAdopted(d, a.st.stack, a.adopted, true, a.addresses);
+    return r.state === 'ok' ? { ok: true, detail: r.detail } : { ok: false, detail: `выкатка прежнего образа: ${r.detail}` };
   }
   const backPins = pinsWith(readPins(d.db), a.module, a.image, a.before ? { module: a.module, image: a.image, tag: a.before.tag, digest: a.before.digest } : null);
   const r = await deployStack(d, a.module, { ...a.st, migrates_on_start: migrates(d, a.module, a.st.role) }, backPins, a.author, a.parent, true).catch((e: unknown) => ({ state: 'unknown' as const, detail: `исход неизвестен: ${msg(e)}` }));
@@ -458,31 +466,46 @@ export async function defaultBackup(d: BackupDeps, server: string, author: strin
 }
 
 /** deployed false: контейнер принятой установки не менялся. */
-export interface Deployed { state: 'ok' | 'failed' | 'unknown'; detail: string; deployed?: boolean }
+export interface Deployed { state: 'ok' | 'failed' | 'unknown'; detail: string; deployed?: boolean; /** Принятая установка: адреса контейнеров до первого деплоя, с ними сверяется и откат. */ addresses?: Addresses }
 
 /** Принятая роль: файл закрепления, деплой, контейнеры роли. Хуки модуля рассчитаны на шаблоны Orbit и здесь не запускаются. */
-async function deployAdopted(d: UpdateDeps, stack: string, c: AdoptedChange, back: boolean): Promise<Deployed> {
+async function deployAdopted(d: UpdateDeps, stack: string, c: AdoptedChange, back: boolean, first?: Addresses): Promise<Deployed> {
   const t = appliedTopology(d.db)!;
-  return adoptedHealth(d, t, stack, c, await changeVersion(d, t, stack, c, back));
+  return adoptedHealth(d, t, stack, c, await changeVersion(d, t, stack, c, back, first));
 }
 
 /** Итог деплоя принятой роли с учётом здоровья её контейнеров. */
 export async function adoptedHealth(d: UpdateDeps, t: Topology, stack: string, c: Pick<AdoptedChange, 'role' | 'main' | 'healthy'>, r: ChangeResult): Promise<Deployed> {
   if (r.state !== 'ok') return r;
   const { server, project, entry } = adoptedStacks(t).find((x) => x.stack === stack)!;
-  try {
+  const healthy = async (): Promise<Deployed | null> => {
     const dh = await dockerHealth(d, server, project, entry.roles[c.role].containers);
-    if (!dh.ok) return { state: 'failed', detail: dh.detail };
+    if (!dh.ok) return { state: 'failed', detail: dh.detail, addresses: r.addresses };
     // healthcheck контейнера учитывается, только если до смены он проходил: иначе откат ничего бы не исправил
     if (c.healthy) {
       const h = await containerHealth(d, server, c.main);
       if (h === 'starting') return { state: 'unknown', detail: `исход неизвестен: healthcheck контейнера ${c.main} не завершился за 5 минут` };
-      if (h !== 'healthy') return { state: 'failed', detail: `healthcheck контейнера ${c.main}: ${h}` };
+      if (h !== 'healthy') return { state: 'failed', detail: `healthcheck контейнера ${c.main}: ${h}`, addresses: r.addresses };
     }
+    return null;
+  };
+  let kept: { restarted: boolean; note: string };
+  try {
+    const bad = await healthy();
+    if (bad) return bad;
   } catch (e) {
     return { state: 'unknown', detail: `исход неизвестен: ${msg(e)}` };
   }
-  return { state: 'ok', detail: [r.others.length ? `вместе с ${c.main} изменились контейнеры ${r.others.join(', ')}` : '', r.detail].filter(Boolean).join('; ') };
+  // деплой удался: сбой возврата адресов не повод откатывать версию или базу
+  const broke = (why: string): Deployed => ({ state: 'unknown', detail: `деплой прошёл проверку, но после перезапуска контейнеров ради прежних внутренних адресов: ${why}` });
+  try {
+    kept = await keepAddresses(d, t, server, r.addresses ?? null);
+    const bad = kept.restarted ? await healthy() : null;
+    if (bad) return broke(bad.detail);
+  } catch (e) {
+    return broke(msg(e));
+  }
+  return { state: 'ok', detail: [r.others.length ? `вместе с ${c.main} изменились контейнеры ${r.others.join(', ')}` : '', kept.note].filter(Boolean).join('; '), addresses: r.addresses };
 }
 
 /** Итог healthcheck, когда он вышел из starting (до 5 минут). */

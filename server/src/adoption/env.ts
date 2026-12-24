@@ -166,7 +166,7 @@ async function execute(d: UpdateDeps, p: Prepared): Promise<Deployed> {
     if (r.state === 'unknown' || (r.state === 'failed' && r.deployed === false)) return r;
     if (r.state === 'failed') {
       const back = await go(true);
-      return back.state === 'ok' ? { state: 'failed', detail: `${r.detail}. Прежний .env возвращён, контейнер ${c.main} работает с ним` } : { state: back.state, detail: `${r.detail}; прежний .env вернуть не удалось: ${back.detail}` };
+      return back.state === 'ok' ? { state: 'failed', detail: `${r.detail}. Прежний .env возвращён, контейнер ${c.main} работает с ним${back.detail ? `; ${back.detail}` : ''}` } : { state: back.state, detail: `${r.detail}; прежний .env вернуть не удалось: ${back.detail}` };
     }
     const secret = (name: string) => !!p.params.find((x) => x.name === name)?.secret;
     noteEnv(d.db, install, set);

@@ -202,7 +202,7 @@ function deployError(e: unknown): string {
   return `Komodo не смог задеплоить проект${known ? `: ${known[1]}` : ''}. Подробности в журнале стека в Komodo`;
 }
 
-export interface ChangeResult { state: 'ok' | 'failed' | 'unknown'; detail: string; /** false: основной контейнер прежний, файлы возвращены. */ deployed: boolean; /** Другие контейнеры проекта, которые изменились. */ others: string[] }
+export interface ChangeResult { state: 'ok' | 'failed' | 'unknown'; detail: string; /** false: основной контейнер прежний, файлы возвращены. */ deployed: boolean; /** Другие контейнеры проекта, которые изменились. */ others: string[]; /** Адреса до первого деплоя; undefined: до деплоя не дошло. */ addresses?: Addresses }
 
 type Adopted = ReturnType<typeof adoptedStacks>[number];
 type RunScript = (script: string, terminal: string) => Promise<string[]>;
@@ -213,7 +213,7 @@ export interface Change {
   /** Контейнеры, которые деплой пересоздаёт вместе с main. */
   also?: string[];
   /** Адреса до первого деплоя: возврат прежних файлов сверяется с ними же. */
-  addresses?: Map<string, string>;
+  addresses?: Addresses;
   /** Последняя сверка с планом перед записью; строка: почему менять нельзя. */
   stop(a: Adopted): Promise<string | null>;
   /** back: вернуть прежние файлы. Скрипты с кодом выхода не 0 ничего не меняют. */
@@ -222,33 +222,66 @@ export interface Change {
   check(a: Adopted, back: boolean): Promise<string | null | undefined>;
 }
 
-/** Адреса контейнеров в сетях Docker: «сеть имя» -> адрес. Не прочитаны: пусто, деплою это не мешает. */
-async function addresses(d: ChangeDeps, t: Topology, server: string, names: string[]): Promise<Map<string, string>> {
+/** Адреса контейнеров в сетях Docker: «сеть имя» -> адрес; null: прочитать не удалось. shortcut: только IPv4, IPv6 нужен, если чужой nginx ходит к контейнерам по нему. */
+export type Addresses = Record<string, string> | null;
+async function addresses(d: ChangeDeps, t: Topology, server: string, names: string[]): Promise<Addresses> {
   const script = `docker inspect -f '{{$n := .Name}}{{range $net, $v := .NetworkSettings.Networks}}orbit-ip: {{$net}} {{$n}} {{$v.IPAddress}}{{println}}{{end}}' ${names.map(q).join(' ')}`;
   const r = await runScript(d.client, t, server, script, TERMINAL).catch(() => null);
-  return new Map((r?.lines ?? []).flatMap((l) => { const m = /orbit-ip: (\S+) \/(\S+) (\d[\d.]*)/.exec(l); return m ? [[`${m[1]} ${m[2]}`, m[3]] as const] : []; }));
+  if (r?.exitCode !== 0) return null;
+  return Object.fromEntries(r.lines.flatMap((l) => { const m = /orbit-ip: (\S+) \/(\S+) (\d[\d.]*)/.exec(l); return m ? [[`${m[1]} ${m[2]}`, m[3]]] : []; }));
 }
 const byIp = (a: string, b: string) => a.split('.').reduce((r, x, i) => r || Number(x) - Number(b.split('.')[i]), 0);
 
+/** true: зависимости стоят в списке раньше зависящих от них; null: перезапускать нельзя, контейнер с network_mode: container остался бы без сети. */
+async function startOrder(d: ChangeDeps, t: Topology, server: string, list: string[]): Promise<boolean | null> {
+  const label = (n: string) => `{{index .Config.Labels "com.docker.compose.${n}"}}`;
+  const r = await runScript(d.client, t, server, `docker inspect -f 'orbit-dep: {{.Name}} ${label('service')} [${label('depends_on')}]' ${list.map(q).join(' ')} && docker ps -aq | xargs docker inspect -f 'orbit-net: {{.HostConfig.NetworkMode}}'`, TERMINAL);
+  const deps = new Map(r.lines.flatMap((l) => { const m = /orbit-dep: \/(\S+) (\S+) \[(.*)\]/.exec(l); return m ? [[m[1], { service: m[2], on: m[3].split(',').map((x) => x.split(':')[0]) }] as const] : []; }));
+  if (r.exitCode !== 0 || deps.size !== list.length || r.lines.some((l) => l.includes('orbit-net: container:'))) return null;
+  return list.every((n, i) => !list.slice(i + 1).some((later) => deps.get(n)!.on.includes(deps.get(later)!.service)));
+}
+
 /**
  * Docker выдаёт при запуске наименьший свободный адрес сети: контейнеры, пересозданные вместе, меняются адресами, а чужой nginx
- * в контейнере помнит старый и отвечает 502 (стенд M7). Возвращает адреса запуском по их прежнему порядку; ответ: чьи адреса всё же сменились.
+ * в контейнере помнит старый и отвечает 502 (стенд M7). Возвращает адреса запуском по их прежнему порядку. Вызывать только после
+ * проверки здоровья: до неё приложение может мигрировать базу, и остановка прервала бы миграцию.
+ * note: что осталось не так; исключение: контейнер остановлен и не запустился.
  */
-async function keepAddresses(d: ChangeDeps, t: Topology, server: string, before: Map<string, string>): Promise<string[]> {
-  const names = [...new Set([...before.keys()].map((k) => k.split(' ')[1]))];
-  if (!names.length) return [];
-  const moved = async () => { const now = await addresses(d, t, server, names); return [...before].filter(([k, ip]) => now.has(k) && now.get(k) !== ip).sort((a, b) => byIp(a[1], b[1])); };
-  const unique = (m: [string, string][]) => [...new Set(m.map(([k]) => k.split(' ')[1]))];
-  const list = unique(await moved());
-  if (list.length < 2) return list;
-  const r = await runScript(d.client, t, server, `docker stop ${list.map(q).join(' ')} >/dev/null 2>&1; rc=0; for c in ${list.map(q).join(' ')}; do docker start "$c" >/dev/null 2>&1 || { echo "orbit: контейнер $c не запустился"; rc=1; }; done; exit $rc`, TERMINAL);
-  if (r.exitCode !== 0) throw new Error(said(r.lines) ?? 'перезапуск контейнеров не подтверждён');
-  return unique(await moved());
+export async function keepAddresses(d: ChangeDeps, t: Topology, server: string, before: Addresses): Promise<{ restarted: boolean; note: string }> {
+  const reload = 'если nginx или Caddy стоит в контейнере, перезагрузите его конфигурацию, иначе возможен ответ 502';
+  const unread = { restarted: false, note: `внутренние адреса контейнеров проверить не удалось: ${reload}` };
+  if (!before) return unread;
+  const names = (keys: string[]) => [...new Set(keys.map((k) => k.split(' ')[1]))];
+  const all = names(Object.keys(before));
+  if (!all.length) return { restarted: false, note: '' };
+  const compare = async () => {
+    const now = await addresses(d, t, server, all);
+    if (!now) return null;
+    const keys = Object.keys(before).sort((a, b) => byIp(before[a], before[b]));
+    return { moved: names(keys.filter((k) => now[k] && now[k] !== before[k])), lost: names(keys.filter((k) => !now[k])) };
+  };
+  const note = (c: { moved: string[]; lost: string[] }) => [
+    c.moved.length ? `сменился внутренний адрес контейнеров ${c.moved.join(', ')}: ${reload}` : '',
+    c.lost.length ? `у контейнеров ${c.lost.join(', ')} нет адреса в прежней сети Docker: проверьте, что они работают` : '',
+  ].filter(Boolean).join('; ');
+  const c = await compare();
+  if (!c) return unread;
+  const ordered = c.moved.length < 2 || c.lost.length ? null : await startOrder(d, t, server, c.moved);
+  if (ordered === null) return { restarted: false, note: note(c) };
+  const list = c.moved.map(q).join(' ');
+  const start = `docker start "$c" >/dev/null 2>&1 || { sleep 3; docker start "$c" >/dev/null 2>&1; } || { echo "orbit: контейнер $c остановлен Orbit и не запустился, запустите его командой docker start $c"; rc=1; };`;
+  const wait = `i=0; while [ $i -lt 30 ] && [ "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$c" 2>/dev/null)" = starting ]; do sleep 2; i=$((i+1)); done;`;
+  // приложение ждёт готовности базы. Если его прежний адрес меньше адреса базы (так бывает после перезагрузки сервера), запускаются все сразу.
+  // HUP: обрыв терминала не бросает контейнеры остановленными
+  const r = await runScript(d.client, t, server, `trap '' HUP; docker stop ${list} >/dev/null 2>&1; rc=0; for c in ${list}; do ${start} ${ordered ? wait : ''} done; ${ordered ? '' : `for c in ${list}; do ${start} ${wait} done; `}exit $rc`, TERMINAL, 15 * 60_000);
+  if (r.exitCode !== 0) throw new Error(said(r.lines) ?? `перезапуск контейнеров ${c.moved.join(', ')} не подтверждён: проверьте, что они работают`);
+  const after = await compare();
+  return { restarted: true, note: after ? note(after) : unread.note };
 }
 
 /** Записывает файлы и деплоит проект; back: возвращает прежнее. Пока контейнер не тронут, сбой возвращает только файлы, без деплоя. Здоровье проверяет вызывающий. */
 export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c: Change, back = false): Promise<ChangeResult> {
-  const result = (state: ChangeResult['state'], detail: string, deployed: boolean): ChangeResult => ({ state, detail, deployed, others: [] });
+  const result = (state: ChangeResult['state'], detail: string, deployed: boolean): ChangeResult => ({ state, detail, deployed, others: [], addresses: c.addresses });
   const a = adoptedStacks(t).find((x) => x.stack === stack);
   if (!a) return result('failed', 'проект снят с управления', false);
   if (a.entry.level !== 'manage') return result('failed', 'уровень «Наблюдение»: Orbit эту установку не меняет', false);
@@ -280,7 +313,7 @@ export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c
       if (stop) return result('failed', stop, false);
     }
     was = await snapshot();
-    c.addresses ??= await addresses(d, t, a.server, [...was.keys()]);
+    if (c.addresses === undefined) c.addresses = await addresses(d, t, a.server, [...was.keys()]);
     await c.write(a, back, run);
   } catch (e) {
     return undo(msg(e));
@@ -295,13 +328,11 @@ export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c
     return [c.main, ...(c.also ?? [])].every((n) => now.get(n) === was.get(n)) ? undo(deployError(e)) : result('failed', deployError(e), true);
   }
   try {
-    const moved = await keepAddresses(d, t, a.server, c.addresses ?? new Map());
     const now = await snapshot();
     const wrong = await c.check(a, back);
     if (wrong === undefined) return result('unknown', `исход неизвестен: контейнер ${c.main} после деплоя не прочитан`, true);
     if (wrong) return result('failed', wrong, true);
-    const detail = moved.length ? `сменился внутренний адрес контейнеров ${moved.join(', ')}: если nginx или Caddy стоит в контейнере, перезагрузите его конфигурацию, иначе возможен ответ 502` : '';
-    return { state: 'ok', detail, deployed: true, others: changedContainers(was, now).filter((n) => n !== c.main) };
+    return { ...result('ok', '', true), others: changedContainers(was, now).filter((n) => n !== c.main) };
   } catch (e) {
     return result('unknown', `исход неизвестен: ${msg(e)}`, true);
   }
@@ -310,9 +341,10 @@ export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c
 export const CHANGED = 'установка изменилась после построения плана, постройте его заново';
 
 /** Записывает закрепление и деплоит проект; back: возвращает прежнюю версию. */
-export function changeVersion(d: ChangeDeps, t: Topology, stack: string, c: AdoptedChange, back = false): Promise<ChangeResult> {
+export function changeVersion(d: ChangeDeps, t: Topology, stack: string, c: AdoptedChange, back = false, first?: Addresses): Promise<ChangeResult> {
   return changeInstall(d, t, stack, {
     main: c.main,
+    addresses: first,
     async stop(a) {
       const [now] = await inspect(d, t, [{ ...a, role: c.role }]);
       return now.refusal ?? now.foreign ?? (JSON.stringify({ ...changeOf(now, c.image, c.target), healthy: c.healthy }) === JSON.stringify(c) ? null : CHANGED);

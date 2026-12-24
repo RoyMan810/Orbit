@@ -41,6 +41,12 @@ let foreign: boolean;
 let ips: () => [name: string, ip: string][];
 /** Скрипты, которыми Orbit перезапускал контейнеры ради прежних адресов. */
 let restarted: string[];
+/** Порядок обращений: health и перезапуск ради адресов. */
+let order: string[];
+/** Ответ на перезапуск ради адресов и зависимости compose. */
+let restart: { lines: string[]; exitCode: number | null };
+let deps: Record<string, string>;
+let netns: string;
 let app: ReturnType<typeof Fastify>;
 const file = (name = '.env') => join(dir, name);
 const env = () => readFileSync(file(), 'utf8');
@@ -60,6 +66,10 @@ beforeEach(() => {
   foreign = false;
   ips = () => [];
   restarted = [];
+  order = [];
+  restart = { lines: [], exitCode: 0 };
+  netns = 'remnawave-network';
+  deps = { 'remnawave-db': '', remnawave: 'remnawave-db:service_healthy:false,remnawave-redis:service_healthy:false' };
   db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(topo('manage')));
   k.stacks.set(STACK, { config: {}, files: new Map(), running: true });
   k.api.executeTerminal.mockImplementation(async (_s?: string, command = '') => {
@@ -78,7 +88,9 @@ beforeEach(() => {
     }
     if (script.includes('compose.project=')) return { lines: [`c /remnawave id${starts} t t 0 running`, `c /remnawave-db id${dbEnv.includes('APP_PORT') ? starts : ''} t t 0 running`], exitCode: 0 };
     if (script.includes('orbit-ip:')) return { lines: ips().map(([n, ip]) => `orbit-ip: remnawave-network /${n} ${ip}`), exitCode: 0 };
-    if (script.includes('docker stop')) { restarted.push(script); return { lines: [], exitCode: 0 }; }
+    if (script.includes('orbit-dep:')) return { lines: Object.entries(deps).map(([n, on]) => `orbit-dep: /${n} ${n} [${on}]`).concat(`orbit-net: ${netns}`), exitCode: 0 };
+    if (script.includes('docker stop')) { restarted.push(script); order.push('restart'); return restart; }
+    if (script.includes('RestartCount')) order.push('health');
     if (script.includes('docker inspect')) return { lines: [`/remnawave ${broken(container) ? 'restarting' : 'running'} 0`], exitCode: 0 };
     return { lines: [], exitCode: 0 };
   });
@@ -133,8 +145,39 @@ describe.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0)('парамет�
     expect(r).toMatchObject({ status: 'succeeded', error: null });
     expect(restarted).toHaveLength(1);
     expect(restarted[0]).toContain("docker stop 'remnawave-db' 'remnawave'"); // 9 раньше 10: сравниваются числа
+    // до проверки здоровья приложение может мигрировать базу; после перезапуска здоровье проверяется снова
+    expect(order).toEqual(['health', 'health', 'restart', 'health', 'health']);
     ips = () => (starts > 1 ? at('172.19.0.10', '172.19.0.9') : at('172.19.0.9', '172.19.0.10'));
     expect((await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true' })).error).toContain('502');
+  });
+
+  it('перезапуск ради адресов небезопасен или адреса не прочитаны: контейнеры не тронуты, причина в итоге', async () => {
+    const at = (db: string, app: string): [string, string][] => [['remnawave-db', db], ['remnawave', app]];
+    ips = () => (starts ? at('172.19.0.3', '172.19.0.2') : at('172.19.0.2', '172.19.0.3'));
+    const set = async (v: string) => { starts = 0; const r = await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: v }); expect(r.status).toBe('succeeded'); return r.error; };
+    netns = 'container:0123456789ab'; // сосед в сети remnawave остался бы без неё
+    expect(await set('true')).toContain('сменился внутренний адрес контейнеров remnawave-db, remnawave');
+    ips = () => (starts ? [['remnawave-db', '172.19.0.2']] : at('172.19.0.2', '172.19.0.3'));
+    expect(await set('false')).toContain('у контейнеров remnawave нет адреса');
+    ips = () => { if (starts) throw new Error('обрыв'); return at('172.19.0.2', '172.19.0.3'); };
+    expect(await set('true')).toContain('проверить не удалось');
+    expect(restarted).toEqual([]);
+  });
+
+  it('прежний адрес приложения меньше адреса базы: запускаются сразу все, готовность ждут потом', async () => {
+    const at = (db: string, app: string): [string, string][] => [['remnawave-db', db], ['remnawave', app]];
+    ips = () => (starts && !restarted.length ? at('172.19.0.6', '172.19.0.7') : at('172.19.0.7', '172.19.0.6'));
+    expect(await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true' })).toMatchObject({ status: 'succeeded', error: null });
+    expect(restarted[0]).toMatch(/docker stop 'remnawave' 'remnawave-db'.*for c in(?:(?!while).)*done; for c in.*while/);
+  });
+
+  it('контейнер не запустился после перезапуска ради адресов: отката нет, сказано, что делать', async () => {
+    const at = (db: string, app: string): [string, string][] => [['remnawave-db', db], ['remnawave', app]];
+    ips = () => (starts ? at('172.19.0.3', '172.19.0.2') : at('172.19.0.2', '172.19.0.3'));
+    restart = { lines: ['orbit: контейнер remnawave остановлен Orbit и не запустился, запустите его командой docker start remnawave'], exitCode: 1 };
+    const r = await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true' });
+    expect(r).toMatchObject({ status: 'unknown', error: expect.stringMatching(/деплой прошёл проверку.*docker start remnawave/) });
+    expect(starts).toBe(1);
   });
 
   it('приложение не поднялось: прежний файл возвращён и задеплоен', async () => {

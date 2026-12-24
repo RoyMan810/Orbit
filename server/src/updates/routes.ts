@@ -1,7 +1,7 @@
 // API экрана Обновления (ТЗ 13). Все маршруты под /api/*: нужна сессия администратора (хук registerAuth).
 import type { FastifyInstance } from 'fastify';
 import { addRevision } from '../journal.ts';
-import { knownVersions, type AdoptedChange } from '../adoption/version.ts';
+import { knownVersions, type AdoptedChange, type Addresses } from '../adoption/version.ts';
 import type { ClientFactory } from '../servers.ts';
 import { appliedTopology } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
@@ -135,7 +135,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       const pid = Number(request.params.id);
       const row = d.db.prepare("SELECT details FROM procedures WHERE id = ? AND kind = 'module.update'").get(pid) as { details: string } | undefined;
       if (!row) return reply.code(404).send({ error: 'not_found', message: 'Процедура обновления не найдена.' });
-      const det = JSON.parse(row.details) as { module: string; image: string; needs_restore?: boolean; backup_id?: number | null; backup_ids?: Record<string, number>; window_id?: number; rollback?: { procedure_id: number }; stacks?: StackOutcomeRow[]; before_pin?: PinRow | null; adopted?: Record<string, AdoptedChange> };
+      const det = JSON.parse(row.details) as { module: string; image: string; needs_restore?: boolean; backup_id?: number | null; backup_ids?: Record<string, number>; window_id?: number; rollback?: { procedure_id: number }; stacks?: StackOutcomeRow[]; before_pin?: PinRow | null; adopted?: Record<string, AdoptedChange>; addresses?: Record<string, Addresses> };
       const st = det.stacks?.find((s) => s.state === 'needs_restore');
       // копия именно сервера этого стека (backup_ids), для старых записей backup_id
       const backupId = st ? (det.backup_ids?.[st.server] ?? det.backup_id) : null;
@@ -152,7 +152,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       try {
         r = await d.restore({
           backupId, author, roles: [`${det.module}.${role}`],
-          finish: () => rollbackDeploy(deps, { module: det.module, image: det.image, before: det.before_pin ?? null, st: { stack: st.stack, server: st.server, role }, outcomes: det.stacks ?? [], parent: pid, author, adopted }),
+          finish: () => rollbackDeploy(deps, { module: det.module, image: det.image, before: det.before_pin ?? null, st: { stack: st.stack, server: st.server, role }, outcomes: det.stacks ?? [], parent: pid, author, adopted, addresses: det.addresses?.[st.stack] }),
         });
       } catch (e) {
         if (!(e instanceof BackupError)) throw e;

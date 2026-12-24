@@ -16,7 +16,7 @@ import { registerUpdates } from '../updates/routes.ts';
 import { runAutoUpdates } from '../updates/scheduler.ts';
 import { checkVersions } from '../updates/versions.ts';
 import { adoptionSteps, readAdoptedPins, writeAdoptedPin, writeDiscovered } from './stacks.ts';
-import { knownVersions, manualCommand, overrideFile, overrideScript, stateScript, type AdoptedChange } from './version.ts';
+import { knownVersions, manualCommand, overrideFile, overrideScript, stateScript, type AdoptedChange, type Addresses } from './version.ts';
 
 const registry = loadModules(resolve(import.meta.dirname, '../../../modules'));
 const FIXTURE = readFileSync(join(import.meta.dirname, 'fixtures/stand-main.txt'), 'utf8');
@@ -55,6 +55,8 @@ let retagged: string | null;
 /** Ошибка деплоя: образ не скачался, контейнеры прежние. */
 let deployFails: string | null;
 let envFile: string;
+/** Внутренний адрес панели: Docker меняет его при деплое. */
+let ip: string;
 const line = (container: string) => host.split('\n').find((l) => l.startsWith('{') && l.includes(`"name":"/${container}"`))!;
 const image = (container: string) => (JSON.parse(line(container)) as { image: string }).image;
 const setApplied = (t: Topology) => db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
@@ -69,6 +71,7 @@ beforeEach(() => {
   retagged = null;
   deployFails = null;
   envFile = '';
+  ip = '172.19.0.5';
   setApplied(topo());
   for (const s of Object.values(S)) k.stacks.set(s, { config: {}, files: new Map(), running: true });
   const main = (project: string) => (project === 'remnawave' ? 'remnawave' : 'remnawave_bot');
@@ -84,6 +87,7 @@ beforeEach(() => {
       if (foreign) return { lines: [tag, 'orbit: в каталоге проекта есть docker-compose.override.yml, созданный или исправленный не Orbit'], exitCode: 1 };
       return { lines: [tag, `orbit-env: ${envFile}`, ...(file ? [`orbit-file: ${file}`] : [])], exitCode: 0 };
     }
+    if (script.includes('orbit-ip:')) return { lines: [`orbit-ip: remnawave-network /remnawave ${ip}`], exitCode: 0 };
     if (script.includes('orbit-now:')) {
       const c = JSON.parse(line(/remnawave_bot/.test(script) ? 'remnawave_bot' : 'remnawave')) as { image: string; image_id: string };
       return { lines: [`orbit-now: ${c.image} ${c.image_id}`], exitCode: 0 };
@@ -130,7 +134,7 @@ async function run(req: UpdateRequest, over: Partial<UpdateDeps> = {}) {
   const { id, done } = startUpdate(d, plan, 'admin');
   const result = await done;
   const row = db.prepare('SELECT error, details FROM procedures WHERE id = ?').get(id) as { error: string | null; details: string };
-  return { plan, result, id, error: row.error, details: JSON.parse(row.details) as { stacks: { state: string; detail?: string }[]; adopted: Record<string, AdoptedChange>; needs_restore?: boolean } };
+  return { plan, result, id, error: row.error, details: JSON.parse(row.details) as { stacks: { state: string; detail?: string }[]; adopted: Record<string, AdoptedChange>; addresses: Record<string, Addresses>; warnings: string[]; needs_restore?: boolean } };
 }
 const refusal = async (req: UpdateRequest) => planUpdate(deps(), req).then(() => 'план построен', (e: Error) => e.message);
 
@@ -337,6 +341,21 @@ describe('обновление', { timeout: 60_000 }, () => {
     expect(back).toEqual({ ok: true, detail: '' });
     expect(image('remnawave')).toBe(`${PANEL}:3.4.11@${RUNNING}`);
     expect(readAdoptedPins(db)[S.panel]).toMatchObject({ tag: '3.4.11', digest: RUNNING });
+  });
+
+  it('адрес панели сменился: предупреждение есть после обновления и после отката с копией, сверка с адресом до первого деплоя', async () => {
+    await run(pinPanel);
+    const deploy = k.api.deployStack.getMockImplementation()!;
+    k.api.deployStack.mockImplementation(async (stack: string) => { ip = '172.19.0.2'; return deploy(stack); });
+    broken.add(`${PANEL}:3.5.0@${NEW}`);
+    const r = await run(toNew);
+    expect(r.result).toBe('needs_restore');
+    const args = { module: 'remnawave', image: PANEL, before: null, st: { stack: S.panel, server: 'main', role: 'panel' }, outcomes: [], parent: r.id, author: 'admin', adopted: r.details.adopted[S.panel], addresses: r.details.addresses[S.panel] };
+    expect(await rollbackDeploy(deps(), args)).toEqual({ ok: true, detail: expect.stringContaining('сменился внутренний адрес контейнеров remnawave') });
+    broken.clear();
+    ip = '172.19.0.5';
+    const again = await run(toNew);
+    expect([again.result, again.details.warnings.join()]).toEqual(['succeeded', expect.stringContaining('502')]);
   });
 
   it('образ не скачался: база не мигрировала, возвращены только файлы, строки .env не показаны', async () => {
