@@ -1,11 +1,13 @@
 # Модуль remnawave: панель, нода и Subscription Page по официальной документации. Отклонения и хуки: README.md
 id: remnawave
+title: Remnawave
 version: 1.0.0
 config_schema: config_schema.json
 images: images.lock
 compatibility: compat.yaml
 roles:
   panel:
+    title: Панель Remnawave
     description: Панель Remnawave (backend, PostgreSQL, Valkey) по docs.rw; порты только на 127.0.0.1
     restart_dangerous: true
     avoid_monitoring_point: true
@@ -39,6 +41,7 @@ roles:
       files:
         - {template: templates/panel.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   node:
+    title: Нода Remnawave
     description: Нода remnawave/node в host-сети; порт управления и профиль задаются для каждого сервера отдельно
     network_mode: host
     checks: templates/checks/node.yaml.hbs
@@ -64,6 +67,7 @@ roles:
       files:
         - {template: templates/node.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   subscription-page:
+    title: Страница подписки Remnawave
     description: Subscription Page (необязательно); без неё подписки раздаёт сама панель
     optional: true
     config_schema: subscription-page.config_schema.json

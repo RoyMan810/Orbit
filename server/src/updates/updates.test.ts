@@ -176,7 +176,7 @@ describe('источники версий', () => {
     expect(await checkVersions(base)).toMatchObject({ errors: 2, rate_limited: true });
     expect(calls).toBe(1); // после лимита GitHub больше не спрашиваем
     expect(db.prepare("SELECT * FROM versions WHERE image = 'example/web'").get()).toMatchObject({ available_tag: '1.1.0', error: expect.stringContaining('лимит') });
-    expect(formatMessage('update.available', notified('update.available')[0])).toContain('1.0.0 → 1.1.0');
+    expect(formatMessage('update.available', notified('update.available')[0])).toMatch(/Сейчас: *<\/code> <code>1\.0\.0[^]*Доступна: *<\/code> <b>1\.1\.0/);
   });
 });
 

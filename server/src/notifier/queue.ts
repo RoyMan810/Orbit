@@ -4,7 +4,7 @@ import type { Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { appliedTopology } from '../topology/types.ts';
 import { createTelegram, scrubToken, TelegramError, type TelegramFetch } from './telegram.ts';
-import { formatMessage } from './texts.ts';
+import { formatMessage, type Names } from './texts.ts';
 import { readToken } from './token.ts';
 import { isTopicError, markTopic, topicId, topicOf } from './topics.ts';
 
@@ -26,6 +26,7 @@ export interface NotifierOptions {
   config: Pick<Config, 'secretsDir'>;
   log: Logger;
   fetch?: TelegramFetch;
+  names?: Names;
 }
 
 export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promise<void> } {
@@ -69,7 +70,7 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
       const tg = createTelegram(token, o.fetch);
       let topic = topicId(o.db, topicOf(row.kind));
       const payload = JSON.parse(row.payload) as { incident_id?: number };
-      const text = formatMessage(row.kind, payload, controllerDomain());
+      const text = formatMessage(row.kind, payload, controllerDomain(), o.names);
       // закрытие, повторное открытие и поглощение отвечают на последнее сообщение об открытии этого инцидента
       const incident = row.kind.startsWith('incident.') ? payload.incident_id : undefined;
       const opened = incident === undefined ? undefined
