@@ -243,6 +243,11 @@ export class KomodoClient {
     return this.call<{ name: string; is_secret?: boolean }[]>('read', 'ListVariables');
   }
 
+  /** TOML только для истории экспорта (ADR 0009, стенд M8 E1); порядок ресурсов повторяет targets. Variables не выгружаются. */
+  exportResourcesToToml(targets: { type: 'Server' | 'Stack'; id: string }[]) {
+    return this.call<{ toml: string }>('read', 'ExportResourcesToToml', { targets, user_groups: [], include_variables: false });
+  }
+
   // Стеки (T5). Формы запросов: docs/m2/stand-results.md.
   // ListStacks без параметров: [{id, name, info:{server_id, state, project_missing, ...}}] (docs/m2/stand-results.md).
   // TODO(стенд): значение info.state === 'running' у работающего проекта не подтверждено.

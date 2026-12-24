@@ -14,6 +14,8 @@ RUN npm run build
 
 FROM ${NODE_IMAGE}
 WORKDIR /app
+# git и ssh для экспорта конфигурации; без записи в /etc/passwd ssh не работает (стенд M8, E2)
+RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client && rm -rf /var/lib/apt/lists/* && useradd --uid 10001 --no-create-home orbit
 ENV NODE_ENV=production \
     ORBIT_LISTEN_HOST=127.0.0.1 \
     ORBIT_PORT=8080 \

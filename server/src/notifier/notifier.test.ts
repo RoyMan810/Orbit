@@ -51,7 +51,7 @@ describe('тексты', () => {
       skipped: many.map((check_title) => ({ check_title })), server: x, level: x, error: x, file: x, bytes: 1, seconds: 1, files: many.map((name) => ({ name, same: false })), moved: many, regrant: many,
       module: x, image: x, current: x, tag: x, from: x, to: x, result: 'needs_restore', backup_id: 1, warnings: many, komodo: x, orbit: x, topic: x, steps: [],
     };
-    const kinds = ['incident.open', 'incident.reopen', 'incident.close', 'incident.absorbed', 'config.applied', 'backup.failed', 'backup.no_external', 'backup.ok', 'backup.verify', 'backup.restore', 'update.available', 'update.refused', 'update.result', 'controller.update', 'test', 'other'];
+    const kinds = ['incident.open', 'incident.reopen', 'incident.close', 'incident.absorbed', 'config.applied', 'backup.failed', 'backup.no_external', 'backup.ok', 'backup.verify', 'backup.restore', 'update.available', 'update.refused', 'update.result', 'controller.update', 'export.failed', 'export.ok', 'test', 'other'];
     for (const [kind, over] of [...kinds.map((k) => [k, {}] as const), ['config.applied', { steps: many.flatMap((x) => [{ server: x, stack: x, summary: x }, { server: x, stack: x, summary: x, file: x }]) }] as const, ['controller.update', { steps: many.map((step) => ({ step, ok: false })) }] as const]) {
       const t = formatMessage(kind, { ...p, ...over }, 'orbit.test');
       const tags = [...t.matchAll(/<(\/?)([a-z-]+)[^>]*>/g)];
@@ -253,6 +253,7 @@ describe('очередь', () => {
     await n.tick();
     expect(getSetting(db, 'telegram.chat_id')).toBe('-100777');
     expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body)).chat_id).toBe('-100777');
+    expect((db.prepare('SELECT diff FROM revisions ORDER BY id DESC LIMIT 1').get() as { diff: string }).diff).toContain('-100777');
     expect(rows()[0].sent_at).not.toBeNull();
   });
 
