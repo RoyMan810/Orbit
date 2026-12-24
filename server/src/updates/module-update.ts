@@ -1,6 +1,8 @@
 // Процедура обновления модуля (ТЗ 13, A9, ADR 0007): одна для кнопки и автообновления.
 // совместимость -> окно обслуживания -> бэкап pre_update -> upgrade_pre -> закрепление и выкатка -> health (хук и Docker) -> upgrade_post -> окно закрыто.
 import { createHash } from 'node:crypto';
+import { changeOf, changeVersion, foreignRefusal, inspect, installsOf, manualCommand, overrideFile, versionToPin, type AdoptedChange, type LiveInstall } from '../adoption/version.ts';
+import { adoptedStacks, OVERRIDE } from '../adoption/stacks.ts';
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
 import { applyLock, runApply } from '../apply/apply.ts';
@@ -11,13 +13,14 @@ import { finishProcedure, startProcedure } from '../journal.ts';
 import type { StackApi } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
-import { placedRoles, variableName } from '../render/context.ts';
+import { unifiedDiff } from '../plan/diff.ts';
+import { missingDataWarnings, placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type ImagePin } from '../render/render.ts';
 import { type Topology, isAdopted } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { isUpgrading } from './controller.ts';
 import { currentOf, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
-import { fetchDigest, isVerified } from './versions.ts';
+import { fetchDigest, isOlder, isVerified } from './versions.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
 export const UPDATE_TERMINAL = 'orbit-update';
@@ -58,6 +61,8 @@ export interface UpdateRequest {
   /** Нет: вернуть версию из images.lock (снять закрепление). */
   tag?: string;
   digest?: string;
+  /** Принятый стек: закрепить версию, которая на нём сейчас работает (tag и digest не передаются). */
+  stack?: string;
   confirm_unverified?: boolean;
   /** Автообновление: непроверенные версии не ставит никогда. */
   auto?: boolean;
@@ -77,6 +82,8 @@ export interface UpdatePlan {
   /** Сервер-контроллер, чьи стеки обновляются без своего backup роли: перед обновлением делается копия контроллера (scope ctl). */
   controller_backup: string | null;
   window_minutes: number;
+  /** Что останется без обновления и о чём знать до подтверждения. */
+  notes: string[];
   steps: { id: string; stack: string; summary: string; diff?: string; dangerous: boolean }[];
   hash: string;
 }
@@ -102,7 +109,7 @@ function pinsWith(pins: PinRow[], module: string, image: string, target: ImagePi
 }
 
 /** План обновления: проверки, затронутые стеки и шаги из обычного плана (то, что покажет интерфейс). Бросает UpdateRefusal. */
-export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<UpdatePlan & { _pins: { before: PinRow | null; target: ImagePin | null } }> {
+export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<UpdatePlan & { _pins: { before: PinRow | null; target: ImagePin | null }; _adopted: Record<string, AdoptedChange> }> {
   const t = appliedTopology(d.db);
   if (!t) throw new UpdateRefusal('not_applied', 'Топология ещё не применена.');
   const mod = t.modules[req.module];
@@ -111,16 +118,24 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   if (!lock) throw new UpdateRefusal('unknown_image', `Образа ${req.image} нет в images.lock модуля ${req.module}.`);
   const cur = currentOf(d.db, d.registry, req.module, req.image)!;
   const before = readPins(d.db).find((p) => p.module === req.module && p.image === req.image) ?? null;
-  const unpin = req.tag === undefined;
+  const pinning = req.stack !== undefined;
+  const unpin = req.tag === undefined && !pinning;
+  // возврат к images.lock относится только к стекам Orbit
+  const installs = unpin ? [] : installsOf(t, d.registry, req.module, req.image).filter((i) => !pinning || i.stack === req.stack);
+  // ТЗ 15: изменения принятых установок только по подтверждению администратора
+  const adopted = req.auto ? installs.map((i): LiveInstall => ({ ...i, refusal: 'автообновление принятые установки не меняет: обновите её на экране «Обновления»', foreign: null, pin: null, drifted: false, before: null, live: null })) : await inspect({ db: d.db, client: d.client, registry: d.registry, hook: d.hook }, t, installs);
+  // до первого изменения чужой установки нужна копия: роль с данными, которые Orbit скопировать не может, не меняется
+  for (const i of adopted) if (!i.refusal && d.registry.get(req.module)!.roles[i.role].backup && !placedRoles(t, d.registry).some((p) => p.server.id === i.server && p.name === i.role && p.role.backup)) i.refusal = 'Orbit не может сделать копию её данных: база не определена';
   let to = { tag: lock.tag, digest: lock.digest };
-  if (!unpin) {
+  if (pinning) to = await pinTarget(d, req, adopted[0]);
+  else if (!unpin) {
     const tag = req.tag!;
     if (isFloating(tag) && !mod.allow_latest) throw new UpdateRefusal('floating_tag', `Тег ${tag} плавающий: он допустим только при allow_latest модуля.`);
     let digest = req.digest;
     if (!digest) {
       const known = d.db.prepare('SELECT available_digest FROM versions WHERE module = ? AND image = ? AND available_tag = ?').get(req.module, req.image, tag) as { available_digest: string | null } | undefined;
       try {
-        digest = known?.available_digest ?? (await fetchDigest(fetch, req.image, tag));
+        digest = known?.available_digest || (await fetchDigest(fetch, req.image, tag));
       } catch (e) {
         throw new UpdateRefusal('digest_unknown', `Digest тега ${tag} не получен: ${msg(e)}`);
       }
@@ -128,7 +143,8 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
     if (!/^sha256:[0-9a-f]{64}$/.test(digest)) throw new UpdateRefusal('bad_digest', 'Digest должен быть вида sha256:<64 hex>.');
     to = { tag, digest };
   }
-  const verified = unpin || isVerified(d.registry, req.module, req.image, to.tag);
+  // закрепляется то, что уже работает: новой версии нет
+  const verified = unpin || pinning || isVerified(d.registry, req.module, req.image, to.tag);
   // нарушение совместимости снимается только для непроверенной версии и только явным флагом; автообновление не снимает
   if (!verified && (req.auto || !req.confirm_unverified)) {
     throw new UpdateRefusal('unverified', req.auto ? `Версия ${to.tag} не проверена: автообновление её не ставит.` : `Версия ${to.tag} не проверена (нет в images.lock и compat.yaml). Для установки нужен confirm_unverified.`);
@@ -136,9 +152,14 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   const target: ImagePin | null = unpin ? null : { module: req.module, image: req.image, ...to };
   const pins = pinsWith(readPins(d.db), req.module, req.image, target);
   // затронутые стеки: те, чей отрисованный compose ссылается на образ
-  const stacks = stacksUsing(t, d.registry, req.module, req.image);
-  if (!stacks.length && placedRoles(t, d.registry).some((p) => p.moduleId === req.module && isAdopted(p.server, p.name))) throw new UpdateRefusal('adopted', `Роли модуля ${req.module} приняты с существующей установкой: Orbit их пока не обновляет, обновите образ на сервере сами.`);
-  if (!stacks.length) throw new UpdateRefusal('no_stacks', `Образ ${req.image} не используется ни одной ролью модуля ${req.module} в применённой топологии.`);
+  const why = (i: LiveInstall) => i.refusal ?? i.foreign ?? (i.drifted ? 'версия на сервере расходится с закреплением Orbit: закрепите работающую версию заново' : !i.pin ? 'сначала закрепите работающую версию' : i.pin.digest === to.digest ? 'уже на этой версии' : isOlder(to.tag, i.pin.tag) ? `работает более новая версия ${i.pin.tag}` : null);
+  const change = adopted.filter((i) => pinning || !why(i));
+  // стек Orbit, уже стоящий на этой версии, ради принятой установки не передеплоивается и не закрепляется
+  const stacks = pinning || (change.length && cur.digest === to.digest) ? [] : stacksUsing(t, d.registry, req.module, req.image);
+  const left = adopted.filter((i) => !change.includes(i)).map((i) => `${i.role} на сервере ${i.server} (проект ${i.project}): ${why(i)}`);
+  if (!stacks.length && !change.length && left.length) throw new UpdateRefusal('adopted', `Обновлять нечего. ${left.join('. ')}.`);
+  if (!stacks.length && !change.length && placedRoles(t, d.registry).some((p) => p.moduleId === req.module && isAdopted(p.server, p.name))) throw new UpdateRefusal('adopted', `Роли модуля ${req.module} приняты, и этот образ Orbit у них не обновляет: обновите его на сервере сами.`);
+  if (!stacks.length && !change.length) throw new UpdateRefusal('no_stacks', `Образ ${req.image} не используется ни одной ролью модуля ${req.module} в применённой топологии.`);
   // фон: хукам обновления нужны сохранённые секреты ролей; проверка до любых изменений (копия, окно, выкатка)
   if (req.auto) {
     for (const s of stacks) {
@@ -164,20 +185,56 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
     if (e instanceof PlanError) throw new UpdateRefusal('plan_failed', e.message);
     throw new UpdateRefusal('komodo_unavailable', `Komodo не ответил, план не построен: ${msg(e)}`);
   }
-  const steps = plan.steps.filter((s) => names.has(s.stack));
-  const backupServers = [...new Set(placedRoles(t, d.registry).filter((p) => p.moduleId === req.module && p.role.backup && stacks.some((s) => s.server === p.server.id && s.role === p.name)).map((p) => p.server.id))];
+  const steps: UpdatePlan['steps'] = plan.steps.filter((s) => names.has(s.stack)).map((s) => ({ id: s.id, stack: s.stack, summary: s.summary, ...(s.diff ? { diff: s.diff } : {}), dangerous: s.dangerous }));
+  const changes = Object.fromEntries(change.map((i) => [i.stack, changeOf(i, req.image, to)]));
+  for (const i of change) {
+    const c = changes[i.stack];
+    const role = d.registry.get(req.module)!.roles[i.role];
+    steps.push({
+      id: `${i.stack}:adopted.version`, stack: i.stack, dangerous: !!role.restart_dangerous || !!role.migrates_on_start || i.live!.built,
+      summary: `${pinning ? (i.live!.built ? 'Заменить образ, собранный на сервере, опубликованным той же версии' : 'Закрепить работающую версию') : 'Сменить закреплённую версию'} в ${i.entry.run_directory}/${OVERRIDE} и передеплоить проект ${i.project}: контейнер ${c.main} будет пересоздан. Если compose-файлы или .env меняли после последнего запуска, эти изменения тоже вступят в силу`,
+      diff: unifiedDiff(c.before ? overrideFile(c.service, c.image, c.before) : '', overrideFile(c.service, c.image, to), 'сейчас', 'будет'),
+    });
+    const command = manualCommand(i.entry);
+    if (command) left.push(`Проект ${i.project} на сервере ${i.server}: вручную запускайте его так: ${command}. Без файла ${OVERRIDE} compose вернёт прежний образ`);
+  }
+  left.push(...missingDataWarnings(t, d.registry).filter((w) => change.some((i) => w.startsWith(`Роль ${i.role} на сервере ${i.server}:`))));
+  const github = d.registry.get(req.module)!.updates?.sources.find((s) => s.image === req.image)?.github;
+  if (change.length && !pinning && github) left.push(`Если новая версия требует изменить compose-файл или .env, Orbit этого не делает: проверьте описание релиза, https://github.com/${github}/releases`);
+  const all = [...stacks.map((s) => ({ stack: s.name, server: s.server, role: s.role, migrates_on_start: migrates(d, s.module, s.role) })), ...change.map((i) => ({ stack: i.stack, server: i.server, role: i.role, migrates_on_start: !pinning && migrates(d, req.module, i.role) }))];
+  const from = stacks.length ? { tag: cur.tag, digest: cur.digest } : pinning ? { tag: change[0].live!.built ? `${change[0].live!.version} (собран на сервере)` : to.tag, digest: change[0].live!.digest ?? '' } : { tag: change[0].pin!.tag, digest: change[0].pin!.digest };
+  const backupServers = [...new Set(placedRoles(t, d.registry).filter((p) => p.moduleId === req.module && p.role.backup && all.some((s) => s.server === p.server.id && s.role === p.name)).map((p) => p.server.id))];
   const out = {
-    module: req.module, image: req.image, from: { tag: cur.tag, digest: cur.digest }, to, unpin, verified, role: lock.role ?? '',
-    stacks: stacks.map((s) => ({ stack: s.name, server: s.server, role: s.role, migrates_on_start: migrates(d, s.module, s.role) })),
+    module: req.module, image: req.image, from, to, unpin, verified, role: lock.role ?? '',
+    stacks: all,
     backup_servers: backupServers,
     controller_backup: stacks.find((s) => t.servers.find((x) => x.id === s.server)?.roles.includes('controller') && !d.registry.get(s.module)?.roles[s.role]?.backup)?.server ?? null,
     window_minutes: t.maintenance?.update_window_minutes ?? DEFAULT_WINDOW_MIN,
-    steps: steps.map((s) => ({ id: s.id, stack: s.stack, summary: s.summary, ...(s.diff ? { diff: s.diff } : {}), dangerous: s.dangerous })),
+    notes: left,
+    steps,
     hash: '',
     _pins: { before, target },
+    _adopted: changes,
   };
-  out.hash = createHash('sha256').update(JSON.stringify({ ...out, _pins: undefined, hash: undefined })).digest('hex');
+  out.hash = createHash('sha256').update(JSON.stringify({ ...out, _pins: undefined, _adopted: undefined, hash: undefined })).digest('hex');
   return out;
+}
+
+/** Версия, которую закрепит запрос stack: та же, что работает; у собранного на сервере образа опубликованный образ этой версии. */
+async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | undefined): Promise<{ tag: string; digest: string }> {
+  if (!i) throw new UpdateRefusal('no_stacks', `Принятого стека ${req.stack} с образом ${req.image} в применённой топологии нет.`);
+  if (i.refusal) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${i.refusal}.`);
+  if (i.pin) throw new UpdateRefusal('already_pinned', `Версия ${i.pin.tag} уже закреплена.`);
+  const v = versionToPin(d.registry, req.module, req.image, i);
+  if (v.refusal !== undefined) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${v.refusal}.`);
+  let digest: string;
+  try {
+    digest = v.digest ?? (await fetchDigest(fetch, req.image, v.tag));
+  } catch (e) {
+    throw new UpdateRefusal('digest_unknown', `Опубликованный образ ${req.image}:${v.tag} не получен: ${msg(e)}`);
+  }
+  if (i.foreign) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${foreignRefusal(i, req.image, { tag: v.tag, digest })}`);
+  return { tag: v.tag, digest };
 }
 
 const running = new Set<string>();
@@ -195,7 +252,7 @@ export function startUpdate(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpda
   if (applyLock.running) throw new UpdateRefusal('busy', 'Идёт применение черновика: обновление можно начать после него.');
   if (isUpgrading(d.db)) throw new UpdateRefusal('busy', 'Идёт обновление контроллера: модули обновляются после него.');
   running.add(p.module);
-  const details: Record<string, unknown> = { module: p.module, image: p.image, from: p.from, to: p.to, unpin: p.unpin, before_pin: p._pins.before, stacks: [] };
+  const details: Record<string, unknown> = { module: p.module, image: p.image, from: p.from, to: p.to, unpin: p.unpin, before_pin: p._pins.before, adopted: p._adopted, stacks: [] };
   const id = startProcedure(d.db, 'module.update', author, details);
   const save = () => d.db.prepare('UPDATE procedures SET details = ? WHERE id = ?').run(JSON.stringify(details), id);
   const done = execute(d, p, id, author, details, save).finally(() => running.delete(p.module));
@@ -220,7 +277,10 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
     let ctlBackup: BackupOutcome | null = null;
     if (p.controller_backup && !down.has(p.controller_backup)) ctlBackup = await (d.backupController ?? ((sv, a) => defaultBackup(d, sv, a, 'controller')))(p.controller_backup, author);
     const pinsBefore = p._pins.before;
-    const apply = (pins: ImagePin[], st: UpdatePlan['stacks'][number]) => deployStack(d, p.module, st, pins, author, id);
+    const apply = (back: boolean, st: UpdatePlan['stacks'][number]): Promise<Deployed> => {
+      const c = p._adopted[st.stack];
+      return c ? deployAdopted(d, st.stack, c, back) : deployStack(d, p.module, st, back ? backPins : toPins, author, id);
+    };
     let pinned = false;
     const pinTarget = () => {
       if (pinned) return;
@@ -249,16 +309,18 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
         continue;
       }
       const b = backups.get(st.server);
-      if (b && !b.ok && migrates(d, p.module, st.role)) {
-        warnings.push(`бэкап pre_update сервера ${st.server} не сделан (${b.error}): роль ${st.role} с миграциями не обновляется`);
+      const adopted = !!p._adopted[st.stack];
+      if (b && !b.ok && (st.migrates_on_start || adopted)) {
+        warnings.push(`бэкап pre_update сервера ${st.server} не сделан (${b.error}): роль ${st.role} ${adopted ? 'принятой установки' : 'с миграциями'} не обновляется`);
         push({ state: 'skipped', detail: `нет бэкапа: ${b.error}` });
         continue;
       }
       if (b?.ok) backupIds[st.server] = backupId = b.backupId;
       else if (b && !b.ok) warnings.push(`бэкап pre_update сервера ${st.server} не сделан: ${b.error}`);
-      pinTarget();
-      const r = await apply(toPins, st);
+      if (!adopted) pinTarget();
+      const r = await apply(false, st);
       if (r.state === 'ok') {
+        if (r.detail) warnings.push(`${st.stack}: ${r.detail}`);
         push({ state: 'updated' });
         continue;
       }
@@ -267,14 +329,20 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
         error = r.detail;
         break stop;
       }
+      // контейнер принятой установки не тронут, файлы возвращены: откатывать нечего
+      if (adopted && r.deployed === false) {
+        push({ state: 'failed', detail: r.detail });
+        error = `${st.stack}: ${r.detail}`;
+        break stop;
+      }
       // сбой выкатки или health
-      if (migrates(d, p.module, st.role)) {
+      if (st.migrates_on_start) {
         backupId = b?.ok ? b.backupId : undefined; // копия именно этого сервера: откат берёт её, а не последнюю из других серверов
         push({ state: 'needs_restore', detail: r.detail });
         error = `${st.stack}: ${r.detail}. Роль мигрирует БД при старте: автоматического отката нет, нужно «прежний digest и восстановление бэкапа pre_update»${b?.ok ? ` (копия #${b.backupId})` : ''}`;
         break stop;
       }
-      const back = await apply(backPins, st);
+      const back = await apply(true, st);
       if (back.state === 'ok') push({ state: 'rolled_back', detail: r.detail });
       else {
         push({ state: back.state === 'unknown' ? 'unknown' : 'failed', detail: `${r.detail}; откат не удался: ${back.detail}` });
@@ -290,7 +358,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
     else if (count('updated')) result = 'partial';
     else result = count('rolled_back') ? 'rolled_back' : 'failed';
     // закрепление остаётся, только если хоть один стек работает на новой версии (или ждёт решения по миграции)
-    if (pinned && !outcomes.some((o) => o.state === 'updated' || o.state === 'needs_restore' || o.state === 'unknown')) restorePin();
+    if (pinned && !outcomes.some((o) => !p._adopted[o.stack] && (o.state === 'updated' || o.state === 'needs_restore' || o.state === 'unknown'))) restorePin();
     if (result === 'partial') error = `обновлены не все стеки: ${outcomes.filter((o) => o.state !== 'updated').map((o) => `${o.stack} (${o.state}${o.detail ? `: ${o.detail}` : ''})`).join('; ')}`;
     if (result === 'rolled_back') error = `новая версия не прошла проверку, выполнен откат на прежний digest: ${outcomes.map((o) => `${o.stack}: ${o.detail ?? ''}`).join('; ')}`;
     if (result === 'failed' && !error) error = outcomes.map((o) => `${o.stack}: ${o.detail ?? o.state}`).join('; ') || 'обновление не выполнено';
@@ -325,7 +393,11 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
  * Образ берётся из прежнего закрепления (или images.lock) явным списком закреплений, затем docker health. Закрепление в хранилище
  * возвращается только после успеха и только если нет других стеков на новой версии (иначе им грозит возврат без процедуры, см. план).
  */
-export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: string; before: PinRow | null; st: { stack: string; server: string; role: string }; outcomes: StackOutcomeRow[]; parent: number; author: string }): Promise<{ ok: boolean; detail: string }> {
+export async function rollbackDeploy(d: UpdateDeps, a: { module: string; image: string; before: PinRow | null; st: { stack: string; server: string; role: string }; outcomes: StackOutcomeRow[]; parent: number; author: string; adopted?: AdoptedChange }): Promise<{ ok: boolean; detail: string }> {
+  if (a.adopted) {
+    const r = await deployAdopted(d, a.st.stack, a.adopted, true);
+    return r.state === 'ok' ? { ok: true, detail: '' } : { ok: false, detail: `выкатка прежнего образа: ${r.detail}` };
+  }
   const backPins = pinsWith(readPins(d.db), a.module, a.image, a.before ? { module: a.module, image: a.image, tag: a.before.tag, digest: a.before.digest } : null);
   const r = await deployStack(d, a.module, { ...a.st, migrates_on_start: migrates(d, a.module, a.st.role) }, backPins, a.author, a.parent, true).catch((e: unknown) => ({ state: 'unknown' as const, detail: `исход неизвестен: ${msg(e)}` }));
   if (r.state !== 'ok') return { ok: false, detail: `выкатка прежнего образа: ${r.detail}` };
@@ -360,8 +432,44 @@ export async function defaultBackup(d: BackupDeps, server: string, author: strin
   }
 }
 
+/** deployed false: контейнер принятой установки не менялся. */
+interface Deployed { state: 'ok' | 'failed' | 'unknown'; detail: string; deployed?: boolean }
+
+/** Принятая роль: файл закрепления, деплой, контейнеры роли. Хуки модуля рассчитаны на шаблоны Orbit и здесь не запускаются. */
+async function deployAdopted(d: UpdateDeps, stack: string, c: AdoptedChange, back: boolean): Promise<Deployed> {
+  const t = appliedTopology(d.db)!;
+  const r = await changeVersion(d, t, stack, c, back);
+  if (r.state !== 'ok') return r;
+  const { server, project, entry } = adoptedStacks(t).find((x) => x.stack === stack)!;
+  try {
+    const dh = await dockerHealth(d, server, project, entry.roles[c.role].containers);
+    if (!dh.ok) return { state: 'failed', detail: dh.detail };
+    // healthcheck контейнера учитывается, только если до смены он проходил: иначе откат ничего бы не исправил
+    if (c.healthy) {
+      const h = await containerHealth(d, server, c.main);
+      if (h === 'starting') return { state: 'unknown', detail: `исход неизвестен: healthcheck контейнера ${c.main} не завершился за 5 минут` };
+      if (h !== 'healthy') return { state: 'failed', detail: `healthcheck контейнера ${c.main}: ${h}` };
+    }
+  } catch (e) {
+    return { state: 'unknown', detail: `исход неизвестен: ${msg(e)}` };
+  }
+  return { state: 'ok', detail: r.others.length ? `вместе с ${c.main} изменились контейнеры ${r.others.join(', ')}` : '' };
+}
+
+/** Итог healthcheck, когда он вышел из starting (до 5 минут). */
+async function containerHealth(d: UpdateDeps, server: string, container: string): Promise<string> {
+  let state = 'starting';
+  for (let i = 0; i < 60 && state === 'starting'; i++) {
+    if (i) await (d.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))))(5000);
+    const r = await d.client.executeTerminal(server, `docker inspect -f 'health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' ${q(container)}`, UPDATE_TERMINAL, 60_000);
+    if (r.exitCode === null) throw new Error(`healthcheck контейнера ${container}: код выхода не получен`);
+    state = r.lines.map((l) => /health=(\w+)/.exec(l.replace(ANSI, ''))?.[1]).find(Boolean) ?? 'не прочитан';
+  }
+  return state;
+}
+
 /** Один стек: upgrade_pre, обычные шаги плана (файлы, деплой по итоговому Update, wire, health), проверка Docker, upgrade_post. */
-async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks'][number], pins: ImagePin[], author: string, parent: number, force = false): Promise<{ state: 'ok' | 'failed' | 'unknown'; detail: string }> {
+async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks'][number], pins: ImagePin[], author: string, parent: number, force = false): Promise<Deployed> {
   const manifest = d.registry.get(module)!;
   const stackPlan = async (): Promise<Plan> => {
     const t = appliedTopology(d.db)!;

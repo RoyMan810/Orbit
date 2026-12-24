@@ -1,6 +1,7 @@
 // Стеки Komodo принятых установок (ADR 0008): шаги плана, принятие и снятие с управления.
 // Главное требование: контейнеры администратора не перезапускаются. Поэтому здесь нет ни деплоя, ни записи файлов,
 // а стек перед удалением отвязывается от сервера: DeleteStack работающего стека сначала выполняет `compose down` (docs/m7/stand-results.md).
+import { randomBytes } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import { runScript } from '../firewall/host.ts';
 import { KomodoError, type KomodoStack, type StackApi, type StackConfig } from '../komodo/client.ts';
@@ -28,11 +29,34 @@ export interface DiscoveredServer {
   /** Порты, опубликованные Docker не только на loopback. */
   published: { container: string; port: number; proto: string }[];
   /** orbit: стек развёрнут Orbit. notes: причины «частично» и отличия от инструкции. */
-  projects: { name: string; status: 'recognized' | 'partial' | 'unrecognized'; orbit: boolean; notes: string[] }[];
+  projects: { name: string; status: 'recognized' | 'partial' | 'unrecognized'; orbit: boolean; notes: string[]; roles?: { role: string; version: string | null; built: boolean }[] }[];
 }
 const DISCOVERED = 'adoption.discovered';
 export const readDiscovered = (db: Db): Record<string, DiscoveredServer> => JSON.parse(getSetting(db, DISCOVERED) ?? '{}') as Record<string, DiscoveredServer>;
 export const writeDiscovered = (db: Db, found: Record<string, DiscoveredServer>) => setSetting(db, DISCOVERED, JSON.stringify({ ...readDiscovered(db), ...found }));
+
+/** Соль хешей обнаружения. Постоянная: по ним видны изменения между проверками. */
+export function discoverySalt(db: Db): string {
+  const have = getSetting(db, 'adoption.salt');
+  if (have) return have;
+  const made = randomBytes(32).toString('hex');
+  setSetting(db, 'adoption.salt', made);
+  return made;
+}
+
+/** Файл закрепления версии рядом с compose-файлами администратора. */
+export const OVERRIDE = 'docker-compose.override.yml';
+/** Версия, которую Orbit закрепил у принятого проекта (один проект = одна роль на «Управлении»). */
+export interface AdoptedPin { image: string; tag: string; digest: string; at: string }
+const PINS = 'adoption.pins';
+/** Имя стека -> закрепление. */
+export const readAdoptedPins = (db: Db): Record<string, AdoptedPin> => JSON.parse(getSetting(db, PINS) ?? '{}') as Record<string, AdoptedPin>;
+export function writeAdoptedPin(db: Db, stack: string, pin: Omit<AdoptedPin, 'at'> | null): void {
+  const pins = readAdoptedPins(db);
+  if (pin) pins[stack] = { ...pin, at: new Date().toISOString() };
+  else delete pins[stack];
+  setSetting(db, PINS, JSON.stringify(pins));
+}
 
 /** Что показать перед принятием (ТЗ 15, шаг 6): отличия, что остаётся вне управления, открытые порты. */
 function discoveryWarnings(adopting: { server: string; project: string }[], all: AdoptedStack[], found: Record<string, DiscoveredServer>): string[] {
@@ -78,17 +102,17 @@ function writeAdoptedStacks(db: Db, author: string, list: AdoptedStack[]): void 
   ).run(DRAFT, JSON.stringify(list), author, new Date().toISOString());
 }
 
-function adoptedConfig(server: string, a: AdoptedProject): StackConfig {
+export function adoptedConfig(server: string, a: AdoptedProject, pinned: boolean): StackConfig {
   const none = { path: '', command: '', shell_mode: true };
   return {
-    server_id: server, files_on_host: true, run_directory: a.run_directory, file_paths: a.files, project_name: a.project,
+    server_id: server, files_on_host: true, run_directory: a.run_directory, file_paths: pinned ? [...a.files.filter((f) => f !== OVERRIDE), OVERRIDE] : a.files, project_name: a.project,
     // пустой environment: Komodo не трогает .env администратора; auto_pull по умолчанию включён, плавающий тег пересоздал бы контейнер
     config_files: [], environment: '', pre_deploy: none, post_deploy: none, auto_pull: false, run_build: false, auto_update: false,
   };
 }
 
 /** Чем стек Komodo отличается от нужного для принятого проекта. */
-function adoptedDiff(want: StackConfig, have: Partial<StackConfig>): (keyof StackConfig)[] {
+export function adoptedDiff(want: StackConfig, have: Partial<StackConfig>): (keyof StackConfig)[] {
   return [
     ...configDiff(want, have),
     ...(['auto_pull', 'run_build', 'auto_update'] as const).filter((k) => have[k] !== false),
@@ -157,7 +181,7 @@ export function adoptionSteps(input: PlanInput, want: RenderedStack[], applied: 
     const have = komodo.stacks[stack] as KomodoStack | undefined;
     const known = was.some((x) => x.stack === stack);
     if (have && !known && !recorded.some((x) => x.stack === stack)) throw new PlanError(`В Komodo уже есть стек ${stack}, созданный не Orbit. Переименуйте его в Komodo и постройте план заново`);
-    const config = adoptedConfig(server, entry);
+    const config = adoptedConfig(server, entry, Object.hasOwn(input.adoptedPins ?? {}, stack));
     const diff = have ? adoptedDiff(config, have.config) : [];
     // проекта нет в applied: шаг нужен и при готовом стеке (прерванное принятие), иначе контейнеры остались бы несверенными
     if (known && have && !diff.length) continue;
@@ -247,7 +271,7 @@ async function assertUntouched(d: AdoptDeps, s: Step, before: Snapshot): Promise
 const stackExists = async (client: StackApi, stack: string) => (await client.listStacks()).some((x) => x.name === stack);
 
 /** Запрос на запись, чей исход решает перечитывание: ответ мог потеряться, а запрос примениться. */
-async function settle(write: Promise<unknown>, applied: () => Promise<boolean>, what: string): Promise<void> {
+export async function settle(write: Promise<unknown>, applied: () => Promise<boolean>, what: string): Promise<void> {
   let error: unknown;
   await write.catch((e: unknown) => { error = e; });
   if (await applied()) return;
@@ -282,6 +306,7 @@ export async function applyRelease(d: AdoptDeps, s: Step, before: Snapshot | nul
       if (!(e instanceof KomodoError && e.body.includes('no variable found'))) throw new Error(`Секрет ${name} не удалён из Komodo: ${msg(e)}`, { cause: e });
     });
   }
+  writeAdoptedPin(d.db, s.stack, null); // файл закрепления остаётся на сервере, при новом принятии он попадёт в files
   record(d, s);
   return before ? undefined : `сервера ${s.server} в Komodo нет: состояние контейнеров не проверено`;
 }

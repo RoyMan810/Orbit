@@ -1,5 +1,4 @@
 // API мастера принятия (ADR 0008, ТЗ 15): обнаружение, секрет модуля, проверка доступа. Серверы и панель только читаются.
-import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { ajvText, createAjv } from '../ajv.ts';
@@ -12,13 +11,12 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { replaceRoleSecret } from '../monitoring/role-secrets.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { ClientFactory } from '../servers.ts';
-import { getSetting, setSetting } from '../setup/index.ts';
 import topologySchema from '../topology/topology.schema.json' with { type: 'json' };
 import { emptyTopology, isAdopted, storedTopology, type AdoptedProject, type Topology } from '../topology/types.ts';
 import { msg } from '../util.ts';
 import { collect, type Discovery, type ProjectResult, type StaticInstall } from './discover.ts';
 import { domainsOf } from './match.ts';
-import { readDiscovered, writeDiscovered, type DiscoveredServer } from './stacks.ts';
+import { discoverySalt, readDiscovered, writeDiscovered, type DiscoveredServer } from './stacks.ts';
 
 export interface Candidate extends ProjectResult {
   /** По применённой топологии: orbit = стек развернул Orbit, adopted = проект уже принят. */
@@ -67,15 +65,6 @@ function entryOf(p: ProjectResult): AdoptedProject {
 export function registerAdoption(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: { hook?: RunOptions; secretsDir?: string } = {}) {
   const draft = (): Topology => storedTopology(db, 'topology') ?? emptyTopology();
   const applied = (): Topology | null => storedTopology(db, 'applied');
-
-  /** Постоянная: по хешам, посчитанным с ней, видны изменения между проверками. */
-  const salt = (): string => {
-    const have = getSetting(db, 'adoption.salt');
-    if (have) return have;
-    const made = randomBytes(32).toString('hex');
-    setSetting(db, 'adoption.salt', made);
-    return made;
-  };
 
   /** Роли, стеки которых развернул Orbit, включая прерванное первое применение: в applied их ещё нет. */
   const orbitRoles = () => {
@@ -147,7 +136,7 @@ export function registerAdoption(app: FastifyInstance, db: Db, registry: ModuleR
     const state = new Map((await client.listServers()).map((s) => [s.name, s.info?.state]));
     const result = await Promise.all(request.body.servers.map(async (id): Promise<ServerResult> => {
       if (state.get(id) !== 'Ok') return { server: id, error: 'сервер не подключён или недоступен' };
-      const [found, firewall] = await Promise.all([collect(client, registry, topology, id, salt(), opts.hook), observe({ client, registry, topology, hookOptions: opts.hook }, id)]);
+      const [found, firewall] = await Promise.all([collect(client, registry, topology, id, discoverySalt(db), opts.hook), observe({ client, registry, topology, hookOptions: opts.hook }, id)]);
       if (!found.discovery) return { server: id, error: found.error };
       const d = found.discovery;
       const published = d.inventory.containers.filter((c) => c.status === 'running')
@@ -162,7 +151,7 @@ export function registerAdoption(app: FastifyInstance, db: Db, registry: ModuleR
     const at = new Date().toISOString();
     writeDiscovered(db, Object.fromEntries(result.flatMap((r) => (r.error !== undefined ? [] : [[r.server, {
       at, published: r.published,
-      projects: r.projects.map((p) => ({ name: p.project ?? p.containers[0], status: p.status, orbit: p.state === 'orbit', notes: [...new Set([...p.reasons, ...p.roles.flatMap((x) => x.differences)])] })),
+      projects: r.projects.map((p) => ({ name: p.project ?? p.containers[0], status: p.status, orbit: p.state === 'orbit', notes: [...new Set([...p.reasons, ...p.roles.flatMap((x) => x.differences)])], roles: p.roles.map(({ role, version, built }) => ({ role, version, built })) })),
     } satisfies DiscoveredServer]]))));
     return { servers: result };
   });

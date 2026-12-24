@@ -236,7 +236,7 @@ describe('бэкапы и обновления', () => {
     expect(pct(5, 0)).toBe(0);
   });
   it('needsDecision и countUpdates', () => {
-    const img = (status: UpdateImage['status']): UpdateImage => ({ image: 'i', role: 'r', current_tag: '1', current_digest: null, pin_id: null, available_tag: '2', available_digest: null, verified: true, checked_at: null, error: null, status });
+    const img = (status: UpdateImage['status']): UpdateImage => ({ adopted: [], image: 'i', role: 'r', current_tag: '1', current_digest: null, pin_id: null, available_tag: '2', available_digest: null, verified: true, checked_at: null, error: null, status });
     const m = { module: 'm', auto_update: false, updating: false, roles: [{ role: 'r', migrates_on_start: true, auto_update_risk: false, images: [img('update_available'), img('unknown'), img('current')] }], last_update: null, pending: [{ id: 1, status: 'failed', error: null, details: { needs_restore: true, backup_id: 4 } }] } satisfies UpdateModule;
     expect(needsDecision(m)).toBe(true);
     expect(needsDecision({ ...m, pending: [] })).toBe(false);

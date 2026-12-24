@@ -67,6 +67,8 @@ export interface PlanInput {
   orbitStacks?: string[];
   /** Стеки, созданные Orbit при принятии установок. */
   adoptedStacks?: AdoptedStack[];
+  /** Принятые стеки, версию которых закрепил Orbit (файл закрепления входит в file_paths). */
+  adoptedPins?: Record<string, unknown>;
   /** Итоги последнего обнаружения по серверам. */
   discovered?: Record<string, DiscoveredServer>;
   /** Последний результат хука health по имени стека; не ok = в плане повторная проверка. */

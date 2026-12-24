@@ -413,7 +413,10 @@ export interface BackupsData {
   servers: { server: string; running: boolean; controller: boolean; backups: BackupCopy[] }[]; orphans: BackupCopy[];
 }
 export interface TransferItem { id: number; file: string; source: string; bytes: number; created_at: string }
+/** Принятая установка с этим образом. */
+export interface AdoptedVersion { stack: string; server: string; project: string; level: 'observe' | 'manage'; pinned: boolean; /** Работает не та версия, которую закрепил Orbit. */ drifted: boolean; /** Когда версию видело обнаружение; null: она закреплена. */ seen_at: string | null; built: boolean; tag: string | null; digest: string | null; outdated: boolean }
 export interface UpdateImage {
+  adopted: AdoptedVersion[];
   image: string; role: string; current_tag: string | null; current_digest: string | null; pin_id: number | null;
   available_tag: string | null; available_digest: string | null; verified: boolean; checked_at: string | null; error: string | null;
   status: 'current' | 'update_available' | 'unknown' | 'unused';

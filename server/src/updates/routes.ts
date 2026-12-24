@@ -1,6 +1,7 @@
 // API экрана Обновления (ТЗ 13). Все маршруты под /api/*: нужна сессия администратора (хук registerAuth).
 import type { FastifyInstance } from 'fastify';
 import { addRevision } from '../journal.ts';
+import { knownVersions, type AdoptedChange } from '../adoption/version.ts';
 import type { ClientFactory } from '../servers.ts';
 import { appliedTopology } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
@@ -8,7 +9,7 @@ import { currentOf, readPins, type PinRow } from './pins.ts';
 import { DEFAULT_WINDOW_MIN, isUpdating, planUpdate, rollbackDeploy, startUpdate, stacksUsing, UpdateRefusal, type StackOutcomeRow, type UpdateDeps, type UpdateRequest } from './module-update.ts';
 import { getSetting } from '../setup/index.ts';
 import { refusalKey } from './scheduler.ts';
-import { checkVersions, sameDigest, updatableModules } from './versions.ts';
+import { checkVersions, isOlder, sameDigest, updatableModules } from './versions.ts';
 
 export type UpdateRouteDeps = Omit<UpdateDeps, 'client'> & {
   clientFor: ClientFactory;
@@ -36,12 +37,18 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
           const cur = currentOf(d.db, d.registry, module, src.image);
           const v = d.db.prepare('SELECT * FROM versions WHERE module = ? AND image = ?').get(module, src.image) as Record<string, unknown> | undefined;
           const available = (v?.available_tag as string | null | undefined) ?? null;
+          const orbit = !!top && stacksUsing(top, d.registry, module, src.image).length > 0;
+          const adopted = (top ? knownVersions(d.db, d.registry, top, module, src.image) : []).map((i) => ({
+            stack: i.stack, server: i.server, project: i.project, level: i.entry.level, pinned: !!i.pin, drifted: i.drifted, seen_at: i.seen_at, built: i.built, tag: i.current?.tag ?? null, digest: i.current?.digest || null,
+            outdated: !!available && !!i.current && i.current.tag !== available && !isOlder(available, i.current.tag) && !sameDigest(i.current.digest, v?.available_digest as string | null),
+          }));
+          const outdated = (orbit && available && available !== cur?.tag && !sameDigest(cur?.digest, v?.available_digest as string | null)) || adopted.some((x) => x.outdated);
           return {
-            image: src.image, role: cur?.role ?? '', current_tag: cur?.tag ?? null, current_digest: cur?.digest ?? null, pin_id: cur?.pinId ?? null,
+            adopted, image: src.image, role: cur?.role ?? '', current_tag: orbit || !adopted.length ? (cur?.tag ?? null) : null, current_digest: orbit || !adopted.length ? (cur?.digest ?? null) : null, pin_id: cur?.pinId ?? null,
             available_tag: available, available_digest: (v?.available_digest as string | null | undefined) ?? null,
             verified: !!v?.verified, checked_at: (v?.checked_at as string | undefined) ?? null, error: (v?.error as string | null | undefined) ?? null,
             // ошибка или отсутствие проверки: «неизвестно», а не «обновлений нет»
-            status: top && !stacksUsing(top, d.registry, module, src.image).length ? 'unused' : !v || v.error ? 'unknown' : available && available !== cur?.tag && !sameDigest(cur?.digest, v.available_digest as string | null) ? 'update_available' : 'current',
+            status: top && !orbit && !adopted.length ? 'unused' : !v || v.error || (!orbit && adopted.length && adopted.every((x) => !x.tag)) ? 'unknown' : outdated ? 'update_available' : adopted.some((x) => !x.tag) ? 'unknown' : 'current',
           };
         });
         const last = d.db.prepare("SELECT id, status, error, started_at, finished_at, details FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? ORDER BY id DESC LIMIT 1").get(module) as { details: string } | undefined;
@@ -77,7 +84,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
     const deps: UpdateDeps = { ...d, client: d.clientFor(request.session!.jwt) };
     try {
       const plan = await planUpdate(deps, req);
-      const shown = { ...plan, _pins: undefined };
+      const shown = { ...plan, _pins: undefined, _adopted: undefined };
       if (!b.confirm) return { plan: shown, needs_confirm: ['confirm', 'hash', ...(plan.steps.some((s) => s.dangerous) ? ['confirm_dangerous'] : [])] };
       if (!b.hash) return reply.code(400).send({ error: 'hash_required', message: 'Для запуска передайте hash плана.' });
       if (b.hash !== plan.hash) return reply.code(409).send({ error: 'plan_stale', message: 'План устарел, обновите.' });
@@ -96,6 +103,15 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       confirm_unverified: { type: 'boolean' }, confirm: { type: 'boolean' }, hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' },
     } } } },
     (request, reply) => planOrRun(request, reply, { module: request.body.module, image: request.body.image, tag: request.body.tag, digest: request.body.digest, confirm_unverified: request.body.confirm_unverified }, request.body),
+  );
+
+  /** Принятая роль: закрепить работающую версию (образ, собранный на сервере, заменяется опубликованным той же версии). */
+  app.post<{ Body: { module: string; image: string; stack: string; confirm?: boolean; hash?: string; confirm_dangerous?: boolean } }>(
+    '/api/updates/pin',
+    { schema: { body: { type: 'object', required: ['module', 'image', 'stack'], additionalProperties: false, properties: {
+      module: { type: 'string' }, image: { type: 'string' }, stack: { type: 'string', minLength: 1 }, confirm: { type: 'boolean' }, hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' },
+    } } } },
+    (request, reply) => planOrRun(request, reply, { module: request.body.module, image: request.body.image, stack: request.body.stack }, request.body),
   );
 
   app.delete<{ Params: { id: string }; Querystring: { confirm?: string; hash?: string; confirm_dangerous?: string } }>('/api/updates/pins/:id', async (request, reply) => {
@@ -119,7 +135,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       const pid = Number(request.params.id);
       const row = d.db.prepare("SELECT details FROM procedures WHERE id = ? AND kind = 'module.update'").get(pid) as { details: string } | undefined;
       if (!row) return reply.code(404).send({ error: 'not_found', message: 'Процедура обновления не найдена.' });
-      const det = JSON.parse(row.details) as { module: string; image: string; needs_restore?: boolean; backup_id?: number | null; backup_ids?: Record<string, number>; window_id?: number; rollback?: { procedure_id: number }; stacks?: StackOutcomeRow[]; before_pin?: PinRow | null };
+      const det = JSON.parse(row.details) as { module: string; image: string; needs_restore?: boolean; backup_id?: number | null; backup_ids?: Record<string, number>; window_id?: number; rollback?: { procedure_id: number }; stacks?: StackOutcomeRow[]; before_pin?: PinRow | null; adopted?: Record<string, AdoptedChange> };
       const st = det.stacks?.find((s) => s.state === 'needs_restore');
       // копия именно сервера этого стека (backup_ids), для старых записей backup_id
       const backupId = st ? (det.backup_ids?.[st.server] ?? det.backup_id) : null;
@@ -130,12 +146,13 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       if (!request.body?.confirm_restore) return reply.code(400).send({ error: 'confirm_restore', message: `Будет возвращён прежний образ и восстановлена копия #${backupId}: данные, записанные после копии, пропадут. Нужно отдельное подтверждение.`, backup_id: backupId });
       const author = request.session!.username;
       const deps: UpdateDeps = { ...d, client: d.clientFor(request.session!.jwt) };
-      const role = st.stack.slice(st.server.length + 1); // имя стека <сервер>-<роль>
+      const adopted = det.adopted?.[st.stack];
+      const role = adopted?.role ?? st.stack.slice(st.server.length + 1); // имя стека Orbit: <сервер>-<роль>
       let r: Awaited<ReturnType<NonNullable<typeof d.restore>>>;
       try {
         r = await d.restore({
           backupId, author, roles: [`${det.module}.${role}`],
-          finish: () => rollbackDeploy(deps, { module: det.module, image: det.image, before: det.before_pin ?? null, st: { stack: st.stack, server: st.server, role }, outcomes: det.stacks ?? [], parent: pid, author }),
+          finish: () => rollbackDeploy(deps, { module: det.module, image: det.image, before: det.before_pin ?? null, st: { stack: st.stack, server: st.server, role }, outcomes: det.stacks ?? [], parent: pid, author, adopted }),
         });
       } catch (e) {
         if (!(e instanceof BackupError)) throw e;
