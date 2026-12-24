@@ -1,9 +1,27 @@
 import { useEffect, useState } from 'react';
+import { revisionDiff } from './lib.ts';
+import { navigate } from './nav.tsx';
+import { Diff } from './Plan.tsx';
+import { text } from './text.ts';
 
-interface Revision { id: number; created_at: string; author: string; summary: string }
+interface Revision { id: number; created_at: string; author: string; summary: string; diff: string; can_rollback: boolean }
 interface Procedure { id: number; kind: string; status: string; started_at: string; finished_at: string | null; author: string; error: string | null }
 
 const statusLabel = (s: string) => (s === 'unknown' ? 'исход неизвестен' : s);
+
+function Changes({ source }: { source: string }) {
+  const { diffs, rows, raw } = revisionDiff(source);
+  if (!diffs.length && !rows.length && raw === undefined) return null;
+  const labels: Record<string, string> = text.journal.keys;
+  return (
+    <details>
+      <summary>{text.journal.changes}</summary>
+      {diffs.map((d, i) => <Diff key={i} diff={d} />)}
+      {rows.length > 0 && <ul>{rows.map((r) => <li key={r.key}>{labels[r.key] ?? r.key}: {r.value}</li>)}</ul>}
+      {raw !== undefined && <pre>{raw}</pre>}
+    </details>
+  );
+}
 
 export function Journal() {
   const [data, setData] = useState<{ revisions: Revision[]; procedures: Procedure[] } | null>(null);
@@ -21,10 +39,13 @@ export function Journal() {
     <>
       <h2>Ревизии</h2>
       <table>
-        <thead><tr><th>#</th><th>Время</th><th>Автор</th><th>Описание</th></tr></thead>
+        <thead><tr><th>#</th><th>Время</th><th>Автор</th><th>Описание</th><th>{text.journal.rollbackColumn}</th></tr></thead>
         <tbody>
           {data.revisions.map((r) => (
-            <tr key={r.id}><td>{r.id}</td><td>{r.created_at}</td><td>{r.author}</td><td>{r.summary}</td></tr>
+            <tr key={r.id}>
+              <td>{r.id}</td><td>{r.created_at}</td><td>{r.author}</td><td>{r.summary}<Changes source={r.diff} /></td>
+              <td>{r.can_rollback ? <button onClick={() => navigate(`/rollback/${r.id}`)}>{text.journal.rollback}</button> : <small>{text.journal.noRollback}</small>}</td>
+            </tr>
           ))}
         </tbody>
       </table>
