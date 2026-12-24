@@ -149,6 +149,7 @@ export function Setup() {
                 <button type="submit">Отправить тестовое сообщение</button>
               </form>
               {tgSent && <p><button onClick={() => void run('/api/setup/telegram/confirm', {}, load)}>Сообщение пришло</button></p>}
+              <p><button onClick={() => { if (window.confirm(text.setup.skipTelegramConfirm)) void run('/api/setup/telegram/skip', {}, load); }}>{text.setup.skipTelegram}</button> <small>{text.setup.skipTelegramHint}</small></p>
             </>
           )}
         </section>

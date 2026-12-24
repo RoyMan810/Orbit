@@ -312,6 +312,8 @@ describe('ежемесячная проверка', () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
     db.prepare("DELETE FROM drafts WHERE id = 'applied'").run();
     expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key']);
+    db.prepare("DELETE FROM settings WHERE key = 'telegram.chat_id'").run();
+    expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key', 'no_telegram']);
   });
 });
 

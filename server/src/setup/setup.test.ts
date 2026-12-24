@@ -347,6 +347,16 @@ describe('шаг 3 и завершение', () => {
     expect(net.body).not.toContain(TOKEN);
   });
 
+  it('пропуск Telegram: только после администратора, шаг готов, чат не задан', async () => {
+    await start();
+    expect((await post('/api/setup/telegram/skip')).statusCode).toBe(409);
+    await post('/api/setup/addresses', { allow: ['1.2.3.4'] });
+    await step2();
+    expect((await post('/api/setup/telegram/skip')).statusCode).toBe(200);
+    expect(getSettingRow('setup.step3')).toEqual({ value: '1' });
+    expect(getSettingRow('telegram.chat_id')).toBeUndefined();
+  });
+
   it('тест, подтверждение: секрет в Komodo, chat_id в settings без токена; завершение удаляет wizard-code и даёт 410', async () => {
     await start();
     await post('/api/setup/addresses', { allow: ['1.2.3.4'] });
