@@ -132,7 +132,6 @@ tg_send() { # $1 файл копии; печатает JSON telegram
 <b>Контрольные суммы SHA-256</b>
 <blockquote expandable>часть: <code>$sum</code>
 архив: <code>$whole</code></blockquote>
-
 #бэкап #$(printf %s "$server" | tr -c 'A-Za-z0-9' _)"
     tg_part "$p" "$cap" || { jq -nc --arg e "$tg_err" --argjson n "$n" --argjson t "$tg_topic_failed" '{status:"failed",parts:$n,error:$e} + (if $t then {topic_failed:true} else {} end)'; return; }
   done

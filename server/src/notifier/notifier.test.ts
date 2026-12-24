@@ -24,7 +24,7 @@ describe('тексты', () => {
       '<code>Проверка:</code> Нода ru1 &lt;в панели&gt;', '<code>Причина: </code> Нода не подключена', '<code>Видно с: </code> ctl',
       '<code>Начало:  </code> <tg-time unix="1772600760" format="dt">04.03.2026 05:06 UTC</tg-time>', '<code>Частота: </code> 2-й раз за 7 дней',
       '<code>Ссылки:  </code> <a href="https://orbit.test/incidents/5">инцидент</a> · <a href="https://orbit.test/journal">журнал</a>', '',
-      '<b>Не проверяется из-за этого инцидента</b>', '<blockquote>• C1', '• C2</blockquote>', '',
+      '<b>Не проверяется из-за этого инцидента</b>', '<blockquote>• C1', '• C2</blockquote>',
       '#инцидент #ru_1 #remnawave',
     ].join('\n'));
     expect(formatMessage('incident.open', open)).not.toMatch(/href|Ссылки/);

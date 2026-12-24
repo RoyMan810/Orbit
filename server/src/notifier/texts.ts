@@ -81,7 +81,7 @@ const tag = (s: unknown) => `#${String(s).slice(0, 40).replace(/[^\p{L}\p{N}_]/g
 
 /** head: простой текст; остальное собрано помощниками выше. */
 const card = (state: string, icon: string, head: string, rows: Row[], blocks: Line[], tags: unknown[]): string =>
-  [`<b>[${state}] ${icon} ${clip(head)}</b>`, table(rows), ...blocks, [...new Set(tags.filter(Boolean).map(tag))].join(' ')].filter(Boolean).join('\n\n');
+  [`<b>[${state}] ${icon} ${clip(head)}</b>`, table(rows), ...blocks].filter(Boolean).join('\n\n') + (tags.length ? `\n${[...new Set(tags.filter(Boolean).map(tag))].join(' ')}` : '');
 
 export interface IncidentPayload {
   incident_id: number;

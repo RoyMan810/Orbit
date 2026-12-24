@@ -45,7 +45,7 @@ const PUBLIC_ROUTES = new Set(['/api/health', '/api/auth/login', '/api/auth/totp
 const TOKEN_ROUTES = new Set(['/api/backup/key/:token', '/api/backup/upload/:token', '/api/backup/transfer/:token', '/api/backup/download/:token']);
 const SETUP_ROUTES = new Set([
   '/api/setup/start', '/api/setup/state', '/api/setup/addresses', '/api/setup/admin', '/api/setup/admin/totp',
-  '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/backup-key', '/api/setup/backup-key/confirm', '/api/setup/complete',
+  '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/telegram/skip', '/api/setup/backup-key', '/api/setup/backup-key/confirm', '/api/setup/complete',
   '/api/setup/restore/upload', '/api/setup/restore/inspect', '/api/setup/restore/apply', '/api/setup/restore/status',
 ]);
 /** Шаблон маршрута ('' для неизвестных; для SPA/статики это шаблон-подстановка). */

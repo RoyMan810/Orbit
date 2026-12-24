@@ -314,6 +314,8 @@ describe('subscription-page', () => {
   it('health: 200 с заглушками не ok (ТЗ 8.4)', async () => {
     const { panel, i } = await withMonitor();
     panel.state.sub.body = JSON.stringify([{ outbounds: [{ settings: { vnext: [{ address: '0.0.0.0', port: 1 }] } }] }]);
+    expect(out(await run(health, panel, i))).toMatchObject({ status: 'degraded', message: expect.stringContaining('нод в панели пока нет') });
+    panel.state.nodes.push({ uuid: 'n-1', name: 'x', address: '9.9.9.9', isConnected: true });
     expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('заглушк') });
     panel.state.sub = { status: 403, body: '' };
     expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('403') });

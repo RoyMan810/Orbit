@@ -226,7 +226,7 @@ export function Backups() {
       </ul>
       <p><small>{t.policyHint}</small></p>
       <PolicyEditor defaults={data.defaults} />
-      {warns.length > 0 && <><h3>{t.warnings}</h3><ul role="status">{warns.map((w, i) => <li key={i} style={{ color: '#8a6d00' }}>{w.message}{w.code === 'no_key' && <> <Link href="/settings">{t.toSettings}</Link></>}</li>)}</ul></>}
+      {warns.length > 0 && <><h3>{t.warnings}</h3><ul role="status">{warns.map((w, i) => <li key={i} style={{ color: '#8a6d00' }}>{w.message}{(w.code === 'no_key' || w.code === 'no_telegram') && <> <Link href="/settings">{t.toSettings}</Link></>}</li>)}</ul></>}
       {proc !== null && <Procedure id={proc} onDone={load} />}
       {restore && <Restore key={`${restore.kind}${restore.id}`} {...restore} servers={serverIds} initial={restore.server} onClose={() => { setRestore(null); load(); }} />}
       {data.servers.length === 0 && <p>{t.noServers} <Link href="/modules">{t.toModules}</Link></p>}

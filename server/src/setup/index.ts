@@ -445,6 +445,16 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     return { ok: true };
   });
 
+  // Шаг 3 можно пропустить (CR-53): с сервера бывает недоступен Telegram; «Обзор» напоминает, пока чат не задан
+  app.post('/api/setup/telegram/skip', async (_request, reply) => {
+    if (getSetting(db, 'setup.step2') !== '1') return err(reply, 409, 'no_admin_step', 'Сначала создайте администратора.');
+    if (getSetting(db, 'setup.step3') !== '1') {
+      setSetting(db, 'setup.step3', '1');
+      addRevision(db, 'setup', 'Мастер: Telegram пропущен', {});
+    }
+    return { ok: true };
+  });
+
   // Шаг 4: ключ бэкапов. Приватный ключ возвращается только этим ответом; повтор без regenerate даёт 409.
   // regenerate разрешён, пока шаг не подтверждён: иначе потеря ответа (обновили страницу) зашла бы в тупик.
   app.post<{ Body: { regenerate?: boolean } }>(
