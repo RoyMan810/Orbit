@@ -43,7 +43,6 @@ export interface TopologyServer {
 }
 
 export interface TopologyModule {
-  version?: string;
   auto_update?: boolean;
   allow_latest?: boolean;
   /** Параметры модуля; форма задаётся его config_schema. */
@@ -122,11 +121,12 @@ export interface Issue {
   hint: string;
 }
 
-/** Разбор сохранённой топологии: убирает устаревшие maintenance.windows (окна в таблице maintenance_windows) и notifications.telegram (чат в настройках Orbit, CR-28 п. 11), иначе схема отвергла бы старый черновик. */
+/** Разбор сохранённой топологии: убирает устаревшие modules.<id>.version (не читалось), maintenance.windows (окна в таблице maintenance_windows) и notifications.telegram (чат в настройках Orbit, CR-28 п. 11), иначе схема отвергла бы старый черновик. */
 export function parseStoredTopology(body: string): Topology {
   const t = JSON.parse(body) as Topology;
   if (t.maintenance) delete (t.maintenance as { windows?: unknown }).windows;
   if (t.notifications) delete (t.notifications as { telegram?: unknown }).telegram;
+  for (const m of Object.values(t.modules ?? {})) delete (m as { version?: unknown }).version;
   return t;
 }
 

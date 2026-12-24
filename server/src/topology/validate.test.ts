@@ -618,3 +618,10 @@ describe('validateTopology: принятые установки', () => {
     expect(paths(t)).toEqual(['R1:servers[1].adopted[0].level']);
   });
 });
+
+describe('parseStoredTopology: поле version модуля', () => {
+  it('вырезается из сохранённого черновика', () => {
+    const t = parseStoredTopology(JSON.stringify({ ...twoServers(), modules: { 'test-panel': { version: '1.0.0', auto_update: true } } }));
+    expect(t.modules).toEqual({ 'test-panel': { auto_update: true } });
+  });
+});

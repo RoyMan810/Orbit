@@ -66,7 +66,6 @@ export const text = {
   },
   modules: {
     enabled: 'Включён', inUse: 'Нельзя выключить: выбран как ingress на серверах',
-    version: 'Версия',
     autoUpdate: 'Автообновление',
     allowLatest: 'Разрешить latest',
     params: 'Параметры модуля',
