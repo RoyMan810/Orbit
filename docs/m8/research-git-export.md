@@ -156,7 +156,7 @@ Push protection репозитория «Requires GitHub Secret Protection»; п
 - `protocol.allow=never` + `protocol.ssh.allow=always` (там же: `ext` опасен). URL проверять: только `ssh://` или `user@host:path` (и `https://`, если выбран HTTPS), не начинается с `-`.
 - YAML из репозитория это недоверенный ввод: та же проверка схемой, что и в интерфейсе, затем черновик и план.
 
-## Точный набор команд и окружения (вариант по умолчанию, на стенде не проверен)
+## Точный набор команд и окружения (вариант по умолчанию, проверен на стенде M8 с Gitea: docs/m8/stand-results.md, E2)
 
 Ключ: `ssh-keygen -t ed25519 -N "" -C orbit-export -f $SECRETS/git_ed25519` (600). Ключ хоста: `ssh-keyscan -t ed25519 [-p PORT] HOST`, после подтверждения в `known_hosts`.
 
@@ -174,6 +174,7 @@ export GIT_CONFIG_KEY_2=core.hooksPath     GIT_CONFIG_VALUE_2=/dev/null
 export GIT_CONFIG_KEY_3=transfer.fsckObjects GIT_CONFIG_VALUE_3=true
 
 git init -q --bare "$GIT_DIR"
+export GIT_WORK_TREE="$TMP/empty"; mkdir "$GIT_WORK_TREE"   # иначе update-index --force-remove: «must be run in a work tree» (стенд M8)
 git ls-remote --exit-code "$URL" refs/heads/main        # 0 есть ветка, 2 нет; прочее ошибка
 git fetch -q --depth=1 --no-tags --no-recurse-submodules "$URL" refs/heads/main
 

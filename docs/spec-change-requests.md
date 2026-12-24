@@ -18,7 +18,14 @@
 
 ## Открытые
 
-(нет)
+## CR-52. Docker с бэкендом nftables не поддерживается (11, 18, 21.2) · предложено 24.12.2026
+
+- Сейчас (раздел 18): «Docker 29 с nftables-бэкендом поддерживается с предупреждением (раздел 11)». Раздел 11: при nftables Orbit правила DOCKER-USER не применяет и показывает риск.
+- Предлагается:
+  - раздел 18: «Docker 28 и новее с бэкендом iptables (по умолчанию). Бэкенд nftables не поддерживается»;
+  - раздел 11: Orbit проверяет `FirewallBackend.Driver`; при nftables план с управлением UFW на этом сервере (`manage: true`) отклоняется с причиной и указанием убрать `"firewall-backend": "nftables"` из `/etc/docker/daemon.json`; без управления UFW показывается предупреждение. Установщик контроллера при nftables останавливается до изменений;
+  - раздел 21.2: в строке про nftables мера меняется на «отказ с причиной».
+- Основание: стенд M8, E6 (docs/m8/stand-results.md). Docker 29.10.2, UFW применён из Orbit, перезагрузка: сайт открывается, но контейнеры не выходят наружу (интернет и соседний сервер, тайм-аут), потому что UFW ставит политику FORWARD DROP. Панель не достигает нод, бот не достигает Telegram. Документация Docker предупреждает об этом и называет бэкенд экспериментальным ([firewall-nftables.md](https://github.com/docker/docs/blob/main/content/manuals/engine/network/firewall-nftables.md)).
 
 ## Внесённые в ТЗ
 
@@ -63,4 +70,4 @@
 | CR-50 | Лицензия AGPL-3.0 | 1.22 (24.12.2026) |
 | CR-51 | Расширяемость модулями: определение, `examples/`, поле `data` | 1.22 (24.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-37: `git show 3d07701:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. CR-38: ADR 0006, раздел «Уточнения по CR-38». CR-39: `git show 2df5538:docs/spec-change-requests.md`. CR-40: ADR 0008, раздел «Уточнения по работе 7». CR-41: `git show d10dc25:docs/spec-change-requests.md`. CR-42…CR-51: `git show ff3098c:docs/spec-change-requests.md`. Следующий номер: CR-52.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-37: `git show 3d07701:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. CR-38: ADR 0006, раздел «Уточнения по CR-38». CR-39: `git show 2df5538:docs/spec-change-requests.md`. CR-40: ADR 0008, раздел «Уточнения по работе 7». CR-41: `git show d10dc25:docs/spec-change-requests.md`. CR-42…CR-51: `git show ff3098c:docs/spec-change-requests.md`. Следующий номер: CR-53.
