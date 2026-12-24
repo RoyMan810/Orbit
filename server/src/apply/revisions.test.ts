@@ -47,6 +47,39 @@ describe('откат', () => {
     expect((await candidate(id)).statusCode).toBe(409);
   });
 
+  const withBot = (token?: string) => {
+    const t = singleServer();
+    t.servers[0].roles.push('test-secret');
+    t.modules['test-secret'] = { config: { ...(token ? { bot_token: token } : {}), certs: { 'panel.example.com': { key: 'pem' } } } };
+    return t;
+  };
+  type C = { topology: Topology; secrets: { module: string; path: string[]; name: string }[] };
+  const botMarker = (t: Topology) => (t.modules['test-secret'].config as { bot_token?: unknown }).bot_token;
+
+  it('смена секрета после ревизии сохраняется, откат не перезапускает роль из-за rev', async () => {
+    await apply(withBot('token-one'));
+    await new Promise((r) => setTimeout(r, 5));
+    await apply(withBot('token-two'));
+    const current = applied();
+    const c = (await candidate(1)).json() as C;
+    expect(botMarker(c.topology)).toEqual(botMarker(current));
+    expect((await send('PUT', '/api/draft', c.topology)).statusCode).toBe(200);
+    expect((await send('GET', '/api/plan')).json().steps).toEqual([]);
+  });
+
+  it('пропавший секрет: кандидат просит ввести, затем PUT /api/draft и план проходят', async () => {
+    await apply(withBot('token-one'));
+    await apply(singleServer());
+    k.variables.delete('TEST_SECRET_BOT_TOKEN');
+    const c = (await candidate(1)).json() as C;
+    expect(c.secrets).toEqual([{ module: 'test-secret', path: ['bot_token'], name: 'TEST_SECRET_BOT_TOKEN' }]);
+    (c.topology.modules['test-secret'].config as Record<string, unknown>).bot_token = 'token-new';
+    expect((await send('PUT', '/api/draft', c.topology)).statusCode).toBe(200);
+    expect((await send('GET', '/api/plan')).statusCode).toBe(200);
+    expect(k.variables.get('TEST_SECRET_BOT_TOKEN')).toBe('token-new');
+    expect(JSON.stringify(db.prepare('SELECT * FROM revisions').all())).not.toMatch(/token-(one|new)/);
+  });
+
   it('кандидат, затем PUT /api/draft и план: прежняя топология, перезапуска из-за секрета нет, ничего не пишется', async () => {
     await apply(singleServer());
     const t = singleServer();
