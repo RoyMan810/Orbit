@@ -413,11 +413,11 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
   details.backup_ids = backupIds;
   if (result === 'needs_restore') Object.assign(details, { needs_restore: true, backup_id: backupId ?? null });
   save();
-  // ревизия показывает только работающее: сменившиеся действующие версии после успеха (вручную и автообновлением)
+  // действующие версии сменились (вручную или автообновлением) при любом итоге; needs_restore пишет ревизию после решения (updates/routes.ts)
   const applied = appliedTopology(d.db);
   const versions = effectiveVersions(d.db, d.registry);
-  if (applied && (result === 'succeeded' || result === 'partial') && JSON.stringify(versions) !== versionsBefore) {
-    addRevision(d.db, author, `Обновления: ${p.module}, ${p.image} ${p.from.tag} → ${p.to.tag}`, { module: p.module, image: p.image, from: p.from.tag, to: p.to.tag, procedure: id }, { topology: applied, versions });
+  if (applied && result !== 'needs_restore' && JSON.stringify(versions) !== versionsBefore) {
+    addRevision(d.db, author, `Обновления: ${p.module}, ${p.image} ${p.from.tag} → ${p.to.tag}`, { module: p.module, image: p.image, from: p.from.tag, to: p.to.tag, procedure: id, result }, { topology: applied, versions });
   }
   if (result === 'succeeded') {
     finishProcedure(d.db, id, 'succeeded');

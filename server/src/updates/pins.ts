@@ -1,9 +1,12 @@
 // Закрепления версий образов (таблица image_pins, ТЗ 13) и текущая версия по images.lock.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'yaml';
 import { readAdoptedPins } from '../adoption/stacks.ts';
 import type { Db } from '../db/index.ts';
+import type { Snapshot } from '../journal.ts';
+import { appliedTopology } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { ImagePin } from '../render/render.ts';
 
@@ -56,6 +59,14 @@ export function effectiveVersions(db: Db, registry: ModuleRegistry): RevisionVer
     }
   }
   return { modules, adopted: Object.fromEntries(Object.entries(readAdoptedPins(db)).map(([stack, { image, tag, digest }]) => [stack, { image, tag, digest }])) };
+}
+
+/** Снимок для ревизии решения, принятого вне применения: только если действующие версии не те, что в последнем снимке. */
+export function changedSnapshot(db: Db, registry: ModuleRegistry): Snapshot | undefined {
+  const topology = appliedTopology(db);
+  const versions = effectiveVersions(db, registry);
+  const last = db.prepare('SELECT versions FROM revisions WHERE versions IS NOT NULL ORDER BY id DESC LIMIT 1').get() as { versions: string } | undefined;
+  return topology && !(last && isDeepStrictEqual(JSON.parse(last.versions), versions)) ? { topology, versions } : undefined;
 }
 
 export function setPin(db: Db, p: { module: string; role: string; image: string; tag: string; digest: string; prev?: { tag: string; digest: string } | null; verified: boolean; author: string; at?: string }): void {
