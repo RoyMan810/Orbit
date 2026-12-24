@@ -1,4 +1,5 @@
 // Проверки плана (ADR 0009): то, что Komodo принял бы молча, а сервис сломался бы или потерял данные. Действуют на любом пути, не только при откате.
+import { TOKEN_SECRET } from '../backup/token.ts';
 import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { capabilityProvider, placedRoles, variableName, type PlacedRole } from '../render/context.ts';
@@ -87,13 +88,17 @@ function checkVariables(input: PlanInput, want: RenderedStack[], scheduled: Set<
     const schema = registry.configSchema(module);
     return schema ? secretFields(schema, topology.modules[module]?.config).map((f) => ({ ...f, name: variableName(module, secretName(f.path)), field: `поле modules.${module}.config.${f.path.join('.')}` })) : [];
   };
-  for (const module of Object.keys(topology.modules)) {
+  // недоступный сервер и модуль без ролей план остальных не закрывают
+  const up = (server: string) => !Object.hasOwn(input.unreachable ?? {}, server);
+  const used = new Set(placedRoles(topology, registry).filter((p) => up(p.server.id)).map((p) => p.moduleId));
+  for (const module of Object.keys(topology.modules).filter((m) => used.has(m))) {
     for (const f of fields(module)) if (isMarker(f.value) && !komodo.variables.includes(f.name)) problems.set(f.name, f.field);
   }
   const created = new Set([...komodo.variables, ...scheduled]);
-  for (const st of want) {
-    // core_secrets пишет ядро (шаги мониторинга и токена бота; без токена в Orbit Variable нет намеренно), ввести их администратору негде
-    const core = new Set(registry.get(st.module)!.roles[st.role].stack!.core_secrets?.map((s) => variableName(st.module, s)));
+  for (const st of want.filter((x) => up(x.server))) {
+    // core_secrets пишет ядро шагами этого же плана; у обновления модуля таких шагов нет, и намеренно отсутствовать может только токен бота
+    const own = registry.get(st.module)!.roles[st.role].stack!.core_secrets ?? [];
+    const core = new Set((input.viaUpdate ? own.filter((s) => s === TOKEN_SECRET) : own).map((s) => variableName(st.module, s)));
     const text = [st.environment, st.pre_deploy, st.post_deploy, ...st.files.map((f) => f.contents)].join('\n');
     for (const [, name] of text.matchAll(/\[\[([A-Za-z0-9_]+)\]\]/g)) {
       if (created.has(name) || core.has(name) || problems.has(name)) continue;

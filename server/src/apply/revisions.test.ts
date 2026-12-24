@@ -121,6 +121,18 @@ describe('ревизии со снимком', () => {
     expect((JSON.parse(last().topology) as Topology).servers.map((s) => s.id)).toEqual(['main']);
   });
 
+  it('смена deadman_url: значения нет в плане, procedures и revisions', async () => {
+    await apply(singleServer());
+    const t = singleServer();
+    t.notifications = { deadman_url: 'https://hc.example.com/ping/secret-token' };
+    expect((await send('PUT', '/api/draft', t)).statusCode).toBe(200);
+    const res = await send('GET', '/api/plan');
+    expect(res.body).toContain('topology.save');
+    expect(res.body).not.toContain('secret-token');
+    await apply(t);
+    expect(JSON.stringify([db.prepare('SELECT * FROM revisions').all(), db.prepare('SELECT * FROM procedures').all()])).not.toContain('secret-token');
+  });
+
   it('deadman_url не попадает в таблицу revisions', async () => {
     const t = singleServer();
     t.notifications = { deadman_url: 'https://hc.example.com/ping/secret-token' };

@@ -7,7 +7,7 @@ import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { capabilityProvider, grantNeeds, grantScopes, placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type ImagePin, type RenderedStack } from '../render/render.ts';
-import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
+import { adminSecretNames, markerRevs, maskDeadman } from '../topology/secrets.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { adoptedStacks, adoptionSteps, type AdoptedStack, type DiscoveredServer } from '../adoption/stacks.ts';
 import { firewallStep } from '../firewall/step.ts';
@@ -236,6 +236,10 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const needs = grantNeeds(registry, st.module, role);
   const regrant = new Map((input.regrant ?? []).map((x) => [x.variable, x.phase]));
   const granted = new Set(needs.map((n) => n.secret));
+  // шаги недоступного сервера отбрасываются: общий секрет должна выпустить первая доступная роль
+  const claim = (v: string) => {
+    if (!Object.hasOwn(input.unreachable ?? {}, st.server)) scheduled.add(v);
+  };
   const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !granted.has(s) && !spec.core_secrets?.includes(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
   // grant: Variable потребителя ещё нет; поставщик раньше по orderStacks, его wire уже в плане выше
   const all = placedRoles(input.topology, registry);
@@ -245,7 +249,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     const prov = capabilityProvider(all, registry, n.capability, st.server);
     if (!prov?.moduleId) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но возможность "${n.capability}" никто не предоставляет`);
     if (!registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
-    scheduled.add(variable);
+    claim(variable);
     // Variable одна на модуль: scopes объединяются по всем размещённым ролям модуля с тем же секретом
     const scopes = grantScopes(all, registry, st.module, n);
     steps.push(
@@ -259,7 +263,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   }
   for (const s of missing) {
     const name = st.secrets[spec.secrets!.indexOf(s)];
-    scheduled.add(name);
+    claim(name);
     steps.push(mk('variable.create', name, `Создать секретную Variable ${name} (значение выдаёт хук install, в плане его нет)`, { data: { name, secret: s } }));
   }
 
@@ -601,7 +605,7 @@ export function buildPlan(input: PlanInput): Plan {
         stack: 'orbit',
         kind: 'topology.save',
         summary: `Сохранить настройки Orbit: ${paths.join(', ')}`,
-        diff: unifiedDiff(pretty(before), pretty(next), 'применено', 'черновик'),
+        diff: unifiedDiff(...(maskDeadman(before, next).map((t) => pretty(t!)) as [string, string]), 'применено', 'черновик'),
         restarts: [],
         dangerous: false,
       });

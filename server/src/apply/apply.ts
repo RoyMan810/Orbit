@@ -21,6 +21,7 @@ import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import { effectiveVersions } from '../updates/pins.ts';
+import { maskDeadman } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
@@ -569,10 +570,9 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
     // прежде всего фиксируем применённое состояние: оно нужно следующему плану
     const next = appliedAfter(d.topology, d.applied, plan.skipped_servers ?? [], registry);
-    // deadman_url секрет: в тексте различий виден только факт изменения
-    const masked = (t: Topology, note = '') => JSON.stringify(t.notifications?.deadman_url ? { ...t, notifications: { ...t.notifications, deadman_url: `***${note}` } } : t, null, 2);
-    const before = d.applied ? masked(d.applied) : '';
-    const after = masked(next, d.applied?.notifications?.deadman_url === next.notifications?.deadman_url ? '' : ' (изменён)');
+    const [was, now] = maskDeadman(d.applied, next);
+    const before = was ? JSON.stringify(was, null, 2) : '';
+    const after = JSON.stringify(now, null, 2);
     db.prepare(
       'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
     ).run('applied', JSON.stringify(next), d.author, new Date().toISOString());

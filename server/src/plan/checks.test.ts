@@ -5,6 +5,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
+import { loadModules } from '../modules/registry.ts';
+import { buildPlan } from './plan.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { singleServer } from '../../test/topology-fixtures.ts';
 import type { Topology } from '../topology/types.ts';
@@ -151,6 +153,49 @@ describe('данные без секретов', () => {
     });
     expect(await apply()).toBe('unknown');
     expect(await apply()).toBe('succeeded');
+  });
+});
+
+describe('общий секрет и недоступные серверы', () => {
+  const registry = loadModules(modules);
+  const two = (role: string): Topology => {
+    const t = singleServer();
+    t.servers = ['node1', 'node2'].map((id) => ({ id, address: '203.0.113.20', roles: [role] }));
+    t.modules = { [role]: {} };
+    return t;
+  };
+  const build = (topology: Topology, extra: object = {}) => buildPlan({ topology, applied: null, registry, volumes: { node1: new Set(), node2: new Set() }, unreachable: { node1: 'NotOk' }, komodo: { stacks: {}, variables: [] }, ...extra });
+
+  it('секрет выпускает первая доступная роль', () => {
+    expect(build(two('test-panel')).steps.filter((s) => s.kind === 'variable.create').map((s) => s.server)).toEqual(['node2']);
+  });
+
+  it('и grant', () => {
+    const t = two('test-consumer');
+    t.servers.push({ id: 'main', address: '203.0.113.11', roles: ['test-panel'] });
+    t.modules['test-panel'] = {};
+    expect(build(t, { volumes: { main: new Set() } }).steps.filter((s) => s.id.includes(':hook:grant')).map((s) => s.server)).toEqual(['node2']);
+  });
+
+  it('Variable роли на недоступном сервере и модуля без ролей план не закрывают', () => {
+    const t = singleServer();
+    t.servers = [{ id: 'node1', address: '203.0.113.20', roles: ['test-secret'] }];
+    t.modules = { 'test-secret': { config: { bot_token: { $secret: 'set', rev: 1 } } } };
+    expect(() => build(t)).not.toThrow();
+    t.servers[0].roles = [];
+    expect(() => build(t, { unreachable: {} })).not.toThrow();
+  });
+
+  it('обновление модуля: пропавший core_secret это отказ, токен бота нет', () => {
+    const real = loadModules(resolve(import.meta.dirname, '../../../modules'));
+    const t = singleServer();
+    t.servers = [{ id: 'main', address: '203.0.113.11', roles: ['controller', 'ingress', 'monitoring'], ingress: 'nginx' }];
+    t.modules = { 'monitoring-gatus': {} };
+    const update = () => buildPlan({ topology: t, applied: t, registry: real, viaUpdate: true, komodo: { stacks: {}, variables: [] } });
+    expect(update).toThrow('MONITORING_GATUS_HOOK_GATUS');
+    t.servers[0].roles = ['controller'];
+    t.modules = { backup: {} };
+    expect(update).not.toThrow();
   });
 });
 

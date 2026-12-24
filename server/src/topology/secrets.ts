@@ -170,6 +170,13 @@ export function sealSecrets(merged: Topology, writes: SecretWrite[], failed: Sec
   return out;
 }
 
+/** Топологии для текста различий: deadman_url секрет, виден только факт изменения. */
+export function maskDeadman(before: Topology | null, after: Topology): [Topology | null, Topology] {
+  const url = (t: Topology | null) => t?.notifications?.deadman_url;
+  const mask = <T extends Topology | null>(t: T, note = ''): T => (url(t) ? { ...t!, notifications: { ...t!.notifications, deadman_url: `***${note}` } } : t);
+  return [mask(before), mask(after, url(before) === url(after) ? '' : ' (изменён)')];
+}
+
 /** Метки смены секретов топологии: `<модуль>/<имя секрета>` → rev. */
 export function markerRevs(t: Topology | null, registry: ModuleRegistry): Map<string, number> {
   const out = new Map<string, number>();
