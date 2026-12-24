@@ -262,6 +262,7 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
     }
     // 3. restore. У отката обновления (finish) окно уже открыто самим обновлением
     if (!opts.finish) window = insertWindow(d, `Восстановление на ${target}`, plan.roles.map((r) => `service:${target}:${r}`), RESTORE_WINDOW_MIN);
+    if (window !== null) d.db.prepare("UPDATE procedures SET details = json_set(details, '$.window_id', ?) WHERE id = ?").run(window, id);
     const out = await runOp(d, { server: target, mode: 'restore', file: copy.file, dir: (!plan.transfer && copy.dir) || undefined, roles: plan.roles, procedure: id, locked: true, noStart: opts.noStart });
     if (out.state === 'unknown') return fail(`исход неизвестен: ${out.detail}. Состояние сервиса на ${target} неизвестно: проверьте контейнеры и данные до повторного запуска`, true);
     if (out.state === 'failed') return fail(out.result.error ?? 'восстановление не удалось');

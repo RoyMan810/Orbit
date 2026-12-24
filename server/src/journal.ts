@@ -65,6 +65,8 @@ export function finishProcedure(db: Db, id: number, status: 'succeeded' | 'faile
 
 // Процедура, прерванная остановкой Orbit, имеет неизвестный исход (ТЗ 5): требуется сверка.
 export function markInterruptedProcedures(db: Db): number {
+  // у прерванного восстановления не выполнился finally: его окно обслуживания глушило бы инциденты дальше
+  db.prepare("DELETE FROM maintenance_windows WHERE id IN (SELECT json_extract(details, '$.window_id') FROM procedures WHERE kind = 'backup.restore' AND status = 'running')").run();
   const r = db
     .prepare("UPDATE procedures SET status = 'unknown', finished_at = NULL WHERE status = 'running'")
     .run();
