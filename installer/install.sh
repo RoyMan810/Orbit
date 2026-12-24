@@ -180,7 +180,8 @@ valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo
 [ -z "$ORBIT_IMAGE_FILE" ] || [ -r "$ORBIT_IMAGE_FILE" ] || die "не читается --orbit-image-file: $ORBIT_IMAGE_FILE"
 
 # ТЗ 11, CR-52: с бэкендом nftables и UFW контейнеры теряют выход в сеть. Поля нет в старом Docker или демон не отвечает: не отказ
-if command -v docker >/dev/null && [ "$(docker info -f '{{.FirewallBackend.Driver}}' 2>/dev/null || true)" = nftables ]; then
+# значение бывает с суффиксом (nftables+firewalld)
+if command -v docker >/dev/null && [[ "$(docker info -f '{{.FirewallBackend.Driver}}' 2>/dev/null || true)" == nftables* ]]; then
   die 'Docker работает с бэкендом nftables, он не поддерживается: уберите "firewall-backend": "nftables" из /etc/docker/daemon.json и перезагрузите сервер'
 fi
 

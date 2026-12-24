@@ -125,6 +125,9 @@ describe('шаг плана и проверка снаружи', () => {
     expect(r.step!.data).not.toHaveProperty('docker');
     expect(r.warnings.join()).toContain('не определён');
   });
+  it('nftables с суффиксом драйвера тоже отклоняется', () => {
+    expect(firewallStep(t, 'main', info(docker({ backend: 'nftables+firewalld' }))).refused).toContain('nftables');
+  });
   it('nftables: шага нет, отказ с причиной (CR-52)', () => {
     const r = firewallStep(t, 'main', info(docker({ backend: 'nftables' })));
     expect(r.step).toBeUndefined();
