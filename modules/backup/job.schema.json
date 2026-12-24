@@ -76,7 +76,8 @@
           "properties": {
             "status": { "enum": ["sent", "failed", "disabled"] },
             "parts": { "type": "integer" },
-            "error": { "type": "string", "description": "Без токена и без полного ответа Telegram (в ответе имя чата)" }
+            "error": { "type": "string", "description": "Без токена и без полного ответа Telegram (в ответе имя чата)" },
+            "topic_failed": { "const": true, "description": "Telegram отклонил тему thread_id: части отправлены в чат без темы" }
           }
         },
         "checks": {

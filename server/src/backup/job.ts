@@ -8,6 +8,7 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { placedRoles } from '../render/context.ts';
 import { controllerParts } from './controller.ts';
+import { topicId } from '../notifier/topics.ts';
 import { getSetting } from '../setup/index.ts';
 import type { Topology } from '../topology/types.ts';
 import jobSchema from '../../../modules/backup/job.schema.json' with { type: 'json' };
@@ -146,7 +147,7 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
 
   const tg = t.backups?.telegram ?? true;
   const chat = getSetting(db, 'telegram.chat_id');
-  const topic = Number(getSetting(db, 'telegram.topic_id')) || undefined;
+  const topic = topicId(db, 'backups');
   job.telegram = tg && chat ? { enabled: true, chat_id: chat, ...(topic ? { thread_id: topic } : {}) } : { enabled: false };
 
   const localDir = t.backups?.local_dir ?? DEFAULT_LOCAL_DIR;

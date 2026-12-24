@@ -311,10 +311,10 @@ export const effectivePoints = (t: Topology, candidates: string[]): string[] => 
 const TG_TOKEN = /^[0-9]{3,20}:[A-Za-z0-9_-]{20,128}$/;
 const TG_CHAT = /^(-?[0-9]{1,20}|@[A-Za-z0-9_]{3,64})$/;
 /** Проверка полей Telegram до отправки (те же правила, что у сервера): текст ошибки по-русски или null. Пустой токен допустим: остаётся прежний. */
-export function telegramFormError(token: string, chat: string, topic: string): string | null {
+export function telegramFormError(token: string, chat: string, ...topics: string[]): string | null {
   if (token && !TG_TOKEN.test(token)) return 'Токен бота выглядит неверно: ожидается вид 123456:ABC-DEF…';
   if (!TG_CHAT.test(chat)) return 'Chat ID: число (для групп с минусом) или @имя канала.';
-  if (topic.trim() && !(Number.isInteger(Number(topic)) && Number(topic) >= 1)) return 'Topic ID: целое число от 1.';
+  if (topics.some((x) => x.trim() && !(Number.isInteger(Number(x)) && Number(x) >= 1))) return 'Topic ID: целое число от 1.';
   return null;
 }
 /** Включает/снимает отметку «удалить» у чужого правила. */

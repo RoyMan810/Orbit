@@ -48,7 +48,7 @@ function App() {
         <span>{user} <button onClick={logout}>Выйти</button></span>
       </header>
       <main><RestoreNotice />{path === '/' && <Overview />}
-        {path === '/incidents' && <Incidents />}
+        {/^\/incidents(\/\d+)?$/.test(path) && <Incidents key={path} />}
         {path === '/cascades' && <Cascades />}
         {path === '/settings' && <Settings />}
         {path === '/journal' && <Journal />}

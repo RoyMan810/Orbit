@@ -209,7 +209,8 @@ describe('A8: связи и точки', () => {
   });
 
   it('недоступная точка не считается: fail в оставшейся даёт инцидент', () => {
-    recordOrbit(db, at(0), { id: 'mon.p2', object: 'monitoring:p2', title: 'p2', ok: false, message: '', failure: 1 });
+    recordOrbit(db, at(0), { id: 'mon.p2', object: 'monitoring:p2', title: 'p2', ok: false, message: 'нет ответа', failure: 1 });
+    expect(queue().at(-1)).toMatchObject({ kind: 'incident.open', message: 'нет ответа' });
     gatus(at(1), 'svc.a', 'TRIGGERED', 'p1');
     expect(incidents().map((i) => i.object)).toEqual(['monitoring:p2', 'service:n1:app.web']);
   });
@@ -317,7 +318,7 @@ describe('окна, дребезг, дубли', () => {
     expect(incidents().map((i) => i.state)).toEqual(['open']);
     pruneOrbit(db, at(1), new Set());
     expect(incidents().map((i) => i.state)).toEqual(['closed']);
-    expect(queue().at(-1)).toMatchObject({ kind: 'incident.close', reason: 'проверка снята', check_title: 'o3' });
+    expect(queue().at(-1)).toMatchObject({ kind: 'incident.close', reason: 'проверка снята', title: 'o3' });
     expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'o.3'").get()).toEqual({ n: 0 });
     // проверка в keep остаётся нетронутой
     recordOrbit(db, at(2), { id: 'o.4', object: 'server:n8', title: 'o4', ok: false, message: 'x', failure: 1 });

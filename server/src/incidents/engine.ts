@@ -87,15 +87,16 @@ function suppressed(db: Db, now: Date, object: string, depends: string[]): boole
 
 function notify(db: Db, ctx: Ctx, kind: string, inc: Incident, extra: Record<string, unknown> = {}) {
   const cause = getCheck(db, inc.cause_check);
-  const skipped = rows<{ title: string; location: string }>(
+  const skipped = rows<{ title: string }>(
     db,
-    "SELECT c.title, c.location FROM incident_signals s JOIN checks c ON c.id = s.check_id WHERE s.incident_id = ? AND s.role = 'skipped'",
+    "SELECT c.title FROM incident_signals s JOIN checks c ON c.id = s.check_id WHERE s.incident_id = ? AND s.role = 'skipped'",
     inc.id,
-  ).map((s) => ({ check_title: s.title, location: s.location }));
+  ).map((s) => ({ check_title: s.title }));
   const payload: Record<string, unknown> = {
-    incident_id: inc.id, object: inc.object, title: inc.title, check_title: cause?.title ?? inc.title, location: cause?.location ?? '',
+    incident_id: inc.id, object: inc.object, title: inc.title, location: cause?.location ?? '',
     started_at: inc.started_at, ...extra,
   };
+  if (inc.state === 'open') payload.message = row<{ message: string }>(db, "SELECT message FROM signals WHERE check_id = ? AND state = 'fail' AND message <> ''", inc.cause_check)?.message;
   if (skipped.length) payload.skipped = skipped;
   if (inc.closed_at && inc.state === 'closed') {
     payload.closed_at = inc.closed_at;

@@ -132,6 +132,7 @@ describe('firewall helpers', () => {
     expect(telegramFormError('bad', '1', '')).toContain('Токен');
     expect(telegramFormError('', 'abc', '')).toContain('Chat ID');
     expect(telegramFormError('', '1', '0')).toContain('Topic');
+    expect(telegramFormError('', '1', '', '5', '1.5')).toContain('Topic');
   });
 });
 

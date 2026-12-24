@@ -586,9 +586,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
   if (status === 'succeeded' && record && plan.steps.length) {
-    const shown = plan.steps.slice(0, 8).map((s) => s.summary);
-    if (plan.steps.length > 8) shown.push(`и ещё ${plan.steps.length - 8}`);
-    enqueue(db, 'config.applied', { summary: shown.join('; ') });
+    enqueue(db, 'config.applied', { steps: plan.steps.map((s) => s.summary) });
   }
   emit({ type: 'done', status, ...(error ? { error } : {}) });
   return status;
