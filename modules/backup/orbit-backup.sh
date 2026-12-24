@@ -72,16 +72,21 @@ unpack() {
 TG_BUDGET=${ORBIT_TG_BUDGET:-1200}
 left() { echo $((tg_deadline - $(date +%s))); }
 # sendDocument одной части; токен только через конфиг curl со stdin (не в argv и не в сообщениях об ошибках)
-tg_part() { # $1 файл части $2 подпись; возврат 0 ok, 1 сбой (текст в tg_err)
-  attempts=$(jget '.telegram.attempts // 5'); chat=$(jget '.telegram.chat_id // empty'); thread=$(jget '.telegram.thread_id // empty')
+tg_part() { # $1 файл части $2 подпись (HTML); возврат 0 ok, 1 сбой (текст в tg_err)
+  attempts=$(jget '.telegram.attempts // 5'); chat=$(jget '.telegram.chat_id // empty')
   k=0; code=000
   while [ "$k" -lt "$attempts" ]; do
     rem=$(left)
     [ "$rem" -gt 0 ] || { tg_err="бюджет времени отправки исчерпан (чат $chat)"; return 1; }
     [ "$rem" -lt 600 ] && mt=$rem || mt=600
     code=$(printf 'url = "https://api.telegram.org/bot%s/sendDocument"\n' "$TELEGRAM_BOT_TOKEN" |
-      curl -sS -m "$mt" -K - -o "$tmp/tg.json" -w '%{http_code}' --form-string "chat_id=$chat" --form-string "caption=$2" \
-        ${thread:+--form-string "message_thread_id=$thread"} -F "document=@$1" 2>/dev/null) || code=000
+      curl -sS -m "$mt" -K - -o "$tmp/tg.json" -w '%{http_code}' --form-string "chat_id=$chat" --form-string parse_mode=HTML --form-string "caption=$2" \
+        ${tg_thread:+--form-string "message_thread_id=$tg_thread"} -F "document=@$1" 2>/dev/null) || code=000
+    # тема удалена или закрыта: эта и следующие части идут в чат без темы (тексты ошибок: server/src/notifier/topics.ts)
+    if [ -n "$tg_thread" ] && [ "$code" != 200 ] && jq -e '.description // "" | test("message thread not found|TOPIC_(CLOSED|DELETED)"; "i")' "$tmp/tg.json" >/dev/null 2>&1; then
+      tg_thread=; tg_topic_failed=true
+      continue
+    fi
     k=$((k + 1))
     case $code in
       200) return 0 ;;
@@ -105,14 +110,27 @@ tg_send() { # $1 файл копии; печатает JSON telegram
   tg_deadline=$((start + TG_BUDGET)) # от старта скрипта: весь запуск укладывается в таймаут терминала Orbit (30 мин)
   mkdir -p "$tmp/parts"
   split -b "${mib}M" -d -a 3 "$1" "$tmp/parts/$base.part."
-  n=$(ls "$tmp/parts" | wc -l); i=0; tg_err=
+  n=$(ls "$tmp/parts" | wc -l); i=0; tg_err=; tg_thread=$(jget '.telegram.thread_id // empty'); tg_topic_failed=false
   whole=$(sha256sum "$1" | cut -d' ' -f1) # весь архив целиком: сверка после ручной сборки частей
+  case $level in
+    daily) type=ежедневный ;; weekly) type=еженедельный ;; monthly) type=ежемесячный ;; manual) type=ручной ;;
+    pre_update) type="перед обновлением" ;; pre_restore) type="перед восстановлением" ;; *) type=$level ;;
+  esac
+  [ "$scope" = ctl ] && what=контроллер || what=сервисы
   for p in "$tmp/parts"/*; do
     i=$((i + 1))
     sum=$(sha256sum "$p" | cut -c1-16)
-    tg_part "$p" "$base часть $i/$n sha256 $sum архив sha256 $whole" || { jq -nc --arg e "$tg_err" --argjson n "$n" '{status:"failed",parts:$n,error:$e}'; return; }
+    # server, level и scope проверены схемой задания (латиница, цифры, дефис): экранировать нечего
+    cap="📦 <b>Бэкап: $server</b>
+
+<b>Данные:</b> $what
+<b>Тип:</b> $type
+<b>Часть:</b> $i из $n
+<b>sha256 части:</b> <code>$sum</code>
+<b>sha256 архива:</b> <code>$whole</code>"
+    tg_part "$p" "$cap" || { jq -nc --arg e "$tg_err" --argjson n "$n" --argjson t "$tg_topic_failed" '{status:"failed",parts:$n,error:$e} + (if $t then {topic_failed:true} else {} end)'; return; }
   done
-  jq -nc --argjson n "$n" '{status:"sent",parts:$n}'
+  jq -nc --argjson n "$n" --argjson t "$tg_topic_failed" '{status:"sent",parts:$n} + (if $t then {topic_failed:true} else {} end)'
 }
 
 # Маскировка значений в тексте лога (хвост pre.log попадает в итог): ключи password/pass/pwd/token/secret/key в любом регистре

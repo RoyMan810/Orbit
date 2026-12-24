@@ -37,6 +37,8 @@ export interface SendOptions {
   chatId: string;
   topicId?: number | null;
   text: string;
+  /** Сообщение того же чата и темы, на которое это отвечает; если его удалили, придёт обычное сообщение. */
+  replyTo?: number;
 }
 
 export function createTelegram(token: string, fetchFn: TelegramFetch = (u, i) => fetch(u, i)) {
@@ -61,13 +63,15 @@ export function createTelegram(token: string, fetchFn: TelegramFetch = (u, i) =>
   }
   return {
     getMe: () => call('getMe', {}) as Promise<{ username?: string }>,
-    sendMessage: (o: SendOptions) =>
-      call('sendMessage', {
+    /** Возвращает message_id отправленного сообщения. */
+    sendMessage: async (o: SendOptions) =>
+      ((await call('sendMessage', {
         chat_id: o.chatId,
         text: o.text,
         parse_mode: 'HTML',
         ...(o.topicId ? { message_thread_id: o.topicId } : {}),
+        ...(o.replyTo ? { reply_parameters: { message_id: o.replyTo, allow_sending_without_reply: true } } : {}),
         link_preview_options: { is_disabled: true },
-      }),
+      })) as { message_id?: number } | undefined)?.message_id,
   };
 }

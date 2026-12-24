@@ -4,8 +4,9 @@ import type { Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { appliedTopology } from '../topology/types.ts';
 import { createTelegram, scrubToken, TelegramError, type TelegramFetch } from './telegram.ts';
-import { formatMessage, splitMessage } from './texts.ts';
+import { formatMessage } from './texts.ts';
 import { readToken } from './token.ts';
+import { isTopicError, markTopic, topicId, topicOf } from './topics.ts';
 
 const EXPIRE_MS = 24 * 60 * 60_000;
 const MAX_BACKOFF_MS = 10 * 60_000;
@@ -25,8 +26,6 @@ export interface NotifierOptions {
   config: Pick<Config, 'secretsDir'>;
   log: Logger;
   fetch?: TelegramFetch;
-  /** Пауза между частями длинного сообщения (1 с на чат); в тестах подменяется. */
-  sleep?: (ms: number) => Promise<void>;
 }
 
 export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promise<void> } {
@@ -35,7 +34,6 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
   let lastWarn = 0;
   let lastErrWarn = 0;
   let running = false;
-  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   const controllerDomain = () => {
     return appliedTopology(o.db)?.domains?.controller;
@@ -69,28 +67,40 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
         return;
       }
       const tg = createTelegram(token, o.fetch);
-      const topic = Number(getSetting(o.db, 'telegram.topic_id')) || null;
-      const parts = splitMessage(formatMessage(row.kind, JSON.parse(row.payload), controllerDomain()));
+      let topic = topicId(o.db, topicOf(row.kind));
+      const payload = JSON.parse(row.payload) as { incident_id?: number };
+      const text = formatMessage(row.kind, payload, controllerDomain());
+      // закрытие, повторное открытие и поглощение отвечают на последнее сообщение об открытии этого инцидента
+      const incident = row.kind.startsWith('incident.') ? payload.incident_id : undefined;
+      const opened = incident === undefined ? undefined
+        : o.db.prepare('SELECT tg_message_id AS id, tg_chat_id AS chat, tg_topic_id AS topic FROM incidents WHERE id = ?').get(incident) as { id: number | null; chat: string | null; topic: number | null } | undefined;
       let chat = chatId;
+      let messageId: number | undefined;
       lastSend = now;
       if (isGroup) groupSends.push(now);
-      const fail = (error: string, delayMs: number): void => { 
-      o.db.prepare('UPDATE notify_queue SET attempts = attempts + 1, last_error = ?, next_at = ? WHERE id = ?').run(scrubToken(error, token), new Date(Date.now() + delayMs).toISOString(), row.id); };
+      const fail = (error: string, delayMs: number): void => {
+        o.db.prepare('UPDATE notify_queue SET attempts = attempts + 1, last_error = ?, next_at = ? WHERE id = ?').run(scrubToken(error, token), new Date(Date.now() + delayMs).toISOString(), row.id);
+      };
       const backoff = Math.min(MAX_BACKOFF_MS, 5000 * 2 ** row.attempts);
-      // shortcut: сбой на части N повторяет сообщение с первой части (уже отправленные придут в чат второй раз); номер части в строке очереди, если длинные сообщения станут частыми (аудит п. 8)
-      for (let i = 0; i < parts.length; i++) {
+      for (;;) {
         try {
-          if (i > 0) await sleep(1000); // не чаще 1 сообщения в секунду в чат
-          await tg.sendMessage({ chatId: chat, topicId: topic, text: parts[i] });
+          // в другой чат или тему Telegram ответить не даёт: тогда обычное сообщение
+          const replyTo = opened?.id && opened.chat === chat && opened.topic === topic ? opened.id : undefined;
+          messageId = await tg.sendMessage({ chatId: chat, topicId: topic, text, replyTo });
           lastSend = Date.now();
+          break;
         } catch (e) {
           if (!(e instanceof TelegramError)) return fail('внутренняя ошибка', backoff);
           if (e.httpStatus === 429) return fail(e.message, (e.retryAfter ?? 1) * 1000);
-          if (e.httpStatus === 400 && e.migrateTo) {
+          if (e.httpStatus === 400 && e.migrateTo && String(e.migrateTo) !== chat) {
             chat = String(e.migrateTo);
             setSetting(o.db, 'telegram.chat_id', chat);
-            i--; // повтор в новый чат
-            continue;
+            continue; // повтор в новый чат
+          }
+          if (topic && isTopicError(e)) {
+            markTopic(o.db, topic, true);
+            topic = null;
+            continue; // повтор в чат без темы
           }
           const shared = e.httpStatus === 401 || e.httpStatus === 403 || /chat not found/i.test(e.message);
           if (e.httpStatus === 400 && !shared) {
@@ -105,6 +115,10 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
           }
           return fail(e.message, backoff); // сеть, 5xx и прочие: повтор с нарастающей паузой
         }
+      }
+      if (topic) markTopic(o.db, topic, false);
+      if (messageId && (row.kind === 'incident.open' || row.kind === 'incident.reopen')) {
+        o.db.prepare('UPDATE incidents SET tg_message_id = ?, tg_chat_id = ?, tg_topic_id = ? WHERE id = ?').run(messageId, chat, topic, incident!);
       }
       o.db.prepare('UPDATE notify_queue SET sent_at = ?, attempts = attempts + 1, last_error = NULL WHERE id = ?').run(new Date().toISOString(), row.id);
     } catch {

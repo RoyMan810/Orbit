@@ -19,7 +19,7 @@ const stubs: Record<string, string> = {
   sleep: `echo "$1" >> "$STUB_DIR/sleep.log"`,
   // ответ из очереди curl.codes ("код|тело"); токен в URL приходит через -K - со stdin
   // как настоящий curl: код в stdout только с -w, с -f при коде >= 400 выход 22
-  curl: `cat > "$STUB_DIR/curl.stdin"; echo "$*" >> "$STUB_DIR/curl.log"
+  curl: `cat > "$STUB_DIR/curl.stdin"; echo "$*" | tr '\\n' ' ' >> "$STUB_DIR/curl.log"; echo >> "$STUB_DIR/curl.log"
 line=$(head -n 1 "$STUB_DIR/curl.codes"); sed -i 1d "$STUB_DIR/curl.codes"
 out=; w=; f=; while [ $# -gt 0 ]; do case "$1" in -o) out=$2;; -w) w=1;; -f*) f=1;; esac; shift; done
 code=\${line%%|*}; echo "\${line#*|}" > "$out"; [ -n "$w" ] && printf %s "$code"
@@ -156,9 +156,15 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(log[0]).toContain('message_thread_id=7');
     expect(log[0]).toMatch(/\.tar\.gz\.age\.part\.000/);
     expect(log[2]).toMatch(/\.tar\.gz\.age\.part\.002/);
-    expect(log[2]).toContain('часть 3/3 sha256 ');
+    expect(log[2]).toContain('<b>Часть:</b> 3 из 3 <b>sha256 части:</b> <code>');
     expect(r.stdout + r.stderr).not.toContain('SECRET-TOKEN');
     expect(log.join('')).not.toContain('SECRET-TOKEN');
+  });
+
+  it('тема отклонена: эта и следующие части идут без темы, попытка не тратится, topic_failed в итоге', () => {
+    const { result } = run({ telegram: { enabled: true, chat_id: '-100', thread_id: 7, part_mib: 1, attempts: 1 } }, { STUB_BYTES: String(Math.floor(1.5 * 1024 * 1024)) }, ['400|{"description":"Bad Request: message thread not found"}', '200|{}', '200|{}']);
+    expect(result.telegram).toEqual({ status: 'sent', parts: 2, topic_failed: true });
+    expect(curlLog().map((l) => l.includes('message_thread_id'))).toEqual([true, false, false]);
   });
 
   it('429: ждёт retry_after и повторяет', () => {
@@ -192,7 +198,7 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
 
   it('подпись части содержит sha256 всего архива', () => {
     const { result } = run({ telegram: { enabled: true, chat_id: '-100' } }, {}, ['200|{}']);
-    expect(curlLog()[0]).toContain(`архив sha256 ${result.sha256}`);
+    expect(curlLog()[0]).toContain(`<b>sha256 архива:</b> <code>${result.sha256}</code>`);
   });
 
   it('бюджет времени отправки исчерпан: telegram failed, копия остаётся, ok=true, паузы нет', () => {

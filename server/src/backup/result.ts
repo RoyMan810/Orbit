@@ -9,7 +9,7 @@ export interface BackupResult {
   sha256?: string;
   seconds?: number;
   pruned?: string[];
-  telegram?: { status?: 'sent' | 'failed' | 'disabled'; parts?: number; error?: string };
+  telegram?: { status?: 'sent' | 'failed' | 'disabled'; parts?: number; error?: string; topic_failed?: true };
   files?: { name: string; same: boolean }[];
   /** restore: контейнеры, у которых сменился адрес в сети Docker. */
   moved?: string[];
