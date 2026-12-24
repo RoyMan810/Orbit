@@ -30,6 +30,23 @@ describe('migrate', () => {
   });
 });
 
+describe('migrate: окна администратора (0016)', () => {
+  it('отмечает только окно, чьё начало совпадает с записью журнала', () => {
+    const src = join(import.meta.dirname, '../migrations');
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-mig-'));
+    for (const f of readdirSync(src).filter((n) => n < '0016')) copyFileSync(join(src, f), join(dir, f));
+    const db = openDb(':memory:', dir);
+    const window = db.prepare('INSERT INTO maintenance_windows (id, title, starts_at, duration_minutes, repeat, scope, created_at) VALUES (?, ?, ?, 5, ?, ?, ?)');
+    window.run(1, 'моё', '2026-01-01T00:00:00.000Z', 'none', '[]', '');
+    // id 2 раньше принадлежал окну администратора, теперь это окно процедуры
+    window.run(2, 'Обновление', '2026-02-02T00:00:00.000Z', 'none', '[]', '');
+    const revision = db.prepare('INSERT INTO revisions (created_at, author, summary, diff) VALUES (?, ?, ?, ?)');
+    for (const id of [1, 2]) revision.run('', 'admin', `Окно обслуживания #${id} добавлено`, JSON.stringify({ window: { id, starts_at: '2026-01-01T00:00:00.000Z' } }));
+    migrate(db);
+    expect(db.prepare('SELECT admin FROM maintenance_windows ORDER BY id').all().map((r) => r.admin)).toEqual([1, 0]);
+  });
+});
+
 describe('migrate: база версии 6', () => {
   it('получает point_status и firewall_apply, которых не было в 0006', () => {
     const src = join(import.meta.dirname, '../migrations');

@@ -96,6 +96,14 @@ describe('проверки входа', () => {
   it('видимость: 200 git = публичный, 401 = закрытый, чужое перенаправление не выполняется', async () => {
     const a = parseAddress('git@git.example.com:me/orbit.git')!;
     const urls: string[] = [];
+    const alias = async (address: string) => {
+      urls.length = 0;
+      await checkVisibility(parseAddress(address)!, (async (u: URL) => { urls.push(String(u)); return new Response('', { status: 401 }); }) as unknown as typeof fetch);
+      return new URL(urls[0]).host;
+    };
+    expect(await alias('ssh://git@ssh.github.com:443/me/x.git')).toBe('github.com');
+    expect(await alias('ssh://git@altssh.gitlab.com:443/me/x.git')).toBe('gitlab.com');
+    urls.length = 0;
     const answer = (...responses: Response[]) => (async (u: URL) => { urls.push(String(u)); return responses.shift()!; }) as unknown as typeof fetch;
     const git = new Response('', { status: 200, headers: { 'content-type': 'application/x-git-upload-pack-advertisement' } });
     expect(await checkVisibility(a, answer(git))).toBe('public');
@@ -196,6 +204,65 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     expect(git('ls-tree', '-r', '--name-only', 'main').split('\n')).toEqual(['README.md', 'settings.yaml', 'topology.yaml']);
     expect(log()).toHaveLength(3);
     expect((await x.view()).warnings.map((w) => w.code)).toEqual(['foreign_commits']);
+  });
+
+  it('применение посреди отправки: номер ревизии и топология из одного момента', async () => {
+    const first = apply();
+    let second = 0;
+    const s = service({
+      fetch: (async () => {
+        const t = leaky().t;
+        t.domains = { panel: 'late.example.com' };
+        second ||= apply(t);
+        return new Response('', { status: 401 });
+      }) as typeof fetch,
+    });
+    await s.lock(s.send);
+    expect(second).toBeGreaterThan(first);
+    expect(log()[0]).toContain(`revision ${second}|`);
+    expect(git('show', 'main:topology.yaml')).toContain('late.example.com');
+  });
+
+  it('смена настроек не забывает сбой: export.ok приходит, второго export.failed нет', async () => {
+    visibility = 200;
+    apply();
+    await x.tick();
+    clock += 2 * 3600_000;
+    await x.tick();
+    x.retryNow();
+    await x.tick();
+    expect(queued()).toEqual(['export.failed']);
+    visibility = 401;
+    x.retryNow();
+    await x.tick();
+    expect(queued()).toEqual(['export.failed', 'export.ok']);
+  });
+
+  it('оборванная отправка: «неизвестно» до сверки, чужой коммит поверх неё не делает репозиторий занятым, удалённая ветка названа', async () => {
+    apply();
+    await x.tick();
+    const { sent } = x.state();
+    git('update-ref', 'refs/heads/main', git('commit-tree', 'main^{tree}', '-p', 'main', '-m', 'чужой'));
+    x.patch({ sent: null, pending: sent, failure: { since: new Date(clock).toISOString(), attempts: 1, next_at: new Date(clock).toISOString(), error: 'обрыв', unknown: true, notified: false } });
+    const offline = service({ remote: () => ({ url: join(dir, 'нет').replaceAll('\\', '/'), protocol: 'file' }) });
+    await offline.lock(offline.send);
+    expect((await offline.view()).status).toBe('unknown');
+    await x.lock(x.send);
+    expect(await x.view()).toMatchObject({ status: 'ok', warnings: [{ code: 'foreign_commits' }] });
+    git('update-ref', '-d', 'refs/heads/main');
+    apply();
+    await x.tick();
+    expect((await x.view()).warnings.map((w) => w.code)).toEqual(['branch_deleted']);
+  });
+
+  it('повреждённый кэш репозитория удаляется при запуске', async () => {
+    apply();
+    await x.tick();
+    writeFileSync(join(dir, 'data', 'git-export', 'repo.git', 'HEAD'), 'мусор');
+    const restarted = service();
+    apply(emptyTopology(['203.0.113.9']));
+    await restarted.tick();
+    expect((await restarted.view()).status).toBe('ok');
   });
 
   it('занятый репозиторий ждёт решения; после импорта ждёт «Импорт завершён»', async () => {

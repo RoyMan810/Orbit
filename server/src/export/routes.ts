@@ -15,7 +15,7 @@
 // POST   /api/export/import-done                                              -> состояние; 409 no_import
 // GET    /api/export/download         -> {format: 'orbit-export', version: 1, revision, files: {путь: текст}}
 //        ?file=topology.yaml          -> один файл как text/plain; 404 not_found. 409 nothing_applied
-import { rm, writeFile } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { addRevision } from '../journal.ts';
@@ -54,7 +54,13 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
           host_pending: sameHost ? before.host_pending : null,
         };
         x.writeConfig(next);
-        x.patch({ failure: null, pending: null, foreign: null, public: null, occupied: null });
+        x.patch({ public: null, occupied: null });
+        // разрешения и несверенная отправка относятся к паре «адрес и ветка»
+        if (x.pairOf(before) !== x.pairOf(next)) {
+          const f = x.state().failure;
+          x.patch({ pending: null, foreign: null, allow: null, failure: f && { ...f, unknown: false } });
+        }
+        x.retryNow();
         log(request.session!.username, 'экспорт в Git', { address: { from: before.address, to: address }, branch: { from: before.branch, to: branch }, private_confirmed: next.private_confirmed });
       });
       return x.view();
@@ -64,7 +70,7 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
   app.delete('/api/export', async (request) => {
     await x.lock(() => {
       x.writeConfig(emptyConfig());
-      x.patch({ failure: null, pending: null, foreign: null, public: null, occupied: null, komodo_error: null });
+      x.patch({ failure: null, pending: null, foreign: null, public: null, occupied: null, komodo_error: null, allow: null, hold: false });
       log(request.session!.username, 'экспорт в Git отключён');
     });
     return x.view();
@@ -76,8 +82,7 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
       if (replaced && request.body?.replace !== true) return fail(reply, 409, 'key_exists', 'Ключ уже создан. Для замены нужно отдельное подтверждение.');
       try {
         const publicKey = await generateKey(x.keyFile);
-        await writeFile(`${x.keyFile}.pub`, `${publicKey}\n`, { mode: 0o600 });
-        x.patch({ failure: null });
+        x.retryNow();
         log(request.session!.username, replaced ? 'заменён ключ репозитория экспорта' : 'создан ключ репозитория экспорта', { public_key: publicKey });
         return { public_key: publicKey };
       } catch (e) {
@@ -107,7 +112,7 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
       const c = x.readConfig();
       if (c.host_pending?.fingerprint !== request.body.fingerprint) return false;
       x.writeConfig({ ...c, host_key: c.host_pending, host_pending: null });
-      x.patch({ failure: null });
+      x.retryNow();
       log(request.session!.username, 'подтверждён ключ сервера Git', { fingerprint: request.body.fingerprint });
       return true;
     });
@@ -127,6 +132,7 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
       const pair = x.pairOf(x.readConfig());
       if (x.state().occupied !== pair) return false;
       x.patch(action === 'import' ? { hold: true, occupied: null, allow: pair } : { occupied: null, allow: pair });
+      x.retryNow();
       log(request.session!.username, action === 'import' ? 'экспорт: выбран импорт из репозитория' : 'экспорт: конфигурацию в репозитории заменить');
       return true;
     });
@@ -137,6 +143,7 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
     const ok = await x.lock(() => {
       if (!x.state().hold) return false;
       x.patch({ hold: false });
+      x.retryNow();
       log(request.session!.username, 'экспорт: импорт завершён, отправка возобновлена');
       return true;
     });
@@ -144,13 +151,19 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
   });
 
   app.get<{ Querystring: { file?: string } }>('/api/export/download', async (request, reply) => {
-    const applied = appliedTopology(db);
-    if (!applied) return fail(reply, 409, 'nothing_applied', 'Ещё ничего не применено: выгружать нечего.');
-    const all = await x.lock(() => x.files(applied));
+    // топология и номер ревизии читаются подряд, до сетевых ожиданий
+    const snapshot = await x.lock(async () => {
+      const applied = appliedTopology(db);
+      if (!applied) return null;
+      const revision = x.lastRevision();
+      return { revision, all: await x.files(applied) };
+    });
+    if (!snapshot) return fail(reply, 409, 'nothing_applied', 'Ещё ничего не применено: выгружать нечего.');
+    const { revision, all } = snapshot;
     const files = Object.fromEntries(Object.entries(all).filter((e): e is [string, string] => typeof e[1] === 'string'));
     const { file } = request.query;
     if (file === undefined) {
-      return reply.header('content-disposition', 'attachment; filename="orbit-export.json"').send({ format: 'orbit-export', version: 1, revision: x.lastRevision(), files });
+      return reply.header('content-disposition', 'attachment; filename="orbit-export.json"').send({ format: 'orbit-export', version: 1, revision, files });
     }
     if (!Object.hasOwn(files, file)) return fail(reply, 404, 'not_found', 'Такого файла в экспорте нет.');
     return reply.header('content-type', 'text/plain; charset=utf-8').header('content-disposition', `attachment; filename="${file.split('/').pop()}"`).send(files[file]);

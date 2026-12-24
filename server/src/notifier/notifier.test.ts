@@ -253,6 +253,7 @@ describe('очередь', () => {
     await n.tick();
     expect(getSetting(db, 'telegram.chat_id')).toBe('-100777');
     expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body)).chat_id).toBe('-100777');
+    expect((db.prepare('SELECT diff FROM revisions ORDER BY id DESC LIMIT 1').get() as { diff: string }).diff).toContain('-100777');
     expect(rows()[0].sent_at).not.toBeNull();
   });
 

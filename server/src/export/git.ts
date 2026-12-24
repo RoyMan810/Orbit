@@ -100,14 +100,24 @@ export async function openRepo(dir: string, remote: Remote, ssh: SshFiles) {
   await git(['init', '--bare', '--quiet']);
   const ref = (branch: string) => `refs/heads/${branch}`;
 
+  /** Вершина ветки на сервере без скачивания; null: ветки нет. */
+  const head = async (branch: string): Promise<string | null> => {
+    const ls = await raw(['ls-remote', '--exit-code', '--', remote.url, ref(branch)]);
+    if (ls.code === 2) return null;
+    if (ls.code !== 0) throw new GitError(ls.timedOut ? 'нет ответа от сервера Git' : ls.stderr);
+    return ls.stdout.split(/\s/)[0];
+  };
+
   return {
     /** Вершина ветки, уже скачанная; null: ветки ещё нет. */
     async tip(branch: string): Promise<string | null> {
-      const ls = await raw(['ls-remote', '--exit-code', '--', remote.url, ref(branch)]);
-      if (ls.code === 2) return null;
-      if (ls.code !== 0) throw new GitError(ls.timedOut ? 'нет ответа от сервера Git' : ls.stderr);
+      if ((await head(branch)) === null) return null;
       await git(['fetch', '--quiet', '--no-tags', '--', remote.url, ref(branch)]);
       return git(['rev-parse', 'FETCH_HEAD']);
+    },
+    async isAncestor(commit: string, of: string): Promise<boolean> {
+      // неизвестный объект (код 128) тоже «нет»: дошедший коммит пришёл бы вместе с историей ветки
+      return (await raw(['merge-base', '--is-ancestor', commit, of])).code === 0;
     },
     async has(commit: string, path: string): Promise<boolean> {
       return (await git(['ls-tree', '--name-only', commit, '--', path])) !== '';
@@ -140,9 +150,10 @@ export async function openRepo(dir: string, remote: Remote, ssh: SshFiles) {
     async push(commit: string, branch: string): Promise<void> {
       const r = await raw(['push', '--quiet', '--', remote.url, `${commit}:${ref(branch)}`]);
       if (r.code === 0) return;
-      // отказ сервера и отказ подключения определённые; остальное могло дойти
-      const refused = !r.timedOut && /\[(remote )?rejected\]|Permission denied|Host key verification failed|Connection refused|Could not resolve|denied to/i.test(r.stderr);
-      throw new GitError(r.timedOut ? 'push: истекло время ожидания' : r.stderr, !refused);
+      if (r.timedOut) throw new GitError('push: истекло время ожидания', true);
+      // ответ мог потеряться после приёма: решает вершина ветки
+      const now = await head(branch).catch(() => { throw new GitError(r.stderr, true); });
+      if (now !== commit) throw new GitError(r.stderr);
     },
   };
 }
@@ -159,6 +170,12 @@ export async function generateKey(keyFile: string): Promise<string> {
   await rename(tmp, keyFile);
   await rm(`${tmp}.pub`, { force: true });
   return pub;
+}
+
+/** Открытая часть выводится из самого ключа, поэтому разойтись с ним не может; null: не читается. */
+export async function readPublicKey(keyFile: string): Promise<string | null> {
+  const r = await run('ssh-keygen', ['-y', '-f', keyFile]).catch(() => null);
+  return r?.code === 0 ? r.stdout.trim() : null;
 }
 
 export interface HostKey { line: string; type: string; fingerprint: string }
@@ -182,12 +199,15 @@ export async function scanHostKey(a: Address): Promise<HostKey> {
 
 export type Visibility = 'public' | 'private' | 'unknown';
 
+/** SSH на порту 443 живёт на отдельном имени, а HTTPS на основном. altssh.gitlab.com: не проверено (в исследовании M8 только ssh.github.com). */
+const WEB_HOSTS: Record<string, string> = { 'ssh.github.com': 'github.com', 'altssh.gitlab.com': 'gitlab.com' };
+
 /**
  * Анонимный запрос списка веток по HTTPS к хосту из адреса: 200 с ответом git = читают все, 401/403 = нет.
  * Всё прочее «не проверено». Перенаправления только на тот же хост по https.
  */
 export async function checkVisibility(a: Address, doFetch: typeof fetch = fetch): Promise<Visibility> {
-  const host = a.host.includes(':') ? `[${a.host}]` : a.host;
+  const host = a.host.includes(':') ? `[${a.host}]` : (WEB_HOSTS[a.host.toLowerCase()] ?? a.host);
   try {
     let url = new URL(`https://${host}/${a.path.replace(/^\/+/, '').replace(/\/+$/, '')}/info/refs?service=git-upload-pack`);
     const origin = url.origin;

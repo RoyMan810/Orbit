@@ -1,7 +1,7 @@
 // Отправка экспорта в Git (CR-43, ADR 0009): настройки, состояние, фоновый цикл. Очереди нет: сравнивается номер
 // последней ревизии с отправленным, поэтому накопившиеся ревизии уходят одним коммитом.
-import { existsSync } from 'node:fs';
-import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync, rmSync } from 'node:fs';
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
@@ -16,7 +16,7 @@ import { adoptedStackName, appliedTopology, isAdopted, type Topology } from '../
 import { effectiveVersions } from '../updates/pins.ts';
 import { msg } from '../util.ts';
 import { settingsYaml, topologyYaml, type ExportSettings } from './build.ts';
-import { checkVisibility, GitError, openRepo, parseAddress, scanHostKey, scrub, type Files, type HostKey, type Remote, type Visibility } from './git.ts';
+import { checkVisibility, GitError, openRepo, readPublicKey, parseAddress, scanHostKey, scrub, type Files, type HostKey, type Remote, type Visibility } from './git.ts';
 
 export const KEY_FILE = 'git-export.key';
 const NOTIFY_AFTER_MS = 60 * 60_000;
@@ -71,6 +71,8 @@ export function createExport(d: ExportDeps) {
   const now = d.now ?? (() => new Date());
   const keyFile = join(config.secretsDir, KEY_FILE);
   const workDir = join(config.dataDir, 'git-export');
+  // всё в нём кэш: оборванный init или битые объекты не должны ломать экспорт навсегда
+  rmSync(workDir, { recursive: true, force: true });
 
   const readConfig = (): ExportConfig => json<ExportConfig>(db, 'export.config') ?? emptyConfig();
   const writeConfig = (c: ExportConfig) => setSetting(db, 'export.config', JSON.stringify(c));
@@ -154,6 +156,12 @@ export function createExport(d: ExportDeps) {
     return v;
   };
 
+  /** Повторить сразу после действия администратора. Сам сбой (начало, отправленное сообщение) не забывается. */
+  function retryNow(): void {
+    const f = state().failure;
+    if (f) patch({ failure: { ...f, next_at: now().toISOString() } });
+  }
+
   function notifyIfLong(): void {
     const f = state().failure;
     if (!f || f.notified || now().getTime() - Date.parse(f.since) < NOTIFY_AFTER_MS) return;
@@ -165,49 +173,54 @@ export function createExport(d: ExportDeps) {
     const f = state().failure;
     const attempts = (f?.attempts ?? 0) + 1;
     const error = scrub(msg(e));
-    patch({ failure: { since: f?.since ?? now().toISOString(), attempts, next_at: new Date(now().getTime() + Math.min(MAX_BACKOFF_MS, 30_000 * 2 ** (attempts - 1))).toISOString(), error, unknown: e instanceof GitError && e.unknown, notified: f?.notified ?? false } });
+    patch({ failure: { since: f?.since ?? now().toISOString(), attempts, next_at: new Date(now().getTime() + Math.min(MAX_BACKOFF_MS, 30_000 * 2 ** (attempts - 1))).toISOString(), error, // пока оборванная отправка не сверена с веткой, исход остаётся неизвестным
+    unknown: (e instanceof GitError && e.unknown) || (!!state().pending && !!f?.unknown), notified: f?.notified ?? false } });
     d.log.warn({ err: error }, 'экспорт в Git не отправлен');
     notifyIfLong();
   }
 
-  function succeeded(sent: Sent | null): void {
-    const f = state().failure;
-    if (f?.notified && sent) enqueue(db, 'export.ok', { revision: sent.revision });
-    patch({ failure: null, ...(sent ? { sent, pending: null, occupied: null } : {}) });
+  function succeeded(sent: Sent): void {
+    if (state().failure?.notified) enqueue(db, 'export.ok', { revision: sent.revision });
+    patch({ failure: null, sent, pending: null, occupied: null });
   }
 
   /** Одна попытка отправки; вызывать под lock. */
   async function send(): Promise<void> {
     const c = readConfig();
     if (blocker(c) || state().hold) return;
-    const applied = appliedTopology(db);
     // без применённой топологии отправлять нечего: пустая затёрла бы нужную
-    if (!applied) return;
+    if (!appliedTopology(db)) return;
     const key = pairOf(c);
     try {
       if ((await visibility(c)) === 'public') throw new GitError('репозиторий читается всем без входа: отправка запрещена, сделайте его приватным');
       const git = await repo(c);
       const tip = await git.tip(c.branch);
-      const revision = lastRevision();
       const at = now().toISOString();
       let { sent } = state();
-      const { pending, allow } = state();
-      // прошлая отправка оборвалась, но дошла
-      if (pending?.key === key && pending.sha === tip) {
-        sent = pending;
-        patch({ sent, pending: null });
+      const { pending, allow, failure } = state();
+      // оборванная отправка сверяется: дошла, если её коммит в истории ветки
+      if (pending?.key === key) {
+        if (tip && (await git.isAncestor(pending.sha, tip))) sent = pending;
+        patch({ sent, pending: null, failure: failure && { ...failure, unknown: false } });
       }
       if (tip && sent?.key !== key && allow !== key && (await git.has(tip, 'topology.yaml'))) {
-        patch({ occupied: key, failure: null });
+        patch({ occupied: key });
         return;
       }
       patch({ occupied: null, foreign: sent?.key === key && sent.sha !== tip ? { sha: tip ?? '', at } : null });
+      // топология, настройки и номер читаются без await между ними: иначе применение посреди отправки разведёт их
+      const applied = appliedTopology(db)!;
+      const revision = lastRevision();
       const commit = await git.commit(tip, await files(applied), `orbit: revision ${revision}`);
       // содержимое то же: коммита нет, ревизия считается отправленной
       if (!commit) return succeeded({ key, sha: tip!, revision, at });
       const next = { key, sha: commit, revision, at };
       patch({ pending: next });
-      await git.push(commit, c.branch);
+      await git.push(commit, c.branch).catch((e: unknown) => {
+        // ветка прочитана, коммита в ней нет: это отказ, а не неизвестность
+        if (e instanceof GitError && !e.unknown) patch({ pending: null });
+        throw e;
+      });
       succeeded(next);
     } catch (e) {
       failed(e);
@@ -249,10 +262,6 @@ export function createExport(d: ExportDeps) {
     });
   }
 
-  async function publicKey(): Promise<string | null> {
-    return readFile(join(config.secretsDir, `${KEY_FILE}.pub`), 'utf8').then((x) => x.trim(), () => null);
-  }
-
   /** Состояние для «Настроек» и «Обзора»; закрытого ключа здесь нет. */
   async function view() {
     const c = readConfig();
@@ -269,7 +278,7 @@ export function createExport(d: ExportDeps) {
       address: c.address,
       branch: c.branch,
       private_confirmed: c.private_confirmed,
-      public_key: await publicKey(),
+      public_key: existsSync(keyFile) ? await readPublicKey(keyFile) : null,
       host_key: c.host_key && { type: c.host_key.type, fingerprint: c.host_key.fingerprint },
       host_key_pending: c.host_pending && { type: c.host_pending.type, fingerprint: c.host_pending.fingerprint },
       visibility: s.public ?? null,
@@ -285,7 +294,8 @@ export function createExport(d: ExportDeps) {
         ...warn(s.public === 'unknown', 'public_unknown', 'Не проверено, закрыт ли репозиторий от посторонних'),
         ...warn(occupied, 'occupied', 'В репозитории уже есть конфигурация: выберите «Импортировать» или «Заменить»'),
         ...warn(s.hold, 'hold', 'Отправка приостановлена до «Импорт завершён»'),
-        ...warn(s.foreign, 'foreign_commits', 'В ветке есть чужие коммиты: Orbit добавляет свои поверх'),
+        ...warn(s.foreign?.sha, 'foreign_commits', 'В ветке есть чужие коммиты: Orbit добавляет свои поверх'),
+        ...warn(s.foreign && !s.foreign.sha, 'branch_deleted', 'Ветку удалили на сервере: Orbit создаёт её заново'),
         ...warn(s.komodo_error, 'komodo_toml', `TOML Komodo не обновлён: ${s.komodo_error}`),
       ] : [],
     };
@@ -295,7 +305,7 @@ export function createExport(d: ExportDeps) {
   timer.unref();
 
   return {
-    keyFile, readConfig, writeConfig, state, patch, pairOf, lock, send, tick, check, view, settings, files, lastRevision,
+    keyFile, readConfig, writeConfig, state, patch, retryNow, pairOf, lock, send, tick, check, view, settings, files, lastRevision,
     scan: d.scan ?? scanHostKey,
     stop: () => clearInterval(timer),
   };
