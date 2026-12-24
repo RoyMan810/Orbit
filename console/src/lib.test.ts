@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -317,5 +317,24 @@ describe('принятие установок', () => {
     expect(manageRefusal(ok, { name: 'a', status: 'recognized', notes: [] })).toBeNull();
     expect(manageRefusal(ok, { name: 'a', status: 'partial', notes: ['нет БД'] })).toContain('нет БД');
     expect(manageRefusal(entry('a', 'panel', 'node').entry, undefined)).toContain('несколько ролей');
+  });
+});
+
+describe('порты Docker на экране Файрвол', () => {
+  const drop = '-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8080 -j DROP';
+  const state = (chain: string[], block: string[] | null = null) => ({
+    ipv6: true,
+    docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'a', port: 8080, proto: 'tcp' as const, host_ip: '0.0.0.0' }], user_chain: { v4: chain, v6: null }, after: { v4: { block }, v6: { block: null } } },
+  }) as unknown as FirewallState;
+  it('состояние по живой цепочке; отмеченный и закрытый порт без публикации тоже в списке', () => {
+    expect(dockerPortRows(state([]))).toMatchObject([{ port: 8080, state: 'open', entry: undefined }]);
+    const rows = dockerPortRows(state([drop], [drop.replace('8080', '9000')]), [{ port: 53, proto: 'udp' }]);
+    expect(rows.map((r) => [r.port, r.state, r.publications.length, !!r.entry])).toEqual([[8080, 'closed', 1, false], [53, 'open', 0, true], [9000, 'open', 0, false]]);
+  });
+  it('флажок сохраняет allow_from соседей', () => {
+    const list = [{ port: 1, proto: 'tcp' as const, allow_from: ['10.0.0.1'] }];
+    expect(toggleClose(list, 2, 'tcp', true)).toEqual([...list, { port: 2, proto: 'tcp' }]);
+    expect(toggleClose(list, 1, 'tcp', true)).toEqual(list);
+    expect(toggleClose(list, 1, 'tcp', false)).toEqual([]);
   });
 });

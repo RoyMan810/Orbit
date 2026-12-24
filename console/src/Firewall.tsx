@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { checkVerdict, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setFwPerServer, toggleForeign, type FirewallServer, type Topology } from './lib.ts';
+import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setFwPerServer, toggleForeign, type FirewallServer, type Topology } from './lib.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 
@@ -69,7 +69,23 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
           <p>{t.backend}: {o.docker.backend ?? '—'}; ip_forward: {yn(o.docker.ip_forward)}</p>
           {o.docker.backend === 'nftables' && <p style={warn}>{t.nftables}</p>}
           {o.docker.backend === 'nftables' && o.docker.ip_forward === false && <p style={red}>{t.noForward}</p>}
-          <ul style={warn}>{o.docker.published.map((p, n) => <li key={n}>{t.published(p.port, p.proto, p.container, p.host_ip)}</li>)}</ul>
+          <ul>
+            {dockerPortRows(o, per.close_published).map((p) => {
+              const web = p.port === 80 || p.port === 443;
+              // уже отмеченный порт всегда можно снять
+              const canToggle = manage && (p.entry !== undefined || (!web && o.docker?.backend === 'iptables'));
+              return (
+                <li key={`${p.port}/${p.proto}`}>
+                  {p.publications.length ? p.publications.map((x) => t.published(p.port, p.proto, x.container, x.host_ip)).join('; ') : t.notPublished(p.port, p.proto)}
+                  {' '}<strong style={p.state === 'closed' ? undefined : warn}>{t.portState[p.state]}</strong>
+                  {canToggle && (
+                    <> <label><input type="checkbox" checked={p.entry !== undefined} onChange={(e) => edit(setFwPerServer(top, s.id, { close_published: toggleClose(per.close_published, p.port, p.proto, e.target.checked) }))} /> {p.entry?.allow_from ? t.closeExcept(p.entry.allow_from.join(', ')) : t.close}</label></>
+                  )}
+                  {web && <> {t.webEntry}</>}
+                </li>
+              );
+            })}
+          </ul>
         </>
       )}
 
