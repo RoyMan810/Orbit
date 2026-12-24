@@ -1,0 +1,25 @@
+# Демонстрационная страница на {{server.id}}. Создаётся Orbit, правки вручную будут перезаписаны.
+services:
+  page:
+    container_name: orbit-demo-page
+    image: nginx:1.30.9@sha256:b179244a74b5b647730df8d34d15de47fc5bcdc670b698b7a4f5599b0fcff5dc
+    restart: unless-stopped
+    environment:
+      PAGE_PASSWORD: ${PAGE_PASSWORD}
+    # Файл паролей создаётся при старте внутри контейнера; {PLAIN}: ngx_http_auth_basic_module
+    command: ['/bin/sh', '-c', 'printf "demo:{PLAIN}%s\n" "$$PAGE_PASSWORD" > /etc/nginx/htpasswd && exec nginx -g "daemon off;"']
+    ports:
+      - '127.0.0.1:{{module.config.page_port}}:80'
+    volumes:
+      - ./conf:/etc/nginx/conf.d:ro
+      - ./html:/usr/share/nginx/html:ro
+      - demo-page-data:/data
+    healthcheck:
+      test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1/health']
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  demo-page-data:
+    name: demo-page-data

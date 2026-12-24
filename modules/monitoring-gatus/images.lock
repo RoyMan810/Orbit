@@ -1,4 +1,4 @@
 # Образы monitoring-gatus (образ пробы orbit-probe собирается из probe/Dockerfile и сюда не входит).
-# Шаблоны содержат те же строки образ:тег@digest; соответствие проверяет test/images.test.ts.
+# Шаблоны содержат те же строки образ:тег@digest; соответствие проверяет server/test/modules.test.ts.
 images:
   - {image: ghcr.io/twin/gatus, tag: stable, digest: "sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415", role: monitoring}

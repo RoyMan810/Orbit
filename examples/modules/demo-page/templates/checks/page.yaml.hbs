@@ -1,0 +1,10 @@
+{{!-- /health отвечает без пароля --}}
+- id: https.{{server.id}}.demo-page
+  object: service:{{server.id}}:demo-page.page
+  depends: [server:{{server.id}}]
+  title: HTTPS демо-страницы {{domains.demo}}
+  endpoint:
+    url: "https://{{domains.demo}}/health"
+    conditions:
+      - "[STATUS] == 200"
+      - "[CERTIFICATE_EXPIRATION] > 168h"

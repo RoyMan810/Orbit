@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["page_password"],
+  "properties": {
+    "title": {
+      "type": "string",
+      "default": "Демо-страница Orbit",
+      "pattern": "^[^<>&\"\\u0000-\\u001f]{1,80}$",
+      "title": "Заголовок",
+      "description": "Текст на странице, до 80 символов, без < > & и кавычек"
+    },
+    "page_port": {
+      "type": "integer",
+      "minimum": 1024,
+      "maximum": 65535,
+      "default": 8095,
+      "title": "Порт",
+      "description": "Порт на 127.0.0.1, к которому обращается ingress"
+    },
+    "theme": {
+      "enum": ["light", "dark"],
+      "default": "light",
+      "title": "Оформление",
+      "description": "Светлая или тёмная страница"
+    },
+    "show_server": {
+      "type": "boolean",
+      "default": false,
+      "title": "Показывать сервер",
+      "description": "Написать на странице id сервера, на котором она развёрнута"
+    },
+    "page_password": {
+      "type": "string",
+      "writeOnly": true,
+      "pattern": "^[A-Za-z0-9._~!@%^*+=:,/-]{8,128}$",
+      "title": "Пароль страницы",
+      "description": "Логин demo. От 8 до 128 символов: латиница, цифры и . _ ~ ! @ % ^ * + = : , / -. Не показывается после сохранения; пусто: не менять"
+    }
+  }
+}
