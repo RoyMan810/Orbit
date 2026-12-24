@@ -62,6 +62,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Сборка и публикация
+        shell: bash # с pipefail: сбой inspect перед jq не должен выглядеть как чужая метка
         env:
           PROBE_TAG: ${{ needs.hashes.outputs.probe_tag }}
           PROBE_SHA: ${{ needs.hashes.outputs.probe_sha }}
