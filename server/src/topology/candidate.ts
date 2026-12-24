@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { variableName } from '../render/context.ts';
+import { BUILTIN_ROLES } from './builtin.ts';
 import type { RevisionVersions } from '../updates/pins.ts';
 import { getAt, isMarker, secretFields, secretName, setAt } from './secrets.ts';
 import { EXTERNAL_INGRESS, isAdopted, type Issue, type ServerFirewall, type Topology, type TopologyServer } from './types.ts';
@@ -70,7 +71,7 @@ function mergeServers(target: Topology, draft: Topology): { servers: TopologySer
   for (const cur of draft.servers) {
     if (target.servers.some((s) => s.id === cur.id) || !(cur.adopted?.length || cur.adopted_static?.length || external(cur))) continue;
     const roles = cur.roles.filter((r) => isAdopted(cur, r) || (r === 'ingress' && external(cur)));
-    servers.push(merge({ id: cur.id, ...(cur.address ? { address: cur.address } : {}), roles }, cur, servers.length));
+    servers.push(merge({ id: cur.id, ...(cur.address ? { address: cur.address } : {}), roles, adopted: cur.adopted, adopted_static: cur.adopted_static }, cur, servers.length));
   }
   return { servers, errors };
 }
@@ -82,6 +83,11 @@ function mergeFirewall(target: Topology, draft: Topology, servers: TopologyServe
   if (draft.firewall.ssh) out.ssh = structuredClone(draft.firewall.ssh);
   const per: Record<string, ServerFirewall> = {};
   for (const { id } of servers) {
+    // сервера нет в ревизии (принятое, чужой ingress): его файрвол целиком нынешний
+    if (!target.servers.some((s) => s.id === id)) {
+      if (draft.firewall.per_server?.[id]) per[id] = structuredClone(draft.firewall.per_server[id]);
+      continue;
+    }
     const known = draft.servers.some((s) => s.id === id);
     const want = target.firewall.per_server?.[id];
     const cur = draft.firewall.per_server?.[id];
@@ -108,16 +114,32 @@ export function buildCandidate(input: CandidateInput): Candidate {
   const out: Topology = { ...structuredClone(target), servers, firewall: mergeFirewall(target, draft, servers) };
 
   // модули и домены принятых ролей
+  const warnings: string[] = [];
+  const adoptedModules = new Set<string>();
   for (const s of draft.servers) {
     for (const role of adoptedRoles(s)) {
       const owner = registry.roleOwner(role);
       if (!owner) continue;
-      if (draft.modules[owner.module.id]) out.modules[owner.module.id] ??= structuredClone(draft.modules[owner.module.id]);
+      adoptedModules.add(owner.module.id);
       for (const e of [owner.role.expose ?? []].flat()) {
         if (!e.domain_key) continue;
         if (draft.domains[e.domain_key] === undefined) delete out.domains[e.domain_key];
         else out.domains[e.domain_key] = draft.domains[e.domain_key];
       }
+    }
+  }
+
+  // раздел модуля с принятой ролью целиком нынешний: его параметры описывают работающую установку
+  for (const id of adoptedModules) {
+    if (!draft.modules[id]) continue;
+    if (!isDeepStrictEqual(target.modules[id], draft.modules[id])) warnings.push(`Параметры модуля ${id} не откатываются: у него есть принятые роли`);
+    out.modules[id] = structuredClone(draft.modules[id]);
+  }
+
+  // адреса интерфейсов контроллера остаются нынешними (ТЗ 16.3): старый домен закрыл бы вход в Orbit
+  for (const role of draft.servers.find((s) => s.roles.includes('controller'))?.roles ?? []) {
+    for (const e of [(BUILTIN_ROLES[role] ?? registry.roleOwner(role)?.role)?.expose ?? []].flat()) {
+      if (e.domain_key && (BUILTIN_ROLES[role] || e.admin_only) && draft.domains[e.domain_key] !== undefined) out.domains[e.domain_key] = draft.domains[e.domain_key];
     }
   }
 
@@ -169,6 +191,6 @@ export function buildCandidate(input: CandidateInput): Candidate {
     diff({ stack }, (b ?? a).image, a, b);
   }
 
-  const warnings = input.applied && !isDeepStrictEqual(draft, input.applied) ? ['Черновик отличается от применённой топологии, эти правки будут потеряны'] : [];
+  if (input.applied && !isDeepStrictEqual(draft, input.applied)) warnings.push('Черновик отличается от применённой топологии, эти правки будут потеряны');
   return { topology: out, errors, secrets, versions, warnings };
 }

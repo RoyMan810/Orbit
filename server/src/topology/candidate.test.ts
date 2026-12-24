@@ -56,6 +56,30 @@ describe('кандидат отката', () => {
     expect(c.topology.servers.find((s) => s.id === 'legacy')).toEqual(draft.servers[1]);
     expect(c.topology.domains.panel).toBe('legacy.example.com');
     expect(c.topology.modules['test-panel']).toBeDefined();
+    expect(c.errors).toEqual([]);
+  });
+
+  it('раздел модуля с принятой ролью и файрвол сервера не из ревизии берутся из черновика; модуль назван в предупреждении', () => {
+    const draft = singleServer();
+    draft.servers.push({ id: 'legacy', address: '203.0.113.50', roles: ['test-panel'], adopted: [panel], ingress: 'external' });
+    draft.modules['test-panel'] = { auto_update: true };
+    draft.firewall.per_server = { legacy: { manage: true, ssh: { port: 2222 }, close_published: [{ port: 8080, proto: 'tcp' }] } };
+    const old = singleServer();
+    old.servers[0].roles = ['controller', 'ingress', 'test-sub'];
+    const c = run(old, draft);
+    expect(c.topology.modules['test-panel']).toEqual({ auto_update: true });
+    expect(c.warnings.join()).toContain('модуля test-panel');
+    expect(c.topology.firewall.per_server).toEqual(draft.firewall.per_server);
+  });
+
+  it('домены интерфейсов контроллера остаются нынешними', () => {
+    const draft = singleServer();
+    draft.domains.controller = 'orbit.new.example.com';
+    draft.domains.komodo = 'komodo.new.example.com';
+    expect(run(singleServer(), draft).topology.domains).toMatchObject({ controller: 'orbit.new.example.com', komodo: 'komodo.new.example.com' });
+    const reg = loadModules(resolve(import.meta.dirname, '../../../modules'));
+    const gatus = (domain: string) => { const t = singleServer(); t.servers[0].roles = ['controller', 'ingress', 'monitoring', 'monitoring-ui']; t.domains.monitoring = domain; return t; };
+    expect(run(gatus('old.example.com'), gatus('new.example.com'), { registry: reg }).topology.domains.monitoring).toBe('new.example.com');
   });
 
   it('роль сейчас принята, а в ревизии её ставил Orbit: ошибка', () => {
