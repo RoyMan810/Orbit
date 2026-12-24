@@ -30,6 +30,8 @@ import { registerTransfer, startTransferCleanup } from './backup/transfer.ts';
 import { registerVerify, startVerifyScheduler } from './backup/verify.ts';
 import { registerRestore, startRestore } from './backup/restore.ts';
 import { startUpdateChecker } from './updates/scheduler.ts';
+import { registerDrift, startDriftChecker } from './adoption/drift-check.ts';
+import type { StackApi } from './komodo/client.ts';
 import { reconcileInterrupted } from './backup/run.ts';
 import { reconcileKey } from './backup/key.ts';
 import { startRestoreWatcher, unitActive } from './setup/controller-restore.ts';
@@ -81,6 +83,8 @@ export async function buildApp(
   app.addHook('onClose', async () => { transferCleanup.stop(); verifier.stop(); });
   const updates = startUpdateChecker({ db, config, registry, log: app.log, komodoVersion: async () => (await (await serviceClient({ config })).getVersion()).version });
   app.addHook('onClose', async () => updates.stop());
+  const drift = startDriftChecker({ db, registry, log: app.log, client: async () => (await serviceClient({ config })) as unknown as StackApi });
+  app.addHook('onClose', async () => drift.stop());
   const notifier = startNotifier({ db, config, log: app.log, fetch: wizard.fetch });
   const deadman = startDeadman({ db, log: app.log });
   app.addHook('onClose', async () => { notifier.stop(); deadman.stop(); });
@@ -108,6 +112,7 @@ export async function buildApp(
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerAdoption(app, db, registry, makeClient, { secretsDir: config.secretsDir });
+  registerDrift(app, db, registry, makeClient);
   registerFirewall(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerIncidents(app, db, registry);
   registerBackups(app, { db, config, registry, log: app.log });

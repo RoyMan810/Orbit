@@ -14,7 +14,8 @@ import type { ClientFactory } from '../servers.ts';
 import type { Topology } from '../topology/types.ts';
 import { adoptedHealth, claimModule, closeWindow, DEFAULT_WINDOW_MIN, openWindow, UpdateRefusal, type Deployed, type UpdateDeps } from '../updates/module-update.ts';
 import { msg, shellQuote as q } from '../util.ts';
-import { adoptedStacks, discoverySalt, writeAdoptedEnv } from './stacks.ts';
+import { noteEnv } from './drift.ts';
+import { adoptedStacks, discoverySalt, readAdoptedEnv, writeAdoptedEnv } from './stacks.ts';
 import { changeInstall, CHANGED, inspect, said, type AdoptedInstall, type Change, type LiveInstall } from './version.ts';
 
 const TERMINAL = 'orbit-env';
@@ -109,6 +110,20 @@ export async function planEnv(d: UpdateDeps, stack: string, wanted: Record<strin
   return { plan, module: x.module, params: x.params, install, sum: live.sum, also, set };
 }
 
+/** «Вернуть»: значения, которые задавал Orbit; секреты берутся из Variable Komodo. */
+async function recorded(d: UpdateDeps, stack: string, names: string[]): Promise<Record<string, string>> {
+  const { module } = target(d, appliedTopology(d.db), stack);
+  const have = readAdoptedEnv(d.db)[stack] ?? {};
+  return Object.fromEntries(await Promise.all(names.map(async (name) => {
+    if (!Object.hasOwn(have, name)) throw new UpdateRefusal('unknown_param', `Параметр ${name} Orbit не задавал: возвращать нечего.`);
+    try {
+      return [name, have[name] ?? (await d.client.getVariable(variableName(module, name))).value];
+    } catch {
+      throw new UpdateRefusal('secret_unknown', `Значения ${name} нет в Komodo или Komodo не ответил: задайте его заново.`);
+    }
+  })));
+}
+
 export function startEnv(d: UpdateDeps, p: Prepared, author: string): { id: number; done: Promise<void> } {
   const release = claimModule(d.db, p.module);
   // значения секретов в подробности не попадают
@@ -154,6 +169,7 @@ async function execute(d: UpdateDeps, p: Prepared): Promise<Deployed> {
       return back.state === 'ok' ? { state: 'failed', detail: `${r.detail}. Прежний .env возвращён, контейнер ${c.main} работает с ним` } : { state: back.state, detail: `${r.detail}; прежний .env вернуть не удалось: ${back.detail}` };
     }
     const secret = (name: string) => !!p.params.find((x) => x.name === name)?.secret;
+    noteEnv(d.db, install, set);
     writeAdoptedEnv(d.db, install.stack, Object.fromEntries(Object.entries(set).map(([k, v]) => [k, secret(k) ? null : v])));
     for (const [k, v] of Object.entries(set)) {
       // текст ошибки Komodo не пересказывается: в нём может оказаться значение
@@ -183,12 +199,12 @@ export function registerAdoptedEnv(app: FastifyInstance, d: Omit<UpdateDeps, 'cl
     }
   });
 
-  app.post<Stack & { Body: { set: Record<string, string>; confirm?: boolean; hash?: string; confirm_dangerous?: boolean } }>('/api/adoption/env/:stack', {
-    schema: { body: { type: 'object', required: ['set'], additionalProperties: false, properties: { set: { type: 'object', minProperties: 1, additionalProperties: { type: 'string', maxLength: 1024 } }, confirm: { type: 'boolean' }, hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' } } } },
+  app.post<Stack & { Body: { set?: Record<string, string>; restore?: string[]; confirm?: boolean; hash?: string; confirm_dangerous?: boolean } }>('/api/adoption/env/:stack', {
+    schema: { body: { type: 'object', oneOf: [{ required: ['set'] }, { required: ['restore'] }], additionalProperties: false, properties: { set: { type: 'object', minProperties: 1, additionalProperties: { type: 'string', maxLength: 1024 } }, restore: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string' } }, confirm: { type: 'boolean' }, hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' } } } },
   }, async (request, reply) => {
     try {
       const deps: UpdateDeps = { ...d, client: d.clientFor(request.session!.jwt) };
-      const p = await planEnv(deps, request.params.stack, request.body.set);
+      const p = await planEnv(deps, request.params.stack, request.body.set ?? await recorded(deps, request.params.stack, request.body.restore!));
       if (!request.body.confirm) return { plan: p.plan };
       if (request.body.hash !== p.plan.hash) return reply.code(409).send({ error: 'plan_stale', message: 'План устарел, обновите.' });
       if (!request.body.confirm_dangerous) return reply.code(400).send({ error: 'confirm_dangerous', message: 'Контейнер будет пересоздан, нужно отдельное подтверждение.' });

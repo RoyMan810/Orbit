@@ -4,9 +4,11 @@ import type { FastifyInstance } from 'fastify';
 import { ajvText, createAjv } from '../ajv.ts';
 import { applyLock, loadRoleSecrets, readOrbitStacks, saveVariable } from '../apply/apply.ts';
 import type { Db } from '../db/index.ts';
+import { ORBIT_PREFIX } from '../firewall/desired.ts';
 import { observe } from '../firewall/observe.ts';
 import { hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
 import { addRevision } from '../journal.ts';
+import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { replaceRoleSecret } from '../monitoring/role-secrets.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
@@ -16,6 +18,7 @@ import { emptyTopology, isAdopted, storedTopology, type AdoptedProject, type Top
 import { msg } from '../util.ts';
 import { collect, type Discovery, type ProjectResult, type StaticInstall } from './discover.ts';
 import { domainsOf } from './match.ts';
+import { recordFailure } from './drift.ts';
 import { discoverySalt, readDiscovered, writeDiscovered, type DiscoveredServer } from './stacks.ts';
 
 export interface Candidate extends ProjectResult {
@@ -62,32 +65,85 @@ function entryOf(p: ProjectResult): AdoptedProject {
   };
 }
 
+/** Роли, стеки которых развернул Orbit, включая прерванное первое применение: в applied их ещё нет. */
+const orbitRoles = (db: Db, registry: ModuleRegistry) => {
+  const stacks = new Set(readOrbitStacks(db));
+  const t = storedTopology(db, 'applied');
+  return [...(t ? placedRoles(t, registry) : []), ...placedRoles(storedTopology(db, 'topology') ?? emptyTopology(), registry).filter((p) => stacks.has(`${p.server.id}-${p.name}`))].filter((p) => !isAdopted(p.server, p.name));
+};
+
+function candidates(db: Db, registry: ModuleRegistry, id: string, d: Discovery): Candidate[] {
+  const t = storedTopology(db, 'applied');
+  const own = orbitRoles(db, registry).filter((p) => p.server.id === id).flatMap((p) => p.role.stack ?? []);
+  return d.projects.map((p) => {
+    const adopted = !!t?.servers.find((s) => s.id === id)?.adopted?.some((a) => a.project === p.project);
+    const orbit = own.some((s) => s.project_name === p.project && s.run_directory === p.run_directory);
+    const twice = p.roles.find((r, i) => p.roles.findIndex((x) => x.role === r.role) !== i);
+    const base = { ...p, state: orbit ? 'orbit' as const : adopted ? 'adopted' as const : 'new' as const, domains: Object.fromEntries(p.roles.map((r) => [r.role, domainsOf(d.inventory, r.containers[0])])) };
+    if (p.status === 'unrecognized' || orbit) return { ...base, entry: null, refusal: null };
+    if (twice) return { ...base, entry: null, refusal: `в проекте несколько контейнеров роли ${twice.role}` };
+    const entry = entryOf(p);
+    const refusal = refusalOf(validEntry, entry as unknown as Record<string, unknown>);
+    return { ...base, entry: refusal ? null : entry, refusal };
+  });
+}
+
+function printOf(d: Discovery, p: ProjectResult): NonNullable<DiscoveredServer['projects'][number]['print']> {
+  const at = d.inventory.dirs[p.run_directory!];
+  const version = new Map(p.roles.map((r) => [r.containers[0], r.version]));
+  return {
+    containers: Object.fromEntries(d.inventory.containers.filter((c) => c.compose?.project === p.project).map((c) => [c.name, { service: c.compose!.service, image: c.image, id: c.image_id, version: version.get(c.name) ?? null }])),
+    files: Object.fromEntries(p.files.map((f) => [f, at?.files[f.startsWith('/') ? f : `${p.run_directory}/${f}`] ?? null])),
+    env: at?.dotenv ?? {},
+  };
+}
+
+function ufwOf(s: Awaited<ReturnType<typeof observe>>['state']): DiscoveredServer['ufw'] {
+  if (!s) return null;
+  const raw = (own: boolean) => s.rules.filter((r) => !!r.comment?.startsWith(ORBIT_PREFIX) === own).map((r) => r.raw).sort();
+  return { enabled: s.installed && s.enabled, foreign: raw(false), orbit: raw(true) };
+}
+
+export interface DiscoverDeps { db: Db; registry: ModuleRegistry; client: Pick<StackApi, 'executeTerminal' | 'getVariable' | 'listServers'>; hook?: RunOptions }
+
+/** Обнаружение (только чтение): итог для мастера, а запись для плана, сверки и экранов сохраняется. Неудача прежнюю запись не затирает. */
+export async function discoverServers(d0: DiscoverDeps, ids: string[]): Promise<ServerResult[]> {
+  const { db, registry, client, hook } = d0;
+  const topology = storedTopology(db, 'topology') ?? emptyTopology();
+  const applied = storedTopology(db, 'applied');
+  const prints = new Map<string, NonNullable<DiscoveredServer['projects'][number]['print']>>();
+  const state = new Map((await client.listServers()).map((s) => [s.name, s.info?.state]));
+  const result = await Promise.all(ids.map(async (id): Promise<ServerResult> => {
+    if (state.get(id) !== 'Ok') return { server: id, error: 'сервер не подключён или недоступен' };
+    const [found, firewall] = await Promise.all([collect(client, registry, topology, id, discoverySalt(db), hook), observe({ client, registry, topology, hookOptions: hook }, id)]);
+    if (!found.discovery) return { server: id, error: found.error };
+    const d = found.discovery;
+    for (const p of d.projects) if (p.project) prints.set(`${id}/${p.project}`, printOf(d, p));
+    const published = d.inventory.containers.filter((c) => c.status === 'running')
+      .flatMap((c) => c.ports.filter((p) => !/^(127\.|::1$)/.test(p.host_ip)).map((p) => ({ container: c.name, port: p.host_port, proto: p.proto })))
+      .filter((p, i, all) => all.findIndex((x) => x.container === p.container && x.port === p.port && x.proto === p.proto) === i); // IPv4 и IPv6
+    const taken = applied?.servers.find((s) => s.id === id)?.adopted_static ?? [];
+    return {
+      server: id, docker: d.inventory.docker, projects: candidates(db, registry, id, d), ingress: d.ingress, published, firewall,
+      static_installs: d.static_installs.map((x) => ({ ...x, state: taken.some((a) => a.role === x.role && a.root === x.root) ? 'adopted' as const : 'new' as const, refusal: refusalOf(validStatic, { role: x.role, root: x.root }) })),
+    };
+  }));
+  const at = new Date().toISOString();
+  writeDiscovered(db, Object.fromEntries(result.flatMap((r) => (r.error !== undefined ? [] : [[r.server, {
+    at, published: r.published,
+    projects: r.projects.map((p) => ({
+      name: p.project ?? p.containers[0], status: p.status, orbit: p.state === 'orbit', notes: [...new Set([...p.reasons, ...p.roles.flatMap((x) => x.differences)])],
+      roles: p.roles.map(({ role, version, built, floating }) => ({ role, version, built, floating })), entry: p.entry, refusal: p.refusal, print: prints.get(`${r.server}/${p.project}`),
+    })),
+    ufw: ufwOf(r.firewall.state),
+  } satisfies DiscoveredServer]]))));
+  for (const r of result) recordFailure(db, r.server, r.error ?? null);
+  return result;
+}
+
 export function registerAdoption(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: { hook?: RunOptions; secretsDir?: string } = {}) {
   const draft = (): Topology => storedTopology(db, 'topology') ?? emptyTopology();
   const applied = (): Topology | null => storedTopology(db, 'applied');
-
-  /** Роли, стеки которых развернул Orbit, включая прерванное первое применение: в applied их ещё нет. */
-  const orbitRoles = () => {
-    const stacks = new Set(readOrbitStacks(db));
-    const t = applied();
-    return [...(t ? placedRoles(t, registry) : []), ...placedRoles(draft(), registry).filter((p) => stacks.has(`${p.server.id}-${p.name}`))].filter((p) => !isAdopted(p.server, p.name));
-  };
-
-  function candidates(id: string, d: Discovery): Candidate[] {
-    const t = applied();
-    const own = orbitRoles().filter((p) => p.server.id === id).flatMap((p) => p.role.stack ?? []);
-    return d.projects.map((p) => {
-      const adopted = !!t?.servers.find((s) => s.id === id)?.adopted?.some((a) => a.project === p.project);
-      const orbit = own.some((s) => s.project_name === p.project && s.run_directory === p.run_directory);
-      const twice = p.roles.find((r, i) => p.roles.findIndex((x) => x.role === r.role) !== i);
-      const base = { ...p, state: orbit ? 'orbit' as const : adopted ? 'adopted' as const : 'new' as const, domains: Object.fromEntries(p.roles.map((r) => [r.role, domainsOf(d.inventory, r.containers[0])])) };
-      if (p.status === 'unrecognized' || orbit) return { ...base, entry: null, refusal: null };
-      if (twice) return { ...base, entry: null, refusal: `в проекте несколько контейнеров роли ${twice.role}` };
-      const entry = entryOf(p);
-      const refusal = refusalOf(validEntry, entry as unknown as Record<string, unknown>);
-      return { ...base, entry: refusal ? null : entry, refusal };
-    });
-  }
 
   app.get('/api/adoption', async (request) => {
     const names = new Set((await makeClient(request.session!.jwt).listVariables()).map((v) => v.name));
@@ -108,7 +164,7 @@ export function registerAdoption(app: FastifyInstance, db: Db, registry: ModuleR
     // eslint-disable-next-line no-control-regex
     if (/[\u0000-\u001f\u007f]/.test(value)) return reply.code(400).send({ error: 'secret_invalid', message: 'В значении есть перевод строки или другой управляющий символ.' });
     const t = applied();
-    if (orbitRoles().some((p) => p.moduleId === module && p.name === spec.role)) {
+    if (orbitRoles(db, registry).some((p) => p.moduleId === module && p.name === spec.role)) {
       return reply.code(409).send({ error: 'orbit_managed', message: `Роль ${spec.role} развернул Orbit: этот секрет он выпустил сам, заменять его здесь нельзя.` });
     }
     // применение читает и записывает те же секреты: замена посреди него могла бы потеряться
@@ -132,28 +188,7 @@ export function registerAdoption(app: FastifyInstance, db: Db, registry: ModuleR
     schema: { body: { type: 'object', required: ['servers'], additionalProperties: false, properties: { servers: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string' } } } } },
   }, async (request) => {
     const client = makeClient(request.session!.jwt);
-    const topology = draft();
-    const state = new Map((await client.listServers()).map((s) => [s.name, s.info?.state]));
-    const result = await Promise.all(request.body.servers.map(async (id): Promise<ServerResult> => {
-      if (state.get(id) !== 'Ok') return { server: id, error: 'сервер не подключён или недоступен' };
-      const [found, firewall] = await Promise.all([collect(client, registry, topology, id, discoverySalt(db), opts.hook), observe({ client, registry, topology, hookOptions: opts.hook }, id)]);
-      if (!found.discovery) return { server: id, error: found.error };
-      const d = found.discovery;
-      const published = d.inventory.containers.filter((c) => c.status === 'running')
-        .flatMap((c) => c.ports.filter((p) => !/^(127\.|::1$)/.test(p.host_ip)).map((p) => ({ container: c.name, port: p.host_port, proto: p.proto })))
-        .filter((p, i, all) => all.findIndex((x) => x.container === p.container && x.port === p.port && x.proto === p.proto) === i); // IPv4 и IPv6
-      const taken = applied()?.servers.find((s) => s.id === id)?.adopted_static ?? [];
-      return {
-        server: id, docker: d.inventory.docker, projects: candidates(id, d), ingress: d.ingress, published, firewall,
-        static_installs: d.static_installs.map((x) => ({ ...x, state: taken.some((a) => a.role === x.role && a.root === x.root) ? 'adopted' as const : 'new' as const, refusal: refusalOf(validStatic, { role: x.role, root: x.root }) })),
-      };
-    }));
-    const at = new Date().toISOString();
-    writeDiscovered(db, Object.fromEntries(result.flatMap((r) => (r.error !== undefined ? [] : [[r.server, {
-      at, published: r.published,
-      projects: r.projects.map((p) => ({ name: p.project ?? p.containers[0], status: p.status, orbit: p.state === 'orbit', notes: [...new Set([...p.reasons, ...p.roles.flatMap((x) => x.differences)])], roles: p.roles.map(({ role, version, built }) => ({ role, version, built })) })),
-    } satisfies DiscoveredServer]]))));
-    return { servers: result };
+    return { servers: await discoverServers({ db, registry, client, hook: opts.hook }, request.body.servers) };
   });
 
   /** Хуки adopt принятых ролей сохранённого черновика: права токена и данные панели до построения плана. */

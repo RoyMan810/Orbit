@@ -106,12 +106,12 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
   );
 
   /** Принятая роль: закрепить работающую версию (образ, собранный на сервере, заменяется опубликованным той же версии). */
-  app.post<{ Body: { module: string; image: string; stack: string; confirm?: boolean; hash?: string; confirm_dangerous?: boolean } }>(
+  app.post<{ Body: { module: string; image: string; stack: string; restore?: boolean; confirm?: boolean; hash?: string; confirm_dangerous?: boolean } }>(
     '/api/updates/pin',
     { schema: { body: { type: 'object', required: ['module', 'image', 'stack'], additionalProperties: false, properties: {
-      module: { type: 'string' }, image: { type: 'string' }, stack: { type: 'string', minLength: 1 }, confirm: { type: 'boolean' }, hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' },
+      module: { type: 'string' }, image: { type: 'string' }, stack: { type: 'string', minLength: 1 }, restore: { type: 'boolean' }, confirm: { type: 'boolean' }, hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' },
     } } } },
-    (request, reply) => planOrRun(request, reply, { module: request.body.module, image: request.body.image, stack: request.body.stack }, request.body),
+    (request, reply) => planOrRun(request, reply, { module: request.body.module, image: request.body.image, stack: request.body.stack, restore: request.body.restore }, request.body),
   );
 
   app.delete<{ Params: { id: string }; Querystring: { confirm?: string; hash?: string; confirm_dangerous?: string } }>('/api/updates/pins/:id', async (request, reply) => {

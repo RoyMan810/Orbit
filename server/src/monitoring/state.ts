@@ -1,6 +1,7 @@
 // Итоги по связям для экрана Каскады: C1/C2/C3 по точкам (ADR 0006).
 import type { Db } from '../db/index.ts';
 import type { Ctx } from '../incidents/engine.ts';
+import { getSetting } from '../setup/index.ts';
 import { getPointStatuses, probeMessage, probeSkipped } from './statuses.ts';
 
 export type LinkState = 'ok' | 'fail' | 'skipped' | 'unknown';
@@ -12,6 +13,9 @@ export interface LinkCheckState {
 }
 export interface LinkSummary { link: string; checks: LinkCheckState[] }
 
+/** Почему проба связи C2 не выполняется: связь -> причина от хука checks; пишет цикл мониторинга. */
+export const PROBE_SKIPPED = 'monitoring.probe_skipped';
+
 interface CheckRow { id: string; source: string; object: string; depends: string; title: string; gatus_key: string | null; points: string }
 interface SigRow { check_id: string; point: string; state: 'ok' | 'fail' | 'unknown'; message: string; changed_at: string }
 
@@ -20,6 +24,7 @@ export function linksState(db: Db, ctx: Ctx): LinkSummary[] {
   const checks = db.prepare("SELECT id, source, object, depends, title, gatus_key, points FROM checks WHERE object LIKE 'link:%' ORDER BY object, id").all() as unknown as CheckRow[];
   const sigs = db.prepare('SELECT check_id, point, state, message, changed_at FROM signals').all() as unknown as SigRow[];
   const openObjects = new Set((db.prepare("SELECT object FROM incidents WHERE state IN ('open', 'absorbed')").all() as { object: string }[]).map((r) => r.object));
+  const reasons = JSON.parse(getSetting(db, PROBE_SKIPPED) ?? '{}') as Record<string, string>;
   const out = new Map<string, LinkSummary>();
   for (const c of checks) {
     const kind = /(?:^|\.)(c[123])(?:\.|$)/.exec(c.id)?.[1] as LinkCheckState['kind'] | undefined;
@@ -34,7 +39,7 @@ export function linksState(db: Db, ctx: Ctx): LinkSummary[] {
       const probe = c.source === 'gatus' ? getPointStatuses(point, 10 * ctx.defaults.interval_s * 1000, ctx.now.getTime())?.find((x) => x.key === c.gatus_key) : undefined;
       let state: LinkState = s?.state ?? 'unknown';
       if ((state === 'fail' && skipped) || (state === 'ok' && probeSkipped(probe))) state = 'skipped';
-      return { point, state, message: s?.message || probeMessage(probe), at: s?.changed_at ?? null };
+      return { point, state, message: s?.message || probeMessage(probe) || (kind === 'c2' && state !== 'ok' && Object.hasOwn(reasons, link) ? reasons[link] : ''), at: s?.changed_at ?? null };
     });
     const entry = out.get(link) ?? { link, checks: [] };
     entry.checks.push({ kind, check_id: c.id, title: c.title, points });

@@ -16,10 +16,10 @@ interface UPlan {
   notes: string[]; steps: { id: string; stack: string; summary: string; diff?: string; dangerous: boolean }[]; hash: string;
 }
 /** Что именно делаем: обновление образа до тега, снятие закрепления или закрепление работающей версии принятой установки. */
-type Job = { kind: 'update'; module: string; image: string; tag: string; digest: string | null; verified: boolean } | { kind: 'unpin'; module: string; image: string; pinId: number } | { kind: 'pin'; module: string; image: string; stack: string };
+type Job = { kind: 'update'; module: string; image: string; tag: string; digest: string | null; verified: boolean } | { kind: 'unpin'; module: string; image: string; pinId: number } | { kind: 'pin'; module: string; image: string; stack: string; restore?: boolean };
 
 /** План -> подтверждение (непроверенная версия и опасные шаги отдельно) -> ход процедуры. */
-function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
+export function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
   const [plan, setPlan] = useState<UPlan | null>(null);
   const [unverifiedOk, setUnverifiedOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -30,7 +30,7 @@ function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
       const q = confirm ? `?confirm=true&hash=${confirm.hash}${confirm.dangerous ? '&confirm_dangerous=true' : ''}` : '';
       return api<{ plan?: UPlan; procedure_id?: number }>(`/api/updates/pins/${job.pinId}${q}`, 'DELETE');
     }
-    const what = job.kind === 'pin' ? { stack: job.stack } : { tag: job.tag, ...(job.digest ? { digest: job.digest } : {}), ...(needUnverified ? { confirm_unverified: true } : {}) };
+    const what = job.kind === 'pin' ? { stack: job.stack, ...(job.restore ? { restore: true } : {}) } : { tag: job.tag, ...(job.digest ? { digest: job.digest } : {}), ...(needUnverified ? { confirm_unverified: true } : {}) };
     return api<{ plan?: UPlan; procedure_id?: number }>(job.kind === 'pin' ? '/api/updates/pin' : '/api/updates', 'POST', {
       module: job.module, image: job.image, ...what,
       ...(confirm ? { confirm: true, hash: confirm.hash, ...(confirm.dangerous ? { confirm_dangerous: true } : {}) } : {}),
@@ -57,7 +57,7 @@ function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
   const dangerous = plan?.steps.filter((s) => s.dangerous) ?? [];
   return (
     <div style={{ border: '1px solid #888', padding: 12, margin: '8px 0' }}>
-      <strong>{job.kind === 'unpin' ? t.unpinTitle : job.kind === 'pin' ? t.pinTitle : t.planTitle}: {job.module} / {job.image}</strong>
+      <strong>{job.kind === 'unpin' ? t.unpinTitle : job.kind === 'pin' ? (job.restore ? t.restoreTitle : t.pinTitle) : t.planTitle}: {job.module} / {job.image}</strong>
       {needUnverified && !plan && (
         <p role="alert"><label><input type="checkbox" checked={unverifiedOk} onChange={(e) => setUnverifiedOk(e.target.checked)} /> {t.unverified}. {t.confirmUnverified}</label>{' '}
           <button disabled={!unverifiedOk} onClick={() => void show()}>{text.backups.showPlan}</button></p>

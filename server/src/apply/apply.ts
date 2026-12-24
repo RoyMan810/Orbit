@@ -2,6 +2,7 @@
 import { request } from 'node:https';
 import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
+import { dropBaseline, fillBaseline, noteFirewall } from '../adoption/drift.ts';
 import { applyAdopt, applyRelease, readAdoptedStacks, sameInstall, snapshotProject, type Snapshot } from '../adoption/stacks.ts';
 import { applyFirewall, type FirewallApplyDeps } from '../firewall/apply.ts';
 import { runCheck } from '../firewall/check.ts';
@@ -275,9 +276,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     switch (s.kind) {
       case 'stack.adopt':
         await applyAdopt(d, s, snapshots!.get(s.stack)!);
+        fillBaseline(db, d.topology, s.stack);
         return;
       case 'stack.release':
-        return await applyRelease(d, s, snapshots!.get(s.stack) ?? null);
+        return await applyRelease(d, s, snapshots!.get(s.stack) ?? null).then((note) => (dropBaseline(db, d.topology, s.stack, s.server), note));
       case 'variable.create': {
         const value = produced.get(data.name as string);
         if (value === undefined) throw new PlanError(`Хук install не вернул значение секрета ${String(data.secret)} (нужна роль с хуком install)`);
@@ -339,6 +341,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       }
       case 'firewall.apply':
         await applyFirewall({ client, registry, topology: d.topology, confirm: d.firewallConfirm, note: (message) => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message }) }, s);
+        noteFirewall(db, s.server);
         // Момент после фактического применения правил: результаты Gatus старше него (при прежних правилах) для проверки снаружи не годятся.
         // +30 с запаса: часы точки (время результата Gatus) и контроллера могут расходиться, а результат прежних правил не должен пройти как новый.
         db.prepare('INSERT INTO firewall_apply (server, started_at) VALUES (?, ?) ON CONFLICT (server) DO UPDATE SET started_at = excluded.started_at').run(s.server, new Date(Date.now() + 30_000).toISOString());

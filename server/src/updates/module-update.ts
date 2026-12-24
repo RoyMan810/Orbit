@@ -1,8 +1,9 @@
 // Процедура обновления модуля (ТЗ 13, A9, ADR 0007): одна для кнопки и автообновления.
 // совместимость -> окно обслуживания -> бэкап pre_update -> upgrade_pre -> закрепление и выкатка -> health (хук и Docker) -> upgrade_post -> окно закрыто.
 import { createHash } from 'node:crypto';
-import { changeOf, changeVersion, foreignRefusal, inspect, installsOf, manualCommand, overrideFile, versionToPin, type AdoptedChange, type ChangeResult, type LiveInstall } from '../adoption/version.ts';
-import { adoptedStacks, OVERRIDE } from '../adoption/stacks.ts';
+import { changeOf, changeVersion, foreignRefusal, inspect, installsOf, manualCommand, overrideFile, tagOf, versionToPin, type AdoptedChange, type ChangeResult, type LiveInstall } from '../adoption/version.ts';
+import { imageRef } from '../adoption/match.ts';
+import { adoptedStacks, OVERRIDE, readAdoptedPins } from '../adoption/stacks.ts';
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
 import { applyLock, runApply } from '../apply/apply.ts';
@@ -63,6 +64,8 @@ export interface UpdateRequest {
   digest?: string;
   /** Принятый стек: закрепить версию, которая на нём сейчас работает (tag и digest не передаются). */
   stack?: string;
+  /** Вместе со stack: не закрепить работающую версию, а вернуть закреплённую (расхождение, ТЗ 15). */
+  restore?: boolean;
   confirm_unverified?: boolean;
   /** Автообновление: непроверенные версии не ставит никогда. */
   auto?: boolean;
@@ -127,7 +130,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   // до первого изменения чужой установки нужна копия: роль с данными, которые Orbit скопировать не может, не меняется
   for (const i of adopted) if (!i.refusal && d.registry.get(req.module)!.roles[i.role].backup && !placedRoles(t, d.registry).some((p) => p.server.id === i.server && p.name === i.role && p.role.backup)) i.refusal = 'Orbit не может сделать копию её данных: база не определена';
   let to = { tag: lock.tag, digest: lock.digest };
-  if (pinning) to = await pinTarget(d, req, adopted[0]);
+  if (pinning) to = req.restore ? restoreTarget(d, req, adopted[0]) : await pinTarget(d, req, adopted[0]);
   else if (!unpin) {
     const tag = req.tag!;
     if (isFloating(tag) && !mod.allow_latest) throw new UpdateRefusal('floating_tag', `Тег ${tag} плавающий: он допустим только при allow_latest модуля.`);
@@ -192,7 +195,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
     const role = d.registry.get(req.module)!.roles[i.role];
     steps.push({
       id: `${i.stack}:adopted.version`, stack: i.stack, dangerous: !!role.restart_dangerous || !!role.migrates_on_start || i.live!.built,
-      summary: `${pinning ? (i.live!.built ? 'Заменить образ, собранный на сервере, опубликованным той же версии' : 'Закрепить работающую версию') : 'Сменить закреплённую версию'} в ${i.entry.run_directory}/${OVERRIDE} и передеплоить проект ${i.project}: контейнер ${c.main} будет пересоздан. Если compose-файлы или .env меняли после последнего запуска, эти изменения тоже вступят в силу`,
+      summary: `${req.restore ? 'Вернуть версию, закреплённую в Orbit,' : pinning ? (i.live!.built ? 'Заменить образ, собранный на сервере, опубликованным той же версии' : 'Закрепить работающую версию') : 'Сменить закреплённую версию'} в ${i.entry.run_directory}/${OVERRIDE} и передеплоить проект ${i.project}: контейнер ${c.main} будет пересоздан. Если compose-файлы или .env меняли после последнего запуска, эти изменения тоже вступят в силу`,
       diff: unifiedDiff(c.before ? overrideFile(c.service, c.image, c.before) : '', overrideFile(c.service, c.image, to), 'сейчас', 'будет'),
     });
     const command = manualCommand(i.entry);
@@ -201,8 +204,8 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   left.push(...missingDataWarnings(t, d.registry).filter((w) => change.some((i) => w.startsWith(`Роль ${i.role} на сервере ${i.server}:`))));
   const github = d.registry.get(req.module)!.updates?.sources.find((s) => s.image === req.image)?.github;
   if (change.length && !pinning && github) left.push(`Если новая версия требует изменить compose-файл или .env, Orbit этого не делает: проверьте описание релиза, https://github.com/${github}/releases`);
-  const all = [...stacks.map((s) => ({ stack: s.name, server: s.server, role: s.role, migrates_on_start: migrates(d, s.module, s.role) })), ...change.map((i) => ({ stack: i.stack, server: i.server, role: i.role, migrates_on_start: !pinning && migrates(d, req.module, i.role) }))];
-  const from = stacks.length ? { tag: cur.tag, digest: cur.digest } : pinning ? { tag: change[0].live!.built ? `${change[0].live!.version} (собран на сервере)` : to.tag, digest: change[0].live!.digest ?? '' } : { tag: change[0].pin!.tag, digest: change[0].pin!.digest };
+  const all = [...stacks.map((s) => ({ stack: s.name, server: s.server, role: s.role, migrates_on_start: migrates(d, s.module, s.role) })), ...change.map((i) => ({ stack: i.stack, server: i.server, role: i.role, migrates_on_start: (!pinning || !!req.restore) && migrates(d, req.module, i.role) }))];
+  const from = stacks.length ? { tag: cur.tag, digest: cur.digest } : pinning ? { tag: change[0].live!.built ? `${change[0].live!.version} (собран на сервере)` : req.restore ? change[0].live!.version ?? (imageRef(change[0].live!.image).tag || 'latest') : to.tag, digest: change[0].live!.digest ?? '' } : { tag: change[0].pin!.tag, digest: change[0].pin!.digest };
   const backupServers = [...new Set(placedRoles(t, d.registry).filter((p) => p.moduleId === req.module && p.role.backup && all.some((s) => s.server === p.server.id && s.role === p.name)).map((p) => p.server.id))];
   const out = {
     module: req.module, image: req.image, from, to, unpin, verified, role: lock.role ?? '',
@@ -235,6 +238,21 @@ async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | und
   }
   if (i.foreign) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${foreignRefusal(i, req.image, { tag: v.tag, digest })}`);
   return { tag: v.tag, digest };
+}
+
+/** «Вернуть»: закреплённая версия вместо той, что запустили мимо Orbit. */
+function restoreTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | undefined): { tag: string; digest: string } {
+  const pin = req.stack ? readAdoptedPins(d.db)[req.stack] : undefined;
+  if (!i || pin?.image !== req.image) throw new UpdateRefusal('no_stacks', `Orbit не закреплял версию ${req.image} у стека ${req.stack}: возвращать нечего.`);
+  if (i.refusal) throw new UpdateRefusal('adopted', `Вернуть версию нельзя: ${i.refusal}.`);
+  if (i.pin) throw new UpdateRefusal('already_pinned', `Закреплённая версия ${pin.tag} уже работает.`);
+  if (i.foreign) throw new UpdateRefusal('adopted', `Вернуть версию нельзя: ${foreignRefusal(i, req.image, pin)}`);
+  // базу более новая версия уже перевела на свою схему: прежний образ на ней не запускают
+  if (migrates(d, req.module, i.role) && i.live!.digest !== pin.digest) {
+    const now = i.live!.version && tagOf(d.registry, req.module, req.image, i.live!.version);
+    if (!now || isOlder(pin.tag, now)) throw new UpdateRefusal('downgrade', `Вернуть версию ${pin.tag} нельзя: сейчас работает ${now ? `более новая ${now}` : 'версия, номер которой неизвестен'}, и она могла изменить базу данных. Закрепите работающую версию или восстановите данные из копии, снятой до смены версии.`);
+  }
+  return { tag: pin.tag, digest: pin.digest };
 }
 
 const running = new Set<string>();

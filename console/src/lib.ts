@@ -195,6 +195,15 @@ export function adoptRoles(t: Topology, modules: ModuleInfo[], serverId: string,
   for (const { role, key } of exposes) if (!next.domains[key] && domains[role]?.length === 1) next = setDomain(next, key, domains[role][0]);
   return next;
 }
+/** Расхождение принятой установки (GET /api/adoption/drift). */
+export interface DriftItem { id: string; project: string | null; stack: string | null; text: string; accept: 'record' | 'draft' | 'repin' | null; restore: 'env' | 'pin' | 'plan' | null; entry?: AdoptedEntry; pin?: { module: string; image: string } }
+export interface ServerDrift { server: string; at: string | null; error: { at: string; message: string } | null; items: DriftItem[]; risks: string[] }
+
+/** «Принять» новый состав проекта: запись меняется в черновике, действует после плана. */
+export const replaceAdopted = (t: Topology, serverId: string, entry: AdoptedEntry): Topology => ({
+  ...t, servers: t.servers.map((s) => (s.id !== serverId ? s : { ...s, adopted: s.adopted?.map((a) => (a.project === entry.project ? entry : a)) })),
+});
+
 export const setLevel = (t: Topology, serverId: string, project: string, level: AdoptedEntry['level']): Topology => ({
   ...t, servers: t.servers.map((s) => (s.id === serverId ? { ...s, adopted: s.adopted?.map((a) => (a.project === project ? { ...a, level } : a)) } : s)),
 });

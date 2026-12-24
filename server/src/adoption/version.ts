@@ -24,7 +24,7 @@ export function installsOf(t: Topology, registry: ModuleRegistry, module: string
   return adoptedStacks(t).flatMap(({ stack, server, project, entry }) => Object.keys(entry.roles).filter((r) => roles.includes(r)).map((role) => ({ stack, server, project, role, entry })));
 }
 
-const tagOf = (registry: ModuleRegistry, module: string, image: string, version: string) =>
+export const tagOf = (registry: ModuleRegistry, module: string, image: string, version: string) =>
   `${registry.get(module)?.updates?.sources.find((s) => s.image === image)?.tag_prefix ?? ''}${version.replace(/^v/, '')}`;
 
 /** Для экрана и проверки версий: закрепление, а без него версия из последнего обнаружения. Обнаружение новее закрепления и видит другое: drifted. */

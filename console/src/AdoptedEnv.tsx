@@ -8,8 +8,8 @@ const t = text.env;
 interface Param { name: string; title: string; values?: string[]; secret?: boolean; note?: string; value: string | null; set: boolean; stale: boolean }
 interface EnvPlan { window_minutes: number; notes: string[]; steps: { id: string; summary: string; diff: string }[]; hash: string }
 
-/** Параметры .env принятой установки: форма из манифеста модуля, план, подтверждение, ход процедуры. */
-export function AdoptedEnv({ stack, onClose }: { stack: string; onClose: () => void }) {
+/** Параметры .env принятой установки: форма из манифеста модуля (restore: вернуть значения, заданные Orbit, без формы), план, подтверждение, ход процедуры. */
+export function AdoptedEnv({ stack, restore, onClose }: { stack: string; restore?: string[]; onClose: () => void }) {
   const [data, setData] = useState<{ refusal: string | null; params: Param[] } | null>(null);
   const [form, setForm] = useState<Record<string, string>>({});
   const [plan, setPlan] = useState<EnvPlan | null>(null);
@@ -23,12 +23,11 @@ export function AdoptedEnv({ stack, onClose }: { stack: string; onClose: () => v
     setPlan(null);
     api<{ refusal: string | null; params: Param[] }>(url).then(setData, (e: Error) => setErr(e.message));
   };
-  useEffect(load, [url]);
   const post = async (confirm: boolean) => {
     setErr(null);
     setBusy(true);
     try {
-      const r = await api<{ plan?: EnvPlan; procedure_id?: number }>(url, 'POST', { set: form, ...(confirm ? { confirm: true, confirm_dangerous: true, hash: plan!.hash } : {}) });
+      const r = await api<{ plan?: EnvPlan; procedure_id?: number }>(url, 'POST', { ...(restore ? { restore } : { set: form }), ...(confirm ? { confirm: true, confirm_dangerous: true, hash: plan!.hash } : {}) });
       if (r.plan) setPlan(r.plan);
       if (r.procedure_id) setProc(r.procedure_id);
     } catch (e) {
@@ -42,6 +41,7 @@ export function AdoptedEnv({ stack, onClose }: { stack: string; onClose: () => v
       setBusy(false);
     }
   };
+  useEffect(() => { if (restore) void post(false); else load(); }, [url]);
   // поле вернули к прежнему значению: в запрос оно не входит
   const edit = (p: Param, v: string) => {
     setPlan(null);
@@ -50,9 +50,9 @@ export function AdoptedEnv({ stack, onClose }: { stack: string; onClose: () => v
   };
   return (
     <section style={{ border: '1px solid #888', padding: 12, margin: '8px 0' }}>
-      <strong>{t.title}: {stack}</strong>
+      <strong>{restore ? t.restoreTitle(restore) : t.title}: {stack}</strong>
       {err && <p role="alert">{err}</p>}
-      {!data && !err && <p>{t.loading}</p>}
+      {!data && !plan && !err && <p>{t.loading}</p>}
       {data?.refusal && <p role="alert">{t.refused}: {data.refusal}</p>}
       {data && !data.refusal && proc === null && (
         <form onSubmit={(e) => { e.preventDefault(); void post(false); }}>

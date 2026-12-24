@@ -29,7 +29,17 @@ export interface DiscoveredServer {
   /** Порты, опубликованные Docker не только на loopback. */
   published: { container: string; port: number; proto: string }[];
   /** orbit: стек развёрнут Orbit. notes: причины «частично» и отличия от инструкции. */
-  projects: { name: string; status: 'recognized' | 'partial' | 'unrecognized'; orbit: boolean; notes: string[]; roles?: { role: string; version: string | null; built: boolean }[] }[];
+  projects: {
+    name: string; status: 'recognized' | 'partial' | 'unrecognized'; orbit: boolean; notes: string[];
+    roles?: { role: string; version: string | null; built: boolean; floating?: boolean }[];
+    /** Запись для топологии; null: принять нельзя, причина в refusal. */
+    entry?: AdoptedProject | null;
+    refusal?: string | null;
+    /** Для сверки (drift.ts): образы контейнеров, хеши compose-файлов (null: файла нет) и значений .env. */
+    print?: { containers: Record<string, { service: string; image: string; id: string; version: string | null }>; files: Record<string, string | null>; env: Record<string, string> };
+  }[];
+  /** Правила UFW как их печатает ufw; null: прочитать не удалось. */
+  ufw?: { enabled: boolean; foreign: string[]; orbit: string[] } | null;
 }
 const DISCOVERED = 'adoption.discovered';
 export const readDiscovered = (db: Db): Record<string, DiscoveredServer> => JSON.parse(getSetting(db, DISCOVERED) ?? '{}') as Record<string, DiscoveredServer>;

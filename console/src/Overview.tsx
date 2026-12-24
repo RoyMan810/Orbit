@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.ts';
-import { countUpdates, needsDecision, r8Issues, type Incident, type Issue, type UpdateModule } from './lib.ts';
+import { countUpdates, needsDecision, r8Issues, type Incident, type ServerDrift, type Issue, type UpdateModule } from './lib.ts';
 import { IssueItem } from './Issues.tsx';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
@@ -17,6 +17,7 @@ export function Overview() {
   const [split, setSplit] = useState<SplitCheck[]>([]);
   const [warns, setWarns] = useState<{ code: string; message: string }[]>([]);
   const [mods, setMods] = useState<UpdateModule[]>([]);
+  const [drift, setDrift] = useState<ServerDrift[]>([]);
   const [err, setErr] = useState<string | null>(null);
   // блок, чей запрос не удался, показывает «не загружено», а не «нет предупреждений»
   const [failed, setFailed] = useState<Record<string, boolean>>({});
@@ -27,6 +28,7 @@ export function Overview() {
     api<{ issues: Issue[] }>('/api/draft').then((d) => setR8(r8Issues(d.issues)), bad('r8'));
     api<{ warnings: { code: string; message: string }[] }>('/api/backups/warnings').then((w) => setWarns(w.warnings), bad('warns'));
     api<{ modules: UpdateModule[] }>('/api/updates').then((u) => setMods(u.modules), bad('mods'));
+    api<{ servers: ServerDrift[] }>('/api/adoption/drift').then((d) => setDrift(d.servers), bad('drift'));
   }, []);
   const avail = countUpdates(mods);
   const w = text.overviewWarn;
@@ -37,6 +39,12 @@ export function Overview() {
       <p>{open === null ? (err ? '—' : text.loading) : t.openIncidents(open)} <Link href="/incidents">{t.toIncidents}</Link></p>
       <h3>{t.split}</h3>
       {failed.split ? <p role="alert">{t.notLoaded}</p> : split.length ? <ul>{split.map((c) => <li key={c.id}>{t.splitItem(c.title, c.signals.filter((x) => x.state === 'fail').map((x) => x.point))}</li>)}</ul> : <p>{t.noSplit}</p>}
+      <h3>{t.adopted}</h3>
+      {failed.drift ? <p role="alert">{t.notLoaded}</p> : drift.length ? <ul>{drift.map((d) => (
+        <li key={d.server}>{d.server}: {d.error ? <strong role="alert">{text.drift.failed(new Date(d.error.at).toLocaleString('ru-RU'), d.error.message)}</strong> : !d.at ? text.drift.never : null}{' '}
+          {d.at && <>{d.items.length ? <strong>{text.drift.count(d.items.length)}</strong> : !d.error && text.drift.none} <small>({text.drift.asOf(new Date(d.at).toLocaleString('ru-RU'))})</small></>}
+          {d.risks.length > 0 && <ul>{d.risks.map((r) => <li key={r}>{r}</li>)}</ul>}
+        </li>))}</ul> : <p>{text.drift.noAdopted}</p>} <Link href="/servers">{text.drift.toServers}</Link>
       <h3>{w.backups}</h3>
       {failed.warns ? <p role="alert">{t.notLoaded}</p> : warns.length ? <ul>{warns.map((x, n) => <li key={n}>{x.message}{x.code === 'no_key' && <> <Link href="/settings">{w.toSettings}</Link></>}</li>)}</ul> : <p>{w.none}</p>} <Link href="/backups">{w.toBackups}</Link>
       <h3>{w.updates}</h3>

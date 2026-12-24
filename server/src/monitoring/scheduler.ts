@@ -13,6 +13,8 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { appliedTopology, type Topology } from '../topology/types.ts';
 import { MASKED, readRoleSecrets } from './role-secrets.ts';
+import { setSetting } from '../setup/index.ts';
+import { PROBE_SKIPPED } from './state.ts';
 import { fetchStatuses, setPointStatuses } from './statuses.ts';
 import { msg } from '../util.ts';
 
@@ -85,6 +87,7 @@ async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) 
   const noSecrets: string[] = [];
   // полный цикл: каждый хук checks выполнен и ответил ok; только тогда отсутствие сигнала значит, что проверки больше нет
   let complete = true;
+  const skipped: Record<string, string> = {};
   for (const p of placedRoles(t, o.registry)) {
     const m = p.moduleId ? o.registry.get(p.moduleId) : undefined;
     if (!m?.hooks?.checks || !p.role.stack) continue;
@@ -109,11 +112,13 @@ async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) 
       if (res.status === 'fail') complete = false;
       if (res.status === 'fail') o.log.warn({ module: m.id, role: p.name }, `мониторинг: хук checks отказал: ${res.message ?? ''}`);
       out.push(...(res.checks?.signals ?? []));
+      for (const x of res.checks?.probe_skipped ?? []) skipped[x.link] = x.reason;
     } catch (e) {
       complete = false;
       o.log.warn({ module: m.id, role: p.name, err: msg(e) }, 'мониторинг: хук checks не выполнен');
     }
   }
+  if (complete) setSetting(o.db, PROBE_SKIPPED, JSON.stringify(skipped));
   return { signals: out, noSecrets, complete };
 }
 

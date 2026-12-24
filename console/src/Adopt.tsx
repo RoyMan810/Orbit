@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, saveDraft, useDraft, ApiError } from './api.ts';
 import { AdoptedEnv } from './AdoptedEnv.tsx';
+import { Drift } from './Drift.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { adoptRoles, domainKeys, manageRefusal, removeRole, restoreAdopted, roleTaken, setDomain, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Issue, type ModuleInfo, type Topology } from './lib.ts';
 import { Link, navigate } from './nav.tsx';
@@ -246,6 +247,7 @@ export function AdoptedList() {
           </tbody>
         </table>
       ))}
+      {data && live.length > 0 && <Drift draft={data.topology} change={change} />}
       {env && <AdoptedEnv key={env} stack={env} onClose={() => setEnv(null)} />}
     </>
   );

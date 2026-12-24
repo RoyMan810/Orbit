@@ -252,6 +252,27 @@ describe('состояние связей', () => {
     expect(linksState(db, ctx)[0].checks[0].points[0].state).toBe('skipped');
   });
 
+  it('пропущенная C2 показывает причину от хука, пока хук её называет', async () => {
+    const mods = mkdtempSync(join(tmpdir(), 'orbit-mon-mods-'));
+    try {
+      cpSync(join(root, 'server/test/fixtures/modules/test-dummy'), join(mods, 'test-dummy'), { recursive: true });
+      writeFileSync(join(mods, 'package.json'), '{"type":"module"}');
+      const f = join(mods, 'test-dummy/module.yaml');
+      writeFileSync(f, readFileSync(f, 'utf8').replace('  health: hooks/health.ts', '  health: hooks/health.ts\n  checks: hooks/checks.ts'));
+      setApplied({ servers: [{ id: 'p1', roles: ['monitoring', 'dummy-web'], address: '203.0.113.1' }], modules: { 'test-dummy': {} }, domains: { dummy: 'd.example.com' }, monitoring: { points: ['p1'] } });
+      exec.mockResolvedValue(stream([]));
+      addCheck('cascade.l1.c2', 'cascade_l1-c2', 'link:l1');
+      const message = async (probe_skipped: object[]) => {
+        writeFileSync(join(mods, 'test-dummy/hooks/checks.ts'), `console.log(JSON.stringify(${JSON.stringify({ status: 'ok', checks: { signals: [], probe_skipped } })}));`);
+        const reg = loadModules(mods);
+        await monitorOnce(opts({ registry: reg, loadSecrets: async () => ({ DUMMY_TOKEN: 'x' }) }));
+        return linksState(db, ctxFromDb(db, reg, new Date()))[0].checks.find((c) => c.kind === 'c2')!.points[0].message;
+      };
+      expect(await message([{ link: 'l1', reason: 'нет пользователя' }])).toBe('нет пользователя');
+      expect(await message([])).toBe('');
+    } finally { rmSync(mods, { recursive: true, force: true }); }
+  });
+
   it('точки берутся из checks.points: проверки на p2 нет, значит и строки p2 нет', () => {
     const ctx = { now: new Date(T), points: ['p1', 'p2'], defaults: { interval_s: 60, failure: 3, success: 2 } };
     addCheck('cascade.l1.c2', 'cascade_l1-c2', 'link:l1');
