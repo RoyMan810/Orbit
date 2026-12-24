@@ -252,6 +252,20 @@ export function createExport(d: ExportDeps) {
     });
   }
 
+  /** Файлы настроенной ветки для импорта (CR-44); вызывать под lock. */
+  async function readBranch(names: string[], maxBytes: number): Promise<(string | null)[]> {
+    const c = readConfig();
+    const missing = blocker(c);
+    // приватность нужна только для отправки, читать можно и без подтверждения
+    if (missing && missing !== 'not_confirmed') throw new GitError('репозиторий экспорта не настроен: адрес, ключ и ключ сервера задаются в «Настройках»');
+    const git = await repo(c);
+    const tip = await git.tip(c.branch);
+    if (!tip) throw new GitError(`в репозитории нет ветки ${c.branch}`);
+    const out: (string | null)[] = [];
+    for (const name of names) out.push(await git.read(tip, name, maxBytes));
+    return out;
+  }
+
   /** «Проверить»: доступ на чтение, видимость и занятость. Право записи видно только при отправке. */
   function check(): Promise<{ ok: boolean; error: string | null }> {
     return lock(async () => {
@@ -318,7 +332,7 @@ export function createExport(d: ExportDeps) {
   timer.unref();
 
   return {
-    keyFile, readConfig, writeConfig, state, patch, retryNow, pairOf, lock, send, tick, check, view, settings, files, lastRevision,
+    keyFile, readConfig, writeConfig, state, patch, retryNow, pairOf, lock, send, tick, check, view, settings, files, lastRevision, readBranch,
     scan: d.scan ?? scanHostKey,
     stop: () => clearInterval(timer),
   };

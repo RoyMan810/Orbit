@@ -24,6 +24,7 @@ import { msg } from '../util.ts';
 import { generateKey, isBranch, parseAddress, scrub } from './git.ts';
 import { emptyConfig, type ExportService } from './service.ts';
 import type { Db } from '../db/index.ts';
+import { setSetting } from '../setup/index.ts';
 
 const body = (properties: object, required: string[] = []) => ({ schema: { body: { type: 'object', additionalProperties: false, required, properties } } });
 const fail = (reply: FastifyReply, status: number, error: string, message: string) => reply.code(status).send({ error, message });
@@ -143,6 +144,8 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
     const ok = await x.lock(() => {
       if (!x.state().hold) return false;
       x.patch({ hold: false });
+      // «Импорт завершён» с экрана экспорта закрывает и сам импорт (import/routes.ts)
+      setSetting(db, 'import.state', '');
       x.retryNow();
       log(request.session!.username, 'экспорт: импорт завершён, отправка возобновлена');
       return true;
