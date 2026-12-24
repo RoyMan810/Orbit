@@ -6,13 +6,15 @@ services:
     restart: unless-stopped
     environment:
       PAGE_PASSWORD: ${PAGE_PASSWORD}
-    # Файл паролей создаётся при старте внутри контейнера; {PLAIN}: ngx_http_auth_basic_module
-    command: ['/bin/sh', '-c', 'printf "demo:{PLAIN}%s\n" "$$PAGE_PASSWORD" > /etc/nginx/htpasswd && exec nginx -g "daemon off;"']
+    # Komodo пишет файлы стека с правами 600 от root, а рабочий процесс nginx не root: страницу копируем с 0644.
+    # Файл паролей создаётся при старте внутри контейнера (root:nginx 0640); {PLAIN}: ngx_http_auth_basic_module.
+    # conf/ читает главный процесс (root)
+    command: ['/bin/sh', '-c', 'install -m 0644 /page/index.html /usr/share/nginx/html/index.html && printf "demo:{PLAIN}%s\n" "$$PAGE_PASSWORD" > /etc/nginx/htpasswd && chown root:nginx /etc/nginx/htpasswd && chmod 0640 /etc/nginx/htpasswd && exec nginx -g "daemon off;"']
     ports:
       - '127.0.0.1:{{module.config.page_port}}:80'
     volumes:
       - ./conf:/etc/nginx/conf.d:ro
-      - ./html:/usr/share/nginx/html:ro
+      - ./html:/page:ro
       - demo-page-data:/data
     healthcheck:
       test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1/health']
