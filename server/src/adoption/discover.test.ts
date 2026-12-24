@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { loadModules } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
 import { analyze, collect, readScript, type Discovery, type ProjectResult } from './discover.ts';
-import { imageRef } from './match.ts';
+import { domainsOf, imageRef } from './match.ts';
 
 const registry = loadModules(resolve(import.meta.dirname, '../../../modules'));
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, 'fixtures', name), 'utf8');
@@ -204,6 +204,26 @@ describe('исходы распознавания', () => {
     expect(d.ingress.sites.map((s) => s.stream)).toEqual([true, false, false]);
     // кабинет статикой не проект; каталог только с одним из файлов не засчитан
     expect(d.static_installs).toEqual([{ module: 'bedolaga', role: 'cabinet', source: 'host', root: '/srv/cabinet', domains: ['cab.example.com'] }]);
+  });
+});
+
+describe('domainsOf', () => {
+  const site = (src: string, name: string, ...rest: string[]) => ['server\thttp', `server_name\t${name}`, ...rest, 'end'].map((l) => `${src}\tnginx.conf\t${l}`);
+  const of = async (web: string[], name: string, more: { static?: string[]; specs?: Spec[] } = {}) => domainsOf((await run(output([...bot(), ...(more.specs ?? [])], { web, static: more.static }))).inventory, name);
+  const nginx = (project: string): Spec => ({ name: 'web', image: 'nginx:1', project });
+
+  it('сайт кабинета, который шлёт /api/ боту, доменом бота не считается', async () => {
+    const files = await of(site('host', 'cab.example.com', 'root\t/srv/cabinet', 'proxy_pass\thttp://remnawave_bot:8080'), 'remnawave_bot', { static: ['host\t/srv/cabinet\tminiapp/redirect.html'] });
+    expect(files).toEqual([]);
+    const container = await of(site('host', 'cab.example.com', 'proxy_pass\thttp://cab:80', 'proxy_pass\thttp://remnawave_bot:8080'), 'remnawave_bot', { specs: [{ name: 'cab', image: 'x', project: 'cab' }] });
+    expect(container).toEqual([]);
+    // каталог проверки ACME у своего сайта не мешает
+    expect(await of(site('host', 'bot.example.com', 'root\t/var/www/acme', 'proxy_pass\thttp://remnawave_bot:8080'), 'remnawave_bot')).toEqual(['bot.example.com']);
+  });
+  it('имя службы учитывается только у веб-сервера того же проекта', async () => {
+    const web = site('web', 'bot.example.com', 'proxy_pass\thttp://bot:8080');
+    expect(await of(web, 'remnawave_bot', { specs: [nginx('other')] })).toEqual([]);
+    expect(await of(web, 'remnawave_bot', { specs: [nginx('bot')] })).toEqual(['bot.example.com']);
   });
 });
 

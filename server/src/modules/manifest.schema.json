@@ -268,6 +268,13 @@
       "description": "Признаки для принятия существующей установки (ADR 0008)",
       "properties": {
         "public_env": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" }, "description": "Несекретные переменные: только их значения env читаются на сервере" },
+        "secret": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "role", "title", "description"],
+          "description": "Секрет, который администратор вводит в мастере принятия (Variable модуля)",
+          "properties": { "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "role": { "type": "string" }, "title": { "type": "string" }, "description": { "type": "string" } }
+        },
         "roles": {
           "type": "object",
           "additionalProperties": {

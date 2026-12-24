@@ -8,6 +8,7 @@ import { configDiff, PlanError, type PlanInput, type Step } from '../plan/plan.t
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { adoptedWithoutBackup, capabilityProvider, missingDataWarnings, noBackupMessage, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedStack } from '../render/render.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 import { adoptedStackName, isAdopted, type AdoptedProject, type Topology } from '../topology/types.ts';
 import { msg, shellQuote } from '../util.ts';
 
@@ -21,12 +22,44 @@ export interface AdoptedStack {
   released?: boolean;
 }
 
+/** Итог последнего обнаружения на сервере: для предупреждений плана и экрана Серверы. */
+export interface DiscoveredServer {
+  at: string;
+  /** Порты, опубликованные Docker не только на loopback. */
+  published: { container: string; port: number; proto: string }[];
+  /** orbit: стек развёрнут Orbit. notes: причины «частично» и отличия от инструкции. */
+  projects: { name: string; status: 'recognized' | 'partial' | 'unrecognized'; orbit: boolean; notes: string[] }[];
+}
+const DISCOVERED = 'adoption.discovered';
+export const readDiscovered = (db: Db): Record<string, DiscoveredServer> => JSON.parse(getSetting(db, DISCOVERED) ?? '{}') as Record<string, DiscoveredServer>;
+export const writeDiscovered = (db: Db, found: Record<string, DiscoveredServer>) => setSetting(db, DISCOVERED, JSON.stringify({ ...readDiscovered(db), ...found }));
+
+/** Что показать перед принятием (ТЗ 15, шаг 6): отличия, что остаётся вне управления, открытые порты. */
+function discoveryWarnings(adopting: { server: string; project: string }[], all: AdoptedStack[], found: Record<string, DiscoveredServer>): string[] {
+  return [...new Set(adopting.map((x) => x.server))].flatMap((server) => {
+    const d = found[server];
+    if (!d) return [`Сервер ${server}: обнаружение не проводилось, отличия от инструкции и открытые порты неизвестны`];
+    const mine = new Set(all.filter((x) => x.server === server).map((x) => x.project));
+    const rest = d.projects.filter((p) => !p.orbit && !mine.has(p.name)).map((p) => p.name);
+    return [
+      `Сервер ${server}: отличия, остальные проекты и открытые порты показаны по обнаружению от ${d.at.slice(0, 16).replace('T', ' ')} UTC`,
+      ...adopting.filter((x) => x.server === server).flatMap(({ project }) => {
+        const p = d.projects.find((x) => x.name === project);
+        if (!p) return [`Проекта ${project} не было при последнем обнаружении на сервере ${server}`];
+        return p.notes.length ? [`Проект ${project} на сервере ${server}: ${p.notes.join('; ')}`] : [];
+      }),
+      ...(rest.length ? [`Сервер ${server}: вне управления Orbit остаются ${rest.join(', ')}`] : []),
+      ...(d.published.length ? [`Сервер ${server}: порты, открытые Docker наружу (UFW их обычно не закрывает): ${d.published.map((p) => `${p.port}/${p.proto} (${p.container})`).join(', ')}`] : []),
+    ];
+  });
+}
+
 const DRAFT = 'adopted_stacks';
 const TERMINAL = 'orbit-adopt';
 const LIMITS = 'не нажимайте для них Deploy, Destroy и Delete в Komodo: это пересоздаст или удалит контейнеры. Снимать с управления нужно только из Orbit. Komodo хранит содержимое compose-файлов в своей базе, в том числе секреты, записанные в них открытым текстом';
 
 /** Стеки принятых проектов топологии. */
-export const adoptedStacks = (t: Topology | null): (AdoptedStack & { entry: AdoptedProject })[] =>
+export const adoptedStacks = (t: Topology | null | undefined): (AdoptedStack & { entry: AdoptedProject })[] =>
   (t?.servers ?? []).flatMap((s) => (s.adopted ?? []).map((entry) => ({ stack: adoptedStackName(s.id, entry.project), server: s.id, project: entry.project, run_directory: entry.run_directory, roles: Object.keys(entry.roles), entry })));
 
 const dir = (p: string) => p.replace(/\/+$/, '');
@@ -68,6 +101,8 @@ function refuseConflicts(input: PlanInput, live: AdoptedStack[], want: RenderedS
   const { topology, komodo } = input;
   for (const s of topology.servers) {
     const before = input.applied?.servers.find((x) => x.id === s.id);
+    const taken = s.roles.find((r) => isAdopted(s, r) && ((before?.roles.includes(r) && !isAdopted(before, r)) || input.orbitStacks?.includes(`${s.id}-${r}`)));
+    if (taken) throw new PlanError(`Роль ${taken} на сервере ${s.id} развёрнута Orbit, а в черновике отмечена принятой: Orbit удалил бы свой работающий стек. Сначала уберите роль и примените план, затем принимайте другую установку`);
     const role = s.roles.find((r) => !isAdopted(s, r) && ((before && isAdopted(before, r)) || live.some((x) => x.server === s.id && x.roles.includes(r))));
     if (role) throw new PlanError(`Роль ${role} на сервере ${s.id} была принята, а в черновике принятой не отмечена: Orbit развернул бы её заново поверх работающей установки. Чтобы снять установку с управления, уберите из черновика и саму роль`);
   }
@@ -114,6 +149,10 @@ export function adoptionSteps(input: PlanInput, want: RenderedStack[], applied: 
   const hooks: Step[] = [];
   const adopt: Step[] = [];
   for (const { stack, server, project, entry } of now) {
+    const seen = input.discovered?.[server]?.projects.find((p) => p.name === project);
+    if (entry.level === 'manage' && seen && seen.status !== 'recognized') throw new PlanError(`Проект ${project} на сервере ${server} распознан не полностью (${seen.notes.join('; ')}): для него доступно только «Наблюдение»`);
+    // переход на «Управление» только по итогу обнаружения; уже применённый уровень план не останавливает
+    if (entry.level === 'manage' && !seen && was.find((x) => x.stack === stack)?.entry.level !== 'manage') throw new PlanError(`Проекта ${project} нет в итоге последнего обнаружения на сервере ${server}: распознан ли он полностью, неизвестно. Выполните обнаружение, затем включайте «Управление»`);
     if (want.some((w) => w.name === stack)) throw new PlanError(`Имя ${stack} нужно и принятому проекту ${project}, и стеку роли: переименуйте сервер`);
     const have = komodo.stacks[stack] as KomodoStack | undefined;
     const known = was.some((x) => x.stack === stack);
@@ -158,7 +197,7 @@ export function adoptionSteps(input: PlanInput, want: RenderedStack[], applied: 
       data: { project: x.project, variables, record: { stack: x.stack, server: x.server, project: x.project, run_directory: x.run_directory, roles: x.roles, released: true } satisfies AdoptedStack },
     });
   }
-  const warnings = adopt.length ? [`Принятые стеки (${adopt.map((s) => s.stack).join(', ')}): ${LIMITS}`, ...adoptedWithoutBackup(topology, registry).map(noBackupMessage), ...missingDataWarnings(topology, registry)] : [];
+  const warnings = adopt.length ? [`Принятые стеки (${adopt.map((s) => s.stack).join(', ')}): ${LIMITS}`, ...discoveryWarnings(adopt.map((s) => ({ server: s.server, project: s.data!.project as string })), now, input.discovered ?? {}), ...adoptedWithoutBackup(topology, registry).map(noBackupMessage), ...missingDataWarnings(topology, registry)] : [];
   const released = (input.adoptedStacks ?? []).filter((x) => x.released);
   const over = new Set<string>();
   for (const a of released) {

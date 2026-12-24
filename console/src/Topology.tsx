@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { assignableRoles, domainKeys, EXTERNAL_INGRESS, linksOfServer, parseLines, removeServer, setDomain, setRole, type Topology as T } from './lib.ts';
+import { adoptedProject, assignableRoles, domainKeys, EXTERNAL_INGRESS, linksOfServer, parseLines, removeRole, removeServer, setDomain, setRole, type Topology as T } from './lib.ts';
 import { navigate, Link } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
@@ -57,7 +57,7 @@ export function Topology() {
             {text.topology.roles}:{' '}
             {s.roles.map((r, n) => (
               <span key={r} style={{ marginRight: 8 }}>
-                <strong>{r}</strong> <button onClick={() => edit(setRole(t, s.id, r, false))}>{text.topology.removeRole}</button>
+                <strong>{r}</strong>{adoptedProject(s, r) && <small> ({text.adopt.adoptedAs(adoptedProject(s, r)!)})</small>} <button onClick={() => edit(removeRole(t, d.modules, s.id, r))}>{text.topology.removeRole}</button>
                 <FieldIssues issues={d.issues} path={`servers[${i}].roles[${n}]`} />
               </span>
             ))}

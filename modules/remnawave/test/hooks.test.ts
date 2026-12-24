@@ -393,6 +393,11 @@ describe('adopt (ADR 0008)', () => {
     expect(r).toMatchObject({ status: 'ok' });
     expect(r.message).toContain(`fra на сервере ${own.id}`);
     expect(r.message).toContain('без сервера в Orbit: чужая');
+    expect(r.message).toContain('Хосты: не прочитаны');
+    expect((await go(panelWith([...ALL, 'hosts:read']), 'panel', 'main')).message).toMatch(/Профили: \S+.*Хосты: DE 1, FI/);
+    const broken = panelWith([...ALL, 'hosts:read']);
+    broken.state.hostsFail = true;
+    expect(await go(broken, 'panel', 'main')).toMatchObject({ status: 'ok', message: expect.stringContaining('Хосты: не прочитаны') });
     expect((await go(p, 'node', own.id)).status).toBe('ok');
     expect(p.calls.every((c) => c.method === 'GET')).toBe(true);
   });

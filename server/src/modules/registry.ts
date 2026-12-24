@@ -151,6 +151,8 @@ export interface DetectRole {
 export interface DetectSpec {
   /** Имена несекретных переменных: только их значения читаются на сервере. */
   public_env?: string[];
+  /** Секрет, который администратор вводит при принятии: name из hook_secrets или secrets роли role. */
+  secret?: { name: string; role: string; title: string; description: string };
   roles: Record<string, DetectRole>;
 }
 export type HookName = 'firewall' | 'install' | 'wire' | 'grant' | 'health' | 'discover' | 'adopt' | 'upgrade_pre' | 'upgrade_post' | 'remove' | 'options' | 'checks';
@@ -319,6 +321,9 @@ export function loadModules(dir: string): ModuleRegistry {
       if (!m.roles[rn]) err(`detect.roles.${rn}`, `роль не объявлена в модуле "${m.id}"`);
       for (const name of Object.keys(spec.paths ?? {})) if (!m.roles[rn]?.backup?.files?.includes(name)) err(`detect.roles.${rn}.paths`, `"${name}" нет в backup.files роли`);
     }
+    const ask = m.detect?.secret;
+    const holder = ask && m.roles[ask.role]?.stack;
+    if (ask && ![...(holder?.secrets ?? []), ...(holder?.hook_secrets ?? [])].includes(ask.name)) err('detect.secret', `секрет "${ask.name}" не объявлен у роли "${ask.role}"`);
     for (const [h, rel] of Object.entries(m.hooks ?? {})) checkFile(`hooks.${h}`, rel);
     for (const k of ['checks', 'images', 'compatibility'] as const) if (m[k]) checkFile(k, m[k]);
     if (m.config_schema) {

@@ -310,7 +310,15 @@ export const adopt: Handler = async (input, deps) => {
     const nodes = (await c.listNodes(token)).map((n) => ({ name: n.name, server: servers.find((s) => s.address === n.address)?.id }));
     const linked = nodes.filter((n) => n.server).map((n) => `${n.name} на сервере ${n.server}`);
     const alien = nodes.filter((n) => !n.server).map((n) => n.name);
-    return ok(`Токен принят. Ноды панели: ${linked.join(', ') || 'связанных с серверами Orbit нет'}${alien.length ? `; без сервера в Orbit: ${alien.join(', ')}` : ''}`);
+    const profiles = (await c.listProfiles(token)).map((p) => p.name);
+    // хосты Orbit только показывает: ни отсутствие права hosts:read, ни сбой чтения принятие не останавливают
+    let hosts: string;
+    try {
+      hosts = (await c.permitted(token, '/api/hosts')) ? (await c.listHosts(token)).join(', ') || 'нет' : 'не прочитаны, у токена нет права hosts:read';
+    } catch {
+      hosts = 'не прочитаны, панель ответила ошибкой';
+    }
+    return ok(`Токен принят. Ноды панели: ${linked.join(', ') || 'связанных с серверами Orbit нет'}${alien.length ? `; без сервера в Orbit: ${alien.join(', ')}` : ''}. Профили: ${profiles.join(', ') || 'нет'}. Хосты: ${hosts}`);
   }
   if (input.role === 'node') {
     const name = String(ctx.role_config.name || input.server);

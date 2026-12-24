@@ -11,7 +11,9 @@ export interface Issue {
 
 /** Чужой ingress на сервере принятой установки; то же значение, что в server/src/topology/types.ts (Docker-сборка консоли сервер не видит). */
 export const EXTERNAL_INGRESS = 'external';
-export interface TServer { id: string; address?: string; roles: string[]; ingress?: string; role_config?: Record<string, Record<string, unknown>> }
+/** Запись принятого compose-проекта: приходит готовой из обнаружения, Console её не собирает. */
+export interface AdoptedEntry { project: string; run_directory: string; files: string[]; level: 'observe' | 'manage'; roles: Record<string, unknown> }
+export interface TServer { id: string; address?: string; roles: string[]; ingress?: string; adopted?: AdoptedEntry[]; adopted_static?: { role: string; root: string }[]; role_config?: Record<string, Record<string, unknown>> }
 export interface TModule { version?: string; auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
 export interface TLink { id: string; kind: 'cascade'; from: string; to: string; outbound: 'vless' | 'hysteria2'; bridge_port: number; expected_exit_ip: string; thresholds?: Thresholds; service_user?: string }
 export interface Thresholds { failure?: number; success?: number }
@@ -132,7 +134,7 @@ export function secretUiSchema(schema: Record<string, unknown>, value: unknown, 
   return ui;
 }
 
-/** Добавляет роль серверу (без дублей) либо убирает её вместе с role_config. Возвращает новую топологию. */
+/** Добавляет роль серверу (без дублей) либо убирает её вместе с role_config и записью о принятии. Возвращает новую топологию. */
 export function setRole(t: Topology, serverId: string, role: string, on: boolean): Topology {
   return {
     ...t,
@@ -142,9 +144,79 @@ export function setRole(t: Topology, serverId: string, role: string, on: boolean
       const left = omit(s.role_config ?? {}, role) as Record<string, Record<string, unknown>>;
       const next = { ...s, roles: s.roles.filter((r) => r !== role) };
       if (s.role_config) next.role_config = left;
+      if (s.adopted) next.adopted = s.adopted.map((a) => ({ ...a, roles: omit(a.roles, role) })).filter((a) => Object.keys(a.roles).length);
+      if (s.adopted_static) next.adopted_static = s.adopted_static.filter((a) => a.role !== role);
+      // внешний ingress допустим только рядом с принятой установкой (R4)
+      if (s.ingress === EXTERNAL_INGRESS && !next.adopted?.length && !next.adopted_static?.length) delete next.ingress;
       return next;
     }),
   };
+}
+
+// Принятие существующих установок (ТЗ 15)
+export const adoptedProject = (s: TServer | undefined, role: string): string | undefined => s?.adopted?.find((a) => Object.hasOwn(a.roles, role))?.project ?? s?.adopted_static?.find((a) => a.role === role)?.root;
+const ownerOf = (modules: ModuleInfo[], role: string) => modules.find((m) => m.roles.some((r) => r.name === role));
+
+const domainKeysOf = (m: ModuleInfo | undefined, role: string): string[] => [m?.roles.find((r) => r.name === role)?.expose ?? []].flat().flatMap((e) => (e as { domain_key?: string }).domain_key ?? []);
+
+/** Убирает роль; если она была принята, убирает её домены и выключает модуль без ролей и параметров: его обязательные параметры не дали бы сохранить черновик. */
+export function removeRole(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {
+  const was = adoptedProject(t.servers.find((s) => s.id === serverId), role) !== undefined;
+  const next = setRole(t, serverId, role, false);
+  const m = ownerOf(modules, role);
+  if (!was || !m) return next;
+  if (!next.servers.some((s) => s.roles.includes(role))) next.domains = domainKeysOf(m, role).reduce((d, k) => omit(d, k) as Record<string, string>, next.domains);
+  if (next.servers.some((s) => m.roles.some((r) => s.roles.includes(r.name))) || Object.keys(next.modules[m.id]?.config ?? {}).length) return next;
+  return { ...next, modules: omit(next.modules, m.id) as Record<string, TModule> };
+}
+
+/** Роль, которая уже стоит на сервере и этой установке не принадлежит: принять вторую значило бы вытеснить первую. */
+export const roleTaken = (s: TServer | undefined, owner: string, roles: string[]): string | undefined => roles.find((r) => s?.roles.includes(r) && adoptedProject(s, r) !== owner);
+
+/** Записывает принятые роли в черновик: сервер, роли, внешний ingress, модули (и бэкап), домен, если на сервере он найден один. */
+export function adoptRoles(t: Topology, modules: ModuleInfo[], serverId: string, what: { entry: AdoptedEntry } | { static: { role: string; root: string } }, domains: Record<string, string[]>): Topology {
+  const roles = 'entry' in what ? Object.keys(what.entry.roles) : [what.static.role];
+  let next = t.servers.some((s) => s.id === serverId) ? t : { ...t, servers: [...t.servers, { id: serverId, roles: [] }] };
+  for (const r of roles) next = setRole(next, serverId, r, true);
+  const exposes = roles.flatMap((role) => domainKeysOf(ownerOf(modules, role), role).map((key) => ({ role, key })));
+  next = {
+    ...next,
+    servers: next.servers.map((s) => {
+      if (s.id !== serverId) return s;
+      const x = { ...s };
+      if ('entry' in what) x.adopted = [...(s.adopted ?? []).filter((a) => a.project !== what.entry.project), what.entry];
+      else x.adopted_static = [...(s.adopted_static ?? []).filter((a) => a.role !== what.static.role), what.static];
+      if (!s.ingress && exposes.length) x.ingress = EXTERNAL_INGRESS;
+      return x;
+    }),
+  };
+  const enable = modules.filter((m) => m.roles.some((r) => roles.includes(r.name) || r.placement === 'has-backup'));
+  next.modules = { ...Object.fromEntries(enable.map((m) => [m.id, {}])), ...next.modules };
+  for (const { role, key } of exposes) if (!next.domains[key] && domains[role]?.length === 1) next = setDomain(next, key, domains[role][0]);
+  return next;
+}
+export const setLevel = (t: Topology, serverId: string, project: string, level: AdoptedEntry['level']): Topology => ({
+  ...t, servers: t.servers.map((s) => (s.id === serverId ? { ...s, adopted: s.adopted?.map((a) => (a.project === project ? { ...a, level } : a)) } : s)),
+});
+/** Возвращает в черновик принятый проект, снятие которого ещё не применено: запись, параметры ролей и модулей, домены. */
+export function restoreAdopted(t: Topology, applied: Topology, modules: ModuleInfo[], serverId: string, entry: AdoptedEntry): Topology {
+  const next = adoptRoles(t, modules, serverId, { entry }, {});
+  const was = applied.servers.find((s) => s.id === serverId);
+  for (const role of Object.keys(entry.roles)) {
+    const m = ownerOf(modules, role);
+    if (m && !t.modules[m.id] && applied.modules[m.id]) next.modules[m.id] = applied.modules[m.id];
+    for (const k of domainKeysOf(m, role)) if (!next.domains[k] && applied.domains[k]) next.domains = { ...next.domains, [k]: applied.domains[k] };
+    const config = was?.role_config?.[role];
+    if (config) next.servers = next.servers.map((s) => (s.id === serverId ? { ...s, role_config: { ...s.role_config, [role]: config } } : s));
+  }
+  return next;
+}
+export interface DiscoveredProject { name: string; status: 'recognized' | 'partial' | 'unrecognized'; notes: string[] }
+/** Почему «Управление» недоступно; null: доступно. */
+export function manageRefusal(a: AdoptedEntry, found: DiscoveredProject | undefined): string | null {
+  if (Object.keys(a.roles).length > 1) return 'в проекте несколько ролей';
+  if (!found) return 'сначала выполните обнаружение';
+  return found.status !== 'recognized' ? `проект распознан не полностью: ${found.notes.join('; ')}` : null;
 }
 
 /** Ключи доменов, нужные размещённым ролям (domain_key из expose), плюс уже заданные. */

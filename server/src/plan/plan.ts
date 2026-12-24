@@ -9,7 +9,7 @@ import { capabilityProvider, grantNeeds, grantScopes, placedRoles, variableName 
 import { renderTopology, type ImagePin, type RenderedStack } from '../render/render.ts';
 import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
-import { adoptedStacks, adoptionSteps, type AdoptedStack } from '../adoption/stacks.ts';
+import { adoptedStacks, adoptionSteps, type AdoptedStack, type DiscoveredServer } from '../adoption/stacks.ts';
 import { firewallStep } from '../firewall/step.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 import type { BackupTokenInfo } from '../backup/token.ts';
@@ -67,6 +67,8 @@ export interface PlanInput {
   orbitStacks?: string[];
   /** Стеки, созданные Orbit при принятии установок. */
   adoptedStacks?: AdoptedStack[];
+  /** Итоги последнего обнаружения по серверам. */
+  discovered?: Record<string, DiscoveredServer>;
   /** Последний результат хука health по имени стека; не ok = в плане повторная проверка. */
   health?: Record<string, { status: string; message?: string | null }>;
   /** Файрвол серверов с manage (собирается до buildPlan: чтение серверов и хуки асинхронны). */

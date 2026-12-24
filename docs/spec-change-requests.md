@@ -20,6 +20,14 @@
 
 (нет)
 
+## CR-37 (предложен 24.12.2026, ждёт согласования): секрет для принятия в манифесте
+
+**Что меняется.** ТЗ, раздел 7, пример манифеста: в `detect` добавляется необязательное поле `secret: {name, role, title, description}`. Это секрет, который мастер принятия спрашивает у администратора (у remnawave это API-токен панели).
+
+**Зачем.** Раздел 15, шаг 2: администратор вводит API-токен панели. Ядро не знает о проектах, поэтому имя секрета, подпись поля и нужные права должен объявлять модуль.
+
+**Влияние.** Модули без поля работают как раньше. В коде уже сделано в работе 5 M7, без согласования в ТЗ не вносится.
+
 ## Внесённые в ТЗ
 
 | CR | Суть | Версия ТЗ |
@@ -48,4 +56,4 @@
 | CR-35 | Пример `detect` в манифесте: признаки по ролям | 1.15 (24.12.2026) |
 | CR-36 | Состав поля `adopted`: база данных и пути к данным | 1.16 (24.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. Следующий номер: CR-34.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. Следующий номер: CR-38.

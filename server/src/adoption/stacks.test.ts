@@ -249,7 +249,8 @@ describe('настоящий модуль remnawave', () => {
   it('новая нода Orbit рядом с панелью на «Наблюдении»: предупреждение, на «Управлении» его нет', () => {
     const t = node(false);
     t.servers.push({ id: 'p1', address: '203.0.113.31', roles: ['panel'], ingress: 'external', adopted: [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { panel: { containers: ['remnawave'] } } }] });
-    const warn = () => buildPlan({ topology: t, applied: null, registry, komodo: { stacks: {}, variables: ['REMNAWAVE_API_TOKEN'] } }).warnings!.join();
+    const discovered = { p1: { at: '2026-01-01T00:00:00.000Z', published: [], projects: [{ name: 'remnawave', status: 'recognized' as const, orbit: false, notes: [] }] } };
+    const warn = () => buildPlan({ topology: t, applied: null, registry, discovered, komodo: { stacks: {}, variables: ['REMNAWAVE_API_TOKEN'] } }).warnings!.join();
     expect(warn()).toContain('Роль node на сервере n1 использует panel');
     t.servers[1].adopted![0].level = 'manage';
     expect(warn()).not.toContain('использует panel');
@@ -299,8 +300,21 @@ describe('отказы плана', () => {
     expect(build(t, null)).toThrow(/занял бы тот же проект/);
   });
   it('удаление стека Orbit остановило бы принятый проект', () => {
-    expect(build(topo(), null, { orbitStacks: ['ext-test-panel'], komodo: { stacks: { 'ext-test-panel': stack('remnawave') }, variables: [] } })).toThrow(/остановило бы контейнеры/);
-    expect(build(topo(), null, { orbitStacks: ['ext-test-panel'], komodo: { stacks: { 'ext-test-panel': stack('другой') }, variables: [] } })).not.toThrow();
+    expect(build(topo(), null, { orbitStacks: ['ext-test-sub'], komodo: { stacks: { 'ext-test-sub': stack('remnawave') }, variables: [] } })).toThrow(/остановило бы контейнеры/);
+    expect(build(topo(), null, { orbitStacks: ['ext-test-sub'], komodo: { stacks: { 'ext-test-sub': stack('другой') }, variables: [] } })).not.toThrow();
+  });
+  it('роль развернул Orbit, а в черновике она отмечена принятой: отказ вместо удаления работающего стека', () => {
+    expect(build(topo(), plain())).toThrow(/развёрнута Orbit/);
+    // первое применение оборвалось: applied пуст, стек уже есть
+    expect(build(topo(), null, { orbitStacks: ['ext-test-panel'] })).toThrow(/развёрнута Orbit/);
+    expect(build(topo(), topo())).not.toThrow();
+  });
+  it('«Управление» включается только по итогу обнаружения; применённый уровень план не останавливает', () => {
+    const manage = topo();
+    manage.servers[1].adopted![0].level = 'manage';
+    expect(build(manage, topo())).toThrow(/Выполните обнаружение/);
+    expect(build(manage, topo(), { discovered: { ext: { at: '2026-01-01T00:00:00.000Z', published: [], projects: [{ name: 'remnawave', status: 'recognized', orbit: false, notes: [] }] } } })).not.toThrow();
+    expect(build(manage, manage)).not.toThrow();
   });
   it('стек с таким именем создан не Orbit', () => {
     const komodo = { stacks: { [STACK]: stack('remnawave') }, variables: [] };

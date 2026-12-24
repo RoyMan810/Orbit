@@ -141,6 +141,15 @@ export async function staleRoleSecrets(d: { registry: ModuleRegistry; topology: 
   return stale;
 }
 
+/** Администратор заменил секрет (принятая установка): Variable уже новая, уже записанные файлы ролей догоняют её сразу, без плана. */
+export async function replaceRoleSecret(d: { db: Db; registry: ModuleRegistry; topology: Topology; secretsDir: string }, module: string, key: string, value: string): Promise<void> {
+  for (const r of wanted(d.registry, d.topology).filter((x) => x.module === module && x.declared.includes(key))) {
+    const cur = await readRoleSecrets(d.secretsDir, r.server, r.module, r.role);
+    if (cur) await write(d.secretsDir, r.file, { ...cur, [key]: value });
+    clearRotated(d.db, [{ server: r.server, module, role: r.role, key }]); // иначе план вернул бы в Variable прежнее значение из фона
+  }
+}
+
 /** Файлы для шага плана: не зависит от точек мониторинга (роли с update_secrets есть и без мониторинга). Нет каталога секретов: шаг не нужен. */
 export async function collectRoleSecrets(d: { db: Db; client: Pick<StackApi, 'listVariables'>; registry: ModuleRegistry; topology: Topology; secretsDir?: string }): Promise<string[]> {
   if (!d.secretsDir) return [];

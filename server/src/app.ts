@@ -11,6 +11,7 @@ import { loadModules } from './modules/registry.ts';
 import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
+import { registerAdoption } from './adoption/routes.ts';
 import { maskHookUrl, registerIncidents } from './incidents/routes.ts';
 import { isPathTraversal } from './incidents/path-guard.ts';
 import { startIngressReload } from './scheduler/ingress-reload.ts';
@@ -105,6 +106,7 @@ export async function buildApp(
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });
+  registerAdoption(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerFirewall(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerIncidents(app, db, registry);
   registerBackups(app, { db, config, registry, log: app.log });

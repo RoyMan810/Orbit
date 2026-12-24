@@ -40,6 +40,27 @@ export function imageRef(ref: string): { repo: string; tag: string; pinned: bool
   return { repo, tag: tagged ? name.slice(colon + 1) : '', pinned: !!digest };
 }
 
+/** Домены сайтов nginx и Caddy, все запросы которых идут на этот контейнер: по его имени, службе compose или опубликованному порту. */
+export function domainsOf(inv: Inventory, name: string): string[] {
+  // имя службы годится, только если веб-сервер из того же compose-проекта: в другом проекте служба может называться так же
+  const leads = (c: Container, project: string | undefined, host: string, port: string) =>
+    host === c.name || (!!project && project === c.compose?.project && host === c.compose.service) || (/^(127\.0\.0\.1|localhost)$/.test(host) && c.ports.some((p) => String(p.host_port) === port));
+  const targets = (s: Inventory['sites'][number]) => new Set(s.proxy.flatMap((target) => {
+    const [, host, port = ''] = /^(?:https?:\/\/)?([^/:]+)(?::(\d+))?/.exec(target) ?? [];
+    if (host === undefined) return [];
+    const project = inv.containers.find((x) => x.id === s.source)?.compose?.project;
+    const up = inv.upstreams.find((u) => u.source === s.source && u.name === host);
+    const at = up ? up.servers.map((x) => x.split(':') as [string, string]) : [[host, port] as [string, string]];
+    return inv.containers.filter((c) => at.some(([h, p]) => leads(c, project, h, p))).map((c) => c.name);
+  }));
+  // сайт со статикой или с несколькими контейнерами (кабинет, который шлёт /api/ боту) чей, не ясно: домен введёт администратор
+  const domains = inv.sites.filter((s) => {
+    const to = targets(s);
+    return !s.stream && to.size === 1 && to.has(name) && !inv.static_files.some((f) => f.source === s.source && f.root === s.root);
+  }).flatMap((s) => s.server_names);
+  return [...new Set(domains)].filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(d));
+}
+
 const VERSION = /^v?(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)$/;
 
 function versionOf(c: Container, spec: DetectRole, lock: LockImage[]): Pick<FoundRole, 'version' | 'version_from'> {
