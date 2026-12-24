@@ -534,3 +534,67 @@ export const setDomain = (t: Topology, key: string, value: string): Topology =>
 
 /** Непустые строки текста без пробелов по краям. */
 export const parseLines = (s: string): string[] => s.split('\n').map((x) => x.trim()).filter(Boolean);
+
+export interface RevisionDiffView {
+  /** Unified diff (применение, параметры принятой установки). */
+  diffs: string[];
+  rows: { key: string; value: string }[];
+  /** Неизвестная форма: показывается как есть. */
+  raw?: string;
+}
+
+const fmtValue = (v: unknown): string => (v === null || v === '' ? '—' : typeof v === 'boolean' ? (v ? 'да' : 'нет') : typeof v === 'object' ? JSON.stringify(v) : String(v));
+
+/** Поле diff ревизии (строка JSON): unified diff отдельно, остальное строками «было → стало»; ничего не отбрасывается. */
+export function revisionDiff(source: string): RevisionDiffView {
+  const out: RevisionDiffView = { diffs: [], rows: [] };
+  let data: unknown;
+  try {
+    data = JSON.parse(source);
+  } catch {
+    return { ...out, raw: source };
+  }
+  if (!isObj(data)) return { ...out, raw: source };
+  // обновление модуля пишет from и to соседними полями
+  const pair = 'from' in data && 'to' in data;
+  for (const [key, v] of Object.entries(data)) {
+    if (pair && (key === 'from' || key === 'to')) continue;
+    if ((key === 'topology' || key === 'diff') && typeof v === 'string') {
+      if (v) out.diffs.push(v);
+    } else if (isObj(v) && Object.keys(v).length === 2 && 'from' in v && 'to' in v) out.rows.push({ key, value: `${fmtValue(v.from)} → ${fmtValue(v.to)}` });
+    else out.rows.push({ key, value: fmtValue(v) });
+  }
+  if (pair) out.rows.push({ key: 'version', value: `${fmtValue(data.from)} → ${fmtValue(data.to)}` });
+  return out;
+}
+
+export interface CandidateSecret { module: string; path: string[]; name: string; /** Многострочное поле по схеме (PEM). */ multiline?: boolean }
+type Version = { tag: string; digest: string };
+/** Ответ POST /api/revisions/:id/candidate. */
+export interface Candidate {
+  topology: Topology;
+  errors: Issue[];
+  secrets: CandidateSecret[];
+  versions: { module?: string; stack?: string; image: string; revision: Version | null; current: Version | null }[];
+  warnings: string[];
+}
+
+/** Помечает секреты, для которых схема модуля задаёт textarea: в однострочном поле PEM теряет переводы строк. */
+export function markMultiline(secrets: CandidateSecret[], modules: ModuleInfo[]): CandidateSecret[] {
+  return secrets.map((s) => {
+    let node: unknown = modules.find((m) => m.id === s.module)?.config_schema;
+    for (const k of s.path) node = isObj(node) ? (isObj(node.properties) && Object.hasOwn(node.properties, k) ? node.properties[k] : node.additionalProperties) : undefined;
+    return { ...s, multiline: isObj(node) && node['ui:widget'] === 'textarea' };
+  });
+}
+
+/** Копия топологии с введёнными секретами в modules[module].config по path; исходная не меняется. */
+export function withSecrets(t: Topology, secrets: CandidateSecret[], values: string[]): Topology {
+  const out = structuredClone(t);
+  secrets.forEach((s, i) => {
+    let node = (out.modules[s.module].config ??= {});
+    for (const k of s.path.slice(0, -1)) node = (node[k] ??= {}) as Record<string, unknown>;
+    node[s.path[s.path.length - 1]] = values[i];
+  });
+  return out;
+}

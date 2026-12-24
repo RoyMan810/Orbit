@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -336,5 +336,35 @@ describe('порты Docker на экране Файрвол', () => {
     expect(toggleClose(list, 2, 'tcp', true)).toEqual([...list, { port: 2, proto: 'tcp' }]);
     expect(toggleClose(list, 1, 'tcp', true)).toEqual(list);
     expect(toggleClose(list, 1, 'tcp', false)).toEqual([]);
+  });
+});
+
+describe('различия ревизии', () => {
+  it('unified diff отдельно, шаги строкой; пустой diff не показывается', () => {
+    expect(revisionDiff(JSON.stringify({ topology: '+a', steps: ['s1'] }))).toEqual({ diffs: ['+a'], rows: [{ key: 'steps', value: '["s1"]' }] });
+    expect(revisionDiff(JSON.stringify({ diff: '' }))).toEqual({ diffs: [], rows: [] });
+    expect(revisionDiff('{}')).toEqual({ diffs: [], rows: [] });
+  });
+  it('настройки: «было → стало», в том числе соседние from и to', () => {
+    expect(revisionDiff(JSON.stringify({ notify_success: { from: false, to: true }, topic_id: null })).rows).toEqual([{ key: 'notify_success', value: 'нет → да' }, { key: 'topic_id', value: '—' }]);
+    expect(revisionDiff(JSON.stringify({ module: 'm', from: '1', to: '2' })).rows).toEqual([{ key: 'module', value: 'm' }, { key: 'version', value: '1 → 2' }]);
+  });
+  it('неизвестная форма остаётся как есть', () => {
+    expect(revisionDiff('[1]').raw).toBe('[1]');
+    expect(revisionDiff('не json').raw).toBe('не json');
+  });
+});
+
+describe('секреты при откате', () => {
+  const secrets = [{ module: 'a', path: ['token'], name: 'A' }, { module: 'i', path: ['certs', 'x.example', 'key'], name: 'K' }];
+  it('вписывает по path в копию, исходную не меняет', () => {
+    const t = { modules: { a: {}, i: { config: { certs: { 'x.example': { fullchain: 'f' } } } } } } as unknown as Topology;
+    const before = structuredClone(t);
+    expect(withSecrets(t, secrets, ['v1', 'v2']).modules).toEqual({ a: { config: { token: 'v1' } }, i: { config: { certs: { 'x.example': { fullchain: 'f', key: 'v2' } } } } });
+    expect(t).toEqual(before);
+  });
+  it('многострочное поле берётся из схемы модуля', () => {
+    const schema = { properties: { certs: { additionalProperties: { properties: { key: { 'ui:widget': 'textarea' } } } } } };
+    expect(markMultiline(secrets, [{ id: 'i', version: '1', roles: [], config_schema: schema }]).map((s) => s.multiline)).toEqual([false, true]);
   });
 });
