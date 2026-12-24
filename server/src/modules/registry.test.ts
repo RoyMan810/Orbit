@@ -224,3 +224,49 @@ describe('loadModules: firewall (CR-25)', () => {
     expect(errorsOf(bad)[0]).toContain('лишнее поле "firewall"');
   });
 });
+
+describe('loadModules: секреты формы и data (A17)', () => {
+  const withSecrets = (stackExtra: string, roleExtra = '', top = 'config_schema: s.json\n') =>
+    base(`      ${stackExtra}\n${roleExtra}${top}`);
+  const load = (y: string, schema: unknown = {}) => fixture({ foo: { 'module.yaml': y, 't.hbs': '', 's.json': JSON.stringify(schema) } });
+  const form = { type: 'object', properties: { page_password: { type: 'string', writeOnly: true }, db: { type: 'object', properties: { pass: { type: 'string', writeOnly: true } } } } };
+
+  it('секрет из формы не требует хука install или wire', () => {
+    expect(() => loadModules(load(withSecrets('secrets: [PAGE_PASSWORD, DB_PASS]'), form))).not.toThrow();
+  });
+  it('секрет, которого нет в форме, выдать по-прежнему некому; словарь имён не даёт', () => {
+    const dict = { type: 'object', properties: { certs: { type: 'object', additionalProperties: { type: 'object', properties: { key: { type: 'string', writeOnly: true } } } } } };
+    for (const [name, schema] of [['OTHER', form], ['CERTS_KEY', dict]] as const) {
+      expect(errorsOf(load(withSecrets(`secrets: [${name}]`), schema))).toEqual([`modules/foo/module.yaml: roles.bar.stack.secrets: секрет "${name}" некому выдать: у модуля нет хука install или wire (и нет requires[].secret: "${name}")`]);
+    }
+  });
+
+  const wo = { type: 'string', writeOnly: true };
+  it.each([
+    ['items', { properties: { a: { type: 'array', items: wo } } }, 'properties.a.items'],
+    ['allOf', { allOf: [{ properties: { a: wo } }] }, 'allOf.0.properties.a'],
+    ['anyOf', { properties: { a: { anyOf: [wo] } } }, 'properties.a.anyOf.0'],
+    ['oneOf', { oneOf: [{ properties: { a: wo } }] }, 'oneOf.0.properties.a'],
+    ['then', { if: { required: ['a'] }, then: { properties: { a: wo } } }, 'then.properties.a'],
+    ['definitions и $ref', { definitions: { s: wo }, properties: { a: { $ref: '#/definitions/s' } } }, 'definitions.s'],
+    ['patternProperties', { patternProperties: { '^x': wo } }, 'patternProperties.^x'],
+    ['dependencies', { dependencies: { a: { properties: { b: wo } } } }, 'dependencies.a.properties.b'],
+    ['корень', { writeOnly: true }, '(корень)'],
+  ])('writeOnly там, где его не увидит Orbit (%s), отклоняется', (_n, schema, at) => {
+    expect(errorsOf(load(base('config_schema: s.json\n'), { type: 'object', ...schema }))).toContain(
+      `modules/foo/module.yaml: config_schema: writeOnly в ${at} Orbit не распознает (секрет попал бы в базу открытым текстом): допустимы только properties и additionalProperties`,
+    );
+  });
+  it('свойство с именем writeOnly и значение default не ключевое слово', () => {
+    const schema = { type: 'object', properties: { writeOnly: { type: 'boolean' }, a: { type: 'object', default: { writeOnly: true } } }, definitions: { writeOnly: { type: 'string' } } };
+    expect(() => loadModules(load(base('config_schema: s.json\n'), schema))).not.toThrow();
+  });
+
+  it('data: секреты объявлены в stack.secrets роли', () => {
+    const data = (s: string) => `    data: {volumes: [v], secrets: [${s}]}\n`;
+    const reg = loadModules(load(withSecrets('secrets: [PAGE_PASSWORD]', data('PAGE_PASSWORD')), form));
+    expect(reg.roleOwner('bar')?.role.data).toEqual({ volumes: ['v'], secrets: ['PAGE_PASSWORD'] });
+    expect(errorsOf(load(withSecrets('secrets: [PAGE_PASSWORD]', data('NOPE')), form))).toEqual(['modules/foo/module.yaml: roles.bar.data.secrets: секрет "NOPE" не объявлен в stack.secrets роли']);
+    expect(errorsOf(load(withSecrets('secrets: [PAGE_PASSWORD]', '    data: {volumes: ["a b"], secrets: [PAGE_PASSWORD]}\n'), form)).length).toBeGreaterThan(0);
+  });
+});

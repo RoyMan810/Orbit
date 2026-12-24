@@ -22,6 +22,8 @@ roles:
     checks_secrets: [API_TOKEN]
     # хуки wire и health при автообновлении (CR-30): wire входит в панель паролем администратора, если токен Orbit отклонён
     update_secrets: [ADMIN_PASSWORD, API_TOKEN]
+    # пароль БД задаётся при инициализации тома; APP_SECRET подписывает токены API, записанные в этой БД
+    data: {volumes: [remnawave-db-data], secrets: [POSTGRES_PASSWORD, APP_SECRET]}
     expose: {port: 3000, kind: http, domain_key: panel}
     checks: templates/checks/panel.yaml.hbs
     provides:

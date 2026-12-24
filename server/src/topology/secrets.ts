@@ -22,7 +22,7 @@ export const isMarker = (x: unknown): x is SecretMarker => isObj(x) && x.$secret
 
 /**
  * writeOnly-поля схемы на любой глубине: properties всегда, additionalProperties-словарь по ключам из данных.
- * shortcut: $ref, allOf/oneOf и массивы не обходятся; добавить, когда схема модуля начнёт их использовать.
+ * $ref, allOf/oneOf и массивы не обходятся: writeOnly там отклоняется при загрузке модуля (unseenWriteOnly).
  */
 export function secretFields(schema: Record<string, unknown>, data: unknown, path: string[] = []): SecretField[] {
   const out: SecretField[] = [];
@@ -40,7 +40,7 @@ export function secretFields(schema: Record<string, unknown>, data: unknown, pat
 
 /**
  * Все writeOnly-поля схемы без данных (для проверки при загрузке манифеста): properties и additionalProperties.
- * shortcut: $ref, allOf/oneOf не обходятся (как в secretFields).
+ * $ref, allOf/oneOf не обходятся (как в secretFields).
  */
 export function writeOnlyInSchema(schema: Record<string, unknown>, path: string[] = []): { path: string[]; schema: Record<string, unknown> }[] {
   const out: { path: string[]; schema: Record<string, unknown> }[] = [];
@@ -51,6 +51,23 @@ export function writeOnlyInSchema(schema: Record<string, unknown>, path: string[
   };
   if (isObj(schema.properties)) for (const [k, s] of Object.entries(schema.properties)) visit(k, s);
   if (isObj(schema.additionalProperties)) visit('*', schema.additionalProperties);
+  return out;
+}
+
+// ключи, под которыми лежат имена свойств (не ключевые слова), и ключи, под которыми лежат данные (не схемы)
+const NAME_MAPS = new Set(['properties', 'patternProperties', 'definitions', '$defs', 'dependencies']);
+const DATA_KEYS = new Set(['default', 'const', 'enum', 'examples']);
+
+/** Пути `writeOnly: true` в схеме вне `seen` (найденного writeOnlyInSchema): такие поля остались бы открытым текстом. */
+export function unseenWriteOnly(node: unknown, seen: Set<unknown>, path: string[] = []): string[] {
+  if (Array.isArray(node)) return node.flatMap((x, i) => unseenWriteOnly(x, seen, [...path, String(i)]));
+  if (!isObj(node)) return [];
+  const out = node.writeOnly === true && !seen.has(node) ? [path.join('.') || '(корень)'] : [];
+  for (const [k, v] of Object.entries(node)) {
+    if (DATA_KEYS.has(k)) continue;
+    if (NAME_MAPS.has(k) && isObj(v)) for (const [name, sub] of Object.entries(v)) out.push(...unseenWriteOnly(sub, seen, [...path, k, name]));
+    else out.push(...unseenWriteOnly(v, seen, [...path, k]));
+  }
   return out;
 }
 
