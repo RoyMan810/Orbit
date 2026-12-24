@@ -23,7 +23,7 @@ if [[ "$*" == *"up -d orbit"* ]] && grep -q 'image: orbit:new' "$STUB_OC"; then 
 if [ -n "\${STUB_KILL:-}" ] && [[ "$*" == *"$STUB_KILL"* ]] && [ "$(grep -cF -- "$STUB_KILL" "$STUB_LOG")" = "\${STUB_KILL_N:-1}" ]; then kill -9 $PPID; exit 1; fi
 if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then exit 1; fi
 case "$*" in
-  *"km database backup"*) echo x >"$STUB_DUMP/t1.gz"; [ "\${STUB_NO_COUNTS:-0}" = 1 ] || { echo "2026-12-18T10:00:00Z  INFO [Server]: Backed up 6 items"; echo "2026-12-18T10:00:00Z  INFO [Stack]: Backed up 3 items"; } ;;
+  *"km database backup"*) echo x >"$STUB_DUMP/t1.gz"; [ "\${STUB_BIG_ERROR:-0}" != 1 ] || { echo "ERROR boom"; yes "$(printf '%0100d' 0)" | head -n 4000; }; [ "\${STUB_NO_COUNTS:-0}" = 1 ] || { echo "2026-12-18T10:00:00Z  INFO [Server]: Backed up 6 items"; echo "2026-12-18T10:00:00Z  INFO [Stack]: Backed up 3 items"; } ;;
   *"km database restore"*) echo "2026-12-18T10:00:01Z  INFO [Server]: Restored 6 items"; echo "2026-12-18T10:00:01Z  INFO [Stack]: Restored \${STUB_RESTORE_STACK:-3} items" ;;
   *"ps -q"*) echo cid1; echo cid2 ;;
   "inspect"*) echo "running 0" ;;
@@ -253,6 +253,13 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(readFileSync(KC(), 'utf8')).toContain(CORE_NEW);
     expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
     expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('OLDDB');
+  });
+
+  it('ERROR в начале большого лога km (400 КБ) не теряется: отказ на шаге dump', () => {
+    const { result, log } = run({ STUB_BIG_ERROR: '1' });
+    expect(result.state).toBe('failed');
+    expect(result.steps.at(-1)).toMatchObject({ step: 'dump', ok: false });
+    expect(log).not.toContain('pull');
   });
 
   it('pull не удался: прежний compose возвращён до остановки контейнеров', () => {

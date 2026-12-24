@@ -1,0 +1,28 @@
+# Обновления зависимостей раз в неделю, мелкие (minor, patch) одним PR.
+# Обновление Dockerfile пробы или бэкапа меняет хеш образа: в том же PR обновить golden, после слияния нужен тег images-<N>.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: docker
+    directories:
+      - /
+      - /modules/monitoring-gatus/probe
+      - /modules/backup
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
