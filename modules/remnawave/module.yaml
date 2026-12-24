@@ -109,7 +109,6 @@ detect:
       env:
         # формат как у trust_proxy в subscription-page.config_schema.json
         - {name: TRUST_PROXY, title: Доверенные прокси перед страницей подписки, pattern: '^[A-Za-z0-9.:,/_-]{1,256}$'}
-        - {name: CUSTOM_SUB_PREFIX, title: Путь страницы подписки, pattern: '^[A-Za-z0-9_-]*$', note: 'меняет адрес всех подписок: тот же путь должен стоять в SUB_PUBLIC_DOMAIN панели, сам Orbit его там не меняет'}
 hooks:
   discover: hooks/discover.ts
   adopt: hooks/adopt.ts
