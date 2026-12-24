@@ -538,12 +538,14 @@ export const parseLines = (s: string): string[] => s.split('\n').map((x) => x.tr
 export interface RevisionDiffView {
   /** Unified diff (применение, параметры принятой установки). */
   diffs: string[];
-  rows: { key: string; value: string }[];
+  rows: { key: string; value: string | string[] }[];
   /** Неизвестная форма: показывается как есть. */
   raw?: string;
 }
 
-const fmtValue = (v: unknown): string => (v === null || v === '' ? '—' : typeof v === 'boolean' ? (v ? 'да' : 'нет') : typeof v === 'object' ? JSON.stringify(v) : String(v));
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string');
+const fmtValue = (v: unknown): string =>
+  v === null || v === '' || (Array.isArray(v) && !v.length) ? '—' : typeof v === 'boolean' ? (v ? 'да' : 'нет') : isStrings(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : String(v);
 
 /** Поле diff ревизии (строка JSON): unified diff отдельно, остальное строками «было → стало»; ничего не отбрасывается. */
 export function revisionDiff(source: string): RevisionDiffView {
@@ -562,7 +564,7 @@ export function revisionDiff(source: string): RevisionDiffView {
     if ((key === 'topology' || key === 'diff') && typeof v === 'string') {
       if (v) out.diffs.push(v);
     } else if (isObj(v) && Object.keys(v).length === 2 && 'from' in v && 'to' in v) out.rows.push({ key, value: `${fmtValue(v.from)} → ${fmtValue(v.to)}` });
-    else out.rows.push({ key, value: fmtValue(v) });
+    else out.rows.push({ key, value: isStrings(v) ? v : fmtValue(v) });
   }
   if (pair) out.rows.push({ key: 'version', value: `${fmtValue(data.from)} → ${fmtValue(data.to)}` });
   return out;
@@ -592,9 +594,12 @@ export function markMultiline(secrets: CandidateSecret[], modules: ModuleInfo[])
 export function withSecrets(t: Topology, secrets: CandidateSecret[], values: string[]): Topology {
   const out = structuredClone(t);
   secrets.forEach((s, i) => {
-    let node = (out.modules[s.module].config ??= {});
-    for (const k of s.path.slice(0, -1)) node = (node[k] ??= {}) as Record<string, unknown>;
-    node[s.path[s.path.length - 1]] = values[i];
+    // только по собственным ключам: path с __proto__ или constructor не дотянется до прототипов
+    if (!Object.hasOwn(out.modules, s.module)) return;
+    let node: unknown = (out.modules[s.module].config ??= {});
+    for (const k of s.path.slice(0, -1)) node = isObj(node) && Object.hasOwn(node, k) ? node[k] : undefined;
+    const last = s.path[s.path.length - 1];
+    if (isObj(node) && last !== '__proto__' && last !== 'constructor') node[last] = values[i];
   });
   return out;
 }

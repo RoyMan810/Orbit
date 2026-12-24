@@ -341,7 +341,8 @@ describe('порты Docker на экране Файрвол', () => {
 
 describe('различия ревизии', () => {
   it('unified diff отдельно, шаги строкой; пустой diff не показывается', () => {
-    expect(revisionDiff(JSON.stringify({ topology: '+a', steps: ['s1'] }))).toEqual({ diffs: ['+a'], rows: [{ key: 'steps', value: '["s1"]' }] });
+    expect(revisionDiff(JSON.stringify({ topology: '+a', steps: ['s1'] }))).toEqual({ diffs: ['+a'], rows: [{ key: 'steps', value: ['s1'] }] });
+    expect(revisionDiff(JSON.stringify({ allow: { from: ['a'], to: ['a', 'b'] } })).rows).toEqual([{ key: 'allow', value: 'a → a, b' }]);
     expect(revisionDiff(JSON.stringify({ diff: '' }))).toEqual({ diffs: [], rows: [] });
     expect(revisionDiff('{}')).toEqual({ diffs: [], rows: [] });
   });
@@ -362,6 +363,12 @@ describe('секреты при откате', () => {
     const before = structuredClone(t);
     expect(withSecrets(t, secrets, ['v1', 'v2']).modules).toEqual({ a: { config: { token: 'v1' } }, i: { config: { certs: { 'x.example': { fullchain: 'f', key: 'v2' } } } } });
     expect(t).toEqual(before);
+  });
+  it('не пишет в прототипы и не создаёт чужих ключей', () => {
+    const t = { modules: { a: { config: {} } } } as unknown as Topology;
+    const bad = [['__proto__', 'polluted'], ['constructor', 'prototype', 'polluted'], ['__proto__'], ['constructor'], ['missing', 'key']].map((path) => ({ module: 'a', path, name: 'N' }));
+    expect(withSecrets(t, [...bad, { module: 'constructor', path: ['x'], name: 'N' }], ['v', 'v', 'v', 'v', 'v', 'v'])).toEqual(t);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
   it('многострочное поле берётся из схемы модуля', () => {
     const schema = { properties: { certs: { additionalProperties: { properties: { key: { 'ui:widget': 'textarea' } } } } } };

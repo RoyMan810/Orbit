@@ -53,7 +53,7 @@ function App() {
         {path === '/cascades' && <Cascades />}
         {path === '/settings' && <Settings />}
         {path === '/journal' && <Journal />}
-        {/^\/rollback\/\d+$/.test(path) && <Rollback key={path} id={path.slice('/rollback/'.length)} />}
+        {path.startsWith('/rollback/') && <Rollback key={path} id={path.slice('/rollback/'.length)} />}
         {path === '/servers' && <Servers />}
         {path === '/adopt' && <Adopt />}
         {path === '/topology' && <Topology />}

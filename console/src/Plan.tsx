@@ -14,7 +14,7 @@ const lineStyle = { add: { background: '#e6ffec', color: '#116329' }, del: { bac
 /** Unified diff с подсветкой +/− (без библиотек). */
 export function Diff({ diff }: { diff: string }) {
   return (
-    <pre style={{ margin: 0, overflowX: 'auto', fontSize: 12 }}>
+    <pre style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12 }}>
       {parseDiff(diff).map((l, i) => <div key={i} data-kind={l.kind} style={lineStyle[l.kind]}>{l.text || ' '}</div>)}
     </pre>
   );
@@ -39,8 +39,9 @@ function LostSecretForm({ s, onSaved }: { s: LostSecret; onSaved: () => void }) 
   };
   return (
     <form onSubmit={(e) => { e.preventDefault(); void send(e.currentTarget); }}>
-      <label>{text.plan.oldSecret(s)} <input name="value" type="password" autoComplete="off" required /></label>{' '}
+      <label>{text.plan.oldSecret(s)} <input name="value" type="password" autoComplete="new-password" required /></label>{' '}
       <button type="submit" disabled={busy}>{text.plan.oldSecretSave}</button>
+      <div><small>{text.plan.oldSecretHint}</small></div>
       {error && <p role="alert">{error}</p>}
     </form>
   );
@@ -62,18 +63,19 @@ export function Plan() {
   const load = useCallback(async () => {
     setError(null);
     setIssues([]);
-    setLost([]);
     setLoading(true);
     try {
       setPlan(await api<PlanData>('/api/plan'));
+      setLost([]);
     } catch (e) {
       setPlan(null);
+      // список меняется только по ответу: перестроение плана не стирает введённое в соседнем поле
+      setLost(e instanceof ApiError && Array.isArray(e.body.secrets) ? (e.body.secrets as LostSecret[]) : []);
       if (e instanceof ApiError && Array.isArray(e.body.issues)) {
         setIssues(e.body.issues as Issue[]);
         setError(text.plan.invalid);
       } else {
         setError((e as Error).message);
-        if (e instanceof ApiError && Array.isArray(e.body.secrets)) setLost(e.body.secrets as LostSecret[]);
       }
     } finally {
       setLoading(false);

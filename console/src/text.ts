@@ -77,7 +77,8 @@ export const text = {
   },
   journal: {
     changes: 'Что изменилось', rollbackColumn: 'Откат', rollback: 'Откатиться', noRollback: 'Нельзя: в этой записи нет копии топологии',
-    keys: { steps: 'Шаги', allow: 'Адреса администратора', age_public: 'Публичный ключ бэкапов', notify_success: 'Сообщать об успешном бэкапе', chat_id: 'Chat ID', topic_id: 'Общая тема', topics: 'Темы', token_changed: 'Токен заменён', version: 'Версия' },
+    keys: { steps: 'Шаги', allow: 'Адреса администратора', age_public: 'Публичный ключ бэкапов', notify_success: 'Сообщать об успешном бэкапе', chat_id: 'Chat ID', topic_id: 'Общая тема', topics: 'Темы', token_changed: 'Токен заменён', version: 'Версия', module: 'Модуль', image: 'Образ', procedure: 'Процедура', result: 'Итог', server: 'Сервер', window: 'Окно обслуживания' },
+    rollbackTo: (id: number) => `Откатиться к ревизии ${id}`,
   },
   rollback: {
     title: (id: string) => `Откат к ревизии ${id}`,
@@ -86,7 +87,8 @@ export const text = {
     back: 'К журналу', unavailable: 'Komodo не ответил, откат не рассчитан. Обновите страницу позже.',
     blocked: 'Сейчас это поместить в черновик нельзя, черновик не изменён:',
     versions: 'Версии образов отличаются', versionsHint: 'Версии образов не меняются: останутся те, что в колонке «Сейчас». Менять версии можно на экране',
-    what: 'Модуль или стек', image: 'Образ', then: 'В ревизии', now: 'Сейчас', noVersion: 'не было',
+    what: 'Модуль или стек', image: 'Образ', then: 'В ревизии', now: 'Сейчас', noVersion: 'не было', noCurrent: 'нет', notFound: 'Такой ревизии нет', visible: 'Этот браузер не скрывает многострочное поле: ключ виден на экране.',
+    partial: 'Черновик сохранён, но записаны не все секреты. Введите оставшиеся, если они показаны, и сохраните ещё раз.',
     secrets: 'Недостающие секреты', secretsHint: 'Этих значений сейчас нет. Введите их, после сохранения они не показываются.',
     secretLabel: (module: string, field: string) => `Модуль ${module}, поле ${field}`,
     save: 'Поместить в черновик',
@@ -95,6 +97,7 @@ export const text = {
     empty: 'Изменений нет: применять нечего',
     oldSecret: (s: { secret: string; name: string; module: string; role: string; server: string }) => `Прежнее значение ${s.secret}, секрет ${s.name} (модуль ${s.module}, роль ${s.role}, сервер ${s.server})`,
     oldSecretSave: 'Сохранить значение',
+    oldSecretHint: 'Проверьте значение перед сохранением: исправить неверное через эту форму нельзя.',
     restarts: 'Перезапустится',
     dangerous: 'ОПАСНО',
     apply: 'Применить',

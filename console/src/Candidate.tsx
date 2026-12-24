@@ -2,26 +2,29 @@ import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, saveDraft } from './api.ts';
 import { IssueList } from './Issues.tsx';
 import { markMultiline, shortDigest, withSecrets, type Candidate, type Issue, type ModuleInfo, type Topology } from './lib.ts';
-import { Link, mayLeave, navigate } from './nav.tsx';
+import { Link, navigate } from './nav.tsx';
 import { text } from './text.ts';
 
 const t = text.rollback;
-const version = (v: Candidate['versions'][number]['current']) => (v ? `${v.tag} (${shortDigest(v.digest)})` : t.noVersion);
+const version = (v: Candidate['versions'][number]['current'], none: string) => (v ? `${v.tag} (${shortDigest(v.digest)})` : none);
+const masked = () => typeof CSS !== 'undefined' && CSS.supports('-webkit-text-security', 'disc');
 
 /** Что получится и что ввести; onSave бросает ошибку, если черновик не сохранён. */
 export function CandidateView({ data, onSave }: { data: Candidate; onSave: (topology: Topology) => Promise<void> }) {
-  const [values, setValues] = useState<string[]>(() => data.secrets.map(() => ''));
   const [issues, setIssues] = useState<Issue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const save = async () => {
-    if (!mayLeave()) return;
+  // поля неуправляемые: значения читаются из формы и стираются до отправки при любом её исходе
+  const save = async (form: HTMLFormElement) => {
+    const entered = new FormData(form);
+    const topology = withSecrets(data.topology, data.secrets, data.secrets.map((_, i) => String(entered.get(String(i)))));
+    form.reset();
     setBusy(true);
     setError(null);
     setIssues([]);
     try {
-      await onSave(withSecrets(data.topology, data.secrets, values));
+      await onSave(topology);
     } catch (e) {
       if (e instanceof ApiError && e.status === 422) {
         setIssues(e.body.issues as Issue[]);
@@ -32,7 +35,7 @@ export function CandidateView({ data, onSave }: { data: Candidate; onSave: (topo
   };
 
   return (
-    <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
+    <form onSubmit={(e) => { e.preventDefault(); void save(e.currentTarget); }}>
       {data.warnings.length > 0 && <ul role="status">{data.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
       {data.errors.length > 0 && (
         <>
@@ -48,7 +51,7 @@ export function CandidateView({ data, onSave }: { data: Candidate; onSave: (topo
             <thead><tr><th>{t.what}</th><th>{t.image}</th><th>{t.then}</th><th>{t.now}</th></tr></thead>
             <tbody>
               {data.versions.map((v) => (
-                <tr key={`${v.module ?? v.stack}/${v.image}`}><td>{v.module ?? v.stack}</td><td>{v.image}</td><td>{version(v.revision)}</td><td>{version(v.current)}</td></tr>
+                <tr key={`${v.module ?? v.stack}/${v.image}`}><td>{v.module ?? v.stack}</td><td>{v.image}</td><td>{version(v.revision, t.noVersion)}</td><td>{version(v.current, t.noCurrent)}</td></tr>
               ))}
             </tbody>
           </table>
@@ -59,15 +62,13 @@ export function CandidateView({ data, onSave }: { data: Candidate; onSave: (topo
           <legend>{t.secrets}</legend>
           <p>{t.secretsHint}</p>
           {data.secrets.map((s, i) => {
-            const props = {
-              value: values[i], required: true, autoComplete: 'off', spellCheck: false,
-              onChange: (e: { target: { value: string } }) => setValues((x) => x.map((v, n) => (n === i ? e.target.value : v))),
-            };
+            const props = { name: String(i), required: true, autoComplete: 'new-password', spellCheck: false };
             return (
               <p key={s.name}>
                 <label>{t.secretLabel(s.module, s.path.join('.'))}{' '}
                   {s.multiline ? <textarea {...props} rows={6} cols={64} style={{ WebkitTextSecurity: 'disc' } as React.CSSProperties} /> : <input {...props} type="password" />}
                 </label>
+                {s.multiline && !masked() && <><br /><small role="status">{t.visible}</small></>}
               </p>
             );
           })}
@@ -75,22 +76,34 @@ export function CandidateView({ data, onSave }: { data: Candidate; onSave: (topo
       )}
       {error && <p role="alert">{error}</p>}
       {issues.length > 0 && <IssueList issues={issues} />}
-      <p><button type="submit" disabled={busy || data.errors.length > 0 || values.some((v) => !v)}>{t.save}</button></p>
+      <p><button type="submit" disabled={busy || data.errors.length > 0}>{t.save}</button></p>
     </form>
   );
 }
 
 /** Экран отката к ревизии: /rollback/<id>. */
 export function Rollback({ id }: { id: string }) {
+  if (/^\d+$/.test(id)) return <RollbackTo id={id} />;
+  return (
+    <>
+      <p role="alert">{t.notFound}</p>
+      <p><Link href="/journal">{t.back}</Link></p>
+    </>
+  );
+}
+
+function RollbackTo({ id }: { id: string }) {
   const [data, setData] = useState<{ candidate: Candidate; n: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  // saved: черновик уже заменён этим экраном, предупреждение о потере его правок больше не к месту
+  const load = useCallback(async (saved = false) => {
     try {
       const [c, modules] = await Promise.all([api<Candidate>(`/api/revisions/${id}/candidate`, 'POST'), api<ModuleInfo[]>('/api/modules')]);
       // n пересоздаёт форму: введённые значения не переживают новый расчёт
-      setData((old) => ({ candidate: { ...c, secrets: markMultiline(c.secrets, modules) }, n: (old?.n ?? 0) + 1 }));
+      const warnings = saved ? c.warnings.filter((w) => !w.includes('правки будут потеряны')) : c.warnings;
+      setData((old) => ({ candidate: { ...c, warnings, secrets: markMultiline(c.secrets, modules) }, n: (old?.n ?? 0) + 1 }));
     } catch (e) {
       setData(null);
       setError(e instanceof ApiError && e.status === 502 ? t.unavailable : (e as Error).message);
@@ -102,12 +115,13 @@ export function Rollback({ id }: { id: string }) {
     setNotice(null);
     try {
       await saveDraft(topology);
-      navigate('/plan', true);
+      // пока шёл ответ, пользователь мог уйти: его не уводим, иначе пропадут правки другого экрана
+      if (location.pathname === `/rollback/${id}`) navigate('/plan', true);
     } catch (e) {
       // часть секретов не записана, но черновик сохранён: пересчитываем, чтобы спросить только недостающие
       if (!(e instanceof ApiError && e.body.topology)) throw e;
-      setNotice(e.message);
-      await load();
+      setNotice(t.partial);
+      await load(true);
     }
   };
 

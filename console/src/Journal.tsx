@@ -17,8 +17,8 @@ function Changes({ source }: { source: string }) {
     <details>
       <summary>{text.journal.changes}</summary>
       {diffs.map((d, i) => <Diff key={i} diff={d} />)}
-      {rows.length > 0 && <ul>{rows.map((r) => <li key={r.key}>{labels[r.key] ?? r.key}: {r.value}</li>)}</ul>}
-      {raw !== undefined && <pre>{raw}</pre>}
+      {rows.length > 0 && <ul>{rows.map((r) => <li key={r.key}>{labels[r.key] ?? r.key}: {Array.isArray(r.value) ? <ul>{r.value.map((v, i) => <li key={i}>{v}</li>)}</ul> : r.value}</li>)}</ul>}
+      {raw !== undefined && <pre style={{ whiteSpace: 'pre-wrap' }}>{raw}</pre>}
     </details>
   );
 }
@@ -43,8 +43,8 @@ export function Journal() {
         <tbody>
           {data.revisions.map((r) => (
             <tr key={r.id}>
-              <td>{r.id}</td><td>{r.created_at}</td><td>{r.author}</td><td>{r.summary}<Changes source={r.diff} /></td>
-              <td>{r.can_rollback ? <button onClick={() => navigate(`/rollback/${r.id}`)}>{text.journal.rollback}</button> : <small>{text.journal.noRollback}</small>}</td>
+              <td>{r.id}</td><td>{r.created_at}</td><td>{r.author}</td><td style={{ overflowWrap: 'anywhere' }}>{r.summary}<Changes source={r.diff} /></td>
+              <td>{r.can_rollback ? <button aria-label={text.journal.rollbackTo(r.id)} onClick={() => navigate(`/rollback/${r.id}`)}>{text.journal.rollback}</button> : <small>{text.journal.noRollback}</small>}</td>
             </tr>
           ))}
         </tbody>
@@ -56,7 +56,7 @@ export function Journal() {
           {data.procedures.map((p) => (
             <tr key={p.id}>
               <td>{p.id}</td><td>{p.kind}</td><td>{statusLabel(p.status)}</td><td>{p.started_at}</td>
-              <td>{p.finished_at ?? ''}</td><td>{p.author}</td><td>{p.error ?? ''}</td>
+              <td>{p.finished_at ?? ''}</td><td>{p.author}</td><td style={{ overflowWrap: 'anywhere' }}>{p.error ?? ''}</td>
             </tr>
           ))}
         </tbody>
