@@ -18,15 +18,7 @@
 
 ## Открытые
 
-### CR-36. Состав поля `adopted`: база данных и пути к данным
-
-**Основание:** ADR 0008, работа 4. Бэкап принятой установки использует найденные БД и каталоги, а раздел 6 ТЗ упоминает только контейнеры.
-
-**Было** (раздел 6): «…уровень управления («Наблюдение» или «Управление») и соответствие ролей Orbit найденным контейнерам».
-
-**Стало:** «…уровень управления («Наблюдение» или «Управление») и по каждой роли Orbit найденные контейнеры, база данных (контейнер, имя, пользователь, образ) и пути к данным на сервере. По ним Orbit делает бэкап и восстановление. Если база не определена, роль не бэкапится, и Orbit об этом предупреждает».
-
-Поведение для остальных установок не меняется.
+(нет)
 
 ## Внесённые в ТЗ
 
@@ -54,5 +46,6 @@
 | CR-33 | Принятие: «Наблюдение» и «Управление» в версии 1.0, уровень на compose-проект, закрепление версии в override-файле, расхождения | 1.13 (24.12.2026) |
 | CR-34 | Кабинет без контейнера (`adopted_static`), каскад через внешний ingress на 443 | 1.14 (24.12.2026) |
 | CR-35 | Пример `detect` в манифесте: признаки по ролям | 1.15 (24.12.2026) |
+| CR-36 | Состав поля `adopted`: база данных и пути к данным | 1.16 (24.12.2026) |
 
 Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. Следующий номер: CR-34.
