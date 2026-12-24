@@ -69,7 +69,6 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
           <h4>{t.docker}</h4>
           <p>{t.backend}: {o.docker.backend ?? '—'}; ip_forward: {yn(o.docker.ip_forward)}</p>
           {o.docker.backend === 'nftables' && <p style={warn}>{t.nftables}</p>}
-          {o.docker.backend === 'nftables' && o.docker.ip_forward === false && <p style={red}>{t.noForward}</p>}
           <ul>
             {dockerPortRows(o, per.close_published).map((p) => {
               const web = p.port === 80 || p.port === 443;
