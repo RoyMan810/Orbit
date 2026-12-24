@@ -8,9 +8,11 @@ const script = resolve(import.meta.dirname, '../orbit-backup.sh');
 const have = (cmd: string) => spawnSync('sh', ['-c', `command -v ${cmd}`]).status === 0;
 const skipReason = !have('sh') ? 'нет sh' : !have('jq') ? 'нет jq (в образе он есть)' : !have('split') || !have('sha256sum') ? 'нет coreutils' : '';
 
+// psql при восстановлении: SQL со stdin в restore.sql, «restored» только если до него дошёл commit
+const psqlStub = `case "$*" in *'psql -X'*) cat > "$STUB_DIR/restore.sql"; grep -q '^commit;' "$STUB_DIR/restore.sql" && echo restored;; esac`;
 // Заглушки внешних программ образа: docker, backup (offen), curl, sleep
 const stubs: Record<string, string> = {
-  docker: `echo "$*" >> "$STUB_DIR/docker.log"; case "$1" in exec) case "$*" in *pg_dump*) echo "dump-$2";; esac;; esac; exit 0`,
+  docker: `echo "$*" >> "$STUB_DIR/docker.log"; case "$1" in exec) case "$*" in *pg_dump*) echo "dump-$2";; *pg_restore*) cat;; esac;; esac; ${psqlStub}; exit 0`,
   backup: `head -c "\${STUB_BYTES:-100}" /dev/zero > "$ORBIT_ARCHIVE_DIR/$BACKUP_FILENAME.age"`,
   // age -d -i <ключ> <файл>: «расшифровка» = содержимое файла как есть (в тестах копия лежит как обычный tar.gz)
   age: `cat "$4"`,
@@ -315,6 +317,7 @@ describe.skipIf(restoreSkip)(`orbit-backup.sh restore (${restoreSkip || 'заг�
     // inspect: до остановки web .4, app .10, solo в своей сети; после запуска app получил .5
     writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh
 echo "$*" >> "$STUB_DIR/docker.log"
+${psqlStub}
 [ "$1" = inspect ] || exit 0
 app=10; grep -q '^start' "$STUB_DIR/docker.log" && app=5
 c() { printf '{"Name":"/%s","NetworkSettings":{"Networks":{"%s":{"IPAddress":"%s"}}}}' "$1" "$2" "$3"; }
@@ -323,6 +326,21 @@ echo "[$(c app net 172.19.0.$app),$(c web net 172.19.0.4),$(c solo own 172.20.0.
     const { result, docker } = restore({ stop: ['solo', 'app', 'web'] });
     expect(docker.split('\n').filter((l) => l.startsWith('start'))).toEqual(['start web', 'start app', 'start solo']);
     expect(result).toMatchObject({ ok: true, moved: ['app'] });
+  });
+  it('база заменяется целиком одной транзакцией; сбой pg_restore: commit не отправлен, данные не тронуты, приложение запущено', () => {
+    pack(); target();
+    expect(restore().result.ok).toBe(true);
+    const sql = readFileSync(join(dir, 'restore.sql'), 'utf8');
+    expect(sql).toMatch(/^begin;\n[^]*drop schema[^]*create schema public;[^]*DUMPcommit;/);
+    writeFileSync(join(dir, 'bin/docker'), `#!/bin/sh\necho "$*" >> "$STUB_DIR/docker.log"\ncase "$*" in *pg_restore*) echo part; exit 1;; esac\n${psqlStub}\nexit 0\n`);
+    rmSync(join(dir, 'pack'), { recursive: true, force: true });
+    pack(); target();
+    const { r, result, docker } = restore();
+    expect(r.status).toBe(1);
+    expect(result.error).toContain('прежние данные этой БД сохранены');
+    expect(readFileSync(join(dir, 'restore.sql'), 'utf8')).not.toContain('commit;');
+    expect(existsSync(join(bdir, 'files/a.b.data/stale.txt'))).toBe(true);
+    expect(docker.trim().split('\n').at(-1)).toBe('start app');
   });
   it('контейнер не остановлен: отказ до pg_restore', () => {
     pack(); target();

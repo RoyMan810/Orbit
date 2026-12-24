@@ -279,6 +279,24 @@ addrs() {
     awk 'NF == 3 { split($2, a, "."); sub(/^\//, "", $3); printf "%s %03d%03d%03d%03d %s\n", $1, a[1], a[2], a[3], a[4], $3 }' | sort
 }
 
+# База заменяется целиком: --clean убирает только то, что есть в дампе, и таблицы новой версии мешали бы повторной миграции.
+# Всё в одной транзакции: при любом сбое commit не доходит до psql, и база остаётся прежней.
+restore_db() { # $1 контейнер $2 пользователь $3 БД $4 дамп
+  [ "$({
+    cat <<'SQL'
+begin;
+do $$ declare s name; begin
+  for s in select nspname from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema' loop
+    execute format('drop schema %I cascade', s);
+  end loop;
+end $$;
+create schema public;
+grant usage on schema public to public;
+SQL
+    docker exec -i "$1" pg_restore --clean --if-exists --no-owner --no-acl -f - <"$4" && printf 'commit;\n\\echo restored\n'
+  } 2>/dev/null | docker exec -i "$1" psql -X -qAt -v ON_ERROR_STOP=1 -U "$2" -d "$3" 2>/dev/null | tail -n 1)" = restored ]
+}
+
 do_restore() {
   read_key; unpack; check_archive
   stopped=$(jget '.stop[]?' | tr '\n' ' ')
@@ -301,7 +319,7 @@ do_restore() {
   done
   printf %s "$job" | jq -r '.postgres[] | [.name,.container,.user,.database] | @tsv' >"$tmp/pg.tsv"
   while IFS="$(printf '\t')" read -r name ct user db; do
-    docker exec -i "$ct" pg_restore -U "$user" -d "$db" --clean --if-exists --no-owner --no-acl <"$root/dumps/$name.dump" >/dev/null 2>&1 || die "pg_restore $name завершился с ошибкой"
+    restore_db "$ct" "$user" "$db" "$root/dumps/$name.dump" || die "восстановление БД $name завершилось с ошибкой, прежние данные этой БД сохранены"
   done <"$tmp/pg.tsv"
   for v in $(jget '.volumes[]?'); do restore_dir "$root/volumes/$v" "$BDIR/volumes/$v" || die "не удалось восстановить том $v"; done
   for f in $(jget '.files[]?'); do restore_dir "$root/files/$f" "$BDIR/files/$f" || die "не удалось восстановить $f"; done
