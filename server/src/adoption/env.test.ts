@@ -127,6 +127,25 @@ describe.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0)('парамет�
     expect(readAdoptedEnv(db)).toEqual({});
   });
 
+  it('«Вернуть»: значения Orbit, в том числе секрет из Variable; чего Orbit не задавал, вернуть нельзя', async () => {
+    const NAMES = ['IS_TELEGRAM_NOTIFICATIONS_ENABLED', 'TELEGRAM_BOT_TOKEN'];
+    expect(await post({ restore: [NAMES[0]] })).toMatchObject({ code: 422, body: { message: expect.stringContaining('возвращать нечего') } });
+    await apply({ [NAMES[0]]: 'true', [NAMES[1]]: TOKEN });
+    const ours = env();
+    writeFileSync(file(), ENV);
+    container = ENV;
+    const { plan, message } = (await post({ restore: NAMES })).body;
+    expect(plan, message).toBeDefined();
+    expect(JSON.stringify(plan)).not.toContain(TOKEN);
+    const { body } = await post({ restore: NAMES, confirm: true, confirm_dangerous: true, hash: plan!.hash });
+    await vi.waitFor(() => expect(db.prepare('SELECT status FROM procedures WHERE id = ?').get(body.procedure_id!)).toEqual({ status: 'succeeded' }), { timeout: 15_000 });
+    expect(env()).toBe(ours);
+    k.variables.delete('REMNAWAVE_TELEGRAM_BOT_TOKEN');
+    expect(await post({ restore: [NAMES[1]] })).toMatchObject({ code: 422, body: { message: expect.stringContaining('задайте его заново') } });
+    expect((await post({})).code).toBe(400);
+    expect((await post({ set: { A: 'x' }, restore: NAMES })).code).toBe(400);
+  });
+
   it('деплой не удался, контейнер прежний: возвращён только файл', async () => {
     k.api.deployStack.mockRejectedValue(new UpdateFailedError({ logs: [{ stage: 'up', stderr: 'DATABASE_URL=secret' }] } as never));
     const r = await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true' });

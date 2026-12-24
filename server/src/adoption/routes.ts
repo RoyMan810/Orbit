@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import { ajvText, createAjv } from '../ajv.ts';
 import { applyLock, loadRoleSecrets, readOrbitStacks, saveVariable } from '../apply/apply.ts';
 import type { Db } from '../db/index.ts';
+import { closedPorts, closeList, dockerPlan } from '../firewall/docker.ts';
 import { ORBIT_PREFIX } from '../firewall/desired.ts';
 import { observe } from '../firewall/observe.ts';
 import { hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
@@ -98,10 +99,10 @@ function printOf(d: Discovery, p: ProjectResult): NonNullable<DiscoveredServer['
   };
 }
 
-function ufwOf(s: Awaited<ReturnType<typeof observe>>['state']): DiscoveredServer['ufw'] {
+function ufwOf(s: Awaited<ReturnType<typeof observe>>['state'], applied: Topology | null, id: string): DiscoveredServer['ufw'] {
   if (!s) return null;
   const raw = (own: boolean) => s.rules.filter((r) => !!r.comment?.startsWith(ORBIT_PREFIX) === own).map((r) => r.raw).sort();
-  return { enabled: s.installed && s.enabled, foreign: raw(false), orbit: raw(true) };
+  return { enabled: s.installed && s.enabled, foreign: raw(false), orbit: raw(true), closed: closedPorts(s), docker: applied?.firewall.per_server?.[id]?.manage ? dockerPlan(closeList(applied, id), s, id).diff : [] };
 }
 
 export interface DiscoverDeps { db: Db; registry: ModuleRegistry; client: Pick<StackApi, 'executeTerminal' | 'getVariable' | 'listServers'>; hook?: RunOptions }
@@ -135,7 +136,7 @@ export async function discoverServers(d0: DiscoverDeps, ids: string[]): Promise<
       name: p.project ?? p.containers[0], status: p.status, orbit: p.state === 'orbit', notes: [...new Set([...p.reasons, ...p.roles.flatMap((x) => x.differences)])],
       roles: p.roles.map(({ role, version, built, floating }) => ({ role, version, built, floating })), entry: p.entry, refusal: p.refusal, print: prints.get(`${r.server}/${p.project}`),
     })),
-    ufw: ufwOf(r.firewall.state),
+    ufw: ufwOf(r.firewall.state, applied, r.server),
   } satisfies DiscoveredServer]]))));
   for (const r of result) recordFailure(db, r.server, r.error ?? null);
   return result;

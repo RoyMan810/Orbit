@@ -179,7 +179,7 @@ describe('заданное Orbit', () => {
     await check();
     const t = topo('manage');
     t.firewall.per_server = { main: { manage: true, delete_foreign: ['ufw allow 9'] } };
-    const see = (foreign: string[], orbit: string[], enabled = true) => { writeDiscovered(db, { main: { ...readDiscovered(db).main, ufw: { enabled, foreign, orbit } } }); return driftOf(db, registry, t)[0].items; };
+    const see = (foreign: string[], orbit: string[], enabled = true, closed: { port: number; proto: string }[] = [], docker: string[] = []) => { writeDiscovered(db, { main: { ...readDiscovered(db).main, ufw: { enabled, foreign, orbit, closed, docker } } }); return driftOf(db, registry, t)[0].items; };
     expect(see(['ufw allow 9', 'ufw allow 80'], ['ufw allow 22'])).toEqual([]); // эталона ещё нет
     fillBaseline(db, t);
     expect(see(['ufw allow 80', 'ufw allow 81'], [], false)).toEqual([
@@ -189,9 +189,19 @@ describe('заданное Orbit', () => {
     ]);
     expect(acceptDrift(db, registry, t, 'main', null, 'ufw:foreign', readDiscovered(db).main.at)).toBeNull();
     noteFirewall(db, 'main');
+    // принятие другого проекта до новой проверки не должно взять эталон из прочитанного до применения
+    fillBaseline(db, t);
     expect(see(['ufw allow 80', 'ufw allow 81'], ['ufw allow 23'])).toEqual([]);
     fillBaseline(db, t);
     expect(see(['ufw allow 80', 'ufw allow 81'], ['ufw allow 22'])).toHaveLength(1);
+    // блок DOCKER-USER сняли на сервере
+    expect(see(['ufw allow 80', 'ufw allow 81'], ['ufw allow 23'], true, [], ['+ Docker 8080/tcp: закрыт для всех'])).toEqual([expect.objectContaining({ id: 'ufw:docker', restore: 'plan', accept: null })]);
+    // закрытый порт перестаёт быть риском
+    writeDiscovered(db, { main: { ...readDiscovered(db).main, published: [{ container: 'x', port: 8080, proto: 'tcp' }] } });
+    see([], []);
+    expect(driftOf(db, registry, t)[0].risks.join()).toContain('8080/tcp');
+    see([], [], true, [{ port: 8080, proto: 'tcp' }]);
+    expect(driftOf(db, registry, t)[0].risks.join()).not.toContain('8080/tcp');
   });
 });
 

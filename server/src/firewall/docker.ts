@@ -56,6 +56,9 @@ const portsOf = (block: string[] | null | undefined) =>
     return m ? [{ proto: m[1], port: Number(m[2]) }] : [];
   });
 
+/** Порты, которые сейчас закрывает живая цепочка: по ней, а не по топологии, судят о рисках. */
+export const closedPorts = (s: FirewallState) => portsOf(s.docker?.user_chain?.v4);
+
 export interface DockerChange { v4: string[] | null; v6: string[] | null; ports: { port: number; proto: 'tcp' | 'udp' }[] }
 
 /** Часть шага firewall.apply про порты Docker. change нет: менять нечего или нельзя (тогда причина в warnings). */

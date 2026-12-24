@@ -261,6 +261,49 @@ describe('закрепление', { timeout: 60_000 }, () => {
   });
 });
 
+describe('«Вернуть» закреплённую версию', { timeout: 60_000 }, () => {
+  const restore: UpdateRequest = { ...pinPanel, restore: true };
+  /** Администратор запустил проект без файла закрепления. */
+  const manual = (img: string, id: string, version: string) => {
+    files.clear();
+    host = host.replace(line('remnawave'), line('remnawave').replace(/"image":"[^"]+"/, `"image":"${img}"`)).replaceAll(RUNNING, id).replaceAll('3.4.11', version);
+  };
+
+  it('работает более старая версия: возвращается закреплённая', async () => {
+    await run(pinPanel);
+    manual(`${PANEL}:3.4.0`, NEW, '3.4.0');
+    const r = await run(restore);
+    expect(r.result, r.error ?? '').toBe('succeeded');
+    expect(r.plan).toMatchObject({ from: { tag: '3.4.0' }, to: { tag: '3.4.11', digest: RUNNING }, stacks: [{ migrates_on_start: true }] });
+    expect(r.plan.steps[0].summary).toContain('Вернуть версию');
+    expect(image('remnawave')).toBe(`${PANEL}:3.4.11@${RUNNING}`);
+    expect(readAdoptedPins(db)[S.panel]).toMatchObject({ tag: '3.4.11', digest: RUNNING });
+  });
+
+  it('удалён только файл закрепления: возвращается без смены версии', async () => {
+    await run(pinPanel);
+    files.clear();
+    const r = await run(restore);
+    expect(r.result, r.error ?? '').toBe('succeeded');
+    expect(files.get('/opt/remnawave')).toContain(`${PANEL}:3.4.11@${RUNNING}`);
+  });
+
+  it.each([['более новая', '3.5.0', 'более новая 3.5.0'], ['неизвестная', '', 'номер которой неизвестен']])('%s версия могла изменить базу: отказ', async (_n, version, expected) => {
+    await run(pinPanel);
+    manual(`${PANEL}:3`, NEW, version);
+    expect(await refusal(restore)).toContain(expected);
+  });
+
+  it('возвращать нечего, версия уже работает, чужой файл: отказ', async () => {
+    expect(await refusal(restore)).toContain('возвращать нечего');
+    await run(pinPanel);
+    expect(await refusal(restore)).toContain('уже работает');
+    files.clear();
+    foreign = true;
+    expect(await refusal(restore)).toContain('исправленный не Orbit');
+  });
+});
+
 describe('обновление', { timeout: 60_000 }, () => {
   it('без закрепления отказ с причиной, после него меняется только версия', async () => {
     expect(await refusal(toNew)).toContain('сначала закрепите');

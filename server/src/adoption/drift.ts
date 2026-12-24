@@ -10,7 +10,7 @@ import { adoptedStacks, discoverySalt, OVERRIDE, readAdoptedEnv, readAdoptedPins
 import { overrideFile } from './version.ts';
 
 export interface DriftItem {
-  /** structure, status, pin, image:<контейнер>, compose:<файл>, env:<имя>, ufw:foreign, ufw:orbit, ufw:enabled */
+  /** structure, status, pin, image:<контейнер>, compose:<файл>, env:<имя>, ufw:foreign, ufw:orbit, ufw:docker, ufw:enabled */
   id: string;
   /** null: относится к серверу целиком. */
   project: string | null;
@@ -37,6 +37,7 @@ export interface ServerDrift {
 
 type Print = NonNullable<DiscoveredServer['projects'][number]['print']>;
 type Ufw = NonNullable<DiscoveredServer['ufw']>;
+type Rules = Pick<Ufw, 'enabled' | 'foreign' | 'orbit'>;
 interface Baseline {
   /** Стек -> эталон проекта. */
   projects: Record<string, Print>;
@@ -75,7 +76,7 @@ export function fillBaseline(db: Db, t: Topology | null, only?: string): void {
   for (const server of new Set(stacks.map((a) => a.server))) {
     const ufw = found[server]?.ufw;
     if (!ufw) continue;
-    const have = (b.ufw[server] ??= { ...ufw });
+    const have = (b.ufw[server] ??= { enabled: ufw.enabled, foreign: ufw.foreign, orbit: ufw.orbit });
     have.orbit ??= ufw.orbit;
     have.enabled ??= ufw.enabled;
   }
@@ -106,6 +107,9 @@ export function noteEnv(db: Db, { stack, server, project }: { stack: string; ser
 
 /** Orbit сам применил правила UFW. */
 export function noteFirewall(db: Db, server: string): void {
+  // прочитанное до применения устарело: ни расхождений, ни эталона из него
+  const found = readDiscovered(db)[server];
+  if (found) writeDiscovered(db, { [server]: { ...found, ufw: undefined } });
   const b = baseline(db);
   if (!b.ufw[server]) return;
   b.ufw[server] = { ...b.ufw[server], orbit: null, enabled: null };
@@ -195,6 +199,7 @@ function ufwDrift(t: Topology, server: string, ufw: Ufw | null | undefined, b: B
   if (foreign) add('ufw:foreign', `правила UFW, которыми Orbit не управляет: ${foreign}`, 'record', null);
   const orbit = b.orbit && diff(b.orbit, ufw.orbit);
   if (orbit) add('ufw:orbit', `правила UFW, заданные Orbit: ${orbit}`, managed ? null : 'record', managed ? 'plan' : null);
+  if (managed && ufw.docker.length) add('ufw:docker', `порты Docker, закрытые Orbit: на сервере иначе, план вернёт «${ufw.docker.join('», «')}»`, null, 'plan');
   return items;
 }
 
@@ -213,7 +218,7 @@ export function driftOf(db: Db, registry: ModuleRegistry, t: Topology | null): S
     const error = failed[server] ?? null;
     if (!d) return { server, at: null, error, items: [], risks: [] };
     const floating = mine.filter((a) => !pins[a.stack]).flatMap((a) => (d.projects.find((p) => p.name === a.project)?.roles ?? []).filter((r) => r.floating).map((r) => `${r.role} (проект ${a.project})`));
-    const open = d.published.filter((p) => !(p.proto === 'tcp' && PUBLIC.includes(p.port)));
+    const open = d.published.filter((p) => !(p.proto === 'tcp' && PUBLIC.includes(p.port)) && !d.ufw?.closed.some((c) => c.port === p.port && c.proto === p.proto));
     return {
       server, at: d.at, error,
       items: [...mine.flatMap((a) => projectDrift(db, registry, a, b.projects[a.stack])), ...ufwDrift(t!, server, d.ufw, b.ufw[server])],
@@ -237,7 +242,7 @@ export function acceptDrift(db: Db, registry: ModuleRegistry, t: Topology | null
   const [kind, name] = [id.split(':')[0], id.slice(id.indexOf(':') + 1)];
   if (kind === 'ufw') {
     const ufw = readDiscovered(db)[server].ufw!;
-    Object.assign(b.ufw[server], { [name]: ufw[name as keyof Ufw] });
+    Object.assign(b.ufw[server], { [name]: ufw[name as keyof Rules] });
   } else {
     const stack = item.stack!;
     const print = seenOf(db, server, project!)!.print!;
