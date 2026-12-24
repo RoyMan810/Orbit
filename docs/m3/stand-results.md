@@ -114,7 +114,7 @@ orbit-main откатан на `lab-base`. Установщик M3 запуще�
 | Установщик, мастер, захват контроллера | Сертификаты Let's Encrypt на orbit и komodo, план захвата применён, повторный план пуст |
 | T1 на nginx (ACME HTTP-01): panel, subscription-page, bot (`run_mode: webhook`, порт веб-API 8088 из-за Orbit на 8080, R5), cabinet | Health subscription-page упал: подписка monitor содержит только заглушки (на VPS нет нод, честный статус). Роль убрана (опасное удаление стека с подтверждением), остальное применено, повторный план пуст |
 | Grant | Хук grant панели выдал боту `REMNAWAVE_API_KEY`, бот синхронизируется с панелью |
-| `getWebhookInfo` | `url` `https://bot.kotost.fun/webhook`, `ip_address` VPS, `has_custom_certificate: false`, `pending_update_count: 0`, ошибок доставки нет. Закрывает пункт ТЗ 21.1 «webhook бота» |
+| `getWebhookInfo` | `url` `https://bot.example.com/webhook`, `ip_address` VPS, `has_custom_certificate: false`, `pending_update_count: 0`, ошибок доставки нет. Закрывает пункт ТЗ 21.1 «webhook бота» |
 | POST на `/webhook` с неверным или без `X-Telegram-Bot-Api-Secret-Token` | 401 |
 | Сертификаты nginx | Let's Encrypt на bot, cabinet, panel; `cabinet/api/health` 200 |
 | Смена ingress nginx → Caddy (ACME, боевой Let's Encrypt) | Опасный шаг с подтверждением, весь план около 60 с вместе с выпуском; проверка сайтов дождалась выпуска (CHECK_ATTEMPTS около 2 мин хватило). Caddy получил свои сертификаты на все 5 доменов, повторный план пуст |

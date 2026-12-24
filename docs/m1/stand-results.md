@@ -43,8 +43,8 @@ orbit-ctl снова откатан на `lab-base`, образ Orbit перес
 | Шаг | Итог |
 | --- | --- |
 | A1: установка | Та же команда, код 0. Все контейнеры работают |
-| A1: мастер | Пройден через HTTP API Console. Адреса, затем администратор `roman`: бывшая `orbit-bootstrap`, у неё сменены имя и пароль, подключён TOTP, выдано 10 кодов восстановления. Затем служебный пользователь `orbit-service` с ключом в `secrets/komodo-service.json` (600), Telegram (тестовое сообщение через Bot API, ответ `ok`), завершение. После мастера в `secrets/` только `komodo-service.json`: `wizard-code` и `bootstrap-admin` удалены |
-| Вход в Orbit | Пароль, затем код TOTP, `/api/auth/me` отвечает `roman` |
+| A1: мастер | Пройден через HTTP API Console. Адреса, затем администратор `admin`: бывшая `orbit-bootstrap`, у неё сменены имя и пароль, подключён TOTP, выдано 10 кодов восстановления. Затем служебный пользователь `orbit-service` с ключом в `secrets/komodo-service.json` (600), Telegram (тестовое сообщение через Bot API, ответ `ok`), завершение. После мастера в `secrets/` только `komodo-service.json`: `wizard-code` и `bootstrap-admin` удалены |
+| Вход в Orbit | Пароль, затем код TOTP, `/api/auth/me` отвечает `admin` |
 | A2: подключение сервера | `POST /api/servers {name: deb}` отдаёт команду с `--version v2.3.4`, `--config-url` той же версии и `--core-address https://komodo.lab.internal`. На orbit-deb (Debian 13.8, агента нет) команда от root завершилась с кодом 0, `periphery` в состоянии `active` и `enabled` |
 | A2: статус | Через 35 с `deb` виден в `/api/servers` со статусом `online` и версией 2.3.4. В журнале процедура `server.add` `succeeded` и ревизия «Сервер deb подключён». Ключ подключения удалён (`DeleteOnboardingKey` в журнале Core) |
 
