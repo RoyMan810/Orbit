@@ -14,7 +14,7 @@ import type { ClientFactory } from '../servers.ts';
 import type { Topology } from '../topology/types.ts';
 import { adoptedHealth, claimModule, closeWindow, DEFAULT_WINDOW_MIN, openWindow, UpdateRefusal, type Deployed, type UpdateDeps } from '../updates/module-update.ts';
 import { msg, shellQuote as q } from '../util.ts';
-import { noteEnv } from './drift.ts';
+import { isOwnEnv, noteEnv } from './drift.ts';
 import { adoptedStacks, discoverySalt, readAdoptedEnv, writeAdoptedEnv } from './stacks.ts';
 import { changeInstall, CHANGED, inspect, said, type AdoptedInstall, type Change, type LiveInstall } from './version.ts';
 
@@ -116,11 +116,11 @@ async function recorded(d: UpdateDeps, stack: string, names: string[]): Promise<
   const have = readAdoptedEnv(d.db)[stack] ?? {};
   return Object.fromEntries(await Promise.all(names.map(async (name) => {
     if (!Object.hasOwn(have, name)) throw new UpdateRefusal('unknown_param', `Параметр ${name} Orbit не задавал: возвращать нечего.`);
-    try {
-      return [name, have[name] ?? (await d.client.getVariable(variableName(module, name))).value];
-    } catch {
-      throw new UpdateRefusal('secret_unknown', `Значения ${name} нет в Komodo или Komodo не ответил: задайте его заново.`);
-    }
+    if (have[name] !== null) return [name, have[name]];
+    const value = await d.client.getVariable(variableName(module, name)).then((v) => v.value, () => null);
+    // Variable могла не сохраниться или смениться: чужое значение за своё не выдаётся
+    if (value === null || !isOwnEnv(d.db, stack, name, value)) throw new UpdateRefusal('secret_unknown', `Значения ${name}, которое задавал Orbit, в Komodo нет или Komodo не ответил: задайте его заново.`);
+    return [name, value];
   })));
 }
 

@@ -38,11 +38,13 @@ export interface DiscoveredServer {
     /** Для сверки (drift.ts): образы контейнеров, хеши compose-файлов (null: файла нет) и значений .env. */
     print?: { containers: Record<string, { service: string; image: string; id: string; version: string | null }>; files: Record<string, string | null>; env: Record<string, string> };
   }[];
-  /** Правила UFW как их печатает ufw; null: прочитать не удалось. */
+  /** Правила UFW как их печатает ufw; null: ни разу не прочитаны. */
   ufw?: {
     enabled: boolean; foreign: string[]; orbit: string[];
     /** Порты Docker, закрытые через DOCKER-USER, и чем закрытие отличается от применённой топологии. */
     closed: { port: number; proto: string }[]; docker: string[];
+    /** Почему Orbit не может закрыть отмеченные порты. */
+    docker_refused: string | null;
   } | null;
 }
 const DISCOVERED = 'adoption.discovered';

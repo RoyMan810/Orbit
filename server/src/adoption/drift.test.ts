@@ -33,6 +33,9 @@ let db: Db;
 let k: ReturnType<typeof fakeKomodo>;
 let cookie = '';
 let host: string;
+/** Вывод чтения UFW; без него правила «не прочитаны». */
+let ufwOut: string;
+const UFW = readFileSync(join(modulesDir, 'firewall-ufw/test/fixtures/ubuntu-24.04-inactive.txt'), 'utf8');
 let secretsDir: string;
 const send = (method: 'GET' | 'POST', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
 const apply = (t: Topology) => db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
@@ -45,7 +48,8 @@ const H = (c: string) => c.repeat(64);
 beforeEach(async () => {
   k = fakeKomodo();
   host = FIXTURE;
-  k.api.executeTerminal.mockImplementation(async (...a: unknown[]) => (a[2] === 'orbit-discover' ? { lines: host.split('\n'), exitCode: 0 } : { lines: ['ok'], exitCode: 0 }));
+  ufwOut = UFW;
+  k.api.executeTerminal.mockImplementation(async (...a: unknown[]) => (a[2] === 'orbit-discover' ? { lines: host.split('\n'), exitCode: 0 } : { lines: ufwOut.split('\n'), exitCode: 0 }));
   k.api.listServers.mockImplementation(async () => [{ id: 'id-main', name: 'main', info: { state: 'Ok' } }]);
   db = openDb(':memory:');
   secretsDir = mkdtempSync(join(tmpdir(), 'orbit-drift-'));
@@ -176,19 +180,20 @@ describe('заданное Orbit', () => {
   });
 
   it('UFW: чужие правила принимаются, правила Orbit возвращает план, применение Orbit расхождением не становится', async () => {
+    ufwOut = '';
     await check();
     const t = topo('manage');
     t.firewall.per_server = { main: { manage: true, delete_foreign: ['ufw allow 9'] } };
-    const see = (foreign: string[], orbit: string[], enabled = true, closed: { port: number; proto: string }[] = [], docker: string[] = []) => { writeDiscovered(db, { main: { ...readDiscovered(db).main, ufw: { enabled, foreign, orbit, closed, docker } } }); return driftOf(db, registry, t)[0].items; };
+    const see = (foreign: string[], orbit: string[], enabled = true, closed: { port: number; proto: string }[] = [], docker: string[] = [], docker_refused: string | null = null) => { writeDiscovered(db, { main: { ...readDiscovered(db).main, ufw: { enabled, foreign, orbit, closed, docker, docker_refused } } }); return driftOf(db, registry, t)[0].items; };
     expect(see(['ufw allow 9', 'ufw allow 80'], ['ufw allow 22'])).toEqual([]); // эталона ещё нет
     fillBaseline(db, t);
     expect(see(['ufw allow 80', 'ufw allow 81'], [], false)).toEqual([
-      expect.objectContaining({ id: 'ufw:enabled', accept: null, restore: 'plan' }),
-      expect.objectContaining({ id: 'ufw:foreign', accept: 'record', restore: null, text: expect.not.stringContaining('allow 9»') }),
-      expect.objectContaining({ id: 'ufw:orbit', accept: null, restore: 'plan', text: expect.stringContaining('удалено «ufw allow 22»') }),
+      expect.objectContaining({ id: 'ufw:enabled', accept: 'record', restore: 'plan' }),
+      expect.objectContaining({ id: 'ufw:foreign', accept: 'record', restore: null }),
+      expect.objectContaining({ id: 'ufw:orbit', accept: 'record', restore: 'plan', text: expect.stringContaining('удалено «ufw allow 22»') }),
     ]);
     expect(acceptDrift(db, registry, t, 'main', null, 'ufw:foreign', readDiscovered(db).main.at)).toBeNull();
-    noteFirewall(db, 'main');
+    noteFirewall(db, t, 'main', null);
     // принятие другого проекта до новой проверки не должно взять эталон из прочитанного до применения
     fillBaseline(db, t);
     expect(see(['ufw allow 80', 'ufw allow 81'], ['ufw allow 23'])).toEqual([]);
@@ -196,12 +201,76 @@ describe('заданное Orbit', () => {
     expect(see(['ufw allow 80', 'ufw allow 81'], ['ufw allow 22'])).toHaveLength(1);
     // блок DOCKER-USER сняли на сервере
     expect(see(['ufw allow 80', 'ufw allow 81'], ['ufw allow 23'], true, [], ['+ Docker 8080/tcp: закрыт для всех'])).toEqual([expect.objectContaining({ id: 'ufw:docker', restore: 'plan', accept: null })]);
+    expect(see(['ufw allow 80', 'ufw allow 81'], ['ufw allow 23'], true, [], [], 'чужие правила')).toEqual([]);
+    expect(driftOf(db, registry, t)[0].risks.join()).toContain('Orbit не закрывает: чужие правила');
     // закрытый порт перестаёт быть риском
     writeDiscovered(db, { main: { ...readDiscovered(db).main, published: [{ container: 'x', port: 8080, proto: 'tcp' }] } });
     see([], []);
     expect(driftOf(db, registry, t)[0].risks.join()).toContain('8080/tcp');
     see([], [], true, [{ port: 8080, proto: 'tcp' }]);
     expect(driftOf(db, registry, t)[0].risks.join()).not.toContain('8080/tcp');
+  });
+});
+
+describe('после своих действий', () => {
+  const state = (rules: [string, string | null][]) => ({ installed: true, enabled: true, ipv6: true, rules: rules.map(([raw, comment]) => ({ raw, comment })), docker: null }) as never;
+  it('UFW: перемеченное и удалённое Orbit не расхождение, а вернувшееся удалённое правило видно', async () => {
+    ufwOut = '';
+    await check();
+    const t = topo('manage');
+    t.firewall.per_server = { main: { manage: true, delete_foreign: ['ufw allow 9'] } };
+    writeDiscovered(db, { main: { ...readDiscovered(db).main, ufw: { enabled: true, foreign: ['ufw allow 443/tcp', 'ufw allow 9'], orbit: [], closed: [], docker: [], docker_refused: null } } });
+    fillBaseline(db, t);
+    const mine: [string, string | null] = ["ufw allow 443/tcp comment 'orbit:ingress'", 'orbit:ingress'];
+    noteFirewall(db, t, 'main', state([mine]));
+    expect(driftOf(db, registry, t)[0].items).toEqual([]);
+    const d = readDiscovered(db).main;
+    writeDiscovered(db, { main: { ...d, ufw: { ...d.ufw!, foreign: ['ufw allow 9'] } } });
+    expect(driftOf(db, registry, t)[0].items).toEqual([expect.objectContaining({ id: 'ufw:foreign', text: expect.stringContaining('добавлено «ufw allow 9»') })]);
+  });
+
+  it('процедура прошла посреди чтения: итог не сохраняется, список прежний', async () => {
+    await check();
+    const before = getSetting(db, 'adoption.discovered');
+    const real = k.api.executeTerminal.getMockImplementation()!;
+    k.api.executeTerminal.mockImplementation(async (...a) => {
+      db.prepare("INSERT INTO procedures (kind, status, started_at, finished_at, author, details) VALUES ('adopted.env', 'succeeded', 'x', ?, 'a', '{}')").run(new Date(Date.now() + 1000).toISOString());
+      return real(...a);
+    });
+    expect((await send('POST', '/api/adoption/drift/check')).statusCode).toBe(409);
+    expect((await send('POST', '/api/adoption/discover', { servers: ['main'] })).statusCode).toBe(409);
+    expect(getSetting(db, 'adoption.discovered')).toBe(before);
+    expect(driftOf(db, registry, topo())[0].error).toBeNull();
+  });
+
+  it('UFW не прочитан: ошибка, а прежние сведения о правилах остаются', async () => {
+    await check();
+    ufwOut = 'обрыв';
+    const ufw = { enabled: true, foreign: ['ufw allow 1'], orbit: [], closed: [], docker: [], docker_refused: null };
+    writeDiscovered(db, { main: { ...readDiscovered(db).main, ufw } });
+    const d = await check();
+    expect(d.error?.message).toContain('правила UFW не прочитаны');
+    expect(readDiscovered(db).main.ufw).toEqual(ufw);
+  });
+
+  it('контейнер вне ролей: появился и исчез', async () => {
+    await check();
+    const extra = line('remnawave-redis').replace('"name":"/remnawave-redis"', '"name":"/adminer"').replace(/"image":"[^"]+"/, '"image":"adminer:5"').replace(/"id":"[^"]+"/, `"id":"${H('9')}"`);
+    host = host.replace(line('remnawave-redis'), `${line('remnawave-redis')}\n${extra}`);
+    let d = await check();
+    expect(d.items).toEqual([expect.objectContaining({ id: 'image:adminer', accept: 'record', text: expect.stringContaining('новый контейнер adminer') })]);
+    expect((await accept(d, d.items[0])).json().servers[0].items).toEqual([]);
+    host = host.replace(`\n${extra}`, '');
+    d = await check();
+    expect(d.items).toEqual([expect.objectContaining({ id: 'image:adminer', text: expect.stringContaining('больше нет') })]);
+    expect((await accept(d, d.items[0])).json().servers[0].items).toEqual([]);
+  });
+
+  it('Komodo не ответил на ручную проверку: это видно, прежний итог не выдаётся за свежий', async () => {
+    await check();
+    k.api.listServers.mockRejectedValueOnce(new Error('нет связи'));
+    expect((await send('POST', '/api/adoption/drift/check')).statusCode).toBeGreaterThanOrEqual(500);
+    expect(driftOf(db, registry, topo())[0].error?.message).toBe('нет связи');
   });
 });
 

@@ -123,6 +123,7 @@ export const text = {
     notPublished: (port: number, proto: string) => `порт ${port}/${proto} сейчас не опубликован`,
     portState: { closed: 'закрыт', open: 'открыт в обход UFW', unknown: 'неизвестно' },
     close: 'Закрыть для всех, кроме адресов администратора',
+    closeAllow: 'Кому оставить открытым (адрес или подсеть в строке; пусто: адреса администратора)',
     closeExcept: (list: string) => `Закрыть для всех, кроме: ${list}`,
     webEntry: 'публичный вход: закрывать не предлагается',
     nftables: 'бэкенд nftables: DOCKER-USER не действует, опубликованные порты контейнеров подчиняются FORWARD UFW (ТЗ 11)',

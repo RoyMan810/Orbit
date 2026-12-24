@@ -341,13 +341,15 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       }
       case 'firewall.apply':
         await applyFirewall({ client, registry, topology: d.topology, confirm: d.firewallConfirm, note: (message) => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message }) }, s);
-        noteFirewall(db, s.server);
+        noteFirewall(db, d.topology, s.server, null);
         // Момент после фактического применения правил: результаты Gatus старше него (при прежних правилах) для проверки снаружи не годятся.
         // +30 с запаса: часы точки (время результата Gatus) и контроллера могут расходиться, а результат прежних правил не должен пройти как новый.
         db.prepare('INSERT INTO firewall_apply (server, started_at) VALUES (?, ?) ON CONFLICT (server) DO UPDATE SET started_at = excluded.started_at').run(s.server, new Date(Date.now() + 30_000).toISOString());
         // проверка снаружи исход шага не меняет
         try {
-          await runCheck({ db, client, registry, topology: d.topology }, await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions, fresh: d.secretsDir ? { db, secretsDir: d.secretsDir } : undefined }, [s.server]));
+          const seen = await collectFirewall({ client, registry, topology: d.topology, hookOptions: d.hookOptions, fresh: d.secretsDir ? { db, secretsDir: d.secretsDir } : undefined }, [s.server]);
+          noteFirewall(db, d.topology, s.server, seen[s.server]?.state ?? null);
+          await runCheck({ db, client, registry, topology: d.topology }, seen);
         } catch {
           // результат прошлой проверки остаётся, экран покажет его время
         }

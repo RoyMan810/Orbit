@@ -16,7 +16,7 @@ const ANY_HOST = new Set(['', '0.0.0.0', '::']);
 const RESULTS = new Set(['open', 'closed', 'filtered-pass', 'unknown']);
 
 /** Источник (адрес или CIDR в каноне ufw) содержит адрес: правило пускает адрес мониторинга. */
-function coversAddr(from: string, addr: string): boolean {
+export function coversAddr(from: string, addr: string): boolean {
   const [net, len] = from.split('/');
   if (isIP(net) !== isIP(addr)) return false;
   if (len === undefined) return net === addr;
@@ -47,7 +47,8 @@ export function expectations(f: FirewallInfo, address: string, monitorAddress: s
   for (const c of f.close ?? []) {
     const key = `${c.port}/${c.proto}`;
     const published = f.state?.docker?.published.some((p) => p.port === c.port && p.proto === c.proto);
-    if (!published && byKey.get(key)?.expect === 'open') continue;
+    if (!published && (byKey.get(key)?.expect === 'open' || skipped.has(key))) continue;
+    skipped.delete(key); // правило UFW для мониторинга на порт Docker не действует
     if (monitor && c.allow_from.some((a) => coversAddr(ruleSource(a) ?? monitor, monitor))) byKey.delete(key);
     else byKey.set(key, { address, port: c.port, proto: c.proto, expect: 'closed' });
   }

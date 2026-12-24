@@ -111,7 +111,7 @@ export function Topology() {
 }
 
 /** Список по строке на значение. Набранный текст хранится как есть (пустая строка после Enter не пропадает), наружу идёт разобранный список. */
-function Lines({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+export function Lines({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
   const [raw, setRaw] = useState('');
   const shown = parseLines(raw).join('\n') === value.join('\n') ? raw : value.join('\n');
   return <textarea rows={3} value={shown} onChange={(e) => { setRaw(e.target.value); onChange(parseLines(e.target.value)); }} />;

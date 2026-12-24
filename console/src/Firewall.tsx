@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setFwPerServer, toggleForeign, type FirewallServer, type Topology } from './lib.ts';
+import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setCloseAllow, setFwPerServer, toggleForeign, type FirewallServer, type Topology } from './lib.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
+import { Lines } from './Topology.tsx';
 
 const t = text.firewall;
 const red = { color: '#b00020' } as const;
@@ -81,6 +82,7 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
                   {canToggle && (
                     <> <label><input type="checkbox" checked={p.entry !== undefined} onChange={(e) => edit(setFwPerServer(top, s.id, { close_published: toggleClose(per.close_published, p.port, p.proto, e.target.checked) }))} /> {p.entry?.allow_from ? t.closeExcept(p.entry.allow_from.join(', ')) : t.close}</label></>
                   )}
+                  {manage && p.entry && <div><label>{t.closeAllow}<br /><Lines value={p.entry.allow_from ?? []} onChange={(v) => edit(setFwPerServer(top, s.id, { close_published: setCloseAllow(per.close_published, p.port, p.proto, v) }))} /></label></div>}
                   {web && <> {t.webEntry}</>}
                 </li>
               );

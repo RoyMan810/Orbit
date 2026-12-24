@@ -201,7 +201,7 @@ export interface ServerDrift { server: string; at: string | null; error: { at: s
 
 /** «Принять» новый состав проекта: запись меняется в черновике, действует после плана. */
 export const replaceAdopted = (t: Topology, serverId: string, entry: AdoptedEntry): Topology => ({
-  ...t, servers: t.servers.map((s) => (s.id !== serverId ? s : { ...s, adopted: s.adopted?.map((a) => (a.project === entry.project ? entry : a)) })),
+  ...t, servers: t.servers.map((s) => (s.id !== serverId ? s : { ...s, adopted: s.adopted?.map((a) => (a.project === entry.project ? { ...entry, level: a.level } : a)) })),
 });
 
 export const setLevel = (t: Topology, serverId: string, project: string, level: AdoptedEntry['level']): Topology => ({
@@ -329,6 +329,10 @@ export function toggleClose(list: ClosePort[] = [], port: number, proto: ClosePo
   const has = list.some((c) => c.port === port && c.proto === proto);
   return on ? (has ? list : [...list, { port, proto }]) : list.filter((c) => c.port !== port || c.proto !== proto);
 }
+
+/** Кому порт остаётся открыт; пустой список: адреса администратора. */
+export const setCloseAllow = (list: ClosePort[] = [], port: number, proto: ClosePort['proto'], allow: string[]): ClosePort[] =>
+  list.map((c) => (c.port !== port || c.proto !== proto ? c : { port, proto, ...(allow.length ? { allow_from: allow } : {}) }));
 
 type FwPerServer = { manage?: boolean; delete_foreign?: string[]; close_published?: ClosePort[]; [k: string]: unknown };
 export const fwPerServer = (t: Topology, id: string): FwPerServer => ((t.firewall.per_server as Record<string, FwPerServer> | undefined)?.[id] ?? {});

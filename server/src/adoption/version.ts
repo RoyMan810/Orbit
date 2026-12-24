@@ -55,6 +55,9 @@ export interface LiveInstall extends AdoptedInstall {
   drifted: boolean;
   /** Куда возвращать при откате: закреплённая версия работающего контейнера; null: исходные compose-файлы. */
   before: Version | null;
+  /** Учёт и файл закрепления Orbit как есть, даже если контейнер работает без них. */
+  recorded: Version | null;
+  file: Version | null;
   live: { service: string; main: string; image: string; image_id: string; digest: string | null; built: boolean; version: string | null; healthy: boolean; git: Discovery['inventory']['dirs'][string]['git'] } | null;
 }
 export interface InspectDeps { db: Db; client: Pick<StackApi, 'executeTerminal'>; registry: ModuleRegistry; hook?: RunOptions }
@@ -67,7 +70,7 @@ export async function inspect(d: InspectDeps, t: Topology, installs: AdoptedInst
   const servers = [...new Set(installs.filter((i) => i.entry.level === 'manage').map((i) => i.server))];
   const read = new Map(await Promise.all(servers.map(async (s) => [s, await collect(d.client, d.registry, t, s, discoverySalt(d.db), d.hook)] as const)));
   return Promise.all(installs.map(async (i): Promise<LiveInstall> => {
-    const no = (refusal: string): LiveInstall => ({ ...i, refusal, foreign: null, foreign_changed: false, pin: null, drifted: false, before: null, live: null });
+    const no = (refusal: string): LiveInstall => ({ ...i, refusal, foreign: null, foreign_changed: false, pin: null, drifted: false, before: null, live: null, recorded: null, file: null });
     if (i.entry.level !== 'manage') return no('уровень «Наблюдение»: версию Orbit не меняет');
     const { discovery, error } = read.get(i.server)!;
     if (!discovery) return no(error);
@@ -108,7 +111,7 @@ export async function inspect(d: InspectDeps, t: Topology, installs: AdoptedInst
       if (!foreign && i.entry.files.includes(OVERRIDE)) return no(`проект принят вместе с файлом ${OVERRIDE}, а работает без него: снимите проект с управления и примите заново`);
       if (value('tag') !== c.image_id) return no(`тег ${c.image} на сервере указывает не на работающий образ (новый образ скачали или собрали, но не запустили): деплой или откат подняли бы другую версию. Запустите проект на сервере с этим образом и повторите`);
     }
-    return { ...i, refusal: null, foreign, foreign_changed: !!foreign && p.files.includes(OVERRIDE) !== i.entry.files.includes(OVERRIDE), pin: works ? recorded : null, drifted: !works && !!(recorded || file), before, live };
+    return { ...i, refusal: null, foreign, foreign_changed: !!foreign && p.files.includes(OVERRIDE) !== i.entry.files.includes(OVERRIDE), pin: works ? recorded : null, drifted: !works && !!(recorded || file), before, live, recorded: recorded && { tag: recorded.tag, digest: recorded.digest }, file: file ? { tag: imageRef(file).tag, digest: file.split('@')[1] ?? '' } : null };
   }));
 }
 
@@ -185,11 +188,11 @@ export function overrideScript(entry: AdoptedProject, service: string, contents:
 }
 
 /** Смена версии принятой роли: хранится в процедуре, чтобы откат знал прежнее состояние. */
-export interface AdoptedChange { role: string; service: string; main: string; healthy: boolean; image: string; /** Id образа до смены. */ running: string; /** null: вернуть исходные compose-файлы. */ before: Version | null; target: Version }
+export interface AdoptedChange { role: string; service: string; main: string; healthy: boolean; image: string; /** Id образа до смены. */ running: string; /** null: вернуть исходные compose-файлы. */ before: Version | null; target: Version; /** Учёт и файл закрепления до смены: возвращаются, если деплоя не было. */ recorded: Version | null; file: Version | null }
 
 export function changeOf(i: LiveInstall, image: string, target: Version): AdoptedChange {
   const l = i.live!;
-  return { role: i.role, service: l.service, main: l.main, healthy: l.healthy, image, running: l.image_id, before: i.before, target };
+  return { role: i.role, service: l.service, main: l.main, healthy: l.healthy, image, running: l.image_id, before: i.before, target, recorded: i.recorded, file: i.file };
 }
 
 /** Compose цитирует строки .env, поэтому журнал деплоя не пересказывается: известная причина или ссылка на Komodo. */
@@ -212,7 +215,7 @@ export interface Change {
   /** Последняя сверка с планом перед записью; строка: почему менять нельзя. */
   stop(a: Adopted): Promise<string | null>;
   /** back: вернуть прежние файлы. Скрипты с кодом выхода не 0 ничего не меняют. */
-  write(a: Adopted, back: boolean, run: RunScript): Promise<void>;
+  write(a: Adopted, back: boolean, run: RunScript, /** Деплоя не было и не будет: вернуть и учёт. */ untouched?: boolean): Promise<void>;
   /** Строка: контейнер запущен не с тем, что записано; undefined: прочитать не удалось. */
   check(a: Adopted, back: boolean): Promise<string | null | undefined>;
 }
@@ -236,7 +239,7 @@ export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c
   const undo = async (detail: string): Promise<ChangeResult> => {
     if (back || !written) return result('failed', detail, false);
     try {
-      await c.write(a, true, run);
+      await c.write(a, true, run, true);
       return result('failed', `${detail}. Контейнер ${c.main} не менялся`, false);
     } catch (e) {
       return result('unknown', `${detail}. Контейнер ${c.main} не менялся, но прежний файл вернуть не удалось: ${msg(e)}`, false);
@@ -285,9 +288,10 @@ export function changeVersion(d: ChangeDeps, t: Topology, stack: string, c: Adop
       const [now] = await inspect(d, t, [{ ...a, role: c.role }]);
       return now.refusal ?? now.foreign ?? (JSON.stringify({ ...changeOf(now, c.image, c.target), healthy: c.healthy }) === JSON.stringify(c) ? null : CHANGED);
     },
-    async write(a, undo, run) {
-      const v = undo ? c.before : c.target;
-      await run(overrideScript(a.entry, c.service, v && overrideFile(c.service, c.image, v)), TERMINAL);
+    async write(a, undo, run, untouched) {
+      const v = untouched ? c.recorded : undo ? c.before : c.target;
+      const file = untouched ? c.file : v;
+      await run(overrideScript(a.entry, c.service, file && overrideFile(c.service, c.image, file)), TERMINAL);
       // учёт до UpdateStack, как при принятии: прерванную смену видит следующий план
       writeAdoptedPin(d.db, stack, v && { image: c.image, ...v });
       const config = adoptedConfig(a.server, a.entry, !!v);

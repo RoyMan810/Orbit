@@ -13,7 +13,7 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { appliedTopology, type Topology } from '../topology/types.ts';
 import { MASKED, readRoleSecrets } from './role-secrets.ts';
-import { setSetting } from '../setup/index.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 import { PROBE_SKIPPED } from './state.ts';
 import { fetchStatuses, setPointStatuses } from './statuses.ts';
 import { msg } from '../util.ts';
@@ -118,7 +118,8 @@ async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) 
       o.log.warn({ module: m.id, role: p.name, err: msg(e) }, 'мониторинг: хук checks не выполнен');
     }
   }
-  if (complete) setSetting(o.db, PROBE_SKIPPED, JSON.stringify(skipped));
+  // неполный цикл не доказывает, что прежняя причина ушла
+  setSetting(o.db, PROBE_SKIPPED, JSON.stringify(complete ? skipped : { ...JSON.parse(getSetting(o.db, PROBE_SKIPPED) ?? '{}') as object, ...skipped }));
   return { signals: out, noSecrets, complete };
 }
 

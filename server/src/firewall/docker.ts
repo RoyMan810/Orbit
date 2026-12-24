@@ -57,18 +57,23 @@ const portsOf = (block: string[] | null | undefined) =>
   });
 
 /** Порты, которые сейчас закрывает живая цепочка: по ней, а не по топологии, судят о рисках. */
-export const closedPorts = (s: FirewallState) => portsOf(s.docker?.user_chain?.v4);
+export function closedPorts(s: FirewallState): { port: number; proto: string }[] {
+  const d = s.docker;
+  if (d?.backend !== 'iptables') return []; // при nftables цепочка есть, но не действует
+  const v6 = s.ipv6 === false || !d.user_chain?.v6 ? null : portsOf(d.user_chain.v6);
+  return portsOf(d.user_chain?.v4).filter((p) => !v6 || v6.some((x) => x.port === p.port && x.proto === p.proto));
+}
 
 export interface DockerChange { v4: string[] | null; v6: string[] | null; ports: { port: number; proto: 'tcp' | 'udp' }[] }
 
-/** Часть шага firewall.apply про порты Docker. change нет: менять нечего или нельзя (тогда причина в warnings). */
-export function dockerPlan(list: CloseEntry[], state: FirewallState, server: string): { change?: DockerChange; diff: string[]; warnings: string[] } {
+/** Часть шага firewall.apply про порты Docker. change нет: менять нечего или нельзя (тогда причина в warnings и refused). */
+export function dockerPlan(list: CloseEntry[], state: FirewallState, server: string): { change?: DockerChange; diff: string[]; warnings: string[]; refused?: string } {
   const d = state.docker;
   const after4 = d?.after?.v4.block;
   const after6 = d?.after?.v6.block;
-  const none = (...warnings: string[]) => ({ diff: [], warnings });
+  const none = (refused?: string) => ({ diff: [], warnings: refused ? [refused] : [], refused });
   if (!list.length && !after4 && !after6) return none();
-  if (d?.backend === 'nftables') return none(...(list.length ? [`Docker на сервере ${server} с бэкендом nftables: порты из close_published не закрыты`] : []));
+  if (d?.backend === 'nftables') return none(list.length ? `Docker на сервере ${server} с бэкендом nftables: порты из close_published не закрыты` : undefined);
   if (d?.backend !== 'iptables') return none(`бэкенд Docker на сервере ${server} не определён: порты Docker не меняются`);
   const bad = invalidClose(list);
   if (bad) return none(`порты Docker на сервере ${server} не меняются: недопустимое значение (${bad})`);

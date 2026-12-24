@@ -126,7 +126,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   // возврат к images.lock относится только к стекам Orbit
   const installs = unpin ? [] : installsOf(t, d.registry, req.module, req.image).filter((i) => !pinning || i.stack === req.stack);
   // ТЗ 15: изменения принятых установок только по подтверждению администратора
-  const adopted = req.auto ? installs.map((i): LiveInstall => ({ ...i, refusal: 'автообновление принятые установки не меняет: обновите её на экране «Обновления»', foreign: null, foreign_changed: false, pin: null, drifted: false, before: null, live: null })) : await inspect({ db: d.db, client: d.client, registry: d.registry, hook: d.hook }, t, installs);
+  const adopted = req.auto ? installs.map((i): LiveInstall => ({ ...i, refusal: 'автообновление принятые установки не меняет: обновите её на экране «Обновления»', foreign: null, foreign_changed: false, pin: null, drifted: false, before: null, live: null, recorded: null, file: null })) : await inspect({ db: d.db, client: d.client, registry: d.registry, hook: d.hook }, t, installs);
   // до первого изменения чужой установки нужна копия: роль с данными, которые Orbit скопировать не может, не меняется
   for (const i of adopted) if (!i.refusal && d.registry.get(req.module)!.roles[i.role].backup && !placedRoles(t, d.registry).some((p) => p.server.id === i.server && p.name === i.role && p.role.backup)) i.refusal = 'Orbit не может сделать копию её данных: база не определена';
   let to = { tag: lock.tag, digest: lock.digest };
@@ -250,7 +250,8 @@ function restoreTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | undef
   // базу более новая версия уже перевела на свою схему: прежний образ на ней не запускают
   if (migrates(d, req.module, i.role) && i.live!.digest !== pin.digest) {
     const now = i.live!.version && tagOf(d.registry, req.module, req.image, i.live!.version);
-    if (!now || isOlder(pin.tag, now)) throw new UpdateRefusal('downgrade', `Вернуть версию ${pin.tag} нельзя: сейчас работает ${now ? `более новая ${now}` : 'версия, номер которой неизвестен'}, и она могла изменить базу данных. Закрепите работающую версию или восстановите данные из копии, снятой до смены версии.`);
+    // теги не вида X.Y.Z сравнить нельзя: пропускается только доказанное
+    if (!now || (now !== pin.tag && !isOlder(now, pin.tag))) throw new UpdateRefusal('downgrade', `Вернуть версию ${pin.tag} нельзя: сейчас работает ${now ? `${now}, а не более старая версия` : 'версия, номер которой неизвестен'}, и она могла изменить базу данных. Закрепите работающую версию или восстановите данные из копии, снятой до смены версии.`);
   }
   return { tag: pin.tag, digest: pin.digest };
 }

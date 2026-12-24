@@ -35,7 +35,7 @@ export function Drift({ draft, change }: { draft: Topology; change: (next: Topol
     if (!draft.servers.find((x) => x.id === s.server)?.adopted?.some((a) => a.project === i.project)) return setErr(t.notInDraft);
     void change(replaceAdopted(draft, s.server, i.entry!), t.draftConfirm(i.project!));
   };
-  const close = () => { setJob(null); void post('/api/adoption/drift/check'); };
+  const close = () => { setJob(null); void load(); };
   return (
     <section>
       <h4>{t.title}</h4>

@@ -4,13 +4,16 @@
 import { createHash } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
+import { closedPorts, closeList, dockerPlan } from '../firewall/docker.ts';
+import { ORBIT_PREFIX } from '../firewall/desired.ts';
+import type { FirewallState } from '../hooks/runner.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import type { AdoptedProject, Topology } from '../topology/types.ts';
 import { adoptedStacks, discoverySalt, OVERRIDE, readAdoptedEnv, readAdoptedPins, readDiscovered, writeAdoptedEnv, writeAdoptedPin, writeDiscovered, type DiscoveredServer } from './stacks.ts';
 import { overrideFile } from './version.ts';
 
 export interface DriftItem {
-  /** structure, status, pin, image:<контейнер>, compose:<файл>, env:<имя>, ufw:foreign, ufw:orbit, ufw:docker, ufw:enabled */
+  /** structure, status, entry, pin, image:<контейнер>, compose:<файл>, env:<имя>, ufw:foreign, ufw:orbit, ufw:docker, ufw:enabled */
   id: string;
   /** null: относится к серверу целиком. */
   project: string | null;
@@ -105,14 +108,29 @@ export function noteEnv(db: Db, { stack, server, project }: { stack: string; ser
   if (print) { Object.assign(print.env, hashes); writeDiscovered(db, found); }
 }
 
-/** Orbit сам применил правила UFW. */
-export function noteFirewall(db: Db, server: string): void {
+/** Это значение Orbit и записал в .env. */
+export const isOwnEnv = (db: Db, stack: string, name: string, value: string): boolean => baseline(db).projects[stack]?.env[name] === envHash(db, value);
+
+export function ufwOf(s: FirewallState, t: Topology | null, server: string): Ufw {
+  const raw = (own: boolean) => s.rules.filter((r) => !!r.comment?.startsWith(ORBIT_PREFIX) === own).map((r) => r.raw).sort();
+  const docker = t?.firewall.per_server?.[server]?.manage ? dockerPlan(closeList(t, server), s, server) : { diff: [], refused: undefined };
+  return { enabled: s.installed && s.enabled, foreign: raw(false), orbit: raw(true), closed: closedPorts(s), docker: docker.diff, docker_refused: docker.refused ?? null };
+}
+
+/** Правило администратора, которое ufw переписал меткой Orbit, осталось на сервере. */
+const relabeled = (ufw: Rules) => new Set(ufw.orbit.map((r) => r.replace(/ comment '.*'$/, '')));
+
+/** Orbit сам применил правила UFW; state: прочитанное после применения (null: прочитать не удалось). */
+export function noteFirewall(db: Db, t: Topology, server: string, state: FirewallState | null): void {
+  const ufw = state ? ufwOf(state, t, server) : undefined;
   // прочитанное до применения устарело: ни расхождений, ни эталона из него
   const found = readDiscovered(db)[server];
-  if (found) writeDiscovered(db, { [server]: { ...found, ufw: undefined } });
+  if (found) writeDiscovered(db, { [server]: { ...found, ufw } });
   const b = baseline(db);
   if (!b.ufw[server]) return;
-  b.ufw[server] = { ...b.ufw[server], orbit: null, enabled: null };
+  // отмеченное к удалению убрал сам Orbit: если правило вернётся, это расхождение
+  const gone = new Set([...(t.firewall.per_server?.[server]?.delete_foreign ?? []), ...(ufw ? relabeled(ufw) : [])]);
+  b.ufw[server] = { foreign: b.ufw[server].foreign.filter((r) => !gone.has(r)), orbit: ufw?.orbit ?? null, enabled: ufw?.enabled ?? null };
   save(db, b);
 }
 
@@ -153,7 +171,7 @@ function projectDrift(db: Db, registry: ModuleRegistry, a: ReturnType<typeof ado
     const next = { ...entry, files: own(entry.files), level: a.entry.level };
     const text = structure({ ...a.entry, files: own(a.entry.files) }, next);
     if (text) add('structure', `изменился состав проекта: ${text}`, 'draft', null, next);
-  } else add('status', `проект больше нельзя записать в топологию: ${seen.refusal ?? seen.notes.join('; ')}`, null);
+  } else add('entry', `проект больше нельзя записать в топологию: ${seen.refusal ?? seen.notes.join('; ')}`, null);
 
   const main = Object.values(a.entry.roles)[0]?.containers[0];
   // проверка старше закрепления о нём ещё не знает
@@ -161,15 +179,20 @@ function projectDrift(db: Db, registry: ModuleRegistry, a: ReturnType<typeof ado
     const c = print.containers[main];
     const want = `${pin.image}:${pin.tag}@${pin.digest}`;
     const file = print.files[OVERRIDE];
+    const edited = file !== undefined && file !== null && file !== envHash(db, overrideFile(c.service, pin.image, pin));
     const why = c.image !== want ? `работает ${c.image}${c.version ? ` (версия ${c.version})` : ''}`
       : file === undefined ? `проект запущен без файла ${OVERRIDE}: следующий запуск может вернуть другую версию`
-        : file !== envHash(db, overrideFile(c.service, pin.image, pin)) ? `файл ${OVERRIDE} ${file === null ? 'удалён' : 'изменён'}` : null;
-    if (why) add('pin', `Orbit закрепил ${pin.image}:${pin.tag}, но ${why}`, manage ? 'repin' : 'record', manage ? 'pin' : null);
+        : edited || file === null ? `файл ${OVERRIDE} ${file === null ? 'удалён' : 'изменён'}` : null;
+    if (why) add('pin', `Orbit закрепил ${pin.image}:${pin.tag}, но ${why}${edited || !manage ? '. «Принять»: Orbit перестанет считать версию закреплённой' : ''}`, manage && !edited ? 'repin' : 'record', manage ? 'pin' : null);
     if (why && manage) items.at(-1)!.pin = { module: registry.roleOwner(a.roles[0])!.module.id, image: pin.image };
   }
   if (!b) return items;
+  // контейнеры ролей сверяет structure, здесь остальные контейнеры проекта
+  const named = new Set([a.entry, entry].flatMap((e) => (e ? Object.values(e.roles).flatMap((r) => r.containers) : [])));
+  for (const n of Object.keys(b.containers)) if (!print.containers[n] && !named.has(n)) add(`image:${n}`, `контейнера ${n} больше нет`, 'record');
   for (const [n, c] of Object.entries(print.containers)) {
     const was = b.containers[n];
+    if (!was && !named.has(n)) add(`image:${n}`, `новый контейнер ${n} (${c.image})`, 'record');
     if (!was || (pin && n === main) || was.id === c.id) continue;
     add(`image:${n}`, `контейнер ${n} работает на другом образе: было ${was.image}${was.version ? ` (${was.version})` : ''}, стало ${c.image}${c.version ? ` (${c.version})` : ''}`, 'record');
   }
@@ -192,13 +215,12 @@ function ufwDrift(t: Topology, server: string, ufw: Ufw | null | undefined, b: B
   const managed = !!t.firewall.per_server?.[server]?.manage;
   const add = (id: string, text: string, accept: DriftItem['accept'], restore: DriftItem['restore']) => items.push({ id, project: null, stack: null, text, accept, restore });
   const diff = (was: string[], now: string[]) => [...now.filter((r) => !was.includes(r)).map((r) => `добавлено «${r}»`), ...was.filter((r) => !now.includes(r)).map((r) => `удалено «${r}»`)].join(', ');
-  if (b.enabled !== null && b.enabled !== ufw.enabled) add('ufw:enabled', `UFW ${ufw.enabled ? 'включён' : 'выключен'} не через Orbit`, managed ? null : 'record', managed ? 'plan' : null);
-  // отмеченное к удалению убирает сам Orbit
-  const dropped = t.firewall.per_server?.[server]?.delete_foreign ?? [];
-  const foreign = diff(b.foreign.filter((r) => ufw.foreign.includes(r) || !dropped.includes(r)), ufw.foreign);
+  if (b.enabled !== null && b.enabled !== ufw.enabled) add('ufw:enabled', `UFW ${ufw.enabled ? 'включён' : 'выключен'} не через Orbit`, 'record', managed ? 'plan' : null);
+  const kept = relabeled(ufw);
+  const foreign = diff(b.foreign.filter((r) => !kept.has(r)), ufw.foreign);
   if (foreign) add('ufw:foreign', `правила UFW, которыми Orbit не управляет: ${foreign}`, 'record', null);
   const orbit = b.orbit && diff(b.orbit, ufw.orbit);
-  if (orbit) add('ufw:orbit', `правила UFW, заданные Orbit: ${orbit}`, managed ? null : 'record', managed ? 'plan' : null);
+  if (orbit) add('ufw:orbit', `правила UFW, заданные Orbit: ${orbit}`, 'record', managed ? 'plan' : null);
   if (managed && ufw.docker.length) add('ufw:docker', `порты Docker, закрытые Orbit: на сервере иначе, план вернёт «${ufw.docker.join('», «')}»`, null, 'plan');
   return items;
 }
@@ -223,7 +245,7 @@ export function driftOf(db: Db, registry: ModuleRegistry, t: Topology | null): S
       server, at: d.at, error,
       items: [...mine.flatMap((a) => projectDrift(db, registry, a, b.projects[a.stack])), ...ufwDrift(t!, server, d.ufw, b.ufw[server])],
       risks: [
-        ...(d.ufw === null ? ['правила UFW прочитать не удалось: их изменения не видны'] : []),
+        ...(d.ufw?.docker_refused ? [`порты Docker, отмеченные к закрытию, Orbit не закрывает: ${d.ufw.docker_refused}`] : []),
         ...(floating.length ? [`версия не закреплена (плавающий тег): ${floating.join(', ')}`] : []),
         ...(open.length ? [`порты Docker открыты в обход UFW: ${open.map((p) => `${p.port}/${p.proto} (${p.container})`).join(', ')}`] : []),
       ],
@@ -249,9 +271,13 @@ export function acceptDrift(db: Db, registry: ModuleRegistry, t: Topology | null
     const have = (b.projects[stack] ??= print);
     if (kind === 'pin') {
       writeAdoptedPin(db, stack, null);
-      have.containers = { ...have.containers, ...print.containers };
+      const main = Object.values(adoptedStacks(t).find((x) => x.stack === stack)!.entry.roles)[0].containers[0];
+      have.containers[main] = print.containers[main];
       if (print.files[OVERRIDE] !== undefined) have.files[OVERRIDE] = print.files[OVERRIDE];
-    } else if (kind === 'image') have.containers[name] = print.containers[name];
+    } else if (kind === 'image') {
+      if (print.containers[name]) have.containers[name] = print.containers[name];
+      else delete have.containers[name];
+    }
     else if (kind === 'compose') have.files[name] = print.files[name];
     else {
       if (print.env[name] === undefined) delete have.env[name];

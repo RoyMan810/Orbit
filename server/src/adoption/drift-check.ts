@@ -12,7 +12,7 @@ import { getSetting, setSetting } from '../setup/index.ts';
 import { anyUpdating } from '../updates/module-update.ts';
 import { msg } from '../util.ts';
 import { acceptDrift, driftOf, fillBaseline, recordFailure } from './drift.ts';
-import { discoverServers, type DiscoverDeps } from './routes.ts';
+import { discoverServers, InterferedError, type DiscoverDeps } from './routes.ts';
 import { adoptedStacks } from './stacks.ts';
 
 const DAY_MS = 86_400_000;
@@ -21,10 +21,18 @@ const LAST = 'adoption.last_check';
 const busy = () => applyLock.running || anyUpdating();
 const adoptedServers = (db: Db) => [...new Set(adoptedStacks(appliedTopology(db)).map((a) => a.server))];
 
-async function check(d: DiscoverDeps): Promise<void> {
-  setSetting(d.db, LAST, new Date().toISOString());
-  await discoverServers(d, adoptedServers(d.db));
-  fillBaseline(d.db, appliedTopology(d.db));
+async function check(db: Db, deps: () => DiscoverDeps | Promise<DiscoverDeps>): Promise<void> {
+  try {
+    await discoverServers(await deps(), adoptedServers(db));
+    fillBaseline(db, appliedTopology(db));
+  } catch (e) {
+    if (e instanceof InterferedError) throw e; // не сбой: проверка повторится
+    // «не удалось проверить» видно на экране: молчание выглядело бы как «расхождений нет»
+    for (const s of adoptedServers(db)) recordFailure(db, s, msg(e));
+    setSetting(db, LAST, new Date().toISOString());
+    throw e;
+  }
+  setSetting(db, LAST, new Date().toISOString());
 }
 
 export function startDriftChecker(o: { db: Db; registry: ModuleRegistry; log: Pick<FastifyBaseLogger, 'warn'>; client: () => Promise<StackApi>; hook?: RunOptions; tickMs?: number; firstMs?: number }): { stop(): void } {
@@ -34,11 +42,8 @@ export function startDriftChecker(o: { db: Db; registry: ModuleRegistry; log: Pi
     if (running || busy() || (Number.isFinite(last) && Date.now() - last < DAY_MS) || !adoptedServers(o.db).length) return;
     running = true;
     try {
-      await check({ db: o.db, registry: o.registry, hook: o.hook, client: await o.client() });
+      await check(o.db, async () => ({ db: o.db, registry: o.registry, hook: o.hook, client: await o.client() }));
     } catch (e) {
-      // «не удалось проверить» видно на экране: молчание выглядело бы как «расхождений нет»
-      for (const s of adoptedServers(o.db)) recordFailure(o.db, s, msg(e));
-      setSetting(o.db, LAST, new Date().toISOString());
       o.log.warn({ err: msg(e) }, 'расхождения: суточная проверка не удалась');
     } finally {
       running = false;
@@ -57,7 +62,12 @@ export function registerDrift(app: FastifyInstance, db: Db, registry: ModuleRegi
 
   app.post('/api/adoption/drift/check', async (request, reply) => {
     if (busy()) return reply.code(409).send({ error: 'busy', message: 'Идёт процедура Orbit: проверьте расхождения после неё.' });
-    await check({ db, registry, hook, client: makeClient(request.session!.jwt) });
+    try {
+      await check(db, () => ({ db, registry, hook, client: makeClient(request.session!.jwt) }));
+    } catch (e) {
+      if (e instanceof InterferedError) return reply.code(409).send({ error: 'busy', message: e.message });
+      throw e;
+    }
     return state();
   });
 

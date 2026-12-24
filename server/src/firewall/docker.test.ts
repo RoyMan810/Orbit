@@ -4,7 +4,7 @@ import type { FirewallState } from '../hooks/runner.ts';
 import { loadModules } from '../modules/registry.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { expectations } from './check.ts';
-import { blockLines, closeList, dockerPlan, invalidClose, normRule, type CloseEntry } from './docker.ts';
+import { closedPorts, blockLines, closeList, dockerPlan, invalidClose, normRule, type CloseEntry } from './docker.ts';
 import { firewallStep } from './step.ts';
 import type { FirewallInfo } from './observe.ts';
 
@@ -106,6 +106,19 @@ describe('шаг плана и проверка снаружи', () => {
     const block = blockLines(closeList(t, 'main'), 4)!;
     const after = applied({ user_chain: { v4: chain(block), v6: chain(blockLines(closeList(t, 'main'), 6)) }, after: { v4: { block, foreign: false }, v6: { block: blockLines(closeList(t, 'main'), 6), foreign: false } } });
     expect(firewallStep(t, 'main', info(after)).step).toBeUndefined();
+  });
+  it('порт нужен панели, а разрешён только администратору: предупреждение; адрес добавлен: его нет', () => {
+    const i = (): FirewallInfo => ({ ...info(docker()), desired: [{ port: 8080, proto: 'tcp', from: '203.0.113.50', tag: 'remnawave.node' }] });
+    expect(firewallStep(t, 'main', i()).warnings.join()).toContain('203.0.113.50 (remnawave.node)');
+    const t2 = structuredClone(t);
+    t2.firewall.per_server!.main.close_published![0].allow_from = ['203.0.113.0/24'];
+    expect(firewallStep(t2, 'main', i()).warnings.join()).not.toContain('закроется и для тех');
+  });
+  it('закрытым порт считается только при бэкенде iptables', () => {
+    const chain4 = ['-A DOCKER-USER -p tcp -m conntrack --ctstate DNAT --ctorigdstport 8080 -j DROP'];
+    const s = (backend: string) => ({ ...info(docker()).state!, docker: { ...docker()!, backend, user_chain: { v4: chain4, v6: null } } });
+    expect(closedPorts(s('iptables'))).toEqual([{ port: 8080, proto: 'tcp' }]);
+    expect(closedPorts(s('nftables'))).toEqual([]);
   });
   it('отказ не мешает остальным правилам', () => {
     const r = firewallStep(t, 'main', { ...info(docker({ backend: 'nftables' })), desired: [{ port: 443, proto: 'tcp', from: null, tag: 'i' }] });

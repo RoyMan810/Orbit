@@ -12,6 +12,7 @@ import { loadModules } from '../modules/registry.ts';
 import { adoptedStackName, emptyTopology, type Topology } from '../topology/types.ts';
 import type { UpdateDeps } from '../updates/module-update.ts';
 import { registerAdoptedEnv } from './env.ts';
+import { setSetting } from '../setup/index.ts';
 import { readAdoptedEnv } from './stacks.ts';
 
 const registry = loadModules(resolve(import.meta.dirname, '../../../modules'));
@@ -128,6 +129,7 @@ describe.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0)('парамет�
   });
 
   it('«Вернуть»: значения Orbit, в том числе секрет из Variable; чего Orbit не задавал, вернуть нельзя', async () => {
+    setSetting(db, 'adoption.baseline', JSON.stringify({ projects: { [STACK]: { containers: {}, files: {}, env: {} } }, ufw: {} }));
     const NAMES = ['IS_TELEGRAM_NOTIFICATIONS_ENABLED', 'TELEGRAM_BOT_TOKEN'];
     expect(await post({ restore: [NAMES[0]] })).toMatchObject({ code: 422, body: { message: expect.stringContaining('возвращать нечего') } });
     await apply({ [NAMES[0]]: 'true', [NAMES[1]]: TOKEN });
@@ -140,6 +142,8 @@ describe.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0)('парамет�
     const { body } = await post({ restore: NAMES, confirm: true, confirm_dangerous: true, hash: plan!.hash });
     await vi.waitFor(() => expect(db.prepare('SELECT status FROM procedures WHERE id = ?').get(body.procedure_id!)).toEqual({ status: 'succeeded' }), { timeout: 15_000 });
     expect(env()).toBe(ours);
+    k.variables.set('REMNAWAVE_TELEGRAM_BOT_TOKEN', 'other');
+    expect(await post({ restore: [NAMES[1]] })).toMatchObject({ code: 422, body: { message: expect.stringContaining('задайте его заново') } });
     k.variables.delete('REMNAWAVE_TELEGRAM_BOT_TOKEN');
     expect(await post({ restore: [NAMES[1]] })).toMatchObject({ code: 422, body: { message: expect.stringContaining('задайте его заново') } });
     expect((await post({})).code).toBe(400);

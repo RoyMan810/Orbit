@@ -4,6 +4,7 @@ import type { PortOrRange } from '../hooks/runner.ts';
 import type { Step } from '../plan/plan.ts';
 import { EXTERNAL_INGRESS, type Topology } from '../topology/types.ts';
 import { sshPort, sshSources } from '../topology/validate.ts';
+import { coversAddr } from './check.ts';
 import { closeList, dockerPlan } from './docker.ts';
 import { diffRules, ORBIT_PREFIX, ruleKey, ruleSource, v6Off, v6OffWarning, type RuleLine } from './desired.ts';
 import type { FirewallInfo } from './observe.ts';
@@ -60,6 +61,14 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
   const defaultsChange = incomingChange || outgoingChange;
   const docker = dockerPlan(closeList(t, server), s, server);
   warnings.push(...docker.warnings);
+  // порт Docker идёт мимо UFW: правило Orbit для панели, мониторинга или всех его не откроет
+  for (const c of closeList(t, server)) {
+    if (!s.docker?.published.some((p) => p.port === c.port && p.proto === c.proto)) continue;
+    const allowed = c.allow_from.map(ruleSource);
+    const lost = f.desired.filter((r) => r.proto === c.proto && (typeof r.port === 'number' ? r.port === c.port : r.port[0] <= c.port && c.port <= r.port[1]))
+      .filter((r) => r.from === null || !allowed.some((a) => a !== null && (a === r.from || coversAddr(a, r.from!))));
+    if (lost.length) warnings.push(`порт Docker ${c.port}/${c.proto} на сервере ${server} закроется и для тех, кому он нужен по правилам Orbit: ${[...new Set(lost.map((r) => `${r.from ?? 'всем'} (${r.tag})`))].join(', ')}. Добавьте их адреса к этому порту на экране Файрвол или не закрывайте его`);
+  }
   if (!enabling && !defaultsChange && !add.length && !remove.length && !foreign.length && !docker.change) return { warnings };
 
   // кому открыт чужой ingress, Orbit не знает: действующие правила остаются, а их отсутствие видно до применения

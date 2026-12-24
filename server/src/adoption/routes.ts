@@ -4,8 +4,6 @@ import type { FastifyInstance } from 'fastify';
 import { ajvText, createAjv } from '../ajv.ts';
 import { applyLock, loadRoleSecrets, readOrbitStacks, saveVariable } from '../apply/apply.ts';
 import type { Db } from '../db/index.ts';
-import { closedPorts, closeList, dockerPlan } from '../firewall/docker.ts';
-import { ORBIT_PREFIX } from '../firewall/desired.ts';
 import { observe } from '../firewall/observe.ts';
 import { hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
 import { addRevision } from '../journal.ts';
@@ -19,7 +17,7 @@ import { emptyTopology, isAdopted, storedTopology, type AdoptedProject, type Top
 import { msg } from '../util.ts';
 import { collect, type Discovery, type ProjectResult, type StaticInstall } from './discover.ts';
 import { domainsOf } from './match.ts';
-import { recordFailure } from './drift.ts';
+import { recordFailure, ufwOf } from './drift.ts';
 import { discoverySalt, readDiscovered, writeDiscovered, type DiscoveredServer } from './stacks.ts';
 
 export interface Candidate extends ProjectResult {
@@ -99,17 +97,20 @@ function printOf(d: Discovery, p: ProjectResult): NonNullable<DiscoveredServer['
   };
 }
 
-function ufwOf(s: Awaited<ReturnType<typeof observe>>['state'], applied: Topology | null, id: string): DiscoveredServer['ufw'] {
-  if (!s) return null;
-  const raw = (own: boolean) => s.rules.filter((r) => !!r.comment?.startsWith(ORBIT_PREFIX) === own).map((r) => r.raw).sort();
-  return { enabled: s.installed && s.enabled, foreign: raw(false), orbit: raw(true), closed: closedPorts(s), docker: applied?.firewall.per_server?.[id]?.manage ? dockerPlan(closeList(applied, id), s, id).diff : [] };
+/** Пока читали серверы, их менял сам Orbit: прочитанное не сохраняется. */
+export class InterferedError extends Error {
+  constructor() { super('Идёт или только что прошла процедура Orbit: повторите чтение серверов после неё.'); }
 }
+const CHANGES = "'apply', 'module.update', 'adopted.env', 'update.deploy', 'backup.restore', 'restore.health'";
+const changedSince = (db: Db, at: string) => applyLock.running || !!db.prepare(`SELECT 1 FROM procedures WHERE kind IN (${CHANGES}) AND (status = 'running' OR finished_at >= ?)`).get(at);
 
 export interface DiscoverDeps { db: Db; registry: ModuleRegistry; client: Pick<StackApi, 'executeTerminal' | 'getVariable' | 'listServers'>; hook?: RunOptions }
 
 /** Обнаружение (только чтение): итог для мастера, а запись для плана, сверки и экранов сохраняется. Неудача прежнюю запись не затирает. */
 export async function discoverServers(d0: DiscoverDeps, ids: string[]): Promise<ServerResult[]> {
   const { db, registry, client, hook } = d0;
+  const at = new Date().toISOString(); // начало чтения: сделанное позже в прочитанное могло не попасть
+  if (changedSince(db, at)) throw new InterferedError();
   const topology = storedTopology(db, 'topology') ?? emptyTopology();
   const applied = storedTopology(db, 'applied');
   const prints = new Map<string, NonNullable<DiscoveredServer['projects'][number]['print']>>();
@@ -129,16 +130,17 @@ export async function discoverServers(d0: DiscoverDeps, ids: string[]): Promise<
       static_installs: d.static_installs.map((x) => ({ ...x, state: taken.some((a) => a.role === x.role && a.root === x.root) ? 'adopted' as const : 'new' as const, refusal: refusalOf(validStatic, { role: x.role, root: x.root }) })),
     };
   }));
-  const at = new Date().toISOString();
+  if (changedSince(db, at)) throw new InterferedError();
+  const before = readDiscovered(db);
   writeDiscovered(db, Object.fromEntries(result.flatMap((r) => (r.error !== undefined ? [] : [[r.server, {
     at, published: r.published,
     projects: r.projects.map((p) => ({
       name: p.project ?? p.containers[0], status: p.status, orbit: p.state === 'orbit', notes: [...new Set([...p.reasons, ...p.roles.flatMap((x) => x.differences)])],
       roles: p.roles.map(({ role, version, built, floating }) => ({ role, version, built, floating })), entry: p.entry, refusal: p.refusal, print: prints.get(`${r.server}/${p.project}`),
     })),
-    ufw: ufwOf(r.firewall.state, applied, r.server),
+    ufw: r.firewall.state ? ufwOf(r.firewall.state, applied, r.server) : (before[r.server]?.ufw ?? null),
   } satisfies DiscoveredServer]]))));
-  for (const r of result) recordFailure(db, r.server, r.error ?? null);
+  for (const r of result) recordFailure(db, r.server, r.error ?? (r.firewall.state ? null : `правила UFW не прочитаны: ${r.firewall.error ?? 'нет данных'}`));
   return result;
 }
 
@@ -187,9 +189,14 @@ export function registerAdoption(app: FastifyInstance, db: Db, registry: ModuleR
 
   app.post<{ Body: { servers: string[] } }>('/api/adoption/discover', {
     schema: { body: { type: 'object', required: ['servers'], additionalProperties: false, properties: { servers: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string' } } } } },
-  }, async (request) => {
+  }, async (request, reply) => {
     const client = makeClient(request.session!.jwt);
-    return { servers: await discoverServers({ db, registry, client, hook: opts.hook }, request.body.servers) };
+    try {
+      return { servers: await discoverServers({ db, registry, client, hook: opts.hook }, request.body.servers) };
+    } catch (e) {
+      if (e instanceof InterferedError) return reply.code(409).send({ error: 'busy', message: e.message });
+      throw e;
+    }
   });
 
   /** Хуки adopt принятых ролей сохранённого черновика: права токена и данные панели до построения плана. */

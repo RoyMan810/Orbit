@@ -288,10 +288,21 @@ describe('«Вернуть» закреплённую версию', { timeout: 
     expect(files.get('/opt/remnawave')).toContain(`${PANEL}:3.4.11@${RUNNING}`);
   });
 
-  it.each([['более новая', '3.5.0', 'более новая 3.5.0'], ['неизвестная', '', 'номер которой неизвестен']])('%s версия могла изменить базу: отказ', async (_n, version, expected) => {
+  it.each([['более новая', '3.5.0', 'сейчас работает 3.5.0'], ['предварительная', '3.5.0-rc.1', 'сейчас работает 3.5.0-rc.1'], ['неизвестная', '', 'номер которой неизвестен']])('%s версия могла изменить базу: отказ', async (_n, version, expected) => {
     await run(pinPanel);
     manual(`${PANEL}:3`, NEW, version);
     expect(await refusal(restore)).toContain(expected);
+  });
+
+  it('образ не скачался: учёт закрепления цел, повтор проходит', async () => {
+    await run(pinPanel);
+    manual(`${PANEL}:3.4.0`, NEW, '3.4.0');
+    deployFails = 'toomanyrequests';
+    expect((await run(restore)).result).toBe('failed');
+    expect(files.size).toBe(0);
+    expect(readAdoptedPins(db)[S.panel]).toMatchObject({ tag: '3.4.11', digest: RUNNING });
+    deployFails = null;
+    expect((await run(restore)).result).toBe('succeeded');
   });
 
   it('возвращать нечего, версия уже работает, чужой файл: отказ', async () => {

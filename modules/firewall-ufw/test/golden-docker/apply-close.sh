@@ -2,8 +2,13 @@
 set -eu
 # идёт окно отката прошлого неподтверждённого применения: копию (точку возврата) не затираем
 [ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" = infinity ] || { echo "идёт окно отката прошлого применения: подтвердите или дождитесь отката"; exit 3; }
+# внешний интерфейс среди мостов Docker: RETURN для сетей Docker пропустил бы всех
+! { ip -o route show default; ip -6 -o route show default; } 2>/dev/null | grep -qE ' dev (docker0|br-)' || { echo "внешний интерфейс сервера сам является мостом br-*: порты Docker так не закрыть"; exit 3; }
+iptables -S FORWARD | grep -q -- '-j DOCKER-USER' || { echo "Docker не направляет трафик в DOCKER-USER (iptables выключен в настройках Docker?): порты так не закрыть"; exit 3; }
 B=/var/lib/orbit/ufw-backup
 rm -rf $B; mkdir -p $B
+# живая цепочка: файлы её не заменяют, ufw disable правил DOCKER-USER не снимает (стенд M4, U6)
+for t in iptables ip6tables; do $t-save -t filter 2>/dev/null | grep -E '^(\*filter|COMMIT|:DOCKER-USER |-A DOCKER-USER )' > $B/$t.docker || :; done
 cp -a /etc/ufw/*.rules /etc/ufw/ufw.conf $B/
 cp -a /etc/default/ufw $B/default-ufw
 cat > /usr/local/sbin/orbit-ufw-rollback <<'ORBIT_ROLLBACK_EOF'
@@ -13,9 +18,10 @@ B=/var/lib/orbit/ufw-backup
 cp -a $B/*.rules $B/ufw.conf /etc/ufw/
 cp -a $B/default-ufw /etc/default/ufw
 if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw --force disable; ufw --force enable; else ufw --force disable; fi
-# удаление блока из файла правила из ядра не снимает (стенд M4, U6)
-grep -qx '# orbit-docker-begin' /etc/ufw/after.rules || iptables -F DOCKER-USER
-grep -qx '# orbit-docker-begin' /etc/ufw/after6.rules || ip6tables -F DOCKER-USER
+# --noflush заменяет только цепочки, названные в файле
+for t in iptables ip6tables; do
+  if grep -q '^:DOCKER-USER ' $B/$t.docker; then $t-restore --noflush < $B/$t.docker; else $t -F DOCKER-USER 2>/dev/null; fi
+done
 systemctl disable --now orbit-ufw-rollback.timer
 rm -f /etc/systemd/system/orbit-ufw-rollback.timer /etc/systemd/system/orbit-ufw-rollback.service
 systemctl daemon-reload
@@ -79,5 +85,5 @@ ufw --force enable
 # на уже включённом ufw enable может не перечитать after.rules
 ufw reload
 iptables -S DOCKER-USER | grep -qE '^-A DOCKER-USER -p tcp .*--ctorigdstport 8080( .*)? -j DROP$' || { echo "порт Docker 8080/tcp не закрыт"; exit 1; }
-! grep -q '^IPV6=yes' /etc/default/ufw || ip6tables -S DOCKER-USER | grep -qE '^-A DOCKER-USER -p tcp .*--ctorigdstport 8080( .*)? -j DROP$' || { echo "порт Docker 8080/tcp не закрыт по IPv6"; exit 1; }
+! grep -q '^IPV6=yes' /etc/default/ufw || ! ip6tables -S INPUT >/dev/null 2>&1 || ip6tables -S DOCKER-USER | grep -qE '^-A DOCKER-USER -p tcp .*--ctorigdstport 8080( .*)? -j DROP$' || { echo "порт Docker 8080/tcp не закрыт по IPv6"; exit 1; }
 ufw status verbose
