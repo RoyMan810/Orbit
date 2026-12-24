@@ -17,14 +17,6 @@
 - Опасные действия требуют отдельного подтверждения.
 
 ## Структура (ТЗ, 4.4)
-```
-server/        Orbit: API, хранилище (SQLite), рендерер, планировщик, Notifier
-console/       Orbit Console (React)
-modules/       remnawave/, bedolaga/, ingress-nginx/, ingress-caddy/,
-               monitoring-gatus/, firewall-ufw/, backup/
-installer/     установка контроллера
-docs/          ТЗ, progress.md, stand.md, adr/, m0/ (архив проверок)
-```
 Отдельный приватный репозиторий администратора orbit-config/ (topology.yaml, komodo/) заполняется автоматически.
 
 ## Команды
@@ -45,6 +37,3 @@ Node 26+, TypeScript, React, SQLite (ADR docs/adr/0001-stack.md).
 - ТЗ меняется только через CR, согласованный заказчиком (процесс в docs/spec-change-requests.md); после согласования CR вносится в ТЗ с повышением версии.
 - Неоднозначность в ТЗ → вопрос заказчику, а не самостоятельный выбор.
 - Тестовый стенд VirtualBox: docs/stand.md. Опасные проверки только после снимка и подтверждения заказчика.
-
-## Субагенты (.claude/agents/)
-researcher (исследование по документации), implementer (одна задача в worktree), tester (прогон), reviewer (ревью, только чтение), docs-writer (документация).
