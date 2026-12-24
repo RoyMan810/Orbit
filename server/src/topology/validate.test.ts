@@ -54,6 +54,12 @@ describe('validateTopology: expose.routes', () => {
     const issues = check(withCabinet('test-cabinet-api'));
     expect(issues[0]).toMatchObject({ rule: 'R4', path: 'servers[0].roles', severity: 'error', hint: 'Разместите роль test-cabinet-api на том же сервере.' });
   });
+  it('принятая роль: пути направляет ingress администратора, роль-цель может стоять где угодно', () => {
+    const t = withCabinet('test-node');
+    t.servers[1] = { id: 'other', address: '203.0.113.12', roles: ['test-cabinet'], ingress: 'external', adopted_static: [{ role: 'test-cabinet', root: '/srv/cabinet' }] };
+    t.servers[0].roles = ['controller', 'ingress'];
+    expect(check(t).filter((i) => i.message.includes('направляет часть путей'))).toEqual([]);
+  });
   it('на том же сервере без замечаний', () => {
     const t = withCabinet('test-node');
     t.servers[0].roles.push('test-cabinet-api');

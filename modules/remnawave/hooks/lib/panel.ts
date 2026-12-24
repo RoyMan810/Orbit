@@ -236,7 +236,7 @@ export class PanelClient {
   async inboundsRaw(token: string): Promise<{ uuid: string; profileUuid: string; tag?: string; port?: number; rawInbound?: unknown }[]> {
     return (await this.call<{ inbounds: { uuid: string; profileUuid: string; tag?: string; port?: number; rawInbound?: unknown }[] }>('GET', '/api/config-profiles/inbounds', { token })).inbounds;
   }
-  /** Имена хостов (remark). TODO(не проверено на стенде): форма ответа GET /api/hosts (массив с remark, по контракту панели). */
+  /** Имена хостов (remark). */
   async listHosts(token: string): Promise<string[]> {
     return ((await this.call<{ remark: string }[]>('GET', '/api/hosts', { token })) ?? []).map((h) => h.remark);
   }

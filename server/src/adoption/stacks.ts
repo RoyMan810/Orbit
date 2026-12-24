@@ -191,7 +191,7 @@ export function adoptionSteps(input: PlanInput, want: RenderedStack[], applied: 
       server: x.server,
       stack: x.stack,
       kind: 'stack.release',
-      summary: `Снять с управления compose-проект ${x.project} на сервере ${x.server}. Удаляется: стек Komodo ${x.stack}${variables.length ? `, секреты Orbit ${variables.join(', ')}` : ''}. Остаётся: контейнеры, данные и файлы проекта, копии бэкапов, правила UFW. API-токен в панели отзовите сами`,
+      summary: `Снять с управления compose-проект ${x.project} на сервере ${x.server}. Удаляется: стек Komodo ${x.stack}${variables.length ? `, секреты Orbit ${variables.join(', ')}` : ''}. Остаётся: контейнеры, данные и файлы проекта, копии бэкапов, правила UFW${variables.length ? '. Токен, введённый при принятии, отзовите сами' : ''}`,
       restarts: [],
       dangerous: true,
       data: { project: x.project, variables, record: { stack: x.stack, server: x.server, project: x.project, run_directory: x.run_directory, roles: x.roles, released: true } satisfies AdoptedStack },

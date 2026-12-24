@@ -117,7 +117,7 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
       ...(transfer ? [copy.server && !(src.kind === 'transfer') ? `перенос копии с ${copy.server} через контроллер на ${target}` : `передача файла из каталога контроллера на ${target}`] : []),
       ...(pre === 'skip' ? [] : [`копия текущего состояния pre_restore на ${target}${pre === 'try' ? ' (сбой не останавливает откат)' : ''}`]),
       `остановка контейнеров: ${built.job.stop?.join(', ') || 'нет'}`,
-      `pg_restore --clean --if-exists: ${built.job.postgres.map((x) => x.name).join(', ') || 'нет БД'}`,
+      `базы данных (заменяются целиком): ${built.job.postgres.map((x) => x.name).join(', ') || 'нет БД'}`,
       `тома: ${built.job.volumes.join(', ') || 'нет'}`,
       ...(built.job.files.length ? [`каталоги данных (заменяются целиком): ${built.job.files.join(', ')}`] : []),
       'запуск контейнеров и проверка health (хук health, RestartCount не растёт 60 с)',
