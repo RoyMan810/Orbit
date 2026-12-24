@@ -523,6 +523,24 @@ describe('восстановление', () => {
     await (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'try' }, 'admin')).done;
     expect(calls.map((c) => c.job?.mode)).toEqual(['run', 'restore']);
   });
+  it('окно обслуживания: открыто на restore и health, закрыто после успеха и сбоя; откат обновления своё не открывает', async () => {
+    const id = addCopy();
+    const windows = () => (db.prepare('SELECT scope, duration_minutes FROM maintenance_windows').all() as { scope: string; duration_minutes: number }[]).map((w) => ({ ...w }));
+    const open = [{ scope: '["service:main:test-bpanel.bpanel"]', duration_minutes: 90 }];
+    const seen: Record<string, unknown> = {};
+    handler = (_s, job) => {
+      seen[String(job.mode)] = windows();
+      return job.mode === 'run' ? { ok: true, file: 'main-svc-pre_restore-20261217T060000Z.tar.gz.age', bytes: 5, sha256: 'a'.repeat(64) } : { ok: true, files: [] };
+    };
+    const health = (ok: boolean) => async () => { seen.health = windows(); return { ok, detail: 'x' }; };
+    for (const ok of [true, false]) {
+      await (await startRestore(deps({ health: health(ok) }), { kind: 'backup', id }, { preRestore: 'required' }, 'admin')).done;
+      expect(seen).toEqual({ run: [], restore: open, health: open });
+      expect(windows()).toEqual([]);
+    }
+    await (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip', finish: health(true) }, 'admin')).done;
+    expect(seen).toMatchObject({ restore: [], health: [] });
+  });
   it('health не прошёл: процедура failed', async () => {
     const id = addCopy();
     await (await startRestore(deps({ health: async () => ({ ok: false, detail: 'RestartCount растёт' }) }), { kind: 'backup', id }, { preRestore: 'skip' }, 'admin')).done;

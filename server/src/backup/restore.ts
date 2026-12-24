@@ -10,7 +10,7 @@ import { enqueue } from '../notifier/queue.ts';
 import type { Step } from '../plan/plan.ts';
 import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
 import { markRegrant } from '../monitoring/role-secrets.ts';
-import { dockerHealth } from '../updates/module-update.ts';
+import { closeWindow, dockerHealth, insertWindow } from '../updates/module-update.ts';
 import { readFile } from 'node:fs/promises';
 import { BackupError, FILE_PATTERN } from './job.ts';
 import { readPrivateKey } from './key.ts';
@@ -23,6 +23,9 @@ import { msg } from '../util.ts';
 
 /** Терминал проверки health после восстановления: свой, чтобы не пересекаться с orbit-update. */
 export const RESTORE_TERMINAL = 'orbit-restore';
+
+/** Окно обслуживания на время остановки сервиса: цель восстановления до часа (ТЗ 14.2) с запасом. */
+const RESTORE_WINDOW_MIN = 90;
 
 export class RestoreRefusal extends BackupError {
   code: string;
@@ -120,7 +123,7 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
       `базы данных (заменяются целиком): ${built.job.postgres.map((x) => x.name).join(', ') || 'нет БД'}`,
       `тома: ${built.job.volumes.join(', ') || 'нет'}`,
       ...(built.job.files.length ? [`каталоги данных (заменяются целиком): ${built.job.files.join(', ')}`] : []),
-      'запуск контейнеров и проверка health (хук health, RestartCount не растёт 60 с)',
+      'запуск контейнеров и проверка health, на это время открыто окно обслуживания (хук health, RestartCount не растёт 60 с)',
     ],
   };
   return { ...plan, hash: createHash('sha256').update(JSON.stringify(plan)).digest('hex') };
@@ -231,6 +234,7 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
   };
   let created = false;
   let succeeded = false;
+  let window: number | null = null;
   const movedKey = `restore.moved:${target}:${copy.file}`;
   try {
     // 1. перенос на цель
@@ -256,7 +260,8 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
         return fail(`копия pre_restore не сделана (${st.error ?? st.status}); восстановление не начато. Если на сервере нет данных, повторите с skip_pre_restore`);
       }
     }
-    // 3. restore
+    // 3. restore. У отката обновления (finish) окно уже открыто самим обновлением
+    if (!opts.finish) window = insertWindow(d, `Восстановление на ${target}`, plan.roles.map((r) => `service:${target}:${r}`), RESTORE_WINDOW_MIN);
     const out = await runOp(d, { server: target, mode: 'restore', file: copy.file, dir: (!plan.transfer && copy.dir) || undefined, roles: plan.roles, procedure: id, locked: true, noStart: opts.noStart });
     if (out.state === 'unknown') return fail(`исход неизвестен: ${out.detail}. Состояние сервиса на ${target} неизвестно: проверьте контейнеры и данные до повторного запуска`, true);
     if (out.state === 'failed') return fail(out.result.error ?? 'восстановление не удалось');
@@ -270,6 +275,7 @@ async function execute(d: RestoreDeps, copy: Copy, plan: RestorePlan, id: number
   } catch (e) {
     fail(msg(e), /исход неизвестен/.test(msg(e)));
   } finally {
+    closeWindow(d.db, window);
     // убираем только файл, который создал этот перенос, и только после успеха (при сбое он нужен для повтора); собственная копия цели не трогается.
     // Сервер может быть недоступен, сбой не критичен
     if (created && succeeded) {
