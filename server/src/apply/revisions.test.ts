@@ -38,6 +38,36 @@ beforeEach(async () => {
 });
 afterEach(() => app.close());
 
+describe('откат', () => {
+  const candidate = async (id: number) => send('POST', `/api/revisions/${id}/candidate`);
+
+  it('404 без ревизии, 409 без снимка', async () => {
+    const id = addRevision(db, 'admin', 'настройка');
+    expect((await candidate(999)).statusCode).toBe(404);
+    expect((await candidate(id)).statusCode).toBe(409);
+  });
+
+  it('кандидат, затем PUT /api/draft и план: прежняя топология, перезапуска из-за секрета нет, ничего не пишется', async () => {
+    await apply(singleServer());
+    const t = singleServer();
+    t.domains.panel = 'p2.example.com';
+    await apply(t);
+    const writes = k.calls.length;
+    const res = await candidate(1);
+    expect(res.statusCode, res.body).toBe(200);
+    expect(k.calls.slice(writes).filter((c) => !c.startsWith('list'))).toEqual([]);
+    expect(applied().domains.panel).toBe('p2.example.com');
+    const c = res.json() as { topology: Topology; errors: unknown[] };
+    expect(c.errors).toEqual([]);
+    expect(c.topology).toEqual(singleServer());
+    expect((await send('PUT', '/api/draft', c.topology)).statusCode).toBe(200);
+    const plan = (await send('GET', '/api/plan')).json() as { steps: { id: string }[] };
+    expect(plan.steps.map((s) => s.id)).toContain('main-test-panel:file.write:docker-compose.yml');
+    expect(res.body).not.toContain('generated-secret');
+    expect(JSON.stringify(db.prepare('SELECT * FROM revisions').all())).not.toContain('generated-secret');
+  });
+});
+
 describe('ревизии со снимком', () => {
   it('снимок равен применённому; список отдаёт различия и can_rollback без топологии', async () => {
     addRevision(db, 'admin', 'настройка без снимка');

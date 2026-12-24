@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { fixtureRegistry, singleServer, twoServers } from '../../test/topology-fixtures.ts';
+import { loadModules } from '../modules/registry.ts';
+import { resolve } from 'node:path';
+import { buildCandidate, type CandidateInput } from './candidate.ts';
+import type { AdoptedProject, Topology } from './types.ts';
+
+const registry = fixtureRegistry();
+const none = { modules: {}, adopted: {} };
+const run = (target: Topology, draft: Topology, extra: Partial<CandidateInput> = {}) =>
+  buildCandidate({ target, draft, applied: draft, versions: none, current: none, registry, variables: [], ...extra });
+const panel: AdoptedProject = { project: 'old', run_directory: '/opt/old', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-panel': { containers: ['old'] } } };
+
+describe('кандидат отката', () => {
+  it('возвращает прежнюю топологию', () => {
+    const before = singleServer();
+    const draft = singleServer();
+    draft.domains.panel = 'new.example.com';
+    const c = run(before, draft);
+    expect(c.topology).toEqual(before);
+    expect(c.errors).toEqual([]);
+    expect(c.warnings).toEqual([]);
+  });
+
+  it('черновик отличается от применённой: предупреждение', () => {
+    const draft = singleServer();
+    draft.domains.panel = 'x.example.com';
+    expect(run(singleServer(), draft, { applied: singleServer() }).warnings[0]).toContain('будут потеряны');
+  });
+
+  it('доступ администратора остаётся нынешним', () => {
+    const old = twoServers();
+    old.firewall = { admin_allow_from: ['192.0.2.1'], ssh: { port: 2200 }, per_server: { main: { manage: true, ssh: { port: 2201 }, close_published: [{ port: 8080, proto: 'tcp', allow_from: ['192.0.2.1'] }] } } };
+    const draft = twoServers();
+    draft.firewall = { admin_allow_from: ['198.51.100.7'], per_server: { main: { ssh: { port: 22022 }, close_published: [{ port: 8080, proto: 'tcp', allow_from: ['198.51.100.9'] }] } } };
+    expect(run(old, draft).topology.firewall).toEqual({ admin_allow_from: ['198.51.100.7'], per_server: { main: { manage: true, ssh: { port: 22022 }, close_published: [{ port: 8080, proto: 'tcp', allow_from: ['198.51.100.9'] }] } } });
+  });
+
+  it.each([
+    [{ per_server: { sub: { ssh: { port: 2222, allow_from: ['192.0.2.9'] } } }, ssh: { port: 2200 } }, 2222],
+    [{ ssh: { port: 2200 } }, 2200],
+    [{}, 22],
+  ])('новому серверу записывается порт SSH ревизии (%#)', (fw, port) => {
+    const old = twoServers();
+    old.firewall = { admin_allow_from: ['192.0.2.1'], ...fw };
+    expect(run(old, singleServer()).topology.firewall.per_server).toEqual({ sub: { ssh: { port } } });
+  });
+
+  it('принятая установка не меняется, даже если сервера в ревизии не было', () => {
+    const draft = singleServer();
+    draft.servers.push({ id: 'legacy', address: '203.0.113.50', roles: ['test-panel'], adopted: [panel], ingress: 'external' });
+    draft.domains.panel = 'legacy.example.com';
+    const old = singleServer();
+    old.servers[0].roles = ['controller', 'ingress', 'test-sub'];
+    const c = run(old, draft);
+    expect(c.topology.servers.find((s) => s.id === 'legacy')).toEqual(draft.servers[1]);
+    expect(c.topology.domains.panel).toBe('legacy.example.com');
+    expect(c.topology.modules['test-panel']).toBeDefined();
+  });
+
+  it('роль сейчас принята, а в ревизии её ставил Orbit: ошибка', () => {
+    const draft = singleServer();
+    draft.servers[0].adopted = [panel];
+    expect(run(singleServer(), draft).errors.map((e) => e.message).join()).toContain('сейчас принята');
+  });
+
+  it('разница версий', () => {
+    const v = (tag: string) => ({ modules: { m: { img: { tag, digest: `sha256:${tag}` } } }, adopted: {} });
+    expect(run(singleServer(), singleServer(), { versions: v('1'), current: v('2') }).versions).toEqual([{ module: 'm', image: 'img', revision: { tag: '1', digest: 'sha256:1' }, current: { tag: '2', digest: 'sha256:2' } }]);
+  });
+
+  it('секреты: rev из черновика; без маркера и Variable в список для ввода', () => {
+    const reg = loadModules(resolve(import.meta.dirname, '../../test/fixtures/modules'));
+    const id = reg.list().find((m) => { const s = reg.configSchema(m.id); return s && JSON.stringify(s).includes('writeOnly'); })!.id;
+    const field = Object.entries((reg.configSchema(id) as { properties: Record<string, { writeOnly?: boolean }> }).properties).find(([, s]) => s.writeOnly)![0];
+    const with_ = (rev?: number) => { const t = singleServer(); t.modules[id] = { config: rev ? { [field]: { $secret: 'set', rev } } : {} }; return t; };
+    const marker = (c: ReturnType<typeof run>) => (c.topology.modules[id].config as Record<string, unknown>)[field];
+    expect(marker(run(with_(1), with_(2), { registry: reg }))).toEqual({ $secret: 'set', rev: 2 });
+    const lost = run(with_(1), with_(), { registry: reg });
+    expect(marker(lost)).toBeUndefined();
+    expect(lost.secrets).toMatchObject([{ module: id, path: [field] }]);
+    expect(marker(run(with_(1), with_(), { registry: reg, variables: [lost.secrets[0].name] }))).toEqual({ $secret: 'set', rev: 1 });
+  });
+});
