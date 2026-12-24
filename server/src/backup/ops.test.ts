@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
+import { markInterruptedProcedures } from '../journal.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
 import { setSetting } from '../setup/index.ts';
@@ -540,6 +541,18 @@ describe('восстановление', () => {
     }
     await (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip', finish: health(true) }, 'admin')).done;
     expect(seen).toMatchObject({ restore: [], health: [] });
+  });
+  it('перезапуск Orbit посреди восстановления закрывает его окно', async () => {
+    const id = addCopy();
+    handler = (_s, job) => (job.mode === 'run' ? { ok: true, file: 'main-svc-pre_restore-20261217T060000Z.tar.gz.age', bytes: 5, sha256: 'a'.repeat(64) } : { ok: true, files: [] });
+    const gate: { open?: () => void } = {};
+    const health = () => new Promise<{ ok: boolean; detail: string }>((r) => { gate.open = () => r({ ok: true, detail: '' }); });
+    const { done } = await startRestore(deps({ health }), { kind: 'backup', id }, { preRestore: 'skip' }, 'admin');
+    await vi.waitFor(() => expect(gate.open).toBeTypeOf('function'));
+    markInterruptedProcedures(db);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM maintenance_windows').get()).toEqual({ n: 0 });
+    gate.open!();
+    await done;
   });
   it('health не прошёл: процедура failed', async () => {
     const id = addCopy();

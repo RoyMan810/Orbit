@@ -1,8 +1,12 @@
 // Закрепления версий образов (таблица image_pins, ТЗ 13) и текущая версия по images.lock.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'yaml';
+import { readAdoptedPins } from '../adoption/stacks.ts';
 import type { Db } from '../db/index.ts';
+import type { Snapshot } from '../journal.ts';
+import { appliedTopology } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { ImagePin } from '../render/render.ts';
 
@@ -36,6 +40,33 @@ export function currentOf(db: Db, registry: ModuleRegistry, moduleId: string, im
   const lock = readLock(registry, moduleId).find((i) => i.image === image);
   const pin = readPins(db).find((x) => x.module === moduleId && x.image === image);
   return pin ? { image, tag: pin.tag, digest: pin.digest, role: pin.role, pinId: pin.id } : lock;
+}
+
+/** Версии образов в ревизии (ADR 0009): модуль → образ → версия Orbit; принятые установки: стек → закреплённая версия. */
+export interface RevisionVersions {
+  modules: Record<string, Record<string, { tag: string; digest: string }>>;
+  adopted: Record<string, { image: string; tag: string; digest: string }>;
+}
+
+/** Действующие версии всех образов: закрепление, иначе images.lock; у принятых adoption.pins. */
+export function effectiveVersions(db: Db, registry: ModuleRegistry): RevisionVersions {
+  const pins = readPins(db);
+  const modules: RevisionVersions['modules'] = {};
+  for (const m of registry.list()) {
+    for (const lock of readLock(registry, m.id)) {
+      const v = pins.find((x) => x.module === m.id && x.image === lock.image) ?? lock;
+      (modules[m.id] ??= {})[lock.image] = { tag: v.tag, digest: v.digest };
+    }
+  }
+  return { modules, adopted: Object.fromEntries(Object.entries(readAdoptedPins(db)).map(([stack, { image, tag, digest }]) => [stack, { image, tag, digest }])) };
+}
+
+/** Снимок для ревизии решения, принятого вне применения: только если действующие версии не те, что в последнем снимке. */
+export function changedSnapshot(db: Db, registry: ModuleRegistry): Snapshot | undefined {
+  const topology = appliedTopology(db);
+  const versions = effectiveVersions(db, registry);
+  const last = db.prepare('SELECT versions FROM revisions WHERE versions IS NOT NULL ORDER BY id DESC LIMIT 1').get() as { versions: string } | undefined;
+  return topology && !(last && isDeepStrictEqual(JSON.parse(last.versions), versions)) ? { topology, versions } : undefined;
 }
 
 export function setPin(db: Db, p: { module: string; role: string; image: string; tag: string; digest: string; prev?: { tag: string; digest: string } | null; verified: boolean; author: string; at?: string }): void {

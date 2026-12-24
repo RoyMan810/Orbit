@@ -73,7 +73,7 @@ export function dockerPlan(list: CloseEntry[], state: FirewallState, server: str
   const after6 = d?.after?.v6.block;
   const none = (refused?: string) => ({ diff: [], warnings: refused ? [refused] : [], refused });
   if (!list.length && !after4 && !after6) return none();
-  if (d?.backend === 'nftables') return none(list.length ? `Docker на сервере ${server} с бэкендом nftables: порты из close_published не закрыты` : undefined);
+  if (d?.backend?.startsWith('nftables')) return none(list.length ? `Docker на сервере ${server} с бэкендом nftables: порты из close_published не закрыты` : undefined);
   if (d?.backend !== 'iptables') return none(`бэкенд Docker на сервере ${server} не определён: порты Docker не меняются`);
   const bad = invalidClose(list);
   if (bad) return none(`порты Docker на сервере ${server} не меняются: недопустимое значение (${bad})`);

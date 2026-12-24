@@ -6,7 +6,9 @@ import { KomodoError } from '../komodo/client.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting } from '../setup/index.ts';
 import { controllerOptions, ensureControllerDraft } from './controller.ts';
-import { emptyTopology, storedTopology, type Topology } from './types.ts';
+import { emptyTopology, parseStoredTopology, storedTopology, type Topology } from './types.ts';
+import { effectiveVersions, type RevisionVersions } from '../updates/pins.ts';
+import { buildCandidate } from './candidate.ts';
 import { saveVariable } from '../apply/apply.ts';
 import { collectSecretWrites, sealSecrets, type SecretWrite } from './secrets.ts';
 import { validateTopology } from './validate.ts';
@@ -64,6 +66,29 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
   });
 
   app.post('/api/draft/validate', async (request) => ({ issues: validateTopology(request.body as Topology, registry) }));
+
+  // откат: только расчёт, черновик меняет PUT /api/draft
+  app.post<{ Params: { id: string } }>('/api/revisions/:id/candidate', async (request, reply) => {
+    const row = db.prepare('SELECT topology, versions FROM revisions WHERE id = ?').get(Number(request.params.id)) as { topology: string | null; versions: string | null } | undefined;
+    if (!row) return reply.code(404).send({ error: 'not_found', message: 'Такой ревизии нет' });
+    if (!row.topology || !row.versions) return reply.code(409).send({ error: 'no_snapshot', message: 'У ревизии нет снимка топологии: откатиться к ней нельзя' });
+    let variables: string[];
+    try {
+      variables = (await makeClient(request.session!.jwt).listVariables()).map((v) => v.name);
+    } catch (e) {
+      app.log.warn({ status: e instanceof KomodoError ? e.status : undefined }, 'список Variables не получен');
+      return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не ответил, кандидат не построен' });
+    }
+    return buildCandidate({
+      target: parseStoredTopology(row.topology),
+      versions: JSON.parse(row.versions) as RevisionVersions,
+      current: effectiveVersions(db, registry),
+      draft: storedTopology(db, DRAFT_ID) ?? emptyTopology(adminAllow()),
+      applied: storedTopology(db, 'applied'),
+      registry,
+      variables,
+    });
+  });
 
   app.get('/api/modules', async () =>
     registry.list().map((m) => ({

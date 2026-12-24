@@ -7,6 +7,7 @@ import type { RunOptions } from '../hooks/runner.ts';
 import { addRevision } from '../journal.ts';
 import type { StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
+import { changedSnapshot } from '../updates/pins.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { anyUpdating } from '../updates/module-update.ts';
@@ -78,7 +79,7 @@ export function registerDrift(app: FastifyInstance, db: Db, registry: ModuleRegi
     const text = driftOf(db, registry, appliedTopology(db)).find((s) => s.server === server)?.items.find((i) => i.id === id && i.project === project)?.text;
     const refusal = busy() ? 'Идёт процедура Orbit: повторите после неё.' : acceptDrift(db, registry, appliedTopology(db), server, project, id, at);
     if (refusal) return reply.code(409).send({ error: 'drift_stale', message: refusal });
-    addRevision(db, request.session!.username, `Принято расхождение на сервере ${server}${project ? `, проект ${project}` : ''}: ${text}`);
+    addRevision(db, request.session!.username, `Принято расхождение на сервере ${server}${project ? `, проект ${project}` : ''}: ${text}`, {}, id === 'pin' ? changedSnapshot(db, registry) : undefined);
     return state();
   });
 }

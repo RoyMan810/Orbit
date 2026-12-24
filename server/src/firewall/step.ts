@@ -41,7 +41,8 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
   const s = f.state;
   const warnings: string[] = [];
   // ТЗ 11, CR-52: с FORWARD DROP от UFW контейнеры теряют выход в сеть (стенд M8, E6)
-  if (s.docker?.backend === 'nftables') return { warnings, refused: `Docker на сервере ${server} работает с бэкендом nftables: при включённом UFW контейнеры теряют выход в сеть. Уберите "firewall-backend": "nftables" из /etc/docker/daemon.json, перезагрузите сервер и постройте план заново, либо выключите управление файрволом этого сервера` };
+  // Docker дописывает суффикс (nftables+firewalld)
+  if (s.docker?.backend?.startsWith('nftables')) return { warnings, refused: `Docker на сервере ${server} работает с бэкендом nftables: при включённом UFW контейнеры теряют выход в сеть. Уберите "firewall-backend": "nftables" из /etc/docker/daemon.json, перезагрузите сервер и постройте план заново, либо выключите управление файрволом этого сервера` };
   if (s.rollback_armed) return { warnings: [`на сервере ${server} взведён откат UFW; дождитесь его (до 2 мин) и постройте план заново`] };
   if (s.ipv6 === false) warnings.push(v6OffWarning(server));
   const diffed = diffRules(f.desired, s.rules, keep);

@@ -1,6 +1,7 @@
 // API экрана Обновления (ТЗ 13). Все маршруты под /api/*: нужна сессия администратора (хук registerAuth).
 import type { FastifyInstance } from 'fastify';
 import { addRevision } from '../journal.ts';
+import { changedSnapshot } from './pins.ts';
 import { knownVersions, type AdoptedChange, type Addresses } from '../adoption/version.ts';
 import type { ClientFactory } from '../servers.ts';
 import { appliedTopology } from '../backup/run.ts';
@@ -166,6 +167,8 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
         if (fin?.status !== 'succeeded') return;
         d.db.prepare("UPDATE procedures SET details = json_set(details, '$.needs_restore', json('false')) WHERE id = ?").run(pid);
         if (det.window_id) d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(det.window_id);
+        const snapshot = changedSnapshot(d.db, d.registry);
+        if (snapshot) addRevision(d.db, author, `Обновления: откат ${det.module} выполнен`, { procedure: pid }, snapshot);
       });
       return reply.code(202).send({ backup_id: backupId, procedure_id: r.procedure_id });
     },
@@ -188,7 +191,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
       const author = request.session!.username;
       d.db.prepare("UPDATE procedures SET details = json_set(details, '$.needs_restore', json('false'), '$.resolved_manually', json('true')) WHERE id = ?").run(pid);
       if (det.window_id) d.db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(det.window_id);
-      addRevision(d.db, author, `Обновления: ${det.module} отмечено как решённое вручную`, { procedure: pid });
+      addRevision(d.db, author, `Обновления: ${det.module} отмечено как решённое вручную`, { procedure: pid }, changedSnapshot(d.db, d.registry));
       return reply.send({ ok: true });
     },
   );

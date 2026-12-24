@@ -72,7 +72,9 @@ export function fakeKomodo() {
     getAlerter: rec('getAlerter', (n: string) => ({ name: n, config: structuredClone(alerters.get(n)) })),
     createAlerter: rec('createAlerter', (n: string, config: Record<string, unknown>) => void alerters.set(n, structuredClone(config))),
     updateAlerter: rec('updateAlerter', (n: string, config: Record<string, unknown>) => void alerters.set(n, structuredClone(config))),
-    listServers: rec<[], { id: string; name: string; info: { state?: string } }[]>('listServers', () => []),
+    // план отклоняет серверы, которых нет в Komodo: по умолчанию в нём есть имена из тестовых топологий
+    listServers: rec<[], { id: string; name: string; info: { state?: string } }[]>('listServers', () =>
+      ['main', 'sub', 'a', 'd', ...Array.from({ length: 8 }, (_, i) => `node${i + 1}`)].map((name) => ({ id: `id-${name}`, name, info: { state: 'Ok' } }))),
     executeTerminal: rec<[server?: string, command?: string], { lines: string[]; exitCode: number | null }>('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
   };
   return { api, stacks, variables, alerters, calls };

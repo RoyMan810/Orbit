@@ -7,7 +7,7 @@ import { applyLock, runApply } from '../apply/apply.ts';
 import { registerPlan } from '../plan/routes.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { BackupError } from '../backup/job.ts';
-import { finishProcedure, startProcedure } from '../journal.ts';
+import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames } from '../plan/plan.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
@@ -324,6 +324,18 @@ describe('процедура обновления', () => {
     expect(readPins(db)).toEqual([]);
     expect(webFile('main-web')).toContain(`1.0.0@${OLD_WEB}`);
   });
+  it('успешная смена версии, в том числе автообновлением, создаёт одну ревизию со снимком', async () => {
+    const rows = () => db.prepare("SELECT author, topology, versions FROM revisions WHERE summary LIKE 'Обновления: test-upd%'").all() as { author: string; topology: string; versions: string }[];
+    expect((await update()).result).toBe('succeeded');
+    expect(rows()).toHaveLength(1);
+    expect(JSON.parse(rows()[0].versions).modules['test-upd']['example/web'].tag).toBe('1.1.0');
+    expect(JSON.parse(rows()[0].topology).version).toBe(1);
+  });
+  it('исход неизвестен, а закрепление осталось: ревизия всё равно пишется', async () => {
+    k.api.deployStack.mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect((await update()).result).toBe('unknown');
+    expect(db.prepare("SELECT summary FROM revisions WHERE versions IS NOT NULL AND summary NOT LIKE 'Применено%'").all()).toHaveLength(1);
+  });
   it('повторный запуск того же модуля во время обновления отклоняется', async () => {
     const d = deps();
     const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
@@ -520,6 +532,8 @@ describe('API', () => {
     it('успех: сначала восстановление при новом pin и новом образе, затем прежний образ; needs_restore и окно снимаются после успеха', async () => {
       const id = await failed(async (s) => ({ ok: true, backupId: s === 'main' ? 42 : 43 }));
       expect(details(id).backup_ids).toEqual({ main: 42 });
+      // устаревший снимок: после отката версии отличаются от него
+      addRevision(db, 'admin', 'старый снимок', {}, { topology: topo(), versions: { modules: {}, adopted: {} } });
       const log: string[] = [];
       const restore = restoreMock(log);
       const a = await app({ restore });
@@ -532,6 +546,7 @@ describe('API', () => {
       expect(readPins(db)).toEqual([]);
       expect(windows()).toBe(0);
       expect(details(id).rollback?.procedure_id).toBe(r.json().procedure_id);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE '%откат test-upd выполнен' AND versions LIKE '%v1.0.0%'").get()).toEqual({ n: 1 });
     });
     it('сбой отката: needs_restore, окно и pin остаются, причина видна в списке; повтор разрешён', async () => {
       const id = await failed();
@@ -594,7 +609,10 @@ describe('API', () => {
       expect(windows()).toBe(1);
       expect((await res({})).statusCode).toBe(400);
       expect(details(id).needs_restore).toBe(true);
+      // пока решения нет, ревизии с новыми версиями нет
+      expect(db.prepare("SELECT summary FROM revisions WHERE versions IS NOT NULL AND summary NOT LIKE 'Применено%'").all()).toHaveLength(0);
       expect((await res({ confirm_resolved: true })).statusCode).toBe(200);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE '%решённое вручную%' AND versions LIKE '%v1.1.0%'").get()).toEqual({ n: 1 });
       expect(details(id).needs_restore).toBe(false);
       expect(windows()).toBe(0);
       expect(db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE '%решённое вручную%'").get()).toEqual({ n: 1 });
@@ -608,7 +626,7 @@ describe('API', () => {
 });
 
 describe('закрепление после частичного успеха (план)', () => {
-  const planNow = async (viaUpdate = false) => {
+  const planNow = async (viaUpdate?: string[]) => {
     const t = topo();
     return buildPlan({ topology: t, applied: t, registry, pins: readPins(db), viaUpdate, komodo: await fetchKomodoState(k.api as never, orbitStackNames(t, t, registry)) });
   };
@@ -632,7 +650,7 @@ describe('закрепление после частичного успеха (�
     expect(plan.steps.filter((s) => s.stack === 'main-core' && s.dangerous).length).toBeGreaterThan(0);
     expect(plan.steps.filter((s) => s.stack === 'n2-web').every((s) => !s.dangerous)).toBe(true);
     // процедура обновления сама строит план с pin: предупреждений нет
-    expect((await planNow(true)).warnings).toBeUndefined();
+    expect((await planNow(['main-core', 'main-web', 'n2-web'])).warnings).toBeUndefined();
   });
 });
 

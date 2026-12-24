@@ -99,8 +99,8 @@ export function writeOnlyProblems(schema: unknown, seen: Set<unknown> = new Set(
 /** Имя секрета: путь полей в UPPER_SNAKE (всё, кроме [A-Za-z0-9], заменяется на `_`). */
 export const secretName = (path: string[]): string => path.join('_').replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
 
-const getAt = (o: Record<string, unknown>, path: string[]): unknown => path.reduce<unknown>((a, k) => (isObj(a) ? a[k] : undefined), o);
-function setAt(o: Record<string, unknown>, path: string[], v: unknown) {
+export const getAt = (o: Record<string, unknown>, path: string[]): unknown => path.reduce<unknown>((a, k) => (isObj(a) ? a[k] : undefined), o);
+export function setAt(o: Record<string, unknown>, path: string[], v: unknown) {
   const parent = getAt(o, path.slice(0, -1));
   if (!isObj(parent)) return;
   if (v === undefined) delete parent[path.at(-1)!];
@@ -168,6 +168,13 @@ export function sealSecrets(merged: Topology, writes: SecretWrite[], failed: Sec
     setAt(out.modules[w.moduleId].config!, w.path, isMarker(old) ? old : undefined);
   }
   return out;
+}
+
+/** Топологии для текста различий: deadman_url секрет, виден только факт изменения. */
+export function maskDeadman(before: Topology | null, after: Topology): [Topology | null, Topology] {
+  const url = (t: Topology | null) => t?.notifications?.deadman_url;
+  const mask = <T extends Topology | null>(t: T, note = ''): T => (url(t) ? { ...t!, notifications: { ...t!.notifications, deadman_url: `***${note}` } } : t);
+  return [mask(before), mask(after, url(before) === url(after) ? '' : ' (изменён)')];
 }
 
 /** Метки смены секретов топологии: `<модуль>/<имя секрета>` → rev. */

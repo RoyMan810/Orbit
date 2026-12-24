@@ -5,7 +5,9 @@ import { isUpgrading } from '../updates/controller.ts';
 import type { ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
-import { finishProcedure, startProcedure } from '../journal.ts';
+import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
+import { collectVolumes, type LostSecret } from './checks.ts';
+import { KomodoError } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { RenderError } from '../render/render.ts';
@@ -59,13 +61,19 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook, fresh: opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined });
         monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
         const roleSecrets = await collectRoleSecrets({ db, client, registry, topology, secretsDir: opts.secretsDir });
-        const unreachable = Object.fromEntries((await client.listServers()).filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
-        return buildPlan({ topology, applied, registry, unreachable, orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db), komodo: await fetchKomodoState(client, orbitStackNames(topology, applied, registry, [...orbitStacks, ...adoptedStacks.map((s) => s.stack)])) });
+        const servers = await client.listServers();
+        const unreachable = Object.fromEntries(servers.filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
+        const komodo = await fetchKomodoState(client, orbitStackNames(topology, applied, registry, [...orbitStacks, ...adoptedStacks.map((s) => s.stack)]));
+        const volumes = await collectVolumes({ topology, registry, komodo, unreachable, client });
+        return buildPlan({ topology, applied, registry, unreachable, volumes, komodo, servers: servers.flatMap((x) => [x.name, x.id]), orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
     } catch (e) {
-      if (e instanceof RenderError || e instanceof PlanError) return { fail: { code: 422, body: { error: 'plan_failed', message: e.message } } };
+      if (e instanceof RenderError || e instanceof PlanError) {
+        const secrets: LostSecret[] | undefined = e instanceof PlanError ? e.secrets : undefined;
+        return { fail: { code: 422, body: { error: 'plan_failed', message: e.message, ...(secrets ? { secrets } : {}) } } };
+      }
       app.log.warn({ err: msg(e) }, 'построение плана не удалось');
       return { fail: { code: 502, body: { error: 'komodo_unavailable', message: 'Komodo не ответил, план не построен' } } };
     }
@@ -76,6 +84,30 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     if (r.fail) return reply.code(r.fail.code).send(r.fail.body);
     return r.current;
   });
+
+  // прежнее значение секрета для данных, оставшихся на сервере: только для того, на что сейчас указывает отказ плана
+  app.post<{ Body: { name: string; value: string } }>(
+    '/api/plan/secrets',
+    { schema: { body: { type: 'object', required: ['name', 'value'], additionalProperties: false, properties: { name: { type: 'string' }, value: { type: 'string', minLength: 1, maxLength: 4096 } } } } },
+    async (request, reply) => {
+      const { name, value } = request.body;
+      // K4: Komodo не принимает управляющие символы
+      // eslint-disable-next-line no-control-regex
+      if (/[\u0000-\u001f\u007f]/.test(value)) return reply.code(400).send({ error: 'secret_invalid', message: 'Значение содержит управляющие символы (например, перевод строки)' });
+      const r = await computePlan(request.session!.jwt);
+      const wanted = r.fail && (r.fail.body as { secrets?: LostSecret[] }).secrets?.some((s) => s.name === name);
+      if (!wanted) return reply.code(409).send({ error: 'secret_not_required', message: 'План сейчас не ждёт этот секрет' });
+      try {
+        await makeClient(request.session!.jwt).createVariable({ name, value, is_secret: true });
+      } catch (e) {
+        // текст ошибки Komodo не пересказывается: в нём может оказаться значение
+        app.log.warn({ status: e instanceof KomodoError ? e.status : undefined }, 'секрет не записан в Komodo');
+        return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не принял секрет, повторите' });
+      }
+      addRevision(db, request.session!.username, `Введён секрет ${name}`);
+      return { ok: true };
+    },
+  );
 
   app.post<{ Body: { hash: string; confirm_dangerous?: boolean } }>(
     '/api/apply',

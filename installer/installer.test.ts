@@ -9,6 +9,9 @@ const read = (name: string) => readFileSync(join(templates, name), 'utf8');
 const hasBash = spawnSync('bash', ['--version']).status === 0;
 
 describe('installer', () => {
+  it('nftables отклоняется с любым суффиксом драйвера', () => {
+    expect(readFileSync(join(dir, 'install.sh'), 'utf8')).toContain('== nftables* ]]');
+  });
   it.skipIf(!hasBash)('install.sh проходит bash -n', () => {
     execFileSync('bash', ['-n', join(dir, 'install.sh')]);
   });
