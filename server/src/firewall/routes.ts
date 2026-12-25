@@ -21,13 +21,15 @@ export function registerFirewall(app: FastifyInstance, db: Db, registry: ModuleR
     const topology = draft();
     const client = makeClient(jwt);
     const deps = { client, registry, topology, hookOptions: opts.hook, fresh: opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined };
-    const infos = await collectFirewall(deps);
+    const managed = (id: string) => !!topology.firewall.per_server?.[id]?.manage;
+    // все серверы читаются одновременно: вторая очередь удваивала бы время экрана
+    const [infos, rest] = await Promise.all([collectFirewall(deps), Promise.all(topology.servers.filter((s) => !managed(s.id)).map(async (s) => [s.id, await observe(deps, s.id)] as const)).then((x) => new Map(x))]);
     if (check) await runCheck({ db, client, registry, topology }, infos);
     const checks = readChecks(db);
     const servers = await Promise.all(
       topology.servers.map(async (s) => {
         const f = infos[s.id];
-        const { state, error } = f ? { state: f.state, error: f.error } : await observe(deps, s.id);
+        const { state, error } = f ? { state: f.state, error: f.error } : rest.get(s.id)!;
         const base = { id: s.id, address: s.address ?? null, manage: !!f, observed: state, observed_error: error, foreign: (state?.rules ?? []).filter((r) => !r.comment?.startsWith(ORBIT_PREFIX)), check: checks[s.id] ?? null };
         if (!f) return { ...base, desired: [], warnings: [], diff: null, drift: [] };
         const desired = f.desired.filter((r) => !state || !v6Off(state, r.from)); // как в плане: пропущенное правило не показывается как «будет добавлено»
