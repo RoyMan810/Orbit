@@ -77,8 +77,8 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
   });
 }
 
-/** Повторов деплоя, если агент не ответил Core вовремя (K10). */
-const DEPLOY_RETRIES = 3;
+/** Повторов операции со стеком, если агент не ответил Core вовремя (K10). */
+const LATE_RETRIES = 3;
 /** Скачивание образа нового ingress перед сменой: медленный канал и 5 попыток. */
 const PULL_TIMEOUT_MS = 30 * 60_000;
 
@@ -199,18 +199,20 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const deployedNew = new Set<string>();
 
   /**
-   * K10: Core ждёт сообщения агента около 10 с, а занятый первым запуском сервер молчит дольше; операция при этом идёт и заканчивается.
-   * compose up повторять безопасно: ждём и деплоим снова. Прочие отказы сразу наверх, кроме отказов повтора: прежний запуск мог ещё идти.
+   * K10: Core ждёт сообщения агента около 10 с, а занятый сервер молчит дольше; операция при этом идёт и заканчивается.
+   * compose up, down и restart повторять безопасно: ждём и просим снова. После тайм-аута отказ повтора ничего не говорит о первом
+   * запуске (Komodo мог ответить «занято»), поэтому исход неизвестен: иначе откат вернул бы старые файлы под работающим новым стеком.
    */
-  const deploy = async (stack: string, onRetry?: () => void): Promise<void> => {
+  const retryLate = async (op: () => ReturnType<StackApi['deployStack']>, onRetry?: () => void): Promise<void> => {
     let late = false;
     for (let n = 0; ; n++) {
       try {
-        await client.waitUpdate(await client.deployStack(stack), d.poll);
+        await client.waitUpdate(await op(), d.poll);
         return;
       } catch (e) {
         late ||= e instanceof UpdateFailedError && e.timedOut;
-        if (!late || n === DEPLOY_RETRIES) throw e;
+        if (!late) throw e;
+        if (n === LATE_RETRIES) throw new Error(`сервер не отвечал Komodo вовремя, повторов: ${n}, исход неизвестен. ${msg(e)}`, { cause: e });
         onRetry?.();
         await new Promise((r) => setTimeout(r, 20 * (d.poll?.intervalMs ?? 1000)));
       }
@@ -221,12 +223,12 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const restoreIngress = async (stack: string, reason: string): Promise<void> => {
     try {
       try {
-        await client.waitUpdate(await client.destroyStack(stack), d.poll);
+        await retryLate(() => client.destroyStack(stack));
       } catch (e) {
         if (deployedNew.has(stack)) throw e;
       }
       await client.updateStack(stack, switched.get(stack) as never);
-      await deploy(stack);
+      await retryLate(() => client.deployStack(stack));
     } catch (e) {
       throw new Error(`${reason}, откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
     }
@@ -313,6 +315,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     if (!snapshots) await takeSnapshots();
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
+    const onRetry = () => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message: 'Сервер занят и не ответил Komodo вовремя, повторяю' });
     // второй рубеж после плана: стек чужой установки этими шагами не меняется никогда
     if (['stack.create', 'stack.update', 'stack.deploy', 'stack.remove', 'file.write', 'ingress.switch', 'reload'].includes(s.kind) && readAdoptedStacks(db).some((x) => !x.released && (x.stack === s.stack || (data.config && sameInstall(x, s.server, data.config))))) throw new PlanError(`Стек ${s.stack} принадлежит принятой установке: шаг ${s.kind} для него запрещён`);
     switch (s.kind) {
@@ -361,14 +364,17 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         }
         // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
         switched.set(s.stack, (await client.getStack(s.stack)).config);
-        await wait(await client.destroyStack(s.stack));
+        await retryLate(() => client.destroyStack(s.stack), onRetry);
         await client.updateStack(s.stack, data.config as never);
         return;
       }
       case 'stack.deploy':
         // перезапуск до деплоя: деплой обновляет deployed_contents, и после обрыва между ними план перезапуск бы потерял
-        if (data.restart) await wait(await client.restartStack(s.stack, data.restart as string[]));
-        await deploy(s.stack, () => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message: 'Сервер занят и не ответил Komodo вовремя, повторяю запуск' }));
+        if (data.restart) await retryLate(() => client.restartStack(s.stack, data.restart as string[]), onRetry);
+        await retryLate(() => client.deployStack(s.stack), onRetry).catch((e: Error) => {
+          // смена ingress: сайты лежат, поэтому определённый отказ повтора ведёт к возврату прежнего, а не к «исход неизвестен»
+          throw switched.has(s.stack) && e.cause && !isUnknownOutcome(e.cause) ? e.cause : e;
+        });
         db.prepare('DELETE FROM pending_redeploy WHERE stack = ?').run(s.stack); // передеплой после смены Variables выполнен
         if (switched.has(s.stack)) {
           deployedNew.add(s.stack);

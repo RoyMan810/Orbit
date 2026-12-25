@@ -118,6 +118,24 @@ describe('смена типа ingress', () => {
     expect(k.calls.filter((c) => c.startsWith('destroyStack:'))).toEqual([]);
   });
 
+  const late = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Timed out waiting for message.' }] } as never);
+  it('K10: остановка старого ingress повторяется', async () => {
+    const { k, run } = await setup();
+    k.api.destroyStack.mockRejectedValueOnce(late());
+    expect(await run()).toBe('succeeded');
+    expect(k.api.destroyStack).toHaveBeenCalledTimes(2);
+  });
+
+  it('K10: повторы деплоя нового ingress получили определённый отказ: возвращается прежний', async () => {
+    const { k, run, oldConfig } = await setup();
+    const deploy = k.api.deployStack.getMockImplementation()!;
+    k.api.deployStack.mockRejectedValueOnce(late());
+    for (let i = 0; i < 3; i++) k.api.deployStack.mockRejectedValueOnce(new UpdateFailedError({ success: false } as never));
+    k.api.deployStack.mockImplementation(deploy);
+    expect(await run()).toBe('failed');
+    expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
+  });
+
   it('сбой посреди отката: unknown', async () => {
     const { k, probe, run } = await setup();
     probe.mockResolvedValue(false);

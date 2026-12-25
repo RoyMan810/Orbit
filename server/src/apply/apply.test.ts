@@ -170,13 +170,19 @@ describe('K10: агент не ответил Core вовремя', () => {
     const events: ApplyEvent[] = [];
     expect(await run(undefined, (e) => events.push(e))).toBe('succeeded');
     expect(k.api.deployStack).toHaveBeenCalledTimes(2);
-    expect(JSON.stringify(events)).toContain('повторяю запуск');
+    expect(JSON.stringify(events)).toContain('повторяю');
   });
   it('агент молчит и после повторов: исход неизвестен', async () => {
     const { k, run } = setup([step], {});
     k.api.deployStack.mockRejectedValue(late());
     expect(await run()).toBe('unknown');
     expect(k.api.deployStack).toHaveBeenCalledTimes(4);
+  });
+  it('повторы получили определённый отказ: исход неизвестен, файлы не откатываются', async () => {
+    const { k, run } = setup([write('a', 'new', 'old'), step], { a: 'old' });
+    k.api.deployStack.mockRejectedValue(new KomodoError('/deploy', 500, 'занято')).mockRejectedValueOnce(late());
+    expect(await run()).toBe('unknown');
+    expect(k.stacks.get('x')!.files.get('a')).toBe('new');
   });
   it('обычный отказ не повторяется', async () => {
     const { k, run } = setup([step], {});

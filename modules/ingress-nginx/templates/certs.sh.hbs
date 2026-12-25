@@ -51,6 +51,9 @@ register() {
 issue() {
   [ "$MODE" = acme_http01 ] || return 0
   if [ -z "$ACME_EMAIL" ]; then echo "не задан acme_email" >&2; return 1; fi
+  # второй проход (повтор деплоя) ждёт первый: иначе домен выпускался бы дважды одновременно
+  exec 9> .certs.lock
+  if command -v flock >/dev/null; then flock 9 || return 1; fi
   failed=0
   installed=0
   registered=0

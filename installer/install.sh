@@ -401,7 +401,7 @@ if [ "$OWN_INGRESS" = 0 ] && [ -z "$INSTALLED" ]; then print_snippet; fi
 
 # правила UFW здесь не меняются: ими управляет администратор, позже план Orbit
 UFW_STATUS=$(LC_ALL=C LANGUAGE=C ufw status 2>/dev/null || true)
-if grep -q '^Status: active' <<<"$UFW_STATUS" && ! grep -qE '^([0-9:]+,)*443(,[0-9:]+)*(/tcp)? .*ALLOW' <<<"$UFW_STATUS"; then
+if grep -q '^Status: active' <<<"$UFW_STATUS" && ! grep -qE '^([0-9:]+,)*443(,[0-9:]+)*(/tcp)? +ALLOW( IN)? +Anywhere' <<<"$UFW_STATUS"; then
   printf '\nВнимание: UFW включён, а разрешения для порта 443 в нём не видно. Если мастер не открывается, выполните:\n  ufw allow 443/tcp\nПорт нужен всем: через него подключаются агенты серверов, а интерфейсы nginx открывает только адресам администратора.\n'
 fi
 
