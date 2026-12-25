@@ -42,6 +42,17 @@ describe('A7: проба и точка', () => {
     expect(incidents().map((i) => [i.object, i.state])).toEqual([['link:l1', 'absorbed'], ['service:n1:mg.cascade-probe', 'open']]);
   });
 
+  it('стек удаляет идущее применение: его остановка не инцидент, остановка соседа и после конца применения инцидент', () => {
+    const c = { ...at(0), stackObject: (s: string, n: string) => `service:${s}:mg.${n}` };
+    db.prepare("INSERT INTO procedures (id, kind, status, started_at, author, details) VALUES (1, 'apply', 'running', '', 'a', ?)").run(JSON.stringify({ plan: { steps: [{ id: 'n1-old:stack.remove' }] } }));
+    stackDown(c, 'n1', 'n1-old', 'down');
+    expect(incidents()).toEqual([]);
+    stackDown(c, 'n1', 'n1-web', 'down');
+    db.prepare("UPDATE procedures SET status = 'failed'").run();
+    stackDown({ ...c, now: new Date(T0 + 60_000) }, 'n1', 'n1-old', 'dead');
+    expect(incidents().map((i) => i.object)).toEqual(['service:n1:mg.n1-web', 'service:n1:mg.n1-old']);
+  });
+
   it('остановлен Gatus точки: её проверки исключены из кворума, отказ на другой точке открывает инцидент', () => {
     const c = { ...at(0), pointStacks: { p1: 'service:p1:mg.monitoring' }, stackObject: (s: string, n: string) => (n === 'p1-monitoring' ? `service:${s}:mg.monitoring` : null) };
     stackDown(c, 'p1', 'p1-monitoring', 'stopped');

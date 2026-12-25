@@ -312,6 +312,10 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
     // deploying, restarting, created, removing и прочие переходные не дают ложный инцидент при каждом применении
     const st = stackState(String(d.to ?? ''));
     if (!st) return null;
+    // план сам удаляет этот стек: остановка ожидаема. Если удаление сорвётся, отказ заметит сверка состояния
+    if (st === 'fail' && db.prepare(
+      "SELECT 1 FROM procedures p, json_each(p.details, '$.plan.steps') s WHERE p.kind = 'apply' AND p.status = 'running' AND json_extract(s.value, '$.id') = ?",
+    ).get(`${name}:stack.remove`)) return null;
     state = st;
     const o = ctx.stackObject?.(server, name);
     const ex = getCheck(db, id);
