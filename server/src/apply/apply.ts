@@ -330,6 +330,11 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           }
           agentsBefore = new Set(list.filter((x) => x.info?.state === 'Ok' && inTopology.has(x.name)).map((x) => x.name));
         }
+        // без образа нового ingress сайты лежали бы всё время скачивания, а при недоступном реестре до отката
+        for (const image of (data.images ?? []) as string[]) {
+          const got = await client.executeTerminal(s.server, `docker image inspect ${q(image)} >/dev/null 2>&1 || docker pull -q ${q(image)}`);
+          if (got.exitCode !== 0) throw new PlanError(`Образ нового ingress не скачан (ничего не изменено): ${got.lines.slice(-3).join(' ')}`);
+        }
         // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
         switched.set(s.stack, (await client.getStack(s.stack)).config);
         await wait(await client.destroyStack(s.stack));

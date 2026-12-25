@@ -289,7 +289,20 @@ describe('subscription-page', () => {
     const { panel, secrets } = await wired();
     panel.state.squads.push({ uuid: 'sq-1', name: 'orbit-monitor' });
     expect(out(await run(wire, panel, input('wire', 'subscription-page', 'main', t1(), secrets))).status).toBe('ok');
-    expect(panel.state.users[0].activeInternalSquads).toEqual(['sq-1']);
+    expect(panel.state.users[0].activeInternalSquads).toEqual([{ uuid: 'sq-1' }]);
+  });
+
+  it('wire: сквад создан позже пользователя: monitor добавлен в него, прочие сквады остались, повтор ничего не меняет', async () => {
+    const { panel, secrets } = await wired();
+    const i = input('wire', 'subscription-page', 'main', t1(), secrets);
+    await run(wire, panel, i);
+    panel.state.users[0].activeInternalSquads = [{ uuid: 'sq-own' }];
+    panel.state.squads.push({ uuid: 'sq-1', name: 'orbit-monitor' });
+    expect(out(await run(wire, panel, i))).toMatchObject({ status: 'ok', message: expect.stringContaining('добавлен') });
+    expect(panel.state.users[0].activeInternalSquads).toEqual([{ uuid: 'sq-own' }, { uuid: 'sq-1' }]);
+    const before = panel.calls.length;
+    expect(out(await run(wire, panel, i)).message).toContain('уже есть');
+    expect(panel.calls.slice(before).filter((c) => c.method === 'PATCH')).toEqual([]);
   });
 
   async function withMonitor() {

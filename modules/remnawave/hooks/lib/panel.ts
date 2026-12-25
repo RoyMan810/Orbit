@@ -60,6 +60,7 @@ export interface PanelUser {
   username: string;
   status?: string;
   shortUuid: string;
+  activeInternalSquads?: { uuid: string }[];
   subscriptionUrl?: string;
   expireAt?: string | null;
   trafficLimitBytes?: number | null;
@@ -280,6 +281,9 @@ export class PanelClient {
       hwidDeviceLimit: 0,
       ...(p.squadUuids.length ? { activeInternalSquads: p.squadUuids } : {}),
     });
+  }
+  setUserSquads(token: string, username: string, squadUuids: string[]) {
+    return this.call<PanelUser>('PATCH', '/api/users', { token }, { username, activeInternalSquads: squadUuids });
   }
   // TODO(не проверено на стенде): GET /api/internal-squads и форма ответа ({internalSquads: [{uuid, name}]}, scope internal-squads:read)
   async listSquads(token: string): Promise<{ uuid: string; name: string }[]> {

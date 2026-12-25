@@ -125,9 +125,16 @@ export function fakePanel(opts: { base?: string } = {}) {
     }
     if (method === 'POST' && path === '/api/users') {
       const b = body as Record<string, unknown>;
-      const u = { id: `user-${++n}`, status: 'ACTIVE', shortUuid: `short${n}`, ...b };
+      const u = { id: `user-${++n}`, status: 'ACTIVE', shortUuid: `short${n}`, ...b, activeInternalSquads: ((b.activeInternalSquads ?? []) as string[]).map((uuid) => ({ uuid })) };
       state.users.push(u);
       return json(201, u);
+    }
+    if (method === 'PATCH' && path === '/api/users') {
+      const b = body as { username: string; activeInternalSquads: string[] };
+      const u = state.users.find((x) => x.username === b.username);
+      if (!u) return json(404);
+      u.activeInternalSquads = b.activeInternalSquads.map((uuid) => ({ uuid }));
+      return json(200, u);
     }
     if (method === 'GET' && path === '/api/internal-squads') return needScope('internal-squads:read') ?? json(200, { total: state.squads.length, internalSquads: state.squads });
     return json(404);

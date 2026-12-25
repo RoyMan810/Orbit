@@ -59,6 +59,20 @@ describe('смена типа ingress', () => {
     expect(k.stacks.get('main-ingress')!.config.run_directory).toBe('/opt/ingress-test2');
   });
 
+  it('образ нового ingress скачивается до остановки старого; не скачан: старый работает дальше', async () => {
+    const { k, run, plan } = await setup();
+    expect((await plan()).steps[0].data!.images).toHaveLength(1);
+    const real = k.api.executeTerminal;
+    k.api.executeTerminal = (async (server: string, cmd: string) => (cmd.includes('docker pull') ? { lines: ['no route to host'], exitCode: 1 } : real(server, cmd))) as never;
+    expect(await run()).toBe('failed');
+    expect(k.calls.filter((c) => /^(destroyStack|updateStack|deployStack):/.test(c))).toEqual([]);
+    k.api.executeTerminal = real;
+    expect(await run()).toBe('succeeded');
+    const order = k.calls.filter((c) => /^(executeTerminal|destroyStack)/.test(c));
+    expect(order[0]).toMatch(/^executeTerminal/);
+    expect(order.some((c) => c.startsWith('destroyStack'))).toBe(true);
+  });
+
   it('сайт не отвечает (000): откат на прежнюю конфигурацию, итог failed', async () => {
     const { k, probe, run, oldConfig } = await setup();
     probe.mockResolvedValue(false);

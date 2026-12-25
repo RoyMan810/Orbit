@@ -240,8 +240,16 @@ export const wire: Handler = async (input, deps) => {
   }
 
   if (input.role === 'subscription-page') {
-    if ((await c.userByName(token, MONITOR_USER))) return ok(`Пользователь ${MONITOR_USER} уже есть`);
+    const user = await c.userByName(token, MONITOR_USER);
     const squads = (await c.listSquads(token)).filter((s) => s.name === MONITOR_SQUAD).map((s) => s.uuid);
+    if (user) {
+      // сквад часто создают позже пользователя; прочие сквады, выбранные администратором, остаются
+      const have = (user.activeInternalSquads ?? []).map((s) => s.uuid);
+      const missing = squads.filter((s) => !have.includes(s));
+      if (!missing.length) return ok(`Пользователь ${MONITOR_USER} уже есть`);
+      await c.setUserSquads(token, MONITOR_USER, [...have, ...missing]);
+      return ok(`Пользователь ${MONITOR_USER} добавлен в сквад "${MONITOR_SQUAD}"`);
+    }
     await c.createUser(token, { username: MONITOR_USER, expireAt: MONITOR_EXPIRE_AT, squadUuids: squads });
     // пользователь без сквада получает заглушки вместо конфигураций: честный статус вместо «ок»
     if (!squads.length) return { status: 'degraded', message: `Пользователь ${MONITOR_USER} создан без сквада: создайте в панели сквад "${MONITOR_SQUAD}" со всеми inbound и добавьте в него ${MONITOR_USER}, иначе подписка содержит заглушки` };
@@ -336,7 +344,7 @@ export const health: Handler = async (input, deps) => {
         if (working) return ok(`Подписка ${MONITOR_USER} содержит рабочие конфигурации (${b})`);
         // CR-53: без нод подписке нечего отдать, это порядок установки, а не сбой страницы
         if (!(await c.listNodes(token)).some((n) => n.isConnected)) return { status: 'degraded', message: `Подписка ${MONITOR_USER} отвечает, но подключённых нод в панели пока нет: рабочих конфигураций не будет до их запуска (${b})` };
-        return fail(`Подписка ${MONITOR_USER} отвечает 200, но содержит только заглушки (${b})`);
+        return fail(`Подписка ${MONITOR_USER} отвечает 200, но содержит только заглушки: в панели нужен сквад "${MONITOR_SQUAD}" с inbound нод и хосты для них (${b})`);
       } catch (e) {
         errors.push(`${b}: ${(e as Error).message}`);
       }

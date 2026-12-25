@@ -539,7 +539,8 @@ export function buildPlan(input: PlanInput): Plan {
           summary: `Сменить ingress на сервере ${st.server}: ${ingressOf(applied)} → ${ingressOf(topology)}; сайты сервера будут недоступны на время переключения`,
           restarts: [st.name],
           dangerous: true,
-          data: { config: cfg },
+          // образы нового ingress: применение скачивает их до остановки старого
+          data: { config: cfg, images: st.files.filter((f) => f.path === st.compose_path).flatMap((f) => [...f.contents.matchAll(/^\s*image:\s*["']?([^\s"'#$]+)/gm)].map((x) => x[1])) },
         };
         const rest = stackSteps(st, { ...input, komodo: { ...komodo, stacks: { ...komodo.stacks, [st.name]: next } } }, scheduled);
         // новый проект ещё не деплоился: деплой нужен всегда
