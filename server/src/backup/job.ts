@@ -8,6 +8,7 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { placedRoles } from '../render/context.ts';
 import { controllerParts } from './controller.ts';
+import { publicKeys } from './key.ts';
 import { topicId } from '../notifier/topics.ts';
 import { getSetting } from '../setup/index.ts';
 import type { Topology } from '../topology/types.ts';
@@ -34,7 +35,8 @@ export interface BackupJob {
   scope: 'svc' | 'ctl';
   level: Level;
   keep?: number;
-  age_recipient?: string;
+  /** run: получатели age; svc = главный и служебный, ctl = только главный. */
+  age_recipients?: string[];
   /** Имя копии операции; run: копия, которую ротация не удаляет. */
   file?: string;
   postgres: { name: string; container: string; database: string; user: string; verify_image?: string; verify_tables?: string[]; migrations_table?: string }[];
@@ -96,10 +98,10 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
   const roles = placedRoles(t, registry).filter((p) => p.server.id === server);
   const own = roles.find((p) => p.name === 'backup' && p.moduleId && p.role.stack);
   if (!own?.role.stack) throw new BackupError(`На сервере "${server}" нет роли backup`);
-  const key = getSetting(db, 'backup.age_public');
-  if (!key) throw new BackupError('нет ключа бэкапов: создайте его на экране Настройки или в мастере');
+  const keys = publicKeys(db);
+  if (!keys) throw new BackupError('нет ключа бэкапов: создайте его на экране Настройки или в мастере');
 
-  const job: BackupJob = { version: 1, mode: 'run', server, scope: extra.scope === 'controller' ? 'ctl' : 'svc', level, keep: keepFor(t, level), age_recipient: key, postgres: [], volumes: [], files: [], telegram: { enabled: false } };
+  const job: BackupJob = { version: 1, mode: 'run', server, scope: extra.scope === 'controller' ? 'ctl' : 'svc', level, keep: keepFor(t, level), age_recipients: extra.scope === 'controller' ? [keys.main] : [keys.main, keys.service], postgres: [], volumes: [], files: [], telegram: { enabled: false } };
   const mounts: string[] = [];
   const compare: string[] = [];
   const expect: string[] = [];

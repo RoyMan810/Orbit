@@ -83,7 +83,7 @@ export async function buildApp(
   // итог обновления контроллера (скрипт на хосте пережил перезапуск Orbit): журнал, Telegram, закрытие окна
   const upgradeWatcher = startUpgradeWatcher(db, config, app.log, async () => (await (await serviceClient({ config })).getVersion()).version);
   app.addHook('onClose', async () => upgradeWatcher.stop());
-  // прерванная замена ключа бэкапов: файл и публичный ключ в настройках не должны расходиться
+  // подтверждение ключа бэкапов прервано после переименования файла: дофиксировать настройки (неподтверждённый кандидат остаётся)
   await reconcileKey(db, config.secretsDir);
   // сверка каталогов копий серверов, где бэкап прервал рестарт (фоном: Komodo может быть ещё недоступен)
   void reconcileInterrupted({ db, config, registry, log: app.log }).catch((e: unknown) => app.log.warn({ err: String(e) }, 'сверка прерванных бэкапов'));

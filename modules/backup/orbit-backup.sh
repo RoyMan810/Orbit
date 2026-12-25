@@ -150,8 +150,11 @@ mask_secrets() {
 
 # --- run ----------------------------------------------------------------------
 do_run() {
-  server=$(jget .server); level=$(jget .level); scope=$(jget '.scope // "svc"'); keep=$(jget '.keep // 7'); rcp=$(jget '.age_recipient // empty')
-  [ -n "$rcp" ] || die "не задан age_recipient"
+  server=$(jget .server); level=$(jget .level); scope=$(jget '.scope // "svc"'); keep=$(jget '.keep // 7')
+  # каждый ключ проверяется до склейки: запятая внутри значения добавила бы чужого получателя
+  nkeys=2; [ "$scope" = ctl ] && nkeys=1 # копия контроллера только под главный ключ
+  printf %s "$job" | jq -e --argjson n "$nkeys" '.age_recipients | type == "array" and length == $n and all(.[]; type == "string" and test("^age1[0-9a-z]{58}$"))' >/dev/null 2>&1 || die "не заданы или неверны age_recipients"
+  rcp=$(jget '.age_recipients | join(",")')
   rm -rf $BDIR/dumps $BDIR/km $BDIR/pre.log $BDIR/manifest.json; mkdir -p $BDIR/dumps
   : >$BDIR/pre.log
   # команда pre многострочная: каждая целиком в одном sh -c (построчный read разрывал её, стенд M6)

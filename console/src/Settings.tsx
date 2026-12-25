@@ -11,54 +11,74 @@ const t = text.settings;
 const k = text.backupKey;
 
 /** Показ приватного ключа один раз: копирование, файл, обязательное подтверждение. Общий с шагом 4 мастера. */
-export function KeyReveal({ privateKey, onDone }: { privateKey: string; onDone: () => void }) {
+export interface ShownKey { privateKey: string; publicKey: string; previous: boolean }
+
+export function KeyReveal({ privateKey, previous, onDone }: ShownKey & { onDone: () => Promise<unknown> }) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const done = () => { setBusy(true); void onDone().finally(() => setBusy(false)); };
   useEffect(() => { setKeyShown(true); return () => setKeyShown(false); }, []);
   const download = () => saveFile('age-key.txt', `${privateKey}\n`);
   return (
     <div>
       <p role="alert">{k.warning}</p>
+      {previous && <p role="alert">{k.replaceWarning}</p>}
       <pre>{privateKey}</pre>
       <button onClick={() => void navigator.clipboard.writeText(privateKey).then(() => setCopied(true))}>{copied ? k.copied : k.copy}</button>{' '}
       <button onClick={download}>{k.download}</button>
       <p><label><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> {k.saved}</label></p>
-      <button disabled={!saved} onClick={onDone}>{k.done}</button>
+      <p><small>{k.activate}</small></p>
+      <button disabled={!saved || busy} onClick={done}>{k.done}</button>
     </div>
   );
 }
 
 function BackupKey() {
   const [cfg, setCfg] = useState<{ age_public: string | null; age_created_at: string | null; notify_success: boolean } | null>(null);
-  const [shown, setShown] = useState<string | null>(null);
+  const [shown, setShown] = useState<ShownKey | null>(null);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const load = () => api<NonNullable<typeof cfg>>('/api/settings/backup').then(setCfg, (e: Error) => setMsg(e.message));
   useEffect(() => void load(), []);
   const create = async (replace: boolean) => {
     if (replace && !window.confirm(`${k.replaceConfirm}\n\n${k.replaceWarning}`)) return;
     setMsg(null);
+    setBusy(true);
     try {
-      setShown((await api<{ privateKey: string }>('/api/settings/backup-key', 'POST', { replace })).privateKey);
+      setShown(await api<ShownKey>('/api/settings/backup-key', 'POST', {}));
     } catch (e) {
       setMsg((e as Error).message);
     }
-    void load();
+    setBusy(false);
+  };
+  // при ошибке ключ остаётся на экране: подтверждение можно повторить
+  const confirm = async (publicKey: string) => {
+    setMsg(null);
+    try {
+      await api('/api/settings/backup-key/confirm', 'POST', { publicKey });
+      setShown(null);
+      await load();
+    } catch (e) {
+      if (e instanceof ApiError && e.body.error === 'key_mismatch') setShown(null); // ключ создали заново в другой вкладке: этот уже не подтвердить
+      setMsg((e as Error).message);
+    }
   };
   const notify = (on: boolean) => api('/api/settings/backup-notify', 'PUT', { notify_success: on }).then(load, (e: Error) => setMsg(e.message));
   return (
     <>
       <h3>{k.title}</h3>
-      {shown ? <KeyReveal privateKey={shown} onDone={() => setShown(null)} /> : cfg && (
+      {shown ? <KeyReveal {...shown} onDone={() => confirm(shown.publicKey)} /> : cfg && (
         cfg.age_public ? (
           <>
             <p>{k.publicKey}: <code>{cfg.age_public}</code>, {k.createdAt.toLowerCase()}: {cfg.age_created_at}</p>
             <p><small>{k.replaceWarning}</small></p>
-            <button onClick={() => void create(true)}>{k.replace}</button>
+            <button disabled={busy} onClick={() => void create(true)}>{k.replace}</button>
           </>
         ) : (
           <>
             <p>{k.none}</p>
-            <button onClick={() => void create(false)}>{k.create}</button>
+            <button disabled={busy} onClick={() => void create(false)}>{k.create}</button>
           </>
         )
       )}

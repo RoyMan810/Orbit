@@ -99,7 +99,7 @@ The other images (Komodo, nginx, Gatus) are still downloaded from their registri
 1. Open the wizard address printed by the installer.
 2. Create the Komodo administrator. Turn on two-factor login (TOTP) in an authenticator app. Save the 10 recovery codes.
 3. Add Telegram: the bot token, the chat and a test message. You can skip this step and do it later in "Settings".
-4. Create the backup encryption key. **The key is shown only once. Store it outside the server.** Without it the copies cannot be read.
+4. Create the backup encryption key. **The key is shown only once. Store it outside the server.** It opens all copies and Orbit does not keep it: without it the controller cannot be restored from a copy.
 5. Open "Servers", press "Add", and run the connection command as root on the new server. The command installs Docker if it is missing, and the Komodo agent.
 6. In "Topology" assign roles to servers and set domains and the ingress type.
 7. In "Modules" turn on Remnawave and Bedolaga and set their parameters. The panel is deployed first, then the nodes.

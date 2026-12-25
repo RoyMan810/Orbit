@@ -16,6 +16,7 @@ import Fastify from 'fastify';
 
 const root = resolve(import.meta.dirname, '../../..');
 const KEY = `age1${'q'.repeat(58)}`;
+const SERVICE = `age1${'p'.repeat(58)}`;
 const registry = loadModules(join(root, 'modules'));
 
 const topo = (): Topology => ({
@@ -31,6 +32,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'orbit-ctl-'));
   db = openDb(':memory:');
   setSetting(db, 'backup.age_public', KEY);
+  setSetting(db, 'backup.age_service_public', SERVICE);
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
