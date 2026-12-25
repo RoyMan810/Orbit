@@ -1,5 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { KeyReveal } from './Settings.tsx';
+import { useDraft } from './api.ts';
+import { ExportSettings } from './Export.tsx';
+import { FieldIssues } from './Issues.tsx';
+import { Link } from './nav.tsx';
+import { DeadmanField, KeyReveal } from './Settings.tsx';
 import { SetupRestore } from './SetupRestore.tsx';
 import { text } from './text.ts';
 
@@ -182,8 +186,43 @@ export function Setup() {
       )}
 
       {steps.addresses && steps.admin && steps.telegram && steps.backupKey && (
-        <p><button onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/login'; })}>Завершить</button></p>
+        <>
+          <p>{text.setup.afterLogin}</p>
+          <p><button onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/welcome'; })}>Завершить</button></p>
+        </>
       )}
     </main>
+  );
+}
+
+/**
+ * Последние шаги мастера (/welcome). Они идут после входа: экспорт и черновик требуют сессию администратора,
+ * а сессия мастера её не даёт.
+ */
+export function Welcome() {
+  const d = useDraft();
+  const t = text.setup;
+  const top = d.topology;
+  return (
+    <>
+      <h2>{t.welcome}</h2>
+      <p>{t.welcomeIntro}</p>
+      {/* экспорт раньше импорта: импорту из Git нужны адрес и ключи */}
+      <ExportSettings />
+      <h3>{t.importStep}</h3>
+      <p>{t.importHint} <Link href="/import">{t.importOpen}</Link></p>
+      <h3>{t.deadmanStep}</h3>
+      <p>{t.deadmanHint}</p>
+      {d.error && <p role="alert">{d.error}</p>}
+      {!top && !d.error && <p role="status">{text.loading}</p>}
+      {top && (
+        <>
+          <DeadmanField topology={top} onChange={d.setTopology} />
+          <FieldIssues issues={d.issues} path="notifications" deep />
+          <p><button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{text.save}</button> <span role="status">{d.status}</span> <Link href="/plan">{text.topology.toPlan}</Link></p>
+        </>
+      )}
+      <p><Link href="/">{t.finish}</Link></p>
+    </>
   );
 }

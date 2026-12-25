@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError, useDraft } from './api.ts';
+import { api, ApiError, saveFile, useDraft } from './api.ts';
+import { ExportSettings } from './Export.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError } from './lib.ts';
+import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology } from './lib.ts';
 import { Link, navigate, setKeyShown } from './nav.tsx';
 import { text } from './text.ts';
 
@@ -13,14 +14,7 @@ export function KeyReveal({ privateKey, onDone }: { privateKey: string; onDone: 
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   useEffect(() => { setKeyShown(true); return () => setKeyShown(false); }, []);
-  const download = () => {
-    const url = URL.createObjectURL(new Blob([`${privateKey}\n`], { type: 'text/plain' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'age-key.txt';
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const download = () => saveFile('age-key.txt', `${privateKey}\n`);
   return (
     <div>
       <p role="alert">{k.warning}</p>
@@ -134,6 +128,16 @@ function Telegram() {
   );
 }
 
+/** Адрес «мёртвого человека» в черновике; общий с шагом мастера. */
+export function DeadmanField({ topology, onChange }: { topology: Topology; onChange: (t: Topology) => void }) {
+  return (
+    <div>
+      <label>{t.deadman} <input value={topology.notifications?.deadman_url ?? ''} size={50} placeholder="https://" onChange={(e) => onChange(setDeadman(topology, e.target.value))} /></label>{' '}
+      <button onClick={() => onChange(setDeadman(topology, ''))}>{t.deadmanClear}</button>
+    </div>
+  );
+}
+
 export function Settings() {
   const d = useDraft();
   const top = d.topology;
@@ -171,17 +175,15 @@ export function Settings() {
         <label>{t.success} <input type="number" min={1} max={10} style={{ width: 60 }} value={m.thresholds?.success ?? ''} onChange={(e) => edit(patchMonitoring(top, { thresholds: { ...m.thresholds, success: num(e.target.value) } }))} /></label>
         <FieldIssues issues={d.issues} path="monitoring" deep />
       </div>
-      <div>
-        <label>{t.deadman} <input value={top.notifications?.deadman_url ?? ''} size={50} placeholder="https://" onChange={(e) => edit(setDeadman(top, e.target.value))} /></label>{' '}
-        <button onClick={() => edit(setDeadman(top, ''))}>{t.deadmanClear}</button>
-        <FieldIssues issues={d.issues} path="notifications" deep />
-      </div>
+      <DeadmanField topology={top} onChange={edit} />
+      <FieldIssues issues={d.issues} path="notifications" deep />
       <p>
         <button onClick={() => void d.validate(top)}>{text.validate}</button>{' '}
         <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{t.saveDraft}</button>{' '}
         <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button>{' '}
         <Link href="/plan">{t.toPlan}</Link> {d.status}
       </p>
+      <ExportSettings />
     </>
   );
 }
