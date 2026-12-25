@@ -79,6 +79,10 @@ describe('installer', () => {
     const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
     expect(sh).toContain('render-controller-gatus.ts');
     expect(sh).toContain('docker compose -p orbit-gatus up -d');
+    // образы скачиваются по digest до запуска стека, ничего не собирается на сервере
+    expect(sh.indexOf('docker compose -p orbit-gatus pull')).toBeGreaterThan(0);
+    expect(sh.indexOf('docker compose -p orbit-gatus pull')).toBeLessThan(sh.lastIndexOf('docker compose -p orbit-gatus up -d'));
+    expect(sh).not.toMatch(/(docker|compose) build/);
     // секрет приёмника только окружением (-e без значения): аргументы видны в списке процессов
     expect(sh).toMatch(/ORBIT_HOOK_GATUS="\$HOOK_GATUS" docker run [^\n]*-e ORBIT_HOOK_GATUS /);
     expect(sh).not.toMatch(/--hook-secret|-e ORBIT_HOOK_GATUS=/);
