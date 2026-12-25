@@ -1,5 +1,6 @@
 // Чистые функции Console без DOM: сопоставление ошибок по path, разбор diff, подстановка options в схему.
 // Console не знает ничего про конкретные модули: всё приходит из /api/modules и черновика.
+import { text } from './text.ts';
 
 export interface Issue {
   rule: string;
@@ -579,6 +580,97 @@ export interface Candidate {
   secrets: CandidateSecret[];
   versions: { module?: string; stack?: string; image: string; revision: Version | null; current: Version | null }[];
   warnings: string[];
+}
+
+// --- Экспорт в Git и импорт (CR-43, CR-44) ---
+export type ExportStatus = 'off' | 'no_key' | 'no_host_key' | 'not_confirmed' | 'hold' | 'occupied' | 'public' | 'error' | 'unknown' | 'waiting_apply' | 'pending' | 'ok';
+export interface HostKey { type: string; fingerprint: string }
+/** Ответ GET /api/export. */
+export interface ExportView {
+  status: ExportStatus; address: string; branch: string; private_confirmed: boolean;
+  public_key: string | null; host_key: HostKey | null; host_key_pending: HostKey | null;
+  visibility: 'public' | 'private' | 'unknown' | null;
+  revision: number; sent: { revision: number; commit: string; at: string } | null;
+  error: string | null; failing_since: string | null; next_retry_at: string | null; hold: boolean;
+  warnings: { code: string; message: string }[];
+}
+
+/** Строка для «Обзора»: null, если экспорт не настроен или в порядке. Идущий импорт показывается своей строкой. */
+export function exportProblem(v: ExportView, importing: boolean): string | null {
+  if (!v.address || ['off', 'ok', 'pending', 'waiting_apply'].includes(v.status) || (v.status === 'hold' && importing)) return null;
+  return text.export.status[v.status];
+}
+
+export interface Choices { cert_mode?: 'file' | 'current'; roles?: Record<string, Record<string, string | number | boolean>>; service_users?: Record<string, string> }
+/** Ответ GET /api/import. */
+export type ImportView = { active: false } | { active: true; source: ImportSource; started_at: string; has_settings: boolean; choices: Choices };
+export interface Deferred { server?: string; role?: string; link?: string; reason: string; kept: boolean }
+/** Ответ POST /api/import/candidate. */
+export type ImportCandidate = Omit<Candidate, 'versions'> & {
+  deferred: Deferred[];
+  adopted: { server: string; project?: string; roles: string[] }[];
+  choose: { cert_mode?: { file: string; current: string } };
+};
+/** Ответ GET и POST /api/import/settings. */
+export interface SettingsDiff {
+  changes: { key: string; from: unknown; to: unknown }[];
+  versions: { module: string; image: string; from: Version | null; to: Version; verified: boolean; apply: boolean; reason: string | null }[];
+  windows: { title: string; starts_at: string; duration_minutes: number; repeat: 'none' | 'daily' | 'weekly'; scope: string[] }[];
+  windows_skipped: { title: string; reason: string }[];
+  shown: { admin_allow: string[]; age_public: string | null };
+  hash: string;
+}
+
+export type ImportSource = 'files' | 'export' | 'git';
+/** Тело POST /api/import из выбранного источника; строка: чего не хватает. */
+export function importBody(source: ImportSource, input: { topology?: string; settings?: string; exported?: string }): object | string {
+  if (source === 'git') return { git: true };
+  if (source === 'files') {
+    if (input.topology === undefined) return text.import.needTopology;
+    return { topology: input.topology, ...(input.settings === undefined ? {} : { settings: input.settings }) };
+  }
+  if (input.exported === undefined) return text.import.needExport;
+  try {
+    const parsed: unknown = JSON.parse(input.exported);
+    // revision и прочее сервер не читает
+    if (isObj(parsed)) return { export: { format: parsed.format, version: parsed.version, files: parsed.files } };
+  } catch { /* не JSON */ }
+  return text.import.badExport;
+}
+
+/** Текст ошибки импорта с подсказкой, что делать, по коду ответа. */
+export function withHint(message: string, code: unknown): string {
+  const hints: Record<string, string> = text.import.hints;
+  return typeof code === 'string' && Object.hasOwn(hints, code) ? `${message} ${hints[code]}` : message;
+}
+
+/**
+ * «Как в файле» не сработает: свои сертификаты доменов контроллера из файла не берутся, и сервер ответит ошибкой.
+ * Видно по развилке (в файле custom, здесь нет) или по ошибке после такого выбора.
+ */
+export function certFileBlocked(c: Pick<ImportCandidate, 'choose' | 'errors'>): boolean {
+  const mode = c.choose.cert_mode;
+  return (mode?.file === 'custom' && mode.current !== 'custom') || c.errors.some((e) => /^modules\.ingress-[^.]+\.config\.custom_certs$/.test(e.path));
+}
+
+/** Варианты из хука options: {const, title} или сами значения; исходный тип значения сохраняется. */
+export function optionItems(list: unknown): { value: string | number | boolean; title: string }[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((o: unknown) => {
+    const value = isObj(o) ? o.const : o;
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return [];
+    return [{ value, title: isObj(o) && typeof o.title === 'string' ? o.title : String(value) }];
+  });
+}
+
+/** Отложенные роли, у которых есть обязательные поля из списков работающей службы: для них показывается выбор. */
+export function roleChoices(deferred: Deferred[], modules: ModuleInfo[]): { server: string; role: string; module: string; fields: string[] }[] {
+  return deferred.flatMap(({ server, role }) => {
+    if (!server || !role) return [];
+    const m = modules.find((x) => x.roles.some((r) => r.name === role && r.config_schema));
+    const required = m?.roles.find((r) => r.name === role)?.config_schema?.required;
+    return m && Array.isArray(required) && required.length ? [{ server, role, module: m.id, fields: required as string[] }] : [];
+  });
 }
 
 /** Помечает секреты, для которых схема модуля задаёт textarea: в однострочном поле PEM теряет переводы строк. */

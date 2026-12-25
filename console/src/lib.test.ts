@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView } from './lib.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -373,5 +373,47 @@ describe('секреты при откате', () => {
   it('многострочное поле берётся из схемы модуля', () => {
     const schema = { properties: { certs: { additionalProperties: { properties: { key: { 'ui:widget': 'textarea' } } } } } };
     expect(markMultiline(secrets, [{ id: 'i', version: '1', roles: [], config_schema: schema }]).map((s) => s.multiline)).toEqual([false, true]);
+  });
+});
+
+describe('экспорт и импорт', () => {
+  const view = (status: ExportView['status'], address = 'git@h:o/r.git') => ({ status, address }) as ExportView;
+  it('«Обзор» молчит о ненастроенном и исправном экспорте', () => {
+    for (const s of ['ok', 'pending', 'waiting_apply', 'off'] as const) expect(exportProblem(view(s), false)).toBeNull();
+    expect(exportProblem(view('no_key', ''), false)).toBeNull();
+    expect(exportProblem(view('error'), false)).toContain('Отправка не удалась');
+  });
+  it('приостановка из-за идущего импорта не дублируется', () => {
+    expect(exportProblem(view('hold'), true)).toBeNull();
+    expect(exportProblem(view('hold'), false)).not.toBeNull();
+  });
+  it('тело запроса импорта по источнику', () => {
+    expect(importBody('git', {})).toEqual({ git: true });
+    expect(importBody('files', { topology: 't' })).toEqual({ topology: 't' });
+    expect(importBody('files', { topology: 't', settings: 's' })).toEqual({ topology: 't', settings: 's' });
+    expect(typeof importBody('files', { settings: 's' })).toBe('string');
+    expect(importBody('export', { exported: '{"format":"orbit-export","version":1,"revision":3,"files":{}}' })).toEqual({ export: { format: 'orbit-export', version: 1, files: {} } });
+    expect(typeof importBody('export', { exported: 'не json' })).toBe('string');
+    expect(typeof importBody('export', { exported: '[]' })).toBe('string');
+  });
+  it('подсказка добавляется только к известным кодам', () => {
+    expect(withHint('м', 'busy')).toBe('м Дождитесь конца и повторите.');
+    expect(withHint('м', 'toString')).toBe('м');
+    expect(withHint('м', undefined)).toBe('м');
+  });
+  it('«как в файле» с custom недоступен, пока здесь другой способ', () => {
+    expect(certFileBlocked({ choose: { cert_mode: { file: 'custom', current: 'acme' } }, errors: [] })).toBe(true);
+    expect(certFileBlocked({ choose: { cert_mode: { file: 'acme', current: 'custom' } }, errors: [] })).toBe(false);
+    expect(certFileBlocked({ choose: {}, errors: [issue('modules.ingress-nginx.config.custom_certs')] })).toBe(true);
+    expect(certFileBlocked({ choose: {}, errors: [issue('modules.ingress-nginx.config.custom_certs.a')] })).toBe(false);
+  });
+  it('варианты хука сохраняют тип значения', () => {
+    expect(optionItems([{ const: 'u', title: 'Профиль' }, 5, null, {}])).toEqual([{ value: 'u', title: 'Профиль' }, { value: 5, title: '5' }]);
+    expect(optionItems(undefined)).toEqual([]);
+  });
+  it('выбор предлагается только отложенным ролям с обязательными полями', () => {
+    const modules = [{ id: 'm', version: '1', config_schema: null, roles: [{ name: 'node', optional: false, config_schema: { required: ['profile'] } }, { name: 'x', optional: false }] }] as ModuleInfo[];
+    const d = (role?: string, server?: string) => ({ role, server, reason: '', kept: false });
+    expect(roleChoices([d('node', 'de1'), d('x', 'de1'), d()], modules)).toEqual([{ server: 'de1', role: 'node', module: 'm', fields: ['profile'] }]);
   });
 });
