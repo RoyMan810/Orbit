@@ -10,6 +10,7 @@ import { currentOf, readPins, type PinRow } from './pins.ts';
 import { DEFAULT_WINDOW_MIN, isUpdating, planUpdate, rollbackDeploy, startUpdate, stacksUsing, UpdateRefusal, type StackOutcomeRow, type UpdateDeps, type UpdateRequest } from './module-update.ts';
 import { getSetting } from '../setup/index.ts';
 import { refusalKey } from './scheduler.ts';
+import { checkOrbitRelease } from './orbit-release.ts';
 import { checkVersions, isOlder, sameDigest, updatableModules } from './versions.ts';
 
 export type UpdateRouteDeps = Omit<UpdateDeps, 'client'> & {
@@ -77,7 +78,12 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
     };
   });
 
-  app.post('/api/updates/check', async (request) => checkVersions({ db: d.db, registry: d.registry, log: d.log, fetch: d.fetch, now: d.now, komodoVersion: async () => (await d.clientFor(request.session!.jwt).getVersion()).version }));
+  app.post('/api/updates/check', async (request) => {
+    const sum = await checkVersions({ db: d.db, registry: d.registry, log: d.log, fetch: d.fetch, now: d.now, komodoVersion: async () => (await d.clientFor(request.session!.jwt).getVersion()).version });
+    // новая версия самого Orbit: итог в GET /api/updates/controller
+    if (await checkOrbitRelease({ db: d.db, log: d.log, fetch: d.fetch, now: d.now })) sum.errors++;
+    return sum;
+  });
 
   type Body = UpdateRequest & { role?: string; confirm?: boolean; hash?: string; confirm_dangerous?: boolean };
   /** План, затем (при confirm) запуск: общий путь для обновления и снятия закрепления. */
