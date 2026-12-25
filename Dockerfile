@@ -25,8 +25,8 @@ ENV NODE_ENV=production \
 COPY package.json package-lock.json ./
 COPY server/package.json server/
 COPY console/package.json console/
-# Только зависимости сервера: интерфейс уже собран
-RUN npm ci --omit=dev -w server
+# Только зависимости сервера: интерфейс уже собран. npm при работе не нужен, а его уязвимости попадали бы в образ
+RUN npm ci --omit=dev -w server && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /root/.npm
 COPY server server
 COPY modules modules
 # проверенные версии контроллера (updates/controller.ts)
