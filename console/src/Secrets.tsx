@@ -9,7 +9,8 @@ const DOC = 'https://github.com/RoyMan810/Orbit/blob/main/docs/secrets.md';
 const COLORS = { done: '#1b5e20', planned: '#1b5e20', incomplete: '#8a6d00', unknown: '#8a6d00', error: '#b00020' } as const;
 
 /** Раздел «Секреты» (CR-48): значений секретов здесь нет, только состояние и перевыпуск. */
-export function Secrets() {
+/** revision растёт, когда ключ меняют в соседнем разделе: список перечитывается. */
+export function Secrets({ revision }: { revision: number }) {
   const [items, setItems] = useState<SecretItem[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [result, setResult] = useState<(RotateOutcome & { title: string }) | null>(null);
@@ -18,10 +19,10 @@ export function Secrets() {
     (r) => { setItems(r.secrets); setLoadError(null); },
     (e: Error) => setLoadError(e.message),
   );
-  useEffect(() => void load(), []);
+  useEffect(() => void load(), [revision]);
 
   const rotate = async (s: SecretItem) => {
-    if (!window.confirm(t.confirm(s.title, s.used_by))) return;
+    if (!window.confirm(t.confirm(s.title, s.used_by, s.apply))) return;
     setBusy(s.id);
     setResult(null);
     try {

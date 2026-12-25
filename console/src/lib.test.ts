@@ -483,3 +483,14 @@ describe('перевыпуск секрета', () => {
     expect(rotateFailure(undefined, undefined, 'm')).toEqual({ kind: 'unknown', text: 'm' });
   });
 });
+
+describe('подтверждение перевыпуска', () => {
+  const ask = (apply?: 'now' | 'plan') => text.secrets.confirm('Ключ', 'бот', apply);
+  it('называет секрет, потребителя и срок действия прежнего', () => {
+    expect(ask('now')).toContain('«Ключ»');
+    expect(ask('now')).toContain('бот');
+    expect(ask('now')).toContain('действует сразу');
+    expect(ask('plan')).toContain('Сейчас ничего не меняется');
+    expect(ask()).toContain('сразу или через план');
+  });
+});

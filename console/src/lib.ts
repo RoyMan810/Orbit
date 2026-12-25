@@ -750,6 +750,7 @@ export function withSecrets(t: Topology, secrets: CandidateSecret[], values: str
 export interface SecretItem {
   id: string; title: string; what: string; used_by: string; method: 'button' | 'procedure';
   action?: { method: string; path: string; body: object };
+  apply?: 'now' | 'plan';
   rotated_at: string | null; available: boolean; reason: string | null; pending: string | null;
 }
 export interface RotateOutcome { kind: 'done' | 'planned' | 'incomplete' | 'error' | 'unknown'; text: string }
