@@ -229,7 +229,7 @@ export class KomodoClient {
     return this.call<{ key: string; secret: string }>('write', 'CreateApiKeyForServiceUser', p);
   }
 
-  // TODO(не проверено на стенде): удаление ключа служебного пользователя; в проекте запрос не вызывался, имя и поле {key} проверить на Komodo 2.3.4
+  // сверено с исходниками Komodo v2.3.4 (client/core/rs/src/api/write/api_key.rs)
   deleteApiKeyForServiceUser(key: string) {
     return this.call('write', 'DeleteApiKeyForServiceUser', { key });
   }

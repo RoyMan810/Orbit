@@ -251,10 +251,10 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     // Variable одна на модуль: scopes объединяются по всем размещённым ролям модуля с тем же секретом
     steps.push(grantStep(st, registry, all, n.capability, grantScopes(all, registry, st.module, n), n.secret, rotate.get(variable)));
   }
-  // перевыпуск кнопкой секрета своего модуля (токен Subscription Page): выпускает grant поставщика возможности того же модуля
+  // перевыпуск секрета своего модуля (кнопкой или после восстановления панели): выпускает grant поставщика возможности того же модуля
   for (const s of spec.secrets ?? []) {
     const variable = variableName(st.module, s);
-    if (granted.has(s) || !rotate.has(variable) || regrant.get(variable) !== 'grant' || scheduled.has(variable)) continue;
+    if (granted.has(s) || regrant.get(variable) !== 'grant' || scheduled.has(variable)) continue;
     const capability = ownCapability(st, registry, all);
     if (!capability) throw new PlanError(`Секрет ${s} роли ${st.role} перевыпустить нечем: поставщика возможности в модуле ${st.module} нет`);
     claim(variable);
@@ -422,7 +422,7 @@ function grantStep(st: RenderedStack, registry: ModuleRegistry, all: ReturnType<
     summary: `Хук grant (${prov.moduleId}): ${rotate ? 'выпустить новый' : 'выдать'} секрет ${secret} роли ${st.role} на сервере ${st.server} (Variable ${variable})`,
     restarts: [],
     dangerous: false,
-    data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability, scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable, secret, ...(rotate ? { rotate } : {}) },
+    data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability, scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable, secret, ...(rotate && registry.get(prov.moduleId)!.grant_rotation ? { rotate } : {}) },
   };
 }
 
@@ -440,7 +440,9 @@ function revokeSteps(input: PlanInput, want: RenderedStack[]): Step[] {
       const capability = need?.capability ?? ownCapability(st, registry, all);
       if (!capability) return [];
       const step = grantStep(st, registry, all, capability, need ? grantScopes(all, registry, st.module, need) : [], secret, m.rotate);
-      return [{ ...step, id: `${st.name}:hook:revoke:${secret}`, summary: `Отозвать прежний ключ ${secret} (после проверки потребителей на новом)`, data: { ...step.data, revoke: true } }];
+      if (!step.data!.rotate) return []; // поставщик не объявил grant_rotation
+      // мягкий шаг (retry): отказ отзыва не останавливает остальной план, повторит следующий
+      return [{ ...step, id: `${st.name}:hook:revoke:${secret}`, summary: `Отозвать прежний ключ ${secret} (после проверки потребителей на новом)`, data: { ...step.data, revoke: true, retry: true } }];
     }
     return [];
   });

@@ -4,7 +4,8 @@ import type { Db } from '../db/index.ts';
 import type { StackApi } from '../komodo/client.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import type { Step } from '../plan/plan.ts';
-import { setHookSecret } from '../incidents/routes.ts';
+import { keepPreviousHookSecret, setHookSecret } from '../incidents/routes.ts';
+import { MASKED } from './role-secrets.ts';
 import { writeHookRotation } from '../secrets/state.ts';
 import { ALERTER_NAME, type MonitoringInfo } from './collect.ts';
 import type { CheckRow } from './gatus.ts';
@@ -73,12 +74,18 @@ export async function applyMonitoringSecrets(
     let value: string;
     if (h.create) {
       value = randomBytes(32).toString('base64url');
+      // смена по запросу: Gatus ещё шлёт прежний секрет, принимаются оба. Новый хеш до записи: запись могла примениться без ответа
+      if (h.rotate) {
+        keepPreviousHookSecret(d.db, h.source);
+        setHookSecret(d.db, h.source, value);
+      }
       await d.save(h.variable, value);
+      if (h.rotate) writeHookRotation(d.db, 'deploy');
     } else value = (await d.client.getVariable(h.variable)).value;
+    // маска вместо значения: хеш не трогаем
+    if (value === MASKED) continue;
     hidden.push(value);
-    // смена по запросу: Gatus ещё шлёт прежний секрет, хеш переключается после передеплоя
-    if (h.rotate) writeHookRotation(d.db, 'deploy');
-    else setHookSecret(d.db, h.source, value);
+    if (!h.rotate) setHookSecret(d.db, h.source, value);
   }
   for (const name of data.targets) {
     const value = d.info.values[name];

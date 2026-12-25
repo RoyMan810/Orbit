@@ -14,8 +14,8 @@ import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
 import { clearRotated, MASKED, readRoleSecrets, readRegrant, readRotated, recordRotation, syncRoleSecrets, writeRegrant, type Rotated } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
-import { setHookSecret } from '../incidents/routes.ts';
-import { gatusHook, noteRotated, readHookRotation, writeHookRotation } from '../secrets/state.ts';
+import { dropPreviousHookSecrets } from '../incidents/routes.ts';
+import { gatusHook, noteRotated, readHookRotation, tokenCleanup, tokenCurrent, tokenIssued, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
@@ -425,7 +425,12 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             context: buildContext(topo, registry, server, role),
             secrets: roleSecrets,
             // CR-22: хук grant работает на роли-поставщике, потребитель передаётся отдельно
-            ...(data.hook === 'grant' ? { grant: { capability: data.capability as string, scopes: data.scopes as string[], consumer: data.consumer as never, ...(data.rotate ? { rotate: { action: data.revoke ? 'revoke' : 'issue', id: data.rotate as string } } : {}) } } : {}),
+            ...(data.hook === 'grant' ? { grant: {
+              capability: data.capability as string, scopes: data.scopes as string[], consumer: data.consumer as never, secret: data.secret as string,
+              // CR-48, только модулям с grant_rotation: перевыпуск и uuid, которые можно отозвать
+              ...(data.rotate ? { rotate: { action: data.revoke ? 'revoke' as const : 'issue' as const, id: data.rotate as string } } : {}),
+              ...(registry.get(moduleId)!.grant_rotation && (data.revoke || !data.rotate) ? tokenCleanup(db, data.variable as string, data.revoke ? 'rest' : 'all') : {}),
+            } } : {}),
           },
           hookRunOptions(registry.get(moduleId)!, d.hookOptions),
         );
@@ -433,27 +438,43 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         if (out.secret) known.add(out.secret);
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
         if (data.revoke) {
-          writeRegrant(db, readRegrant(db).filter((x) => x.variable !== data.variable));
-          noteRotated(db, data.variable as string, d.author);
+          const variable = data.variable as string;
+          tokenRevoked(db, variable, out.revoked, out.manual);
+          writeRegrant(db, readRegrant(db).filter((x) => x.variable !== variable));
+          const left = out.manual?.length ? `удалите в панели вручную токены: ${out.manual.join(', ')}` : undefined;
+          noteRotated(db, variable, d.author, left);
+          return left && `Новый ключ действует, но прежний выпущен до учёта uuid: ${left}`;
         } else if (data.hook === 'grant') {
           if (!out.secret) throw new HookError(`Хук grant (${moduleId}) не вернул secret`);
-          await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
+          const variable = data.variable as string;
+          tokenIssued(db, variable, out.token, out.also);
+          await saveVariable(client, variable, out.secret); // сразу: повтор хука выпустил бы второй токен
+          tokenCurrent(db, variable, out.token);
+          if (!data.rotate && registry.get(moduleId)!.grant_rotation) tokenRevoked(db, variable, out.revoked, out.manual);
           // перевыпуск после восстановления: ключ записан, осталось перезапустить потребителей (повторный grant выпустил бы лишний токен)
           const marks = readRegrant(db);
           if (marks.some((x) => x.variable === data.variable)) writeRegrant(db, marks.map((x) => (x.variable === data.variable ? { ...x, phase: 'deploy' as const } : x)));
         }
         const stack = registry.get(moduleId)!.roles[role].stack;
         for (const [k, v] of Object.entries(out.secrets ?? {})) {
-          if (stack?.secrets?.includes(k)) { if (!produced.has(variableName(moduleId, k))) produced.set(variableName(moduleId, k), v); }
+          const token = out.tokens?.[k];
+          if (token) tokenIssued(db, variableName(moduleId, k), token);
+          if (stack?.secrets?.includes(k)) {
+            if (!produced.has(variableName(moduleId, k))) {
+              produced.set(variableName(moduleId, k), v); // запишет variable.create
+              if (token) tokenCurrent(db, variableName(moduleId, k), token);
+            }
+          }
           // hook_secrets (например, токен, выпущенный в wire) нельзя отложить до variable.create: сохраняем сразу
           else if (stack?.hook_secrets?.includes(k)) {
             const r = registry.get(moduleId)!.roles[role];
             // фон (автообновление): Variable не пишем (права служебного ключа на запись не проверены), значение идёт в файл роли и помечается для плана администратора
             if (d.roleSecretsDir && [...(r.update_secrets ?? []), ...(r.checks_secrets ?? [])].includes(k)) await recordRotation(db, d.roleSecretsDir, { server, module: moduleId, role, key: k }, v);
             else await saveVariable(client, variableName(moduleId, k), v);
+            if (token) tokenCurrent(db, variableName(moduleId, k), token);
           }
         }
-        return out.status === 'degraded' || data.hook === 'adopt' ? out.message : undefined;
+        return out.status === 'degraded' || data.hook === 'adopt' || out.manual?.length ? out.message : undefined;
       }
     }
   };
@@ -586,20 +607,14 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     writeRegrant(db, left);
   }
 
-  // новый секрет приёмника Gatus: все стеки точек передеплоены (ожидающих не осталось), прежний перестаёт приниматься
-  if (readHookRotation(db) === 'deploy') {
+  // новый секрет приёмника Gatus: все стеки точек передеплоены, прежний перестаёт приниматься. Решает только применение администратора
+  if (!d.roleSecretsDir && d.recordApplied !== false && readHookRotation(db) === 'deploy') {
     const pending = new Set((db.prepare('SELECT stack FROM pending_redeploy').all() as { stack: string }[]).map((r) => r.stack));
     const hook = gatusHook(registry, d.topology);
-    if (hook && !hook.stacks.some((n) => pending.has(n))) {
-      try {
-        const value = (await client.getVariable(hook.variable)).value;
-        known.add(value);
-        setHookSecret(db, 'gatus', value);
-        writeHookRotation(db, null);
-        noteRotated(db, hook.variable, d.author);
-      } catch {
-        // прежний секрет продолжает приниматься, переключение повторит следующее применение
-      }
+    if (!hook || !hook.stacks.some((n) => pending.has(n))) {
+      dropPreviousHookSecrets(db, 'gatus');
+      writeHookRotation(db, null);
+      if (hook) noteRotated(db, hook.variable, d.author);
     }
   }
 

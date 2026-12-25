@@ -66,10 +66,14 @@ async function write(secretsDir: string, file: string, secrets: Record<string, s
   const dir = dirOf(secretsDir);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700); // mode при создании зависит от umask, а каталог мог появиться раньше
-  const path = join(dir, file);
+  await writeSecretJson(join(dir, file), secrets);
+}
+
+/** Атомарная запись JSON с правами 600. */
+export async function writeSecretJson(path: string, value: unknown): Promise<void> {
   const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(secrets), { mode: 0o600 });
-  await chmod(tmp, 0o600); // то же для файла, в том числе уцелевшего tmp
+  await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+  await chmod(tmp, 0o600); // в том числе уцелевшего tmp
   await rename(tmp, path);
 }
 

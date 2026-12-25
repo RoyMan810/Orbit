@@ -141,9 +141,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
     const value = await valueOf(variable);
     const row = db.prepare('SELECT sha256 FROM hook_secrets WHERE source = ?').get(source) as { sha256: string } | undefined;
     const rotating = source === 'gatus' ? readHookRotation(db) : null;
-    // новый секрет уже в Variable, а Gatus ещё на прежнем: хеш меняется после передеплоя (apply), а не «принятием» здесь
-    if (rotating === 'deploy' && value !== null && stacksOf(mon.hook_secret).some((x) => redeploy.has(x))) continue;
-    if (rotating === 'create' && value !== null) {
+    if (rotating === 'create') {
       hooks.push({ source, variable, create: true, rotate: true });
       stacksOf(mon.hook_secret).forEach((x) => redeploy.add(x));
       notes.push(`сменить секрет приёмника ${source} (Variable ${variable})`);
@@ -156,6 +154,10 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
       // Variable есть, а хеша нет (например, потеряна БД Orbit): значение уже работает в стеках, Orbit принимает его, а не заменяет
       hooks.push({ source, variable, create: false });
       notes.push(`принять существующий секрет приёмника ${source} (Variable ${variable}), хеш в хранилище Orbit`);
+    } else if (rotating === 'deploy' && !stacksOf(mon.hook_secret).some((x) => redeploy.has(x))) {
+      // все точки перезапущены, а прежний хеш ещё принимается: шаг нужен, чтобы применение его убрало
+      hooks.push({ source, variable, create: false });
+      notes.push(`убрать прежний секрет приёмника ${source}`);
     }
   }
 
