@@ -112,20 +112,68 @@ export function grantTokenName(module: string, role: string): string {
   return `${full.slice(0, TOKEN_NAME_MAX - 7)}-${tail}`;
 }
 
+/** Перевыпуск кнопкой (CR-48). issue: выпустить и проверить новый, прежние не трогать; discard: убрать новый; revoke: убрать прежние. */
+export interface Rotation { action: 'issue' | 'discard' | 'revoke'; id: string }
+
+/** Семейство токенов потребителя: по имени отличаются свои выпуски от чужих токенов панели. */
+function tokenKind(g: NonNullable<HookInput['grant']>, id: string): { name: string; scopes: string[]; mine: (name: string) => boolean } {
+  const { module, role } = g.consumer;
+  // 'api': токен самого Orbit (формат имени из wire)
+  if (module === 'remnawave' && role === 'api') return { name: `orbit-${id}`, scopes: ORBIT_TOKEN_SCOPES, mine: (n) => /^orbit-(\d{4}(-\d\d){5}|r[0-9a-z]+)$/.test(n) };
+  if (module === 'remnawave' && role === 'subscription-page') return { name: `orbit-subpage-${id}`, scopes: SUB_TOKEN_SCOPES, mine: (n) => /^orbit-subpage-(\d{4}-\d\d-\d\d|r[0-9a-z]+)$/.test(n) };
+  const base = grantTokenName(module, role);
+  // место под id выпуска; у длинного имени хвост-хеш, чтобы семейства разных потребителей не совпали
+  const prefix = base.length <= TOKEN_NAME_MAX - 10 ? `${base}-` : `${base.slice(0, 13)}-${createHash('sha256').update(base).digest('hex').slice(0, 6)}-`;
+  return { name: `${prefix}${id}`, scopes: g.scopes, mine: (n) => n === base || (n.startsWith(prefix) && /^r[0-9a-z]+$/.test(n.slice(prefix.length))) };
+}
+
 export const grant: Handler = async (input, deps) => {
   const g = input.grant;
   if (!g) return fail('В входе хука нет данных grant');
-  if (!g.scopes.length) return fail(`Потребитель ${g.consumer.module}/${g.consumer.role} не объявил права (requires[].scopes): токен без явных scopes получил бы полный доступ`);
+  const rotate = (g as { rotate?: Rotation }).rotate;
+  const kind = tokenKind(g, rotate?.id ?? '');
+  if (!kind.scopes.length) return fail(`Потребитель ${g.consumer.module}/${g.consumer.role} не объявил права (requires[].scopes): токен без явных scopes получил бы полный доступ`);
   if (!input.secrets.ADMIN_PASSWORD) return fail('Нет пароля администратора панели: токен выпускается от его имени');
   const cfg = need(input).module.config;
   const c = clientOf(input, deps);
   await c.waitReady(READY_MS);
   const jwt = await adminJwt(c, String(cfg.admin_username), input.secrets.ADMIN_PASSWORD);
   const days = Number(cfg.token_days);
+  if (rotate) {
+    const all = await c.listTokens(jwt);
+    const fresh = all.filter((t) => t.name === kind.name);
+    const drop = async (list: typeof all) => { for (const t of list) await c.deleteToken(jwt, t.uuid); };
+    if (rotate.action === 'discard') {
+      await drop(fresh);
+      return ok('Новый токен удалён');
+    }
+    if (rotate.action === 'revoke') {
+      // без нового токена в панели отзывать нечего: иначе потребитель остался бы без доступа
+      if (!fresh.length) return fail(`Токена "${kind.name}" в панели нет, прежние не отозваны`);
+      const old = all.filter((t) => t.name !== kind.name && kind.mine(t.name));
+      await drop(old);
+      return ok(`Прежние токены отозваны: ${old.length}`);
+    }
+    // повтор после обрыва: значение прошлого выпуска с тем же id потеряно или заменяется
+    await drop(fresh);
+    const issued = await c.createToken(jwt, { name: kind.name, scopes: kind.scopes, expiresInDays: days });
+    let valid = false;
+    try {
+      valid = await c.tokenValid(issued);
+    } catch {
+      // проверить нечем: новый убирается ниже, прежний остаётся
+    }
+    if (!valid) {
+      await drop((await c.listTokens(jwt)).filter((t) => t.name === kind.name));
+      return fail('Новый токен не прошёл проверку и удалён, прежний действует');
+    }
+    return { status: 'ok', message: `Новый токен выпущен, действует до ${daysUntil(deps, days)}; прежний пока действует`, secret: issued };
+  }
+
   const name = grantTokenName(g.consumer.module, g.consumer.role);
   // повтор grant (потеря Variable, смена scopes) не оставляет лишний токен; прежние удаляются после выпуска нового, иначе сбой выпуска оставил бы потребителя без доступа
   // TODO(не проверено на стенде): панель принимает второй токен с тем же именем
-  const old = (await c.listTokens(jwt)).filter((t) => t.name === name);
+  const old = (await c.listTokens(jwt)).filter((t) => kind.mine(t.name));
   const token = await c.createToken(jwt, { name, scopes: g.scopes, expiresInDays: days });
   for (const t of old) await c.deleteToken(jwt, t.uuid);
   return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}, действует до ${daysUntil(deps, days)}`, secret: token };
