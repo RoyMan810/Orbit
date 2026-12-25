@@ -9,6 +9,7 @@ test-results/
 *.sqlite
 *.sqlite-*
 *.db
+.claude/
 .claude/settings.local.json
 .claude/worktrees/
 .DS_Store
