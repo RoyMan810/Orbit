@@ -392,6 +392,7 @@ export function loadModules(dir: string): ModuleRegistry {
     const holder = ask && m.roles[ask.role]?.stack;
     if (ask && ![...(holder?.secrets ?? []), ...(holder?.hook_secrets ?? [])].includes(ask.name)) err('detect.secret', `секрет "${ask.name}" не объявлен у роли "${ask.role}"`);
     for (const [h, rel] of Object.entries(m.hooks ?? {})) checkFile(`hooks.${h}`, rel);
+    if (m.grant_rotation && !m.hooks?.grant) err('grant_rotation', 'объявлен перевыпуск, но нет хука hooks.grant');
     for (const k of ['checks', 'images', 'compatibility'] as const) if (m[k]) checkFile(k, m[k]);
     modules.set(m.id, m);
   }

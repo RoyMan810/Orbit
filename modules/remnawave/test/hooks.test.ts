@@ -431,7 +431,7 @@ describe('grant (CR-22)', () => {
     expect(out(r).status).toBe('ok');
     expect(panel.state.tokens.get(secretOf(r))).toEqual(['users:read', 'system:read']);
     const call = panel.calls.filter((c) => c.path === '/api/tokens').at(-1)!;
-    expect(call.body).toMatchObject({ name: 'orbit-bedolaga-bot', scopes: ['users:read', 'system:read'] });
+    expect(call.body).toMatchObject({ name: expect.stringMatching(/^orbit-bedolaga-bot-r[0-9a-f]{8}$/), scopes: ['users:read', 'system:read'] });
     expect(r.out).not.toContain('Pw-1');
   });
 

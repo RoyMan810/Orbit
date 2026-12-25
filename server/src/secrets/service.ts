@@ -11,19 +11,19 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { KEY_FILE as EXPORT_KEY_FILE } from '../export/service.ts';
 import { HookError, hookRunOptions, HookUnknownError, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
-import { dropPreviousHookSecrets, keepPreviousHookSecret, setHookSecret } from '../incidents/routes.ts';
+import { dropPreviousHookSecrets, hasPreviousHookSecrets, keepPreviousHookSecret, setHookSecret } from '../incidents/routes.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import { isUnknownOutcome, KomodoClient, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { markRotate, readRegrant, replaceRoleSecret, writeSecretJson } from '../monitoring/role-secrets.ts';
+import { markRotate, MASKED, readRegrant, replaceRoleSecret, writeSecretJson } from '../monitoring/role-secrets.ts';
 import { KOMODO_HOOK_VARIABLE } from '../monitoring/collect.ts';
 import { buildContext, capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
-import { SERVICE_USER } from '../setup/index.ts';
+import { getSetting, SERVICE_USER } from '../setup/index.ts';
 import { appliedTopology, isAdopted, type Topology } from '../topology/types.ts';
 import { anyUpdating } from '../updates/module-update.ts';
 import { isUpgrading } from '../updates/controller.ts';
 import { msg } from '../util.ts';
-import { gatusHook, noteRotated, readHookRotation, readRotatedAt, readTokens, tokenCleanup, tokenCurrent, tokenIssued, tokenRevoked, type TokenRecord, unrevoked, writeHookRotation } from './state.ts';
+import { gatusHook, noteRotated, readHookRotation, readRotatedAt, readTokens, FOREIGN_TOKEN, tokenCleanup, tokenCurrent, tokenIssued, tokenLabel, tokenReplaced, tokenRevoked, type TokenRecord, unrevoked, writeHookRotation } from './state.ts';
 
 export type SecretsClient = StackApi & Pick<KomodoClient, 'listUsers' | 'createApiKeyForServiceUser' | 'deleteApiKeyForServiceUser'>;
 
@@ -171,20 +171,19 @@ const rotatable = (d: SecretsDeps, x: TokenSpec) => {
 const tokenRefusal = (x: TokenSpec): string | null =>
   [...x.consumers, x.provider!].some((p) => isAdopted(p.server, p.name)) ? 'Принятая установка: Orbit её ключи не выпускает и не отзывает, смените вручную и введите новое значение' : null;
 
-/** Что осталось живым в панели после прежних перевыпусков (имена, не значения). */
+/** Что осталось живым в панели после прежних перевыпусков (имена и начало uuid, не значения). */
 function leftovers(r: TokenRecord | undefined): string[] {
   if (!r) return [];
-  const names = unrevoked(r).map((x) => r.ids[x]);
+  const names = unrevoked(r).map((x) => tokenLabel(r.ids, x));
   return [
     ...(names.length ? [`Не отозвано прежних токенов: ${names.length} (${names.join(', ')})`] : []),
-    ...(r.manual?.length ? [`Удалите в панели вручную: ${r.manual.join(', ')}`] : []),
+    ...(r.foreign ? [FOREIGN_TOKEN] : []),
   ];
 }
-
 /** Пока не все точки перезапущены, Gatus-приёмник принимает и прежний секрет. */
 function hookPending(d: SecretsDeps, hook: NonNullable<ReturnType<typeof gatusHook>>): string | null {
   const state = readHookRotation(d.db);
-  if (!state) return null;
+  if (!state && !hasPreviousHookSecrets(d.db, 'gatus')) return null;
   const waiting = new Set((d.db.prepare('SELECT stack FROM pending_redeploy').all() as { stack: string }[]).map((r) => r.stack));
   const stacks = hook.stacks.filter((x) => waiting.has(x));
   return state === 'deploy' && stacks.length ? `Прежний секрет ещё принимается: не перезапущены ${stacks.join(', ')}` : 'Ждёт применения плана';
@@ -209,7 +208,7 @@ export async function listSecrets(d: SecretsDeps): Promise<SecretItem[]> {
   }
   // роль убрана из топологии, а выпущенные ей токены остались в панели
   for (const [id, r] of Object.entries(records)) {
-    const names = [...Object.values(r.ids), ...(r.manual ?? [])];
+    const names = Object.keys(r.ids).map((x) => tokenLabel(r.ids, x));
     if (t && names.length && !specs.some((x) => x.id === id)) {
       out.push({ id, title: `Токены ${id}`, what: 'Токены роли, убранной из топологии', used_by: 'никто', method: 'procedure', rotated_at: at[id] ?? null, available: false, reason: 'Роли больше нет: удалите токены в панели вручную', pending: `Остались в панели: ${names.join(', ')}` });
     }
@@ -225,7 +224,8 @@ export async function listSecrets(d: SecretsDeps): Promise<SecretItem[]> {
       adopted ? 'Принятая установка: Orbit её не меняет' : null, hookPending(d, gatus)));
   }
   const komodoHook = d.db.prepare("SELECT 1 FROM hook_secrets WHERE source = 'komodo'").get();
-  out.push(button(KOMODO_HOOK_VARIABLE, 'Секрет приёмника событий Komodo', 'Секрет в адресе alerter Komodo', 'alerter orbit в Komodo', komodoHook ? null : 'Приёмник ещё не настроен: примените план с мониторингом'));
+  out.push(button(KOMODO_HOOK_VARIABLE, 'Секрет приёмника событий Komodo', 'Секрет в адресе alerter Komodo', 'alerter orbit в Komodo', komodoHook ? null : 'Приёмник ещё не настроен: примените план с мониторингом',
+    hasPreviousHookSecrets(d.db, 'komodo') ? 'Прежний секрет ещё принимается: примените план' : null));
   const exported = d.db.prepare("SELECT created_at FROM revisions WHERE summary = 'Настройки: заменён ключ репозитория экспорта' ORDER BY id DESC LIMIT 1").get() as { created_at: string } | undefined;
   out.push({
     ...button(EXPORT_KEY_ID, 'Ключ экспорта Git', 'SSH-ключ репозитория экспорта; после замены добавьте новый открытый ключ в репозиторий', 'отправка конфигурации в Git',
@@ -254,17 +254,22 @@ export async function rotateSecret(d: SecretsDeps, id: string, jwt: string, auth
   if (item.method !== 'button' || id === EXPORT_KEY_ID) throw new SecretError(409, 'no_button', id === EXPORT_KEY_ID ? 'Замените ключ через POST /api/export/key' : 'Для этого секрета есть только процедура в docs/secrets.md');
   if (!item.available) throw new SecretError(409, 'unavailable', item.reason!);
   const t = appliedTopology(d.db);
-  // замки серверов те же, что у бэкапа, проверки копий и восстановления: ни они, ни ротация не начинаются посреди друг друга
-  const locks = (t?.servers ?? []).map((s) => tryLock(s.id));
-  const unlock = () => locks.forEach((x) => x?.());
-  if (applyLock.running || anyUpdating() || isUpgrading(d.db) || locks.includes(null)) {
-    unlock();
-    throw new SecretError(409, 'busy', 'Идёт применение, обновление, бэкап или восстановление: перевыпуск после них');
-  }
+  // замки серверов те же, что у бэкапа, проверки копий и восстановления. Ключ Komodo нужен им всем, токен панели только её серверу,
+  // пометки для плана и секрет приёмника Komodo серверов не занимают
+  const panel = tokenSpecs(d, t).find((x) => x.id === id && x.immediate)?.provider?.server.id;
+  const servers = id === SERVICE_KEY_ID ? (t?.servers ?? []).map((s) => s.id) : panel ? [panel] : [];
+  const locks: (() => void)[] = [];
   try {
+    for (const server of servers) {
+      const unlock = tryLock(server, 'идёт перевыпуск секрета');
+      if (!unlock) throw new SecretError(409, 'busy', 'Идёт бэкап или восстановление: перевыпуск после них');
+      locks.push(unlock);
+    }
+    if (applyLock.running || anyUpdating() || isUpgrading(d.db)) throw new SecretError(409, 'busy', 'Идёт применение или обновление: перевыпуск после них');
+    if (getSetting(d.db, 'import.state')) throw new SecretError(409, 'busy', 'Идёт импорт конфигурации: перевыпуск после него');
     return await startRotation(d, id, jwt, author, t);
   } finally {
-    unlock();
+    locks.forEach((unlock) => unlock());
   }
 }
 
@@ -291,9 +296,12 @@ async function startRotation(d: SecretsDeps, id: string, jwt: string, author: st
     const note = id === SERVICE_KEY_ID ? await rotateServiceKey(d, client, hidden)
       : id === KOMODO_HOOK_VARIABLE ? await rotateKomodoHook(d, client, hidden)
       : await rotateToken(d, client, t!, token!, hidden);
+    // напоминание о чужом прежнем токене не делает перевыпуск незавершённым
+    const incomplete = !!note && note !== FOREIGN_TOKEN;
     noteRotated(d.db, id, author, note ? scrub(note) : undefined);
-    finishProcedure(d.db, procedure, note ? 'failed' : 'succeeded', note ? scrub(note) : undefined);
-    return { status: note ? 'incomplete' : 'done', message: scrub(note ?? 'Перевыпущен, прежний ключ отозван'), procedure_id: procedure };
+    finishProcedure(d.db, procedure, incomplete ? 'failed' : 'succeeded', incomplete ? scrub(note) : undefined);
+    const message = incomplete ? note : note ? `Перевыпущен. ${note}` : 'Перевыпущен, прежний ключ отозван';
+    return { status: incomplete ? 'incomplete' : 'done', message: scrub(message), procedure_id: procedure };
   } catch (e) {
     const unknown = e instanceof SecretError ? e.error === 'outcome_unknown' : !(e instanceof HookError) && (e instanceof HookUnknownError || isUnknownOutcome(e));
     // тело ответа Komodo может повторять запрос со значением: наружу идёт только статус
@@ -345,9 +353,13 @@ async function rotateKomodoHook(d: SecretsDeps, client: SecretsClient, hidden: S
   await saveVariable(client, KOMODO_HOOK_VARIABLE, value).catch((e: unknown) => (failure = e));
   // сверка: запись могла примениться без ответа
   const now = await client.getVariable(KOMODO_HOOK_VARIABLE).then((v) => v.value, () => undefined);
-  if (now === undefined) throw new SecretError(502, 'outcome_unknown', 'Исход неизвестен: записано ли новое значение, проверить не удалось. Принимаются оба значения; повторите перевыпуск');
+  if (now === undefined) throw new SecretError(502, 'outcome_unknown', 'Исход неизвестен: записано ли новое значение, проверить не удалось. Принимаются оба значения; повторите перевыпуск или примените план');
+  if (now !== MASKED) {
+    hidden.add(now);
+    setHookSecret(d.db, 'komodo', now);
+    dropPreviousHookSecrets(d.db, 'komodo');
+  }
   if (now !== value) throw failure ?? new SecretError(502, 'rotate_failed', 'Новое значение не записано в Komodo, прежнее действует');
-  dropPreviousHookSecrets(d.db, 'komodo');
   return null;
 }
 
@@ -383,7 +395,10 @@ async function rotateToken(d: SecretsDeps, client: SecretsClient, t: Topology, x
 
   const before = await load();
   const oldId = readTokens(d.db)[x.id]?.current;
-  const issued = await hook('grant', before, 'issue');
+  const issued = await hook('grant', before, 'issue').catch((e: unknown) => {
+    if (!(e instanceof HookUnknownError)) throw e;
+    throw new SecretError(502, 'outcome_unknown', `Исход неизвестен, прежний токен действует. В панели мог остаться токен с именем на "-${rotation}": удалите его там`);
+  });
   if (issued.status === 'fail' || !issued.secret) throw new SecretError(502, 'rotate_failed', issued.message ?? 'Новый токен не выпущен, прежний действует');
   tokenIssued(d.db, x.id, issued.token, issued.also);
   await apply(issued.secret);
@@ -403,8 +418,10 @@ async function rotateToken(d: SecretsDeps, client: SecretsClient, t: Topology, x
     }
     throw new SecretError(502, 'rotate_failed', `Проверка на новом токене не прошла, прежний возвращён: ${checked.message ?? ''}`);
   }
+  // новый действует: с этого места напоминание о чужом прежнем токене не зависит от исхода отзыва
+  const foreign = tokenReplaced(d.db, x.id, !!old && !oldId);
   const revoked = await load().then((s) => hook('grant', s, 'revoke', tokenCleanup(d.db, x.id, 'rest'))).catch((e: unknown) => ({ status: 'fail' as const, message: msg(e) }) as HookOutput);
   if (revoked.status !== 'ok') return `Новый токен действует, прежний не отозван: ${revoked.message ?? ''}. Повторите перевыпуск`;
-  tokenRevoked(d.db, x.id, revoked.revoked, revoked.manual);
-  return revoked.manual?.length ? `Новый токен действует, но прежний выпущен до учёта uuid: удалите в панели вручную ${revoked.manual.join(', ')}` : null;
+  tokenRevoked(d.db, x.id, revoked.revoked);
+  return foreign ? FOREIGN_TOKEN : null;
 }

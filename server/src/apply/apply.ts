@@ -15,7 +15,7 @@ import { applyServicePermissions } from '../plan/service-permissions.ts';
 import { clearRotated, MASKED, readRoleSecrets, readRegrant, readRotated, recordRotation, syncRoleSecrets, writeRegrant, type Rotated } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
-import { gatusHook, noteRotated, readHookRotation, tokenCleanup, tokenCurrent, tokenIssued, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
+import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
@@ -437,20 +437,27 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         Object.values(out.secrets ?? {}).forEach((v) => known.add(v));
         if (out.secret) known.add(out.secret);
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
+        let foreign = false;
         if (data.revoke) {
           const variable = data.variable as string;
-          tokenRevoked(db, variable, out.revoked, out.manual);
+          tokenRevoked(db, variable, out.revoked);
           writeRegrant(db, readRegrant(db).filter((x) => x.variable !== variable));
-          const left = out.manual?.length ? `удалите в панели вручную токены: ${out.manual.join(', ')}` : undefined;
-          noteRotated(db, variable, d.author, left);
-          return left && `Новый ключ действует, но прежний выпущен до учёта uuid: ${left}`;
+          foreign = tokenReplaced(db, variable);
+          noteRotated(db, variable, d.author, foreign ? FOREIGN_TOKEN : undefined);
         } else if (data.hook === 'grant') {
           if (!out.secret) throw new HookError(`Хук grant (${moduleId}) не вернул secret`);
           const variable = data.variable as string;
+          const tracked = registry.get(moduleId)!.grant_rotation;
+          // прежнее значение есть, а его uuid неизвестен: ввёл администратор или выпустил другой контроллер
+          const unknown = tracked && !readTokens(db)[variable]?.current && (!!data.rotate || (await client.getVariable(variable).then(() => true, () => false)));
+          if (unknown && data.rotate) tokenForeignPending(db, variable);
           tokenIssued(db, variable, out.token, out.also);
           await saveVariable(client, variable, out.secret); // сразу: повтор хука выпустил бы второй токен
           tokenCurrent(db, variable, out.token);
-          if (!data.rotate && registry.get(moduleId)!.grant_rotation) tokenRevoked(db, variable, out.revoked, out.manual);
+          if (tracked && !data.rotate) {
+            tokenRevoked(db, variable, out.revoked);
+            foreign = tokenReplaced(db, variable, unknown);
+          }
           // перевыпуск после восстановления: ключ записан, осталось перезапустить потребителей (повторный grant выпустил бы лишний токен)
           const marks = readRegrant(db);
           if (marks.some((x) => x.variable === data.variable)) writeRegrant(db, marks.map((x) => (x.variable === data.variable ? { ...x, phase: 'deploy' as const } : x)));
@@ -474,7 +481,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             if (token) tokenCurrent(db, variableName(moduleId, k), token);
           }
         }
-        return out.status === 'degraded' || data.hook === 'adopt' || out.manual?.length ? out.message : undefined;
+        if (foreign) return FOREIGN_TOKEN;
+        return out.status === 'degraded' || data.hook === 'adopt' ? out.message : undefined;
       }
     }
   };

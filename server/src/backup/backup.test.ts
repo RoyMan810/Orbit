@@ -18,6 +18,7 @@ import { backupCommand, buildJob, keepFor, labelCommand, levelFor, validateJob, 
 import { parseOutcome } from './result.ts';
 import { registerBackups } from './routes.ts';
 import { expectedLabel, reconcileCopies, reconcileInterrupted, startBackup, type BackupDeps, type TerminalClient } from './run.ts';
+import { tryLock } from './run.ts';
 import { runScheduledBackups, startBackupScheduler } from './scheduler.ts';
 
 const fixtures = resolve(import.meta.dirname, '../../test/fixtures');
@@ -239,6 +240,17 @@ describe('выполнение и планировщик', () => {
     } finally {
       s.stop();
     }
+  });
+
+  it('сервер занят перевыпуском секрета: пропущенная копия записана отказом', async () => {
+    const unlock = tryLock('main', 'идёт перевыпуск секрета')!;
+    try {
+      await runScheduledBackups(deps(terminal('x')), new Date(2026, 11, 17, 3, 0));
+    } finally {
+      unlock();
+    }
+    expect(procs().some((p) => p.status === 'failed' && /перевыпуск секрета/.test(p.error ?? ''))).toBe(true);
+    expect(queued()).toContain('backup.failed');
   });
 
   it('метка не совпала: запуск отменён с причиной, бэкап не стартовал', async () => {

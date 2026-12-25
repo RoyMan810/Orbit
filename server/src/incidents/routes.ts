@@ -24,8 +24,12 @@ const previousKey = (source: string) => `hooks.previous.${source}`;
 const previousHashes = (db: Db, source: string) => JSON.parse(getSetting(db, previousKey(source)) || '[]') as string[];
 export function keepPreviousHookSecret(db: Db, source: 'gatus' | 'komodo'): void {
   const r = db.prepare('SELECT sha256 FROM hook_secrets WHERE source = ?').get(source) as { sha256: string } | undefined;
-  if (r) setSetting(db, previousKey(source), JSON.stringify([...new Set([...previousHashes(db, source), r.sha256])].slice(-5)));
+  if (!r) return;
+  const list = [...new Set([...previousHashes(db, source), r.sha256])];
+  // первый это значение, действовавшее до всех неудачных попыток: его не вытесняем
+  setSetting(db, previousKey(source), JSON.stringify(list.length > 5 ? [list[0], ...list.slice(-4)] : list));
 }
+export const hasPreviousHookSecrets = (db: Db, source: 'gatus' | 'komodo') => previousHashes(db, source).length > 0;
 export const dropPreviousHookSecrets = (db: Db, source: 'gatus' | 'komodo') => setSetting(db, previousKey(source), '');
 
 export function hookSecretAccepted(db: Db, source: string, value: string): boolean {

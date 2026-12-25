@@ -77,10 +77,6 @@ export interface GrantInput {
   revoke?: string[];
   /** uuid действующего токена: если его в панели нет, а прежние есть, отзывать нельзя. */
   keep?: string;
-  /** Прежний токен выпущен до учёта uuid: по имени не удалять, только назвать в manual. */
-  legacy?: boolean;
-  /** Ранее названные для ручного удаления имена: вернуть в manual те, что ещё есть. */
-  manual?: string[];
   /** Перевыпуск кнопкой: issue выпустить и проверить новый, прежние не трогать; discard убрать новый; revoke убрать прежние. */
   rotate?: { action: 'issue' | 'discard' | 'revoke'; id: string };
 }
@@ -98,8 +94,6 @@ export interface HookOutput {
   tokens?: Record<string, TokenRef>;
   /** uuid, которых больше нет (удалены сейчас или отсутствовали). */
   revoked?: string[];
-  /** Имена токенов, которые администратор должен удалить сам. */
-  manual?: string[];
   options?: Record<string, unknown>;
   /** Только хук firewall роли: правила, которые нельзя описать статически; drift: замечания о расхождениях. */
   firewall?: { rules: HookFirewallRule[]; drift?: string[] };
@@ -118,6 +112,14 @@ export interface HookChecks {
   /** unchecked: проверить нечем, состояние «неизвестно» (инцидент не открывается, ok не учитывается). */
   signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; unchecked?: boolean; message: string }[];
 }
+const isTokenRef = (x: unknown) => !!x && typeof x === 'object' && str((x as TokenRef).id) && str((x as TokenRef).name);
+/** Поля выхода grant, install и wire (CR-48): проверяются до того, как ядро начнёт их записывать. */
+const validTokens = (o: HookOutput): boolean =>
+  (o.secret === undefined || str(o.secret)) &&
+  (o.token === undefined || isTokenRef(o.token)) &&
+  (o.also === undefined || (Array.isArray(o.also) && o.also.every(isTokenRef))) &&
+  (o.tokens === undefined || (!!o.tokens && typeof o.tokens === 'object' && Object.values(o.tokens).every(isTokenRef))) &&
+  (o.revoked === undefined || (Array.isArray(o.revoked) && o.revoked.every(str)));
 const SIGNAL_ID = /^[a-z0-9.-]+$/;
 const str = (x: unknown) => typeof x === 'string';
 const validChecks = (c: HookChecks): boolean =>
@@ -234,6 +236,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         if (fw !== undefined && (!fw || !Array.isArray(fw.rules) || !fw.rules.every(validFwRule) || (fw.drift !== undefined && !(Array.isArray(fw.drift) && fw.drift.every((d) => typeof d === 'string'))))) {
           return reject(new HookError(`${label}: поле firewall неверной формы`));
         }
+        if (!validTokens(parsed)) return reject(new HookError(`${label}: поля токенов неверной формы`));
         if (parsed.checks !== undefined && !validChecks(parsed.checks)) return reject(new HookError(`${label}: поле checks неверной формы`));
         if (parsed.firewall_state !== undefined && !(parsed.firewall_state && typeof parsed.firewall_state === 'object' && Array.isArray(parsed.firewall_state.rules) && parsed.firewall_state.rules.every((r) => r && (r.delete_argv === null || (Array.isArray(r.delete_argv) && r.delete_argv.every((x) => typeof x === 'string')))))) {
           return reject(new HookError(`${label}: поле firewall_state неверной формы`));

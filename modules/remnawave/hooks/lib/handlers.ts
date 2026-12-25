@@ -94,7 +94,7 @@ export const install: Handler = async (input, deps) => {
     const cfg = need(input).module.config;
     if (!have.ADMIN_PASSWORD) return fail('Нет пароля администратора панели: токен страницы выпускается от его имени');
     const jwt = await adminJwt(c, String(cfg.admin_username), have.ADMIN_PASSWORD);
-    const name = `orbit-subpage-${deps.now().toISOString().slice(0, 10)}`;
+    const name = `orbit-subpage-${deps.now().toISOString().slice(0, 10)}-${randomBytes(2).toString('hex')}`;
     const tok = await c.createToken(jwt, { name, scopes: SUB_TOKEN_SCOPES, expiresInDays: Number(cfg.token_days) });
     return ok(`Токен страницы выпущен, действует до ${daysUntil(deps, Number(cfg.token_days))}`, { secrets: { SUB_API_TOKEN: tok.token }, tokens: { SUB_API_TOKEN: { id: tok.uuid, name } } });
   }
@@ -113,23 +113,24 @@ export function grantTokenName(module: string, role: string): string {
   return `${full.slice(0, TOKEN_NAME_MAX - 7)}-${tail}`;
 }
 
-/** Имя и права нового токена; legacy: имя, под которым его выпускали до учёта uuid (только чтобы назвать администратору). */
-function tokenKind(g: NonNullable<HookInput['grant']>, id: string | undefined, now: Date): { name: string; scopes: string[]; legacy: (name: string) => boolean } {
+/** Имя и права нового токена. Имя уникально (id перевыпуска или случайный), чтобы администратор не спутал токен с прежним. */
+function tokenKind(g: NonNullable<HookInput['grant']>): { name: string; scopes: string[] } {
   const { module, role } = g.consumer;
-  // собственные токены модуля: Orbit (имя из wire) и страница подписки (имя из install)
-  if (module === 'remnawave' && g.secret === 'API_TOKEN') return { name: `orbit-${id ?? now.toISOString().slice(0, 19).replace(/[:T]/g, '-')}`, scopes: ORBIT_TOKEN_SCOPES, legacy: (n) => /^orbit-\d{4}(-\d\d){5}$/.test(n) };
-  if (module === 'remnawave' && g.secret === 'SUB_API_TOKEN') return { name: `orbit-subpage-${id ?? now.toISOString().slice(0, 10)}`, scopes: SUB_TOKEN_SCOPES, legacy: (n) => /^orbit-subpage-\d{4}-\d\d-\d\d$/.test(n) };
+  const id = g.rotate?.id ?? `r${randomBytes(4).toString('hex')}`;
+  // собственные токены модуля: Orbit и страница подписки
+  if (module === 'remnawave' && g.secret === 'API_TOKEN') return { name: `orbit-${id}`, scopes: ORBIT_TOKEN_SCOPES };
+  if (module === 'remnawave' && g.secret === 'SUB_API_TOKEN') return { name: `orbit-subpage-${id}`, scopes: SUB_TOKEN_SCOPES };
   const base = grantTokenName(module, role);
   // место под id выпуска; у длинного имени хвост-хеш, чтобы имена разных потребителей не совпали
   const prefix = base.length <= TOKEN_NAME_MAX - 10 ? `${base}-` : `${base.slice(0, 13)}-${createHash('sha256').update(base).digest('hex').slice(0, 6)}-`;
-  return { name: id ? `${prefix}${id}` : base, scopes: g.scopes, legacy: (n) => n === base };
+  return { name: `${prefix}${id}`, scopes: g.scopes };
 }
 
 export const grant: Handler = async (input, deps) => {
   const g = input.grant;
   if (!g) return fail('В входе хука нет данных grant');
   const rotate = g.rotate;
-  const kind = tokenKind(g, rotate?.id, deps.now());
+  const kind = tokenKind(g);
   if (!kind.scopes.length) return fail(`Потребитель ${g.consumer.module}/${g.consumer.role} не объявил права (requires[].scopes): токен без явных scopes получил бы полный доступ`);
   if (!input.secrets.ADMIN_PASSWORD) return fail('Нет пароля администратора панели: токен выпускается от его имени');
   const cfg = need(input).module.config;
@@ -144,9 +145,7 @@ export const grant: Handler = async (input, deps) => {
     const ids = g.revoke ?? [];
     const found = all.filter((t) => ids.includes(t.uuid));
     for (const t of found) await c.deleteToken(jwt, t.uuid);
-    const manual = all.filter((t) => t.uuid !== g.keep && !ids.includes(t.uuid) && (g.manual?.includes(t.name) || (!!g.legacy && kind.legacy(t.name)))).map((t) => t.name);
-    const note = `${found.length ? `, отозваны прежние: ${found.length}` : ''}${manual.length ? `; удалите в панели вручную прежние токены (их uuid Orbit не знает): ${manual.join(', ')}` : ''}`;
-    return { revoked: ids, manual, note };
+    return { revoked: ids, note: found.length ? `, отозваны прежние: ${found.map((t) => `${t.name} (${t.uuid.slice(0, 8)})`).join(', ')}` : '' };
   };
 
   if (rotate?.action === 'discard') {
@@ -157,12 +156,12 @@ export const grant: Handler = async (input, deps) => {
     // без действующего токена в панели отзывать нечего: иначе потребитель остался бы без доступа
     if (g.keep && !all.some((t) => t.uuid === g.keep) && all.some((t) => g.revoke?.includes(t.uuid))) return fail('Действующего токена в панели нет, прежние не отозваны');
     const r = await revoke();
-    return ok(`Отзыв выполнен${r.note}`, { revoked: r.revoked, manual: r.manual });
+    return ok(`Отзыв выполнен${r.note}`, { revoked: r.revoked });
   }
 
   const issued = await c.createToken(jwt, { name: kind.name, scopes: kind.scopes, expiresInDays: days });
   const token = { id: issued.uuid, name: kind.name };
-  const until = `действует до ${daysUntil(deps, days)}`;
+  const until = `${token.name} (${token.id.slice(0, 8)}), действует до ${daysUntil(deps, days)}`;
   if (rotate) {
     let valid = false;
     try {
@@ -176,13 +175,13 @@ export const grant: Handler = async (input, deps) => {
     }
     // выпуски того же перевыпуска, ответ о которых потерян: значения нет, отзовутся вместе с прежними
     const also = all.filter((t) => t.name === kind.name).map((t) => ({ id: t.uuid, name: t.name }));
-    return { status: 'ok', message: `Новый токен выпущен, ${until}; прежний пока действует`, secret: issued.token, token, also };
+    return { status: 'ok', message: `Новый токен выпущен: ${until}; прежний пока действует`, secret: issued.token, token, also };
   }
 
   // обычный grant (потеря Variable, восстановление панели): прежние свои удаляются после выпуска нового
   // TODO(не проверено на стенде): панель принимает второй токен с тем же именем
   const r = await revoke();
-  return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}, ${until}${r.note}`, secret: issued.token, token, revoked: r.revoked, manual: r.manual };
+  return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}: ${until}${r.note}`, secret: issued.token, token, revoked: r.revoked };
 };
 
 // ---- wire

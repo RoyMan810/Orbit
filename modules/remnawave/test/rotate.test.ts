@@ -14,7 +14,7 @@ const call = async (p: Panel, g: Partial<GrantInput> & { role: string; secret: s
   const full: GrantInput = { capability: 'remnawave.api', scopes: module === 'remnawave' ? [] : ['system:read'], consumer: { module, role, server: 'main' }, secret, ...rest };
   const input: HookInput = { hook: 'grant', module: 'remnawave', role: 'panel', server: 'main', context: buildContext(t1(), registry, 'main', 'panel'), secrets: { ADMIN_PASSWORD: 'Pw-1' }, grant: full };
   const r = await execute(grant, input, p.deps);
-  return { code: r.code, ...(r.out ? (JSON.parse(r.out) as HookOutput) : { status: 'unknown' as const, secret: undefined, token: undefined, manual: undefined, also: undefined, message: r.err }) };
+  return { code: r.code, ...(r.out ? (JSON.parse(r.out) as HookOutput) : { status: 'unknown' as const, secret: undefined, token: undefined, also: undefined, message: r.err }) };
 };
 const names = (p: Panel) => [...p.state.tokenInfo.values()].map((t) => t.name).sort();
 const seed = (p: Panel, name: string) => {
@@ -34,18 +34,18 @@ describe('перевыпуск токенов', () => {
     expect(issued.token).toMatchObject({ name: 'orbit-r1' });
     expect(names(p)).toContain('orbit-mine');
     const r = await call(p, { ...API, rotate: { action: 'revoke', id: 'r1' }, revoke: ['u-orbit-mine', 'u-gone-already'], keep: issued.token!.id });
-    expect(r).toMatchObject({ status: 'ok', revoked: ['u-orbit-mine', 'u-gone-already'], manual: [] });
+    expect(r).toMatchObject({ status: 'ok', revoked: ['u-orbit-mine', 'u-gone-already'] });
     expect(names(p)).toEqual([...FOREIGN, 'orbit-r1'].sort());
   });
 
-  it('прежний выпущен до учёта uuid: по имени ничего не удаляется, имена называются для ручного удаления', async () => {
+  it('обычный grant с неизвестным uuid прежнего: токен бота не тронут, имя нового другое', async () => {
     const p = fakePanel();
     for (const n of FOREIGN) seed(p, n);
-    const issued = await call(p, { ...SUB, rotate: { action: 'issue', id: 'r1' } });
-    const r = await call(p, { ...SUB, rotate: { action: 'revoke', id: 'r1' }, revoke: [], keep: issued.token!.id, legacy: true });
-    expect(r.manual).toEqual(['orbit-subpage-2026-01-01']);
-    expect(r.message).toContain('удалите в панели вручную');
-    expect(names(p)).toEqual([...FOREIGN, 'orbit-subpage-r1'].sort());
+    const r = await call(p, { module: 'bedolaga', role: 'bot', secret: 'KEY', revoke: [] });
+    expect(r.token!.name).toMatch(/^orbit-bedolaga-bot-r[0-9a-f]{8}$/);
+    expect(r.message).toContain(`${r.token!.name} (${r.token!.id.slice(0, 8)})`);
+    expect(r.message).not.toContain('удалите');
+    expect(names(p)).toEqual([...FOREIGN, r.token!.name].sort());
   });
 
   it('действующего токена нет, а прежние есть: отзыв отклонён; нет и прежних: уже отозвано', async () => {

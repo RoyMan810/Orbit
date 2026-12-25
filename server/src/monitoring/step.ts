@@ -4,7 +4,7 @@ import type { Db } from '../db/index.ts';
 import type { StackApi } from '../komodo/client.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import type { Step } from '../plan/plan.ts';
-import { keepPreviousHookSecret, setHookSecret } from '../incidents/routes.ts';
+import { dropPreviousHookSecrets, keepPreviousHookSecret, setHookSecret } from '../incidents/routes.ts';
 import { MASKED } from './role-secrets.ts';
 import { writeHookRotation } from '../secrets/state.ts';
 import { ALERTER_NAME, type MonitoringInfo } from './collect.ts';
@@ -79,13 +79,20 @@ export async function applyMonitoringSecrets(
         keepPreviousHookSecret(d.db, h.source);
         setHookSecret(d.db, h.source, value);
       }
-      await d.save(h.variable, value);
+      await d.save(h.variable, value).catch(async (e: unknown) => {
+        // чтение удалось: действующим снова считается то, что лежит в Variable
+        const now = await d.client.getVariable(h.variable).then((v) => v.value, () => undefined);
+        if (h.rotate && now && now !== MASKED) setHookSecret(d.db, h.source, now);
+        throw e;
+      });
       if (h.rotate) writeHookRotation(d.db, 'deploy');
     } else value = (await d.client.getVariable(h.variable)).value;
     // маска вместо значения: хеш не трогаем
     if (value === MASKED) continue;
     hidden.push(value);
     if (!h.rotate) setHookSecret(d.db, h.source, value);
+    // alerter берёт значение из Variable без перезапуска: прежние больше не нужны (у Gatus их снимает применение после деплоя)
+    if (h.source === 'komodo') dropPreviousHookSecrets(d.db, 'komodo');
   }
   for (const name of data.targets) {
     const value = d.info.values[name];

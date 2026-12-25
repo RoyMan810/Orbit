@@ -22,11 +22,14 @@ export interface TokenRecord {
   ids: Record<string, string>;
   /** Отозванные: копия панели старше отзыва вернёт их к жизни. */
   gone?: Record<string, string>;
-  /** Прежний токен выпущен до учёта uuid: по имени не удаляется. */
-  legacy?: boolean;
-  /** Имена, которые администратор должен удалить сам. */
-  manual?: string[];
+  /** Последняя замена убрала из Variable токен с неизвестным uuid (его ввёл администратор или выпустил другой контроллер). */
+  foreign?: boolean;
+  /** То же для ещё не завершённого перевыпуска: станет foreign при успехе. */
+  foreignPending?: boolean;
 }
+export const FOREIGN_TOKEN = 'Прежний токен выпустил не этот Orbit. Удалите его в панели сами, если он больше не нужен';
+/** Имя и начало uuid: по ним администратор найдёт токен в панели. */
+export const tokenLabel = (ids: Record<string, string>, id: string) => `${ids[id]} (${id.slice(0, 8)})`;
 const TOKENS = 'secrets.tokens';
 const GONE_KEEP = 20;
 export const readTokens = (db: Db): Record<string, TokenRecord> => JSON.parse(getSetting(db, TOKENS) ?? '{}') as Record<string, TokenRecord>;
@@ -42,7 +45,6 @@ const isRef = (x: unknown): x is TokenRef => !!x && typeof (x as TokenRef).id ==
 export function tokenIssued(db: Db, variable: string, token: unknown, also: unknown[] = []): void {
   if (!isRef(token)) return;
   editTokens(db, variable, (r) => {
-    if (!r.current) r.legacy = true;
     for (const t of [token, ...also].filter(isRef)) r.ids[t.id] = t.name;
   });
 }
@@ -54,15 +56,27 @@ export function tokenCurrent(db: Db, variable: string, token: unknown): void {
 /** Выпущенные и не отозванные, кроме действующего. */
 export const unrevoked = (r: TokenRecord | undefined): string[] => Object.keys(r?.ids ?? {}).filter((x) => x !== r!.current);
 
+/** Идёт перевыпуск, а uuid действующего токена неизвестен. */
+export const tokenForeignPending = (db: Db, variable: string) => editTokens(db, variable, (r) => (r.foreignPending = true));
+/** Замена удалась: новый действует. foreign заменяет прежнее напоминание; неудачный перевыпуск сюда не доходит. */
+export function tokenReplaced(db: Db, variable: string, foreign?: boolean): boolean {
+  let result = false;
+  editTokens(db, variable, (r) => {
+    result = r.foreign = foreign ?? !!r.foreignPending;
+    delete r.foreignPending;
+  });
+  return result;
+}
+
 /** Поля grant для отзыва: all включает действующий и когда-то отозванные (обычный grant заменяет всё), rest только прежние (перевыпуск). */
-export function tokenCleanup(db: Db, variable: string, mode: 'all' | 'rest'): Pick<GrantInput, 'revoke' | 'keep' | 'legacy' | 'manual'> {
+export function tokenCleanup(db: Db, variable: string, mode: 'all' | 'rest'): Pick<GrantInput, 'revoke' | 'keep'> {
   const r = readTokens(db)[variable] ?? { ids: {} };
   const revoke = mode === 'all' ? Object.keys({ ...r.gone, ...r.ids }) : r.current ? [...unrevoked(r), ...Object.keys(r.gone ?? {})] : [];
-  return { revoke, ...(mode === 'rest' && r.current ? { keep: r.current } : {}), ...(r.legacy ? { legacy: true } : {}), ...(r.manual?.length ? { manual: r.manual } : {}) };
+  return { revoke, ...(mode === 'rest' && r.current ? { keep: r.current } : {}) };
 }
 
 /** Итог отзыва по ответу хука. */
-export function tokenRevoked(db: Db, variable: string, revoked: string[] = [], manual: string[] = []): void {
+export function tokenRevoked(db: Db, variable: string, revoked: string[] = []): void {
   editTokens(db, variable, (r) => {
     const gone = { ...r.gone };
     for (const id of revoked) {
@@ -71,8 +85,6 @@ export function tokenRevoked(db: Db, variable: string, revoked: string[] = [], m
     }
     r.gone = Object.fromEntries(Object.entries(gone).slice(-GONE_KEEP));
     if (r.current && !r.ids[r.current]) delete r.current;
-    delete r.legacy;
-    r.manual = manual;
   });
 }
 

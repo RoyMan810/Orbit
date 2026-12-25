@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadRoleSecrets } from '../apply/apply.ts';
 import type { Db } from '../db/index.ts';
+import { hasPreviousHookSecrets } from '../incidents/routes.ts';
 import { hookRulesOf } from '../firewall/observe.ts';
 import { hookRunOptions, runHook, type HookFirewallRule, type RunOptions } from '../hooks/runner.ts';
 import { KomodoError, type AlerterConfig, type StackApi } from '../komodo/client.ts';
@@ -154,8 +155,8 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
       // Variable есть, а хеша нет (например, потеряна БД Orbit): значение уже работает в стеках, Orbit принимает его, а не заменяет
       hooks.push({ source, variable, create: false });
       notes.push(`принять существующий секрет приёмника ${source} (Variable ${variable}), хеш в хранилище Orbit`);
-    } else if (rotating === 'deploy' && !stacksOf(mon.hook_secret).some((x) => redeploy.has(x))) {
-      // все точки перезапущены, а прежний хеш ещё принимается: шаг нужен, чтобы применение его убрало
+    } else if (source === 'komodo' ? hasPreviousHookSecrets(db, source) : rotating === 'deploy' && !stacksOf(mon.hook_secret).some((x) => redeploy.has(x))) {
+      // получатели уже на новом, а прежний хеш ещё принимается: шаг нужен, чтобы применение его убрало
       hooks.push({ source, variable, create: false });
       notes.push(`убрать прежний секрет приёмника ${source}`);
     }

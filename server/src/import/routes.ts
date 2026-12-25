@@ -1,7 +1,7 @@
 // API импорта конфигурации (CR-44, ADR 0009). Все маршруты под /api/*: нужна сессия администратора.
 // Состояние (GET /api/import): {active: false} | {active: true, source: files|export|git, started_at, has_settings, choices}
 // POST   /api/import           {topology, settings?} | {export: <JSON «Скачать экспорт»>} | {git: true}  начать -> состояние
-//        409 import_active; 422 bad_yaml|bad_topology (issues)|bad_settings|too_large; 502 git_failed
+//        409 import_active|busy; 422 bad_yaml|bad_topology (issues)|bad_settings|too_large; 502 git_failed
 // POST   /api/import/candidate {cert_mode?: file|current, roles?: {"сервер/роль": {поле: значение}}, service_users?: {связь: имя}}
 //        показать и «Продолжить импорт» -> {topology, errors, secrets, warnings, deferred, adopted, choose}; выбор запоминается.
 //        В черновик кандидат кладёт консоль через PUT /api/draft, вписав значения secrets (как при откате).
@@ -114,6 +114,8 @@ export function registerImport(app: FastifyInstance, d: ImportDeps) {
         settings: files.settings === null ? null : parseSettingsFile(files.settings),
         choices: {},
       };
+      // идёт применение или перевыпуск секрета; проверка без await до записи состояния: после неё перевыпуск откажет сам
+      if (applyLock.running) throw new ImportError('busy', 'Идёт применение или перевыпуск секрета: импорт можно начать после него.', 409);
       write(state);
       // из репозитория импортировали: это тот же выбор «Импортировать», что при занятом репозитории
       x.patch(state.source === 'git' ? { hold: true, occupied: null, allow: x.pairOf(x.readConfig()) } : { hold: true });

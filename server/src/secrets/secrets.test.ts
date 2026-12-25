@@ -12,7 +12,7 @@ import { readOrbitStacks, runApply } from '../apply/apply.ts';
 import { tryLock } from '../backup/run.ts';
 import { openDb, type Db } from '../db/index.ts';
 import type { RunOptions } from '../hooks/runner.ts';
-import { hookSecretAccepted, setHookSecret } from '../incidents/routes.ts';
+import { hookSecretAccepted, keepPreviousHookSecret, setHookSecret } from '../incidents/routes.ts';
 import { KomodoError } from '../komodo/client.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { collectMonitoring } from '../monitoring/collect.ts';
@@ -20,6 +20,7 @@ import { markRotate, readRegrant, readRoleSecrets, recordRotation } from '../mon
 import { buildPlan, fetchKomodoState, orbitStackNames, type Plan } from '../plan/plan.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { registerSecrets } from './routes.ts';
+import { setSetting } from '../setup/index.ts';
 import { listSecrets, rotateSecret, type SecretsDeps } from './service.ts';
 import { readHookRotation, readRotatedAt, tokenCurrent, tokenIssued, writeHookRotation } from './state.ts';
 
@@ -97,7 +98,7 @@ beforeEach(() => {
   panel.current = fakePanel();
   panel.healthFails = false;
 });
-afterEach(() => rmSync(dir, { recursive: true, force: true }));
+afterEach(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
 
 describe('ключ служебного пользователя Komodo', () => {
   const ID = 'komodo-service-key';
@@ -191,6 +192,22 @@ describe('приёмник событий Komodo', () => {
     expect(hash()).not.toBe(before);
     expect(hookSecretAccepted(db, 'komodo', 'old-hook-value')).toBe(false);
   });
+  it('много неудач подряд не вытесняют действующее; удачное чтение чистит прежние', async () => {
+    for (let i = 0; i < 7; i++) {
+      k.api.updateVariableValue.mockImplementationOnce(async () => {
+        k.api.getVariable.mockRejectedValueOnce(new TypeError('fetch failed'));
+        throw new TypeError('fetch failed');
+      });
+      await expect(rotate(ID)).rejects.toMatchObject({ error: 'outcome_unknown' });
+    }
+    expect(hookSecretAccepted(db, 'komodo', 'old-hook-value')).toBe(true);
+    expect((await item(ID)).pending).toContain('Прежний секрет ещё принимается');
+    // запись не прошла, чтение удалось: действует прочитанное, лишних не остаётся
+    k.api.updateVariableValue.mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(rotate(ID)).rejects.toThrow();
+    expect(hookSecretAccepted(db, 'komodo', 'old-hook-value')).toBe(true);
+    expect((await item(ID)).pending).toBeNull();
+  });
   it('В8: контрольное чтение не удалось: исход неизвестен, принимаются оба', async () => {
     // запись проходит, падает только чтение после неё
     k.api.updateVariableValue.mockImplementationOnce(async (p) => {
@@ -232,21 +249,42 @@ describe('API-токен панели', () => {
     expect(token()).toBe('old-token');
     expect([...panel.current!.state.tokens.keys()]).toEqual(['old-token']);
   });
-  it('Б2: токен другого контроллера не трогается; прежний без uuid называется для ручного удаления', async () => {
+  it('прежний без uuid: напоминание одно, по именам не ищем, неудачный перевыпуск его не стирает', async () => {
     db.prepare("DELETE FROM settings WHERE key = 'secrets.tokens'").run();
-    panel.current!.state.tokens.set('foreign', ['system:read']);
-    panel.current!.state.tokenInfo.set('foreign', { uuid: 'u-foreign', name: 'orbit-2026-02-02-10-00-00' });
-    const r = await rotate(ID);
-    expect(r).toMatchObject({ status: 'incomplete', message: expect.stringContaining('orbit-2026-01-01-10-00-00') });
-    expect([...panel.current!.state.tokens.keys()].sort()).toEqual([token(), 'foreign', 'old-token'].sort());
-    expect((await item(ID)).pending).toContain('Удалите в панели вручную');
-    // следующий перевыпуск: прежний известен по uuid, оговорка остаётся, пока токены в панели
-    panel.current!.state.tokens.delete('old-token');
-    panel.current!.state.tokenInfo.delete('old-token');
-    panel.current!.state.tokens.delete('foreign');
-    panel.current!.state.tokenInfo.delete('foreign');
-    expect(await rotate(ID)).toMatchObject({ status: 'done' });
+    const note = 'Прежний токен выпустил не этот Orbit';
+    expect(await rotate(ID)).toMatchObject({ status: 'done', message: expect.stringContaining(note) });
+    expect(panel.current!.state.tokens.has('old-token')).toBe(true);
+    expect((await item(ID)).pending).toContain(note);
+    panel.healthFails = true;
+    await expect(rotate(ID)).rejects.toMatchObject({ error: 'rotate_failed' });
+    expect((await item(ID)).pending).toContain(note);
+    panel.healthFails = false;
+    expect(await rotate(ID)).toMatchObject({ status: 'done', message: expect.not.stringContaining(note) });
     expect((await item(ID)).pending).toBeNull();
+  });
+  it('выпуск без ответа называет окончание имени возможного лишнего токена', async () => {
+    panel.current!.state.tokenCreateFails = true;
+    await expect(rotate(ID)).rejects.toMatchObject({ message: expect.stringMatching(/на "-r[0-9a-z]+"/) });
+  });
+  it('замки: токену панели нужен только её сервер, пометкам плана никакой', async () => {
+    const unlock = tryLock('main')!;
+    try {
+      await expect(rotate(ID)).rejects.toMatchObject({ error: 'busy' });
+      expect(await rotate('REMNAWAVE_SUB_API_TOKEN')).toMatchObject({ status: 'planned' });
+    } finally {
+      unlock();
+    }
+    const other = tryLock('elsewhere')!;
+    try {
+      expect(await rotate(ID)).toMatchObject({ status: 'done' });
+    } finally {
+      other();
+    }
+  });
+  it('идёт импорт: перевыпуск отклонён', async () => {
+    setSetting(db, 'import.state', '{}');
+    await expect(rotate(ID)).rejects.toMatchObject({ code: 409, error: 'busy' });
+    expect(token()).toBe('old-token');
   });
   it('Б3: токен выпущен фоном после восстановления, health на новом не прошёл: рабочий не потерян', async () => {
     panel.current!.state.tokens.set('bg-token', ['system:read']);
@@ -417,6 +455,37 @@ describe('секрет приёмника Gatus', () => {
     expect(readHookRotation(db)).toBeNull();
     expect((await planOf()).plan.steps).toEqual([]);
     expect(await dump()).not.toContain(k.variables.get(VAR));
+  });
+  it('приёмник Komodo: незавершённую смену снимает шаг плана', async () => {
+    expect(await run(await planOf(null))).toBe('succeeded');
+    setApplied(t);
+    const current = k.variables.get('ORBIT_HOOK_KOMODO')!;
+    // действующий хеш верный, но в списке прежних остался чужой (исход записи был неизвестен)
+    setHookSecret(db, 'komodo', 'lost-value');
+    keepPreviousHookSecret(db, 'komodo');
+    setHookSecret(db, 'komodo', current);
+    const next = await planOf();
+    expect(next.plan.steps.map((s) => s.kind)).toContain('monitoring.secrets');
+    expect(await run(next)).toBe('succeeded');
+    expect(hookSecretAccepted(db, 'komodo', current)).toBe(true);
+    expect(hookSecretAccepted(db, 'komodo', 'lost-value')).toBe(false);
+    expect((await planOf()).plan.steps).toEqual([]);
+  });
+  it('неудачные записи секрета Gatus не вытесняют действующий', async () => {
+    expect(await run(await planOf(null))).toBe('succeeded');
+    setApplied(t);
+    const value = k.variables.get(VAR)!;
+    await rotate(VAR);
+    for (let i = 0; i < 7; i++) {
+      const next = await planOf();
+      k.api.updateVariableValue.mockImplementationOnce(async () => {
+        k.api.getVariable.mockRejectedValueOnce(new TypeError('fetch failed'));
+        throw new TypeError('fetch failed');
+      });
+      expect(await run(next)).not.toBe('succeeded');
+    }
+    expect(hookSecretAccepted(db, 'gatus', value)).toBe(true);
+    expect((await item(VAR)).pending).toBeTruthy();
   });
   it('Б1: фоновый прогон (Variables маской) не переключает хеш и ничего не отмечает', async () => {
     expect(await run(await planOf(null))).toBe('succeeded');
