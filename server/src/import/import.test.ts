@@ -86,6 +86,15 @@ describe('разбор файлов', () => {
 });
 
 describe('кандидат импорта', () => {
+  it('новые адреса серверов названы одной строкой, уже известные нет', async () => {
+    const line = (w: string[]) => w.filter((x) => x.includes('откроется новым адресам'));
+    const first = line((await candidate(old(), fresh())).warnings);
+    expect(first).toHaveLength(1);
+    expect(first[0]).toContain('203.0.113.11, 203.0.113.12');
+    const known = fresh();
+    known.servers.push({ id: 'entry', address: '203.0.113.11', roles: [] }, { id: 'exit', address: '203.0.113.12', roles: [] });
+    expect(line((await candidate(old(), known)).warnings)).toEqual([]);
+  });
   it('контроллер переименован: нынешние имя и домены, ссылки переписаны, доступ администратора прежний', async () => {
     const c = await candidate(old(), fresh(), null);
     expect(c.errors).toEqual([]);

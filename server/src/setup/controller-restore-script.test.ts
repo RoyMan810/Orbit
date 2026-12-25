@@ -41,6 +41,8 @@ function setup() {
   put(join(b, 'files/komodo.config/secrets/db-password'), 'pw');
   put(join(b, 'files/orbit.data/orbit.db'), 'DB');
   put(join(b, 'files/orbit.secrets/komodo-service.json'), '{}');
+  put(join(b, 'files/orbit.secrets/wizard-code'), 'old');
+  put(join(b, 'files/orbit.secrets/bootstrap-admin'), 'old');
   put(join(b, 'files/ingress-caddy.ingress/Caddyfile'), 'caddy');
   put(join(b, 'files/monitoring-gatus.monitoring/compose.yaml'), 'gatus');
   put(join(work, 'restore.env'), "KM_IMAGE='km:img'\nHAS_KEYS=1\n");
@@ -93,6 +95,7 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     expect(readFileSync(join(root, 'komodo/compose.env'), 'utf8')).toContain('KOMODO_DATABASE_PASSWORD=pw');
     expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('DB');
     expect(existsSync(join(root, 'orbit/secrets/wizard-code'))).toBe(false);
+    expect(existsSync(join(root, 'orbit/secrets/bootstrap-admin'))).toBe(false);
     expect(existsSync(join(root, 'orbit/secrets/komodo-service.json'))).toBe(true);
     expect(readFileSync(join(root, 'ingress-caddy/Caddyfile'), 'utf8')).toBe('caddy');
   });
