@@ -100,6 +100,10 @@ export class PanelClient {
       // пароль и токен панели не должны уехать по чужому адресу из Location
       redirect: 'manual',
       signal: AbortSignal.timeout(this.deps.timeoutMs ?? 15_000),
+    }).catch((e: Error) => {
+      // «fetch failed» без причины бесполезен: имя не найдено, порт закрыт или сертификату нет доверия, написано в cause
+      const c = e.cause as { message?: string; code?: string } | undefined;
+      throw c ? new Error(`${e.message}: ${c.message || c.code}`, { cause: c }) : e;
     });
   }
 

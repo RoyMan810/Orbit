@@ -259,6 +259,11 @@ describe('перенаправления панели и подписки', () =
     now: () => new Date(),
   };
 
+  it('нет связи с панелью: в тексте причина, а не только «fetch failed»', async () => {
+    const down = { ...deps, fetch: (async () => { throw new TypeError('fetch failed', { cause: new Error('self-signed certificate') }); }) as typeof fetch };
+    await expect(new PanelClient(['https://p'], down).resolve()).rejects.toThrow('https://p: fetch failed: self-signed certificate');
+  });
+
   it('не выполняются: понятная ошибка панели, код 3xx у подписки', async () => {
     await expect(new PanelClient(['https://p'], deps).login('a', 'b')).rejects.toThrow(/HTTP 302: панель ответила перенаправлением/);
     expect((await fetchSubscription(deps, 'https://s/x', 'ua')).status).toBe(302);
