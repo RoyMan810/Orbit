@@ -3,7 +3,7 @@ import { api, ApiError, saveFile, useDraft } from './api.ts';
 import { ExportSettings } from './Export.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology, sourceRef } from './lib.ts';
-import { Link, navigate, setKeyShown } from './nav.tsx';
+import { Link, navigate, setKeyShown, useDirty } from './nav.tsx';
 import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
 
@@ -89,6 +89,7 @@ function Telegram() {
     setTopics({ incidents: String(c.topics.incidents ?? ''), backups: String(c.topics.backups ?? ''), updates: String(c.topics.updates ?? '') });
   }, (e: Error) => setMsg({ kind: 'err', text: e.message }));
   useEffect(() => void load(), []);
+  useDirty('telegram', cfg !== null && (token !== '' || chat !== (cfg.chat_id ?? '') || topic !== String(cfg.topic_id ?? '') || TOPIC_KEYS.some((x) => topics[x] !== String(cfg.topics[x] ?? ''))));
 
   const save = async () => {
     const bad = telegramFormError(token, chat.trim(), topic, ...Object.values(topics));

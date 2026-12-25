@@ -191,6 +191,10 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
         if (res.type === 'jwt') {
           return reply.code(403).send({ error: 'totp_required', message: 'Для входа в Orbit нужна двухфакторная защита. Включите 2FA (TOTP) в профиле Komodo и войдите снова.' });
         }
+        // ключ доступа привязан к адресу Komodo, на домене Orbit его не проверить
+        if (res.type === 'passkey') {
+          return reply.code(403).send({ error: 'passkey_unsupported', message: 'Запись Komodo защищена ключом доступа (passkey), а Orbit принимает только коды TOTP. Замените его в профиле Komodo на TOTP и войдите снова.' });
+        }
         const id = newId();
         pendings.set(id, { cookie: res.cookie, username, expires: Date.now() + TOTP_TTL_MS });
         setTimeout(() => pendings.delete(id), TOTP_TTL_MS).unref(); // ТЗ 17: cookie Komodo не дольше 180 с

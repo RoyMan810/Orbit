@@ -23,6 +23,10 @@ describe('проверка форм без eval', () => {
     // пустые поля формы приходят как undefined и проверку не ломают
     expect(validator.validateFormData({ mode: 'a', key: undefined, port: 70000 }, schema).errors.map((e) => e.name)).toEqual(['maximum']);
     expect(validator.isValid({ type: 'object' }, { x: undefined }, schema)).toBe(true);
+    // словарь: только ошибка вложенного значения (её скрывает dropSecretErrors); лишнее поле остаётся ошибкой
+    const dict = { type: 'object' as const, additionalProperties: { type: 'object' as const, required: ['key'], properties: { key: { type: 'string' as const } }, additionalProperties: false } };
+    expect(validator.validateFormData({ 'a.example.com': {} }, dict).errors.map((e) => e.name)).toEqual(['required']);
+    expect(validator.validateFormData({ 'a.example.com': { key: 'k', x: 1 } }, dict).errors.map((e) => e.name)).toEqual(['additionalProperties']);
     expect(validator.isValid({ const: 'b' }, 'b', schema)).toBe(true);
     expect(validator.isValid({ $ref: '#/definitions/n' }, 'x', { definitions: { n: { type: 'integer' } } })).toBe(false);
   });

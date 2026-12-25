@@ -24,9 +24,10 @@ import { SESSION_ENDED } from './api.ts';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
 function App() {
-  // undefined = проверяем сессию, null = не вошли
+  // undefined = проверяем сессию, null = не вошли, false = сессия кончилась посреди работы
   const path = usePath();
-  const [user, setUser] = useState<string | null | undefined>(undefined);
+  const [user, setUser] = useState<string | null | false | undefined>(undefined);
+  const end = () => { if (!hasUnsaved()) setUser((u) => (u || u === false ? false : null)); };
   const check = () =>
     fetch('/api/auth/me')
       .then((r) => (r.ok ? r.json() : null))
@@ -34,13 +35,12 @@ function App() {
   useEffect(() => void check(), []);
   // несохранённое на экране не теряем: там останется ошибка, войти можно в другой вкладке
   useEffect(() => {
-    const ended = () => { if (!hasUnsaved()) setUser(null); };
-    addEventListener(SESSION_ENDED, ended);
-    return () => removeEventListener(SESSION_ENDED, ended);
+    addEventListener(SESSION_ENDED, end);
+    return () => removeEventListener(SESSION_ENDED, end);
   }, []);
   // не все экраны ходят через api(): при переходе сессия проверяется отдельно; обрыв связи из системы не выкидывает
   useEffect(() => {
-    void fetch('/api/auth/me').then((r) => { if (r.status === 401 && !hasUnsaved()) setUser(null); }, () => undefined);
+    void fetch('/api/auth/me').then((r) => { if (r.status === 401) end(); }, () => undefined);
   }, [path]);
   const logout = () => {
     if (!mayLeave()) return;
@@ -48,7 +48,7 @@ function App() {
   };
 
   if (user === undefined) return <p>Загрузка…</p>;
-  if (user === null) return <Login onDone={() => void check()} />;
+  if (!user) return <Login expired={user === false} onDone={() => void check()} />;
   return (
     <>
       <header>

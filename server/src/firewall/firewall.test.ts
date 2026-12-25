@@ -78,6 +78,11 @@ describe('шаг firewall.apply в плане', () => {
       expect(p.warnings!.join()).toContain('доступный только с части адресов');
     }
     for (const p of [at(443), at([20000, 50000]), at(22, 'udp')]) expect(fwStep(p)!.dangerous).toBe(false);
+    // правило «от всех» уже стоит, новое узкое на тот же порт ничего не ограничит
+    const wide = { ...enabled.rules.find((r) => r.comment === 'orbit:ssh')!, port: 2222, from: null, comment: 'orbit:remnawave.node' };
+    const late = plan({ main: info({ state: { ...enabled, rules: [...enabled.rules, wide] }, desired: [ssh, node, { port: 2222, proto: 'tcp', from: null, tag: 'remnawave.node' }] }) });
+    expect(fwStep(late)!.data!.add).toHaveLength(1);
+    expect(fwStep(late)!.dangerous).toBe(true);
   });
   it('чужое правило: удаляется только отмеченное и существующее, опасно', () => {
     const raw = "ufw allow 8099/tcp";

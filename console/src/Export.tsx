@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { api, saveFile, useAction } from './api.ts';
 import { openGitImport } from './Import.tsx';
 import { pollDelay, extraWarnings, reloadOnError, when, type ExportView, type HostKey } from './lib.ts';
-import { Link } from './nav.tsx';
+import { Link, useDirty } from './nav.tsx';
 import { text } from './text.ts';
 
 const t = text.export;
@@ -17,6 +17,7 @@ export function ExportSettings({ onKeyChange }: { onKeyChange?: () => void }) {
   const [copied, setCopied] = useState<string | null>(null);
   const [exported, setExported] = useState<{ files: Record<string, string> } | null>(null);
   const { busy, message, run } = useAction();
+  useDirty('export', view !== null && (address !== view.address || branch !== view.branch || confirmed !== view.private_confirmed));
 
   const fill = (v: ExportView) => {
     setView(v);

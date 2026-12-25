@@ -163,6 +163,10 @@ describe('сервис пробы', () => {
     expect(c2(p).latency_ms).toBeGreaterThanOrEqual(0);
     expect(new Date(c2(p).checked_at).toString()).not.toBe('Invalid Date');
   });
+  it('конфигов больше предела: в ответе, сколько проверено', async () => {
+    const p = await base(() => ({ status: 200, body: (port: number) => sub(...Array.from({ length: 21 }, () => vlessFlat('127.0.0.1', port))) }));
+    expect(c2(p).message).toContain('проверены 20 из 21');
+  }, 20_000);
   it('GET /status и GET /ip', async () => {
     const p = await base(goodSub);
     const st = await (await fetch(`http://127.0.0.1:${p.probe.statusPort}/status`)).json();

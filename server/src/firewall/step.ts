@@ -33,9 +33,9 @@ function invalid(add: FirewallAddLine[], remove: string[][], sshFrom: (string | 
 
 /** Правило «от всех», которое открывает порт, доступный другому правилу Orbit только с части адресов (SSH, порт ноды). Порты приходят из панели. */
 const range = (p: PortOrRange) => (typeof p === 'number' ? [p, p] : p);
-const opensRestricted = (add: RuleLine[], desired: RuleLine[]) => add.flatMap((a) => (a.from !== null ? [] : desired
-  .filter((d) => d.from !== null && d.proto === a.proto && range(a.port)[0] <= range(d.port)[1] && range(d.port)[0] <= range(a.port)[1])
-  .map((d) => `${portText(a.port)}/${a.proto} (${a.tag}) откроет всем порт ${portText(d.port)}, доступный только с части адресов (${d.tag})`)));
+const opensRestricted = (add: RuleLine[], desired: RuleLine[]) => desired.flatMap((a) => (a.from !== null ? [] : desired
+  .filter((d) => d.from !== null && (add.includes(a) || add.includes(d)) && d.proto === a.proto && range(a.port)[0] <= range(d.port)[1] && range(d.port)[0] <= range(a.port)[1])
+  .map((d) => `${portText(a.port)}/${a.proto} (${a.tag}) открывает всем порт ${portText(d.port)}, доступный только с части адресов (${d.tag})`)));
 
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 

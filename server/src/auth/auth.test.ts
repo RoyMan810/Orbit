@@ -39,6 +39,15 @@ describe('вход', () => {
     expect(komodo.getUser).not.toHaveBeenCalled();
   });
 
+  it('passkey вместо TOTP: 403 с причиной, лимит не тратится', async () => {
+    komodo.loginLocalUser.mockResolvedValue({ type: 'passkey' });
+    for (let i = 0; i < 7; i++) {
+      const res = await post('/api/auth/login', body);
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ error: 'passkey_unsupported', message: expect.stringContaining('TOTP') });
+    }
+  });
+
   it.each([
     ['не администратор', { admin: false }],
     ['без поля admin', { admin: undefined }],

@@ -220,7 +220,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     if (!row) return reply.code(404).send({ error: 'not_found' });
     reply.hijack();
     const raw = reply.raw;
-    raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    raw.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', connection: 'keep-alive' });
     const send = (e: ApplyEvent) => raw.write(`data: ${JSON.stringify(e)}\n\n`);
     if (!run) {
       send({ type: 'done', status: row.status as never, ...(row.error ? { error: row.error } : {}) });

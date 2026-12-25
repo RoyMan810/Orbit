@@ -102,4 +102,5 @@ test('после конца сессии экран просит войти за
   await context.clearCookies();
   await menu(page, 'Журнал').click();
   await expect(loginForm).toBeVisible();
+  await expect(page.getByText('Сессия закончилась. Войдите снова')).toBeVisible();
 });

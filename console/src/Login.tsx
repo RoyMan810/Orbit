@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { text } from './text.ts';
 
 // Вход в два шага: логин/пароль, затем код TOTP (без 2FA в Komodo вход не пускают).
-export function Login({ onDone }: { onDone: () => void }) {
+export function Login({ expired = false, onDone }: { expired?: boolean; onDone: () => void }) {
   const [step, setStep] = useState<'password' | 'totp'>('password');
   const [message, setMessage] = useState<string | null>(null);
   const [username, setUsername] = useState('');
@@ -44,14 +44,17 @@ export function Login({ onDone }: { onDone: () => void }) {
   return (
     <form onSubmit={(e) => void submit(e)}>
       <h2>Вход</h2>
-      {message && <p role="alert">{message}</p>}
+      {message ? <p role="alert">{message}</p> : expired && <p role="status">{text.loginAgain}</p>}
       {step === 'password' ? (
         <>
           <p><input placeholder="Имя" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} /></p>
           <p><input type="password" placeholder="Пароль" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
         </>
       ) : (
-        <p><input placeholder="Код TOTP" autoComplete="one-time-code" inputMode="numeric" autoFocus value={code} onChange={(e) => setCode(e.target.value)} /></p>
+        <>
+          <p><input placeholder="Код TOTP" autoComplete="one-time-code" inputMode="numeric" autoFocus value={code} onChange={(e) => setCode(e.target.value)} /></p>
+          <p><small>{text.loginRecovery}</small></p>
+        </>
       )}
       <button type="submit">{step === 'password' ? 'Войти' : 'Подтвердить'}</button>
     </form>

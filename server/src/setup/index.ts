@@ -360,6 +360,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
             s.loginCookie = res.cookie;
             return { totp: true };
           }
+          if (res.type === 'passkey') return err(reply, 409, 'passkey_unsupported', 'Запись Komodo защищена ключом доступа (passkey). Замените его в профиле Komodo на TOTP и войдите снова.');
           jwt = res.jwt;
         }
         s.adminJwt = jwt;

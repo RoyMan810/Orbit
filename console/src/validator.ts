@@ -6,6 +6,9 @@ import { toErrorSchema, type RJSFSchema, type RJSFValidationError, type Validato
 /** Обёртки над ошибками вложенных значений: сама ошибка приходит отдельно. */
 const WRAPPERS = new Set(['$ref', 'allOf', 'if', 'properties', 'patternProperties', 'items', 'prefixItems', 'additionalItems', 'false']);
 
+/** additionalProperties это обёртка, если под ней своя ошибка вложенного значения; при `additionalProperties: false` это сама ошибка. */
+const isWrapper = (e: OutputUnit, next?: OutputUnit) => WRAPPERS.has(e.keyword) || (e.keyword === 'additionalProperties' && next?.keyword !== 'false');
+
 function run(schema: RJSFSchema, data: unknown): OutputUnit[] {
   // копия: библиотека дописывает в объекты схемы служебные свойства
   // пустые поля RJSF передаёт как undefined, библиотека на них бросает: через JSON их просто нет, как у AJV
@@ -31,7 +34,7 @@ const validator: ValidatorType = {
   validateFormData(formData, schema, _customValidate, transformErrors, uiSchema) {
     let errors: RJSFValidationError[];
     try {
-      errors = run(schema, formData).filter((e) => !WRAPPERS.has(e.keyword)).map(toError);
+      errors = run(schema, formData).filter((e, i, all) => !isWrapper(e, all[i + 1])).map(toError);
     } catch (e) {
       errors = [{ stack: (e as Error).message }];
     }

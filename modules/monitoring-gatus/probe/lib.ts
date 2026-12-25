@@ -340,7 +340,9 @@ export async function checkC2(t: Target, o: ProbeOptions): Promise<CheckResult> 
     return result('fail', `подписка недоступна: ${errCode(e)}`);
   }
   // каждый конфиг запускает свой Xray: взломанная панель не должна исчерпать память сервера
-  const entries = selectEntries(sub, t.entry_address).slice(0, MAX_ENTRIES);
+  const all = selectEntries(sub, t.entry_address);
+  const entries = all.slice(0, MAX_ENTRIES);
+  const part = all.length > MAX_ENTRIES ? [`проверены ${MAX_ENTRIES} из ${all.length} конфигов подписки`] : [];
   if (!entries.length) return result('fail', `в подписке нет конфигов с адресом ноды-входа ${t.entry_address}`);
   const rs = await Promise.all(entries.map((e) => runEntry(e, t.expected_exit_ip!, o).catch((err) => result('fail', `${e.protocol}: внутренняя ошибка пробы (${errCode(err)})`))));
   const failed = rs.filter((r) => r.status === 'fail');
@@ -348,7 +350,7 @@ export async function checkC2(t: Target, o: ProbeOptions): Promise<CheckResult> 
   const latency = lat.length ? Math.max(...lat) : null;
   if (failed.length) return result('fail', failed.map((r) => r.message).join('; '), latency);
   if (rs.every((r) => r.status === 'skipped')) return result('skipped', rs.map((r) => r.message).join('; '));
-  return result('ok', rs.map((r) => r.message).join('; '), latency);
+  return result('ok', [...part, ...rs.map((r) => r.message)].join('; '), latency);
 }
 
 // ---------------------------------------------------------------- сервис
