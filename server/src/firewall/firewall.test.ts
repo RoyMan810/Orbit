@@ -1,7 +1,7 @@
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseObserved, parseRule } from '../../../modules/firewall-ufw/hooks/lib/parse.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { singleServer, twoServers } from '../../test/topology-fixtures.ts';
@@ -18,6 +18,7 @@ import { expectations, parseCheck, readChecks, runCheck } from './check.ts';
 import { desiredRules, type RuleLine } from './desired.ts';
 import { firewallProvider, hostCommand, providerScript } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
 const fixture = (n: string) => readFileSync(join(root, 'modules/firewall-ufw/test/fixtures', `${n}.txt`), 'utf8');
@@ -350,10 +351,10 @@ describe('GET /api/firewall', () => {
     t.firewall.per_server = { sub: { manage: true } };
     db.prepare('INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?)').run('topology', JSON.stringify(t), 'a', '');
     const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: registryDir(), adminAllow: ['198.51.100.7'] };
-    const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+    const komodo = komodoStub();
     app = await buildApp(config, db, komodo as never, () => k.api as never);
-    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-    cookie = `orbit_session=${login.cookies[0].value}`;
+    const login = await loginCookie(app);
+    cookie = login;
   });
   afterEach(() => app.close());
   const registryDir = () => registry().dir;

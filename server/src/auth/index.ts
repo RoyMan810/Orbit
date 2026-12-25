@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fastifyCookie from '@fastify/cookie';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { KomodoError } from '../komodo/client.ts';
+import { KomodoError, type KomodoUser } from '../komodo/client.ts';
 import * as komodoAuth from '../komodo/auth.ts';
 import { getUser } from '../komodo/client.ts';
 
@@ -118,14 +118,17 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     reply.setCookie('orbit_session', id, cookieOpts).clearCookie('orbit_login', { path: '/' });
   };
 
-  /** Сессия запроса или null; сессия, не прошедшая getUser, удаляется. */
+  /** В Orbit пускают только включённого администратора Komodo (ТЗ 17). */
+  const isAdmin = (user: KomodoUser) => user.admin === true && user.enabled !== false;
+
+  /** Сессия запроса или null; сессия, не прошедшая getUser или потерявшая права администратора, удаляется. */
   async function authenticate(request: FastifyRequest): Promise<Session | null> {
     const id = request.cookies.orbit_session;
     const s = id ? sessions.get(id) : undefined;
     if (!id || !s) return null;
     if (Date.now() - s.checkedAt > CHECK_TTL_MS) {
       const user = await komodo.getUser(komodoUrl, s.jwt);
-      if (!user) {
+      if (!user || !isAdmin(user)) {
         sessions.delete(id);
         return null;
       }
@@ -184,9 +187,9 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
       try {
         const res = await komodo.loginLocalUser(komodoUrl, username, password);
         release(keys, slot.ts);
+        // Komodo выдал JWT без второго шага: у записи нет TOTP. JWT не сохраняется.
         if (res.type === 'jwt') {
-          startSession(reply, username, res.jwt);
-          return { ok: true };
+          return reply.code(403).send({ error: 'totp_required', message: 'Для входа в Orbit нужна двухфакторная защита. Включите 2FA (TOTP) в профиле Komodo и войдите снова.' });
         }
         const id = newId();
         pendings.set(id, { cookie: res.cookie, username, expires: Date.now() + TOTP_TTL_MS });
@@ -227,7 +230,13 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
       if ('wait' in slot) return tooMany(reply, slot.wait);
       try {
         const jwt = await komodo.completeTotpLogin(komodoUrl, p.cookie, request.body.code);
-        release(keys, slot.ts);
+        release(keys, slot.ts); // пароль и код верны: дальнейшие отказы лимит неудач не тратят
+        const user = await komodo.getUser(komodoUrl, jwt).catch(() => null);
+        // любая ошибка проверки, в т.ч. 401, это недоступный Komodo, а не неверный код
+        if (!user) throw new Error('GET /user не подтвердил сессию');
+        if (!isAdmin(user)) {
+          return reply.clearCookie('orbit_login', { path: '/' }).code(403).send({ error: 'not_admin', message: 'Входить в Orbit может только включённый администратор Komodo.' });
+        }
         startSession(reply, p.username, jwt);
         return { ok: true };
       } catch (e) {

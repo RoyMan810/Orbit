@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { text } from './text.ts';
 
-// Вход в два шага: логин/пароль, затем код TOTP (если включён в Komodo).
+// Вход в два шага: логин/пароль, затем код TOTP (без 2FA в Komodo вход не пускают).
 export function Login({ onDone }: { onDone: () => void }) {
   const [step, setStep] = useState<'password' | 'totp'>('password');
   const [message, setMessage] = useState<string | null>(null);
@@ -28,6 +28,12 @@ export function Login({ onDone }: { onDone: () => void }) {
       setPassword('');
       setCode('');
       return setMessage('Код не принят или время вышло. Введите пароль заново.');
+    }
+    if (status === 403 && typeof data.message === 'string') {
+      // ожидающий вход уже израсходован: снова с пароля
+      setStep('password');
+      setCode('');
+      return setMessage(data.message);
     }
     if (status === 429) {
       return setMessage(typeof data.message === 'string' ? data.message : `Слишком много попыток, повторите через ${String(data.retryAfter)} с.`);
