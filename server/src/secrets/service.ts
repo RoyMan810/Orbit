@@ -23,7 +23,7 @@ import { appliedTopology, isAdopted, type Topology } from '../topology/types.ts'
 import { anyUpdating } from '../updates/module-update.ts';
 import { isUpgrading } from '../updates/controller.ts';
 import { msg } from '../util.ts';
-import { gatusHook, noteRotated, readHookRotation, readRotatedAt, readTokens, FOREIGN_TOKEN, tokenCleanup, tokenCurrent, tokenIssued, tokenLabel, tokenReplaced, tokenRevoked, type TokenRecord, unrevoked, writeHookRotation } from './state.ts';
+import { gatusHook, noteRotated, readHookRotation, readRotatedAt, readTokens, FOREIGN_TOKEN, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenLabel, tokenReplaced, tokenRevoked, type TokenRecord, unrevoked, writeHookRotation } from './state.ts';
 
 export type SecretsClient = StackApi & Pick<KomodoClient, 'listUsers' | 'createApiKeyForServiceUser' | 'deleteApiKeyForServiceUser'>;
 
@@ -45,6 +45,8 @@ export interface SecretItem {
   what: string;
   used_by: string;
   method: 'button' | 'procedure';
+  /** Только у перевыпуска кнопкой: секрет сменится сразу или после применения плана. */
+  apply?: 'now' | 'plan';
   /** Запрос кнопки; тело дополняется подтверждением. */
   action?: { method: 'POST'; path: string; body: object };
   rotated_at: string | null;
@@ -193,8 +195,8 @@ export async function listSecrets(d: SecretsDeps): Promise<SecretItem[]> {
   const t = appliedTopology(d.db);
   const at = readRotatedAt(d.db);
   const marks = readRegrant(d.db);
-  const button = (id: string, title: string, what: string, used_by: string, reason: string | null, pending: string | null = null, action?: SecretItem['action']): SecretItem =>
-    ({ id, title, what, used_by, method: 'button', action: action ?? { method: 'POST', path: `/api/secrets/${id}/rotate`, body: { confirm: true } }, rotated_at: at[id] ?? null, available: !reason, reason, pending });
+  const button = (id: string, title: string, what: string, used_by: string, reason: string | null, pending: string | null = null, apply?: SecretItem['apply'], action?: SecretItem['action']): SecretItem =>
+    ({ id, title, what, used_by, method: 'button', ...(apply ? { apply } : {}), action: action ?? { method: 'POST', path: `/api/secrets/${id}/rotate`, body: { confirm: true } }, rotated_at: at[id] ?? null, available: !reason, reason, pending });
   const out: SecretItem[] = [];
 
   const records = readTokens(d.db);
@@ -203,7 +205,7 @@ export async function listSecrets(d: SecretsDeps): Promise<SecretItem[]> {
     const mark = marks.find((m) => m.variable === x.id);
     const waiting = !mark ? null : mark.phase === 'revoke' ? 'Прежний ключ ещё не отозван: примените план' : 'Ждёт применения плана';
     const pending = [...(waiting ? [waiting] : []), ...leftovers(records[x.id])].join('; ') || null;
-    if (rotatable(d, x)) out.push(button(x.id, x.title, x.what, x.used_by, tokenRefusal(x), pending));
+    if (rotatable(d, x)) out.push(button(x.id, x.title, x.what, x.used_by, tokenRefusal(x), pending, x.immediate ? 'now' : 'plan'));
     else out.push({ ...button(x.id, x.title, x.what, x.used_by, 'Модуль не умеет перевыпускать этот ключ: процедура в docs/secrets.md', pending), method: 'procedure', action: undefined });
   }
   // роль убрана из топологии, а выпущенные ей токены остались в панели
@@ -216,20 +218,20 @@ export async function listSecrets(d: SecretsDeps): Promise<SecretItem[]> {
   const current = (await readServiceKey(d))?.key;
   const oldKeys = (await readOldKeys(d)).filter((x) => x !== current).length;
   out.push(button(SERVICE_KEY_ID, 'Ключ служебного пользователя Komodo', 'API-ключ, с которым Orbit работает в фоне', 'мониторинг, бэкапы, обновления, экспорт',
-    current ? null : 'Файл komodo-service.json не найден', oldKeys ? `Не удалено прежних ключей: ${oldKeys} (повторите перевыпуск или удалите в Komodo)` : null));
+    current ? null : 'Файл komodo-service.json не найден', oldKeys ? `Не удалено прежних ключей: ${oldKeys} (повторите перевыпуск или удалите в Komodo)` : null, 'now'));
   const gatus = t ? gatusHook(d.registry, t) : null;
   if (gatus) {
     const adopted = gatus.roles.some((p) => isAdopted(p.server, p.name));
     out.push(button(gatus.variable, 'Секрет приёмника событий Gatus', 'Секрет в адресе, по которому Gatus сообщает о сбоях', 'стеки Gatus (перезапуск через план)',
-      adopted ? 'Принятая установка: Orbit её не меняет' : null, hookPending(d, gatus)));
+      adopted ? 'Принятая установка: Orbit её не меняет' : null, hookPending(d, gatus), 'plan'));
   }
   const komodoHook = d.db.prepare("SELECT 1 FROM hook_secrets WHERE source = 'komodo'").get();
   out.push(button(KOMODO_HOOK_VARIABLE, 'Секрет приёмника событий Komodo', 'Секрет в адресе alerter Komodo', 'alerter orbit в Komodo', komodoHook ? null : 'Приёмник ещё не настроен: примените план с мониторингом',
-    hasPreviousHookSecrets(d.db, 'komodo') ? 'Прежний секрет ещё принимается: примените план' : null));
+    hasPreviousHookSecrets(d.db, 'komodo') ? 'Прежний секрет ещё принимается: примените план' : null, 'now'));
   const exported = d.db.prepare("SELECT created_at FROM revisions WHERE summary = 'Настройки: заменён ключ репозитория экспорта' ORDER BY id DESC LIMIT 1").get() as { created_at: string } | undefined;
   out.push({
     ...button(EXPORT_KEY_ID, 'Ключ экспорта Git', 'SSH-ключ репозитория экспорта; после замены добавьте новый открытый ключ в репозиторий', 'отправка конфигурации в Git',
-      existsSync(join(d.config.secretsDir, EXPORT_KEY_FILE)) ? null : 'Ключ ещё не создан', null, { method: 'POST', path: '/api/export/key', body: { replace: true } }),
+      existsSync(join(d.config.secretsDir, EXPORT_KEY_FILE)) ? null : 'Ключ ещё не создан', null, undefined, { method: 'POST', path: '/api/export/key', body: { replace: true } }),
     rotated_at: exported?.created_at ?? null,
   });
 
@@ -395,6 +397,8 @@ async function rotateToken(d: SecretsDeps, client: SecretsClient, t: Topology, x
 
   const before = await load();
   const oldId = readTokens(d.db)[x.id]?.current;
+  // до выпуска: падение посреди проверки не должно потерять напоминание
+  if (before[x.secret] && !oldId) tokenForeignPending(d.db, x.id);
   const issued = await hook('grant', before, 'issue').catch((e: unknown) => {
     if (!(e instanceof HookUnknownError)) throw e;
     throw new SecretError(502, 'outcome_unknown', `Исход неизвестен, прежний токен действует. В панели мог остаться токен с именем на "-${rotation}": удалите его там`);
@@ -419,7 +423,7 @@ async function rotateToken(d: SecretsDeps, client: SecretsClient, t: Topology, x
     throw new SecretError(502, 'rotate_failed', `Проверка на новом токене не прошла, прежний возвращён: ${checked.message ?? ''}`);
   }
   // новый действует: с этого места напоминание о чужом прежнем токене не зависит от исхода отзыва
-  const foreign = tokenReplaced(d.db, x.id, !!old && !oldId);
+  const foreign = tokenReplaced(d.db, x.id);
   const revoked = await load().then((s) => hook('grant', s, 'revoke', tokenCleanup(d.db, x.id, 'rest'))).catch((e: unknown) => ({ status: 'fail' as const, message: msg(e) }) as HookOutput);
   if (revoked.status !== 'ok') return `Новый токен действует, прежний не отозван: ${revoked.message ?? ''}. Повторите перевыпуск`;
   tokenRevoked(d.db, x.id, revoked.revoked);

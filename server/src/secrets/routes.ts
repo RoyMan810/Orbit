@@ -1,6 +1,7 @@
 // API ротации секретов (CR-48). Все маршруты под /api/*: нужна сессия администратора, изменяющие проверяются по Origin.
 // GET  /api/secrets                -> {secrets: [{id, title, what, used_by, method: button|procedure,
-//                                     action?: {method, path, body}, rotated_at|null, available, reason|null, pending|null}]}
+//                                     apply?: now|plan, action?: {method, path, body}, rotated_at|null, available, reason|null, pending|null}]}
+// apply только у перевыпуска кнопкой (не у ключа экспорта Git): секрет сменится сразу или после применения плана.
 // POST /api/secrets/:id/rotate     {confirm: true}
 //        -> {status: done|planned|incomplete, message, procedure_id?}; planned: дальше обычный план (GET /api/plan, POST /api/apply)
 //        400 confirm_dangerous; 404 not_found; 409 unavailable|no_button|busy; 502 rotate_failed|outcome_unknown

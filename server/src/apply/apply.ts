@@ -456,7 +456,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           tokenCurrent(db, variable, out.token);
           if (tracked && !data.rotate) {
             tokenRevoked(db, variable, out.revoked);
-            foreign = tokenReplaced(db, variable, unknown);
+            // напоминание о чужом токене снимает только перевыпуск кнопкой: обычный grant его лишь ставит
+            if (unknown || readTokens(db)[variable]?.foreignPending) foreign = tokenReplaced(db, variable, true);
           }
           // перевыпуск после восстановления: ключ записан, осталось перезапустить потребителей (повторный grant выпустил бы лишний токен)
           const marks = readRegrant(db);

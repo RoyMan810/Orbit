@@ -2,7 +2,7 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import type { Handler, HookInput, HookOutput } from './io.ts';
 import { inboundRules } from './firewall.ts';
-import { fetchSubscription, PanelClient, PanelError, type Deps } from './panel.ts';
+import { fetchSubscription, PanelClient, PanelError, UnknownOutcomeError, type Deps } from './panel.ts';
 
 const READY_MS = 45_000; // хук живёт не дольше hooks_timeout_s манифеста (300 с)
 const CONNECT_MS = 45_000;
@@ -159,7 +159,11 @@ export const grant: Handler = async (input, deps) => {
     return ok(`Отзыв выполнен${r.note}`, { revoked: r.revoked });
   }
 
-  const issued = await c.createToken(jwt, { name: kind.name, scopes: kind.scopes, expiresInDays: days });
+  const issued = await c.createToken(jwt, { name: kind.name, scopes: kind.scopes, expiresInDays: days }).catch((e: unknown) => {
+    // ответ потерян: uuid неизвестен, найти такой токен можно только по имени
+    if (e instanceof UnknownOutcomeError) e.message += `; в панели мог остаться токен "${kind.name}"`;
+    throw e;
+  });
   const token = { id: issued.uuid, name: kind.name };
   const until = `${token.name} (${token.id.slice(0, 8)}), действует до ${daysUntil(deps, days)}`;
   if (rotate) {
