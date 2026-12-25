@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -505,5 +505,69 @@ describe('подтверждение и подсказки перевыпуск�
   it('повтор: про ещё один ключ говорится только там, где он выпускается сразу', () => {
     expect(text.secrets.lost('now')).toContain('ещё один ключ');
     expect(text.secrets.lost('plan')).not.toContain('ещё один ключ');
+  });
+});
+
+describe('обновление Orbit', () => {
+  const found = { version: '1.1.0', prerelease: false, signed: true, commit: null, image: 'i', modules: [], url: 'u' };
+  const view = (p: Partial<OrbitState>) => orbitReleaseView({ image: null, version: '1.0.0', status: 'current', checked_at: '2026-12-25T00:00:00Z', error: null, available: null, ...p });
+  it('непроверенное не выдаётся за «обновлений нет»', () => {
+    expect(view({ status: 'unknown', checked_at: null })).toMatchObject({ kind: 'never', offer: null });
+    const failed = view({ status: 'unknown', error: 'лимит GitHub' });
+    expect(failed).toMatchObject({ kind: 'failed', offer: null });
+    expect(failed.text).toContain('лимит GitHub');
+    expect(view({ status: 'unknown', error: 'e', available: found })).toMatchObject({ kind: 'failed', offer: null });
+    expect(view({}).kind).toBe('current');
+  });
+  it('предлагается только подписанный релиз', () => {
+    expect(view({ status: 'update_available', available: found }).offer).toBe('1.1.0');
+    const unsigned = view({ status: 'unknown', error: 'подпись неверна', available: { ...found, signed: false } });
+    expect(unsigned).toMatchObject({ kind: 'unsigned', offer: null });
+    expect(unsigned.text).toContain('подпись неверна');
+  });
+  it('неподписанный образ: план только с отдельным согласием', () => {
+    const f = { komodo: false, needUnverified: false, unverifiedOk: false, unsignedOk: false };
+    expect(canPlanController({ ...f, image: undefined })).toBe(false);
+    expect(canPlanController({ ...f, image: { signed: true } })).toBe(true);
+    for (const image of [{ signed: false }, {}]) {
+      expect(needsUnsignedOk(image)).toBe(true);
+      expect(canPlanController({ ...f, image })).toBe(false);
+      expect(canPlanController({ ...f, image, unsignedOk: true })).toBe(true);
+    }
+    expect(canPlanController({ ...f, komodo: true, needUnverified: true, image: undefined })).toBe(false);
+  });
+  it('отказ и неизвестный исход', () => {
+    expect(updateOutcome(422, 'unsigned')).toBe('refused');
+    expect(updateOutcome(409, 'busy')).toBe('refused');
+    expect(updateOutcome(502, 'komodo_unavailable')).toBe('refused');
+    for (const [s, c] of [[undefined, undefined], [502, undefined], [500, 'Internal Server Error'], [504, undefined]] as const) expect(updateOutcome(s, c)).toBe('unknown');
+  });
+  it('расширения файла образа', () => {
+    for (const n of ['a.tar', 'orbit-image-1.0.0.tar.gz', 'a.TGZ']) expect(isImageFile(n)).toBe(true);
+    for (const n of ['a.gz', 'a.zip', 'a.tar.xz', 'tar']) expect(isImageFile(n)).toBe(false);
+  });
+  it('ссылка на исходники этой версии', () => {
+    expect(sourceRef('1.0.0').code).toBe('https://github.com/RoyMan810/Orbit/tree/v1.0.0');
+    expect(sourceRef('1.0.0-dev').code).toBe('https://github.com/RoyMan810/Orbit');
+  });
+});
+
+describe('опрос хода обновления', () => {
+  const w = { procedureId: null, after: 3 };
+  const st = (running: boolean, procedure_id: number | null, last: number | null) => ({ state: { running, procedure_id, last: last === null ? null : { procedure_id: last } } });
+  it('401: войти заново; обрыв и 502: ждать', () => {
+    expect(watchStep(w, { status: 401 })).toEqual({ next: 'relogin' });
+    for (const status of [undefined, 502]) expect(watchStep(w, { status })).toEqual({ next: 'wait', watch: w, lost: true });
+  });
+  it('копия ещё делается: номера нет, затем он появляется', () => {
+    expect(watchStep(w, st(true, null, 3))).toEqual({ next: 'wait', watch: w, lost: false });
+    expect(watchStep(w, st(true, 7, 3))).toEqual({ next: 'wait', watch: { procedureId: 7, after: 3 }, lost: false });
+  });
+  it('итог: новый last без номера или не меньше своего номера', () => {
+    expect(watchStep(w, st(false, null, 4))).toEqual({ next: 'done' });
+    expect(watchStep(w, st(false, null, 3)).next).toBe('wait');
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, 6)).next).toBe('wait');
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, 7))).toEqual({ next: 'done' });
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, null)).next).toBe('wait');
   });
 });

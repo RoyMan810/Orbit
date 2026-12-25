@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, ApiError, saveFile, useDraft } from './api.ts';
 import { ExportSettings } from './Export.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology } from './lib.ts';
+import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology, sourceRef } from './lib.ts';
 import { Link, navigate, setKeyShown } from './nav.tsx';
 import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
@@ -143,8 +143,9 @@ export function Settings() {
   const d = useDraft();
   const [keyRevision, setKeyRevision] = useState(0);
   const top = d.topology;
-  const [version, setVersion] = useState('');
-  useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version), () => undefined), []);
+  // undefined: ещё загружается; '': получить не удалось
+  const [version, setVersion] = useState<string>();
+  useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version ?? ''), () => setVersion('')), []);
   if (d.error) return <p role="alert">{d.error}</p>;
   if (!top) return <p>{text.loading}</p>;
   const m = top.monitoring ?? {};
@@ -189,7 +190,11 @@ export function Settings() {
         <Link href="/plan">{t.toPlan}</Link> {d.status}
       </p>
       <ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} />
-      {version && <p><small>Orbit {version}</small></p>}
+      {version !== undefined && <p><small>
+        {version ? `Orbit ${version}` : t.versionUnknown}{' · '}
+        <a href={sourceRef(version).code} target="_blank" rel="noreferrer">{version ? t.sourceCode : t.repository}</a>{' · '}
+        <a href={sourceRef(version).license} target="_blank" rel="noreferrer">{t.license}</a>
+      </small></p>}
     </>
   );
 }

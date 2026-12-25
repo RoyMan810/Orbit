@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.ts';
-import { countUpdates, exportProblem, needsDecision, r8Issues, type ExportView, type ImportView, type Incident, type ServerDrift, type Issue, type UpdateModule } from './lib.ts';
+import { countUpdates, exportProblem, needsDecision, orbitReleaseView, r8Issues, type OrbitState, type ExportView, type ImportView, type Incident, type ServerDrift, type Issue, type UpdateModule } from './lib.ts';
 import { IssueItem } from './Issues.tsx';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
@@ -20,6 +20,7 @@ export function Overview() {
   const [drift, setDrift] = useState<ServerDrift[]>([]);
   const [exp, setExp] = useState<ExportView | null>(null);
   const [importing, setImporting] = useState(false);
+  const [orbit, setOrbit] = useState<OrbitState | null>(null);
   const [err, setErr] = useState<string | null>(null);
   // блок, чей запрос не удался, показывает «не загружено», а не «нет предупреждений»
   const [failed, setFailed] = useState<Record<string, boolean>>({});
@@ -31,11 +32,13 @@ export function Overview() {
     api<{ warnings: { code: string; message: string }[] }>('/api/backups/warnings').then((w) => setWarns(w.warnings), bad('warns'));
     api<{ modules: UpdateModule[] }>('/api/updates').then((u) => setMods(u.modules), bad('mods'));
     api<{ servers: ServerDrift[] }>('/api/adoption/drift').then((d) => setDrift(d.servers), bad('drift'));
+    api<{ orbit: OrbitState }>('/api/updates/controller').then((c) => setOrbit(c.orbit), bad('orbit'));
     api<ExportView>('/api/export').then(setExp, bad('export'));
     api<ImportView>('/api/import').then((i) => setImporting(i.active), bad('import'));
   }, []);
   const exportLine = exp && exportProblem(exp, importing);
   const avail = countUpdates(mods);
+  const release = orbit && orbitReleaseView(orbit);
   const w = text.overviewWarn;
   return (
     <>
@@ -59,6 +62,7 @@ export function Overview() {
       <h3>{w.updates}</h3>
       {mods.filter(needsDecision).flatMap((m) => m.pending.map((u) => <p key={`${m.module}${u.id}`} role="alert"><strong>{m.module} (#{u.id}): {w.needsDecision}</strong></p>))}
       <p>{failed.mods ? t.notLoaded : avail ? w.updatesAvail(avail) : w.noUpdates} <Link href="/updates">{w.toUpdates}</Link></p>
+      {failed.orbit ? <p role="alert">{text.updates.ctl.release.title}: {t.notLoaded}</p> : release && release.kind !== 'current' && <p>{release.text} <Link href="/updates">{w.toUpdates}</Link></p>}
       <h3>{t.r8}</h3>
       {failed.r8 ? <p role="alert">{t.notLoaded}</p> : r8.length ? <ul>{r8.map((i, n) => <IssueItem key={n} i={i} />)}</ul> : <p>{t.noR8}</p>}
     </>
