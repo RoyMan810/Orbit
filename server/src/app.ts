@@ -46,6 +46,14 @@ import { listJournal, markInterruptedProcedures } from './journal.ts';
 // версия релиза живёт только в корневом package.json (в образе он лежит в /app)
 const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
+const SECURITY_HEADERS = {
+  // без 'unsafe-eval': формы Console проверяются интерпретатором схем (console/src/validator.ts), а не AJV
+  'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+};
+
 export async function buildApp(
   config: Config,
   db: Db = openDb(config.dataDir),
@@ -99,6 +107,11 @@ export async function buildApp(
   const exporter = createExport({ db, config, registry, log: app.log });
   app.addHook('onClose', async () => exporter.stop());
   app.addHook('onClose', async () => db.close());
+
+  // на все ответы, включая статику, SPA и отказы
+  app.addHook('onSend', async (_request, reply) => {
+    reply.headers(SECURITY_HEADERS);
+  });
 
   // защита в глубину: сырой путь с .., %2e, %2f, %5c отклоняется до любой маршрутизации и проверок
   app.addHook('onRequest', async (request, reply) => {
