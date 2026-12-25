@@ -19,8 +19,11 @@ export const SESSION_ENDED = 'orbit:session-ended';
 export async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
   const r = await fetch(url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }).catch(() => { throw new Error(text.offline); });
   const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-  // сессия кончилась посреди работы: App по этому событию показывает вход
-  if (r.status === 401 && data.error === 'unauthorized') dispatchEvent(new Event(SESSION_ENDED));
+  // сессия кончилась посреди работы: App по этому событию показывает вход, если на экране нечего терять
+  if (r.status === 401 && data.error === 'unauthorized') {
+    data.message ??= text.sessionEnded;
+    dispatchEvent(new Event(SESSION_ENDED));
+  }
   if (!r.ok) throw new ApiError(r.status, data);
   return data as T;
 }

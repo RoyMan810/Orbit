@@ -19,7 +19,7 @@ import { RestoreNotice } from './RestoreNotice.tsx';
 import { Setup, Welcome } from './Setup.tsx';
 import { Import } from './Import.tsx';
 import { Login } from './Login.tsx';
-import { Link, mayLeave, setDirty, usePath } from './nav.tsx';
+import { hasUnsaved, Link, mayLeave, setDirty, usePath } from './nav.tsx';
 import { SESSION_ENDED } from './api.ts';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
@@ -32,14 +32,15 @@ function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { username: string } | null) => setUser(d?.username ?? null), () => setUser(null));
   useEffect(() => void check(), []);
+  // несохранённое на экране не теряем: там останется ошибка, войти можно в другой вкладке
   useEffect(() => {
-    const ended = () => setUser(null);
+    const ended = () => { if (!hasUnsaved()) setUser(null); };
     addEventListener(SESSION_ENDED, ended);
     return () => removeEventListener(SESSION_ENDED, ended);
   }, []);
   // не все экраны ходят через api(): при переходе сессия проверяется отдельно; обрыв связи из системы не выкидывает
   useEffect(() => {
-    void fetch('/api/auth/me').then((r) => { if (r.status === 401) setUser(null); }, () => undefined);
+    void fetch('/api/auth/me').then((r) => { if (r.status === 401 && !hasUnsaved()) setUser(null); }, () => undefined);
   }, [path]);
   const logout = () => {
     if (!mayLeave()) return;

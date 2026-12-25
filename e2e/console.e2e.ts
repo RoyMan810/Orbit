@@ -87,6 +87,16 @@ test('после конца сессии экран просит войти за
   await context.clearCookies();
   await button(page, 'Обновить план').click();
   await expect(loginForm).toBeVisible();
+  // несохранённая форма не пропадает: вместо входа ошибка
+  await login(page);
+  await menu(page, 'Топология').click();
+  const domain = page.getByRole('textbox', { name: 'panel', exact: true });
+  await domain.fill('p3.example.com');
+  await context.clearCookies();
+  await button(page, 'Сохранить и к плану').click();
+  await expect(page.getByText('Сессия закончилась')).toBeVisible();
+  await expect(domain).toHaveValue('p3.example.com');
+  page.once('dialog', (d) => void d.accept());
   // переход на экран, который не ходит через общий api()
   await login(page);
   await context.clearCookies();

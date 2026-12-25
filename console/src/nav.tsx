@@ -15,6 +15,9 @@ export function setKeyShown(v: boolean): void {
   keyShown = v;
 }
 
+/** Есть что терять: несохранённый черновик или показанный один раз ключ. */
+export const hasUnsaved = () => dirty || keyShown;
+
 /** Можно ли уйти с экрана: спрашивает подтверждение, если что-то потеряется (force: черновик уже сохранён). */
 export function mayLeave(force = false): boolean {
   return (!keyShown || confirm(text.backupKey.leave)) && (force || !dirty || confirm(text.unsaved));
