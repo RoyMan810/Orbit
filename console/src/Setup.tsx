@@ -207,9 +207,10 @@ export function Welcome() {
     <>
       <h2>{t.welcome}</h2>
       <p>{t.welcomeIntro}</p>
+      {/* экспорт раньше импорта: импорту из Git нужны адрес и ключи */}
+      <ExportSettings />
       <h3>{t.importStep}</h3>
       <p>{t.importHint} <Link href="/import">{t.importOpen}</Link></p>
-      <ExportSettings />
       <h3>{t.deadmanStep}</h3>
       <p>{t.deadmanHint}</p>
       {d.error && <p role="alert">{d.error}</p>}

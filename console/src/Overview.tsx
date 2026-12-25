@@ -32,7 +32,7 @@ export function Overview() {
     api<{ modules: UpdateModule[] }>('/api/updates').then((u) => setMods(u.modules), bad('mods'));
     api<{ servers: ServerDrift[] }>('/api/adoption/drift').then((d) => setDrift(d.servers), bad('drift'));
     api<ExportView>('/api/export').then(setExp, bad('export'));
-    api<ImportView>('/api/import').then((i) => setImporting(i.active), bad('export'));
+    api<ImportView>('/api/import').then((i) => setImporting(i.active), bad('import'));
   }, []);
   const exportLine = exp && exportProblem(exp, importing);
   const avail = countUpdates(mods);
@@ -45,6 +45,7 @@ export function Overview() {
       {importing && <p role="alert">{text.import.overview} <Link href="/import">{text.export.toImport}</Link></p>}
       {exportLine && <p role="alert">{text.export.title}: {exportLine} <Link href="/settings">{text.overviewWarn.toSettings}</Link></p>}
       {failed.export && <p role="alert">{text.export.title}: {t.notLoaded}</p>}
+      {failed.import && <p role="alert">{text.import.title}: {t.notLoaded}</p>}
       <h3>{t.split}</h3>
       {failed.split ? <p role="alert">{t.notLoaded}</p> : split.length ? <ul>{split.map((c) => <li key={c.id}>{t.splitItem(c.title, c.signals.filter((x) => x.state === 'fail').map((x) => x.point))}</li>)}</ul> : <p>{t.noSplit}</p>}
       <h3>{t.adopted}</h3>

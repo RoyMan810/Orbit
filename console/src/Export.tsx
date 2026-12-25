@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, saveFile, useAction } from './api.ts';
-import type { ExportView, HostKey } from './lib.ts';
+import { openGitImport } from './Import.tsx';
+import { exportPolls, extraWarnings, reloadOnError, when, type ExportView, type HostKey } from './lib.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 
 const t = text.export;
-const when = (iso: string) => new Date(iso).toLocaleString('ru-RU');
 const fp = (k: HostKey) => `${k.type} ${k.fingerprint}`;
 
 /** Раздел «Экспорт в Git» (CR-43): в «Настройках» и на шаге мастера. */
@@ -26,43 +26,60 @@ export function ExportSettings() {
   };
   const reload = () => api<ExportView>('/api/export').then(setView);
   useEffect(() => void run(async () => fill(await api<ExportView>('/api/export'))), [run]);
+  /** Любое действие: после отказа состояние перечитывается. */
+  const act = (fn: () => Promise<string | void>) => void run(() => reloadOnError(fn, reload));
+  const polls = exportPolls(view);
+  useEffect(() => {
+    if (!polls) return;
+    const timer = setInterval(() => void api<ExportView>('/api/export').then(setView, () => undefined), 5000);
+    return () => clearInterval(timer);
+  }, [polls]);
 
   const save = (e: FormEvent) => {
     e.preventDefault();
-    void run(async () => {
+    act(async () => {
       fill(await api<ExportView>('/api/export', 'PUT', { address, branch, private_confirmed: confirmed }));
       return t.saved;
     });
   };
-  const disable = () => window.confirm(t.disableConfirm) && void run(async () => fill(await api<ExportView>('/api/export', 'DELETE')));
-  const createKey = (replace: boolean) => (!replace || window.confirm(t.keyReplaceConfirm)) && void run(async () => {
+  const disable = () => window.confirm(t.disableConfirm) && act(async () => fill(await api<ExportView>('/api/export', 'DELETE')));
+  const createKey = (replace: boolean) => (!replace || window.confirm(t.keyReplaceConfirm)) && act(async () => {
     setCopied(null);
     await api('/api/export/key', 'POST', { replace });
     await reload();
   });
-  const fetchHost = () => void run(async () => {
+  const fetchHost = () => act(async () => {
     await api('/api/export/host-key', 'POST');
     await reload();
   });
   const confirmHost = (pending: HostKey) => {
     // смена уже подтверждённого ключа сервера сверяется второй раз
     if (view?.host_key && !window.confirm(t.hostChanged(fp(view.host_key), fp(pending)))) return;
-    void run(async () => setView(await api<ExportView>('/api/export/host-key/confirm', 'POST', { fingerprint: pending.fingerprint })));
+    act(async () => {
+      setView(await api<ExportView>('/api/export/host-key/confirm', 'POST', { fingerprint: pending.fingerprint }));
+      // сразу обращаемся к репозиторию: без этого приватность и занятость неизвестны
+      return runCheck();
+    });
   };
-  const check = () => void run(async () => {
+  const runCheck = async () => {
     const r = await api<{ ok: boolean; error: string | null; state: ExportView }>('/api/export/check', 'POST');
     setView(r.state);
     if (r.ok) return t.checkOk;
     const known: Record<string, string> = t.status;
     throw new Error(`${t.checkFailed}: ${known[r.error ?? ''] ?? r.error ?? ''}`);
-  });
-  const send = () => void run(async () => setView(await api<ExportView>('/api/export/send', 'POST')));
-  const replaceRemote = () => window.confirm(t.replaceConfirm) && void run(async () => {
+  };
+  const check = () => act(runCheck);
+  const send = () => act(async () => setView(await api<ExportView>('/api/export/send', 'POST')));
+  const replaceRemote = () => window.confirm(t.replaceConfirm) && act(async () => {
     await api('/api/export/occupied', 'POST', { action: 'replace' });
     setView(await api<ExportView>('/api/export/send', 'POST'));
   });
-  const importDone = () => window.confirm(t.importDoneConfirm) && void run(async () => setView(await api<ExportView>('/api/export/import-done', 'POST')));
-  const download = () => void run(async () => setExported(await api<{ files: Record<string, string> }>('/api/export/download')));
+  const importDone = () => window.confirm(t.importDoneConfirm) && act(async () => setView(await api<ExportView>('/api/export/import-done', 'POST')));
+  const download = () => act(async () => {
+    const data = await api<{ files: Record<string, string> }>('/api/export/download');
+    saveFile('orbit-export.json', JSON.stringify(data));
+    setExported(data);
+  });
   const copy = (key: string) => void navigator.clipboard.writeText(key).then(() => setCopied(t.copied), () => setCopied(t.copyFailed));
 
   const pending = view?.host_key_pending;
@@ -118,10 +135,11 @@ export function ExportSettings() {
               <p role={bad ? 'alert' : 'status'}>{t.status[view.status]}</p>
               {view.error && <p role="alert">{view.error}</p>}
               {view.failing_since && <p>{t.failing(when(view.failing_since))}{view.next_retry_at && ` ${t.retry(when(view.next_retry_at))}`}</p>}
-              {view.warnings.length > 0 && <ul>{view.warnings.map((w) => <li key={w.code}>{w.message}</li>)}</ul>}
+              {view.visibility === null && <p>{t.unchecked}</p>}
+              {extraWarnings(view).length > 0 && <ul>{extraWarnings(view).map((w) => <li key={w.code}>{w.message}</li>)}</ul>}
               <p>{view.sent ? t.sent(view.sent.revision, view.sent.commit.slice(0, 10), when(view.sent.at)) : t.notSent} {t.revision(view.revision)}</p>
               {view.status === 'occupied' && (
-                <p><Link href="/import">{t.occupiedImport}</Link>{' '}<button disabled={busy} onClick={replaceRemote}>{t.occupiedReplace}</button></p>
+                <p><button onClick={openGitImport}>{t.occupiedImport}</button>{' '}<button disabled={busy} onClick={replaceRemote}>{t.occupiedReplace}</button></p>
               )}
               {view.hold && <p><Link href="/import">{t.toImport}</Link>{' '}<button disabled={busy} onClick={importDone}>{t.importDone}</button></p>}
               <p>
@@ -134,9 +152,8 @@ export function ExportSettings() {
           <p><button disabled={busy} onClick={download}>{t.download}</button></p>
           {exported && (
             <p>
-              <button onClick={() => saveFile('orbit-export.json', JSON.stringify(exported))}>{t.downloadJson}</button>
+              <small>{t.downloadHint}</small><br />
               {Object.entries(exported.files).map(([path, content]) => <span key={path}>{' '}<button onClick={() => saveFile(path.split('/').pop()!, content)}>{path}</button></span>)}
-              <br /><small>{t.downloadHint}</small>
             </p>
           )}
           <p><Link href="/import">{text.import.open}</Link></p>

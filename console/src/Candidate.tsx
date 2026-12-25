@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, saveDraft } from './api.ts';
 import { IssueList } from './Issues.tsx';
-import { markMultiline, shortDigest, withSecrets, type Candidate, type Issue, type ModuleInfo, type Topology } from './lib.ts';
+import { dropLostEdits, markMultiline, shortDigest, withSecrets, type Candidate, type Issue, type ModuleInfo, type Topology } from './lib.ts';
 import { Link, navigate } from './nav.tsx';
 import { text } from './text.ts';
 
@@ -10,7 +10,7 @@ const version = (v: Candidate['versions'][number]['current'], none: string) => (
 const masked = () => typeof CSS !== 'undefined' && CSS.supports('-webkit-text-security', 'disc');
 
 /** Что получится и что ввести; onSave бросает ошибку, если черновик не сохранён. */
-export function CandidateView({ data, onSave }: { data: Omit<Candidate, 'versions'> & Partial<Pick<Candidate, 'versions'>>; onSave: (topology: Topology) => Promise<void> }) {
+export function CandidateView({ data, onSave, disabled }: { disabled?: boolean; data: Omit<Candidate, 'versions'> & Partial<Pick<Candidate, 'versions'>>; onSave: (topology: Topology) => Promise<void> }) {
   const [issues, setIssues] = useState<Issue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -77,7 +77,7 @@ export function CandidateView({ data, onSave }: { data: Omit<Candidate, 'version
       )}
       {error && <p role="alert">{error}</p>}
       {issues.length > 0 && <IssueList issues={issues} />}
-      <p><button type="submit" disabled={busy || data.errors.length > 0}>{t.save}</button></p>
+      <p><button type="submit" disabled={busy || disabled || data.errors.length > 0}>{t.save}</button></p>
     </form>
   );
 }
@@ -103,7 +103,7 @@ function RollbackTo({ id }: { id: string }) {
     try {
       const [c, modules] = await Promise.all([api<Candidate>(`/api/revisions/${id}/candidate`, 'POST'), api<ModuleInfo[]>('/api/modules')]);
       // n пересоздаёт форму: введённые значения не переживают новый расчёт
-      const warnings = saved ? c.warnings.filter((w) => !w.includes('правки будут потеряны')) : c.warnings;
+      const warnings = saved ? dropLostEdits(c.warnings) : c.warnings;
       setData((old) => ({ candidate: { ...c, warnings, secrets: markMultiline(c.secrets, modules) }, n: (old?.n ?? 0) + 1 }));
     } catch (e) {
       setData(null);
