@@ -8,10 +8,10 @@ shopt -s inherit_errexit
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 TPL="$SCRIPT_DIR/templates"
 ROOT=${ORBIT_INSTALL_ROOT:-/opt/orbit}
-# TODO(M8): опубликовать образ Orbit в реестре и подставить настоящий адрес
-DEFAULT_ORBIT_IMAGE="registry.example.invalid/orbit/orbit:latest"
+# В архиве релиза рядом лежит полная ссылка на образ этой версии по digest; в клоне репозитория файла нет
+IMAGE_REF="$SCRIPT_DIR/orbit-image.ref"
 
-ORBIT_DOMAIN="" KOMODO_DOMAIN="" ADMIN_ALLOW="" ACME_EMAIL="" TLS_CERT="" TLS_KEY="" TLS_CA="" ACME_STAGING="" ORBIT_IMAGE_FILE="" ORBIT_IMAGE="$DEFAULT_ORBIT_IMAGE"
+ORBIT_DOMAIN="" KOMODO_DOMAIN="" ADMIN_ALLOW="" ACME_EMAIL="" TLS_CERT="" TLS_KEY="" TLS_CA="" ACME_STAGING="" ORBIT_IMAGE_FILE="" ORBIT_IMAGE=""
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
@@ -26,7 +26,7 @@ usage() {
   --acme-staging            выпуск на staging Let's Encrypt (проверка на VPS; сертификат не доверенный)
   --tls-cert <файл> --tls-key <файл>   свой сертификат и ключ (PEM) вместо ACME
   --tls-ca <файл>           корневой сертификат УЦ (PEM), если свой сертификат выдан непубличным УЦ
-  --orbit-image <образ>     образ Orbit (по умолчанию $DEFAULT_ORBIT_IMAGE)
+  --orbit-image <образ>     образ Orbit (по умолчанию образ этого релиза)
   --orbit-image-file <tar>  загрузить образ из файла (docker save) после установки Docker; тег из --orbit-image или из вывода docker load
 Недостающие параметры спрашиваются в терминале.
 USAGE
@@ -70,6 +70,15 @@ ask() { # ask VAR "вопрос"
   [ -t 0 ] || die "не задан параметр для $var, а терминала нет"
   read -r -p "$2: " answer
   printf -v "$var" '%s' "$answer"
+}
+
+retry() { # retry команда...: соединения с CDN рвутся, повтор продолжает скачивание с уже полученных слоёв
+  local i
+  for i in 1 2 3 4 5; do
+    "$@" && return 0
+    [ "$i" = 5 ] || { log "Сбой скачивания (попытка $i из 5), повтор через $((i * 10)) с"; sleep $((i * 10)); }
+  done
+  return 1
 }
 
 valid_domain() { [[ $1 =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}$ ]]; }
@@ -167,6 +176,14 @@ server_name() {
 
 # ---------------------------------------------------------------- проверки и параметры
 check_os
+# Установка уже завершалась: compose, образы и ingress с тех пор меняет Orbit (обновления Komodo и Orbit, смена ingress). Перерендер откатил бы
+# Core на уже обновлённой базе и потерял образ Orbit, поэтому повтор только запускает то, что установлено. Метка Gatus ставилась последней и раньше.
+INSTALLED=""
+if [ -e "$ROOT/.orbit-installed" ] || [ -e "$ROOT/gatus/.orbit-installed" ]; then INSTALLED=1; fi
+if [ -z "$INSTALLED" ] && [ -z "$ORBIT_IMAGE" ] && [ -z "$ORBIT_IMAGE_FILE" ]; then
+  [ -r "$IMAGE_REF" ] || die "образ Orbit не задан: install.sh запущен не из архива релиза (нет orbit-image.ref), задайте --orbit-image или --orbit-image-file"
+  ORBIT_IMAGE=$(<"$IMAGE_REF")
+fi
 ask ORBIT_DOMAIN "Домен Orbit"
 ask KOMODO_DOMAIN "Домен Komodo"
 ask ADMIN_ALLOW "Адреса администратора (IP/CIDR через запятую)"
@@ -174,7 +191,7 @@ valid_domain "$ORBIT_DOMAIN" || die "некорректный домен Orbit: 
 valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo: $KOMODO_DOMAIN"
 [ "$ORBIT_DOMAIN" != "$KOMODO_DOMAIN" ] || die "домены Orbit и Komodo должны различаться"
 [[ $ADMIN_ALLOW =~ ^[0-9a-fA-F:./,]+$ ]] || die "некорректный список --admin-allow: $ADMIN_ALLOW"
-[[ $ORBIT_IMAGE =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "некорректный образ: $ORBIT_IMAGE"
+[ -z "$ORBIT_IMAGE" ] || [[ $ORBIT_IMAGE =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "некорректный образ: $ORBIT_IMAGE"
 [ -z "$ACME_EMAIL" ] || [[ $ACME_EMAIL =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "некорректный --acme-email: $ACME_EMAIL"
 
 [ -z "$ORBIT_IMAGE_FILE" ] || [ -r "$ORBIT_IMAGE_FILE" ] || die "не читается --orbit-image-file: $ORBIT_IMAGE_FILE"
@@ -190,21 +207,19 @@ if [ -n "$ORBIT_IMAGE_FILE" ]; then
   log "Загрузка образа Orbit из $ORBIT_IMAGE_FILE"
   loaded=$(docker load -i "$ORBIT_IMAGE_FILE") || die "docker load не удался"
   printf '%s\n' "$loaded"
-  if [ "$ORBIT_IMAGE" = "$DEFAULT_ORBIT_IMAGE" ]; then
+  if [ -z "$ORBIT_IMAGE" ]; then
     # --orbit-image не задан: берём тег из вывода docker load
     ORBIT_IMAGE=$(printf '%s\n' "$loaded" | sed -n 's/^Loaded image: //p' | tail -n1)
     [ -n "$ORBIT_IMAGE" ] || die "в образе нет тега: задайте --orbit-image"
     [[ $ORBIT_IMAGE =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "некорректный тег образа: $ORBIT_IMAGE"
   fi
   docker image inspect "$ORBIT_IMAGE" >/dev/null 2>&1 || die "после docker load нет образа $ORBIT_IMAGE: проверьте --orbit-image"
+elif [ -z "$INSTALLED" ] && ! docker image inspect "$ORBIT_IMAGE" >/dev/null 2>&1; then
+  log "Скачивание образа Orbit"
+  retry docker pull "$ORBIT_IMAGE" || die "не удалось скачать образ Orbit $ORBIT_IMAGE. Проверьте доступ к реестру и повторите установщик: повтор безопасен"
 fi
 ensure_openssl
 command -v ss >/dev/null || die "нет команды ss (пакет iproute2)"
-
-# Установка уже завершалась: compose, образы и ingress с тех пор меняет Orbit (обновления Komodo и Orbit, смена ingress). Перерендер откатил бы
-# Core на уже обновлённой базе и потерял образ Orbit, поэтому повтор только запускает то, что установлено. Метка Gatus ставилась последней и раньше.
-INSTALLED=""
-if [ -e "$ROOT/.orbit-installed" ] || [ -e "$ROOT/gatus/.orbit-installed" ]; then INSTALLED=1; fi
 
 OWN_INGRESS=1
 if [ -n "$INSTALLED" ]; then
@@ -263,30 +278,37 @@ SERVER_NAME=$(server_name)
 ACME_SERVER=""
 [ "$CERT_MODE" != acme_http01 ] || { ACME_SERVER=letsencrypt; [ -z "$ACME_STAGING" ] || ACME_SERVER=letsencrypt_test; }
 VARS=(
-  [ORBIT_DOMAIN]=$ORBIT_DOMAIN [ADMIN_ALLOW]=$ADMIN_ALLOW [KOMODO_DOMAIN]=$KOMODO_DOMAIN [ORBIT_IMAGE]=$ORBIT_IMAGE
+  [ORBIT_DOMAIN]=$ORBIT_DOMAIN [ADMIN_ALLOW]=$ADMIN_ALLOW [KOMODO_DOMAIN]=$KOMODO_DOMAIN
   [DB_PASSWORD]=$DB_PASSWORD [WEBHOOK_SECRET]=$WEBHOOK_SECRET [JWT_SECRET]=$JWT_SECRET
   [BOOTSTRAP_PASSWORD]=$BOOTSTRAP_PASSWORD [HOSTNAME]=$SERVER_NAME
-  [SERVER_NAME]=$SERVER_NAME [CERT_MODE]=$CERT_MODE [ACME_EMAIL]=$ACME_EMAIL [ACME_SERVER]=$ACME_SERVER
-  [LISTEN6_443]=${V6:+"listen [::]:443 ssl;"} [IPV6]=$IPV6
-  [ALLOW]=$(allow_lines) [ORBIT_CA_ENV]="" [ORBIT_CA_VOLUME]=""
+  [LISTEN6_443]=${V6:+"listen [::]:443 ssl;"}
+  [ALLOW]=$(allow_lines)
   [SSL_CERT]=/etc/nginx/certs/fullchain.pem [SSL_KEY]=/etc/nginx/certs/privkey.pem
 )
 
 # Свой корень УЦ: Orbit (Node) доверяет ему при запросах к Komodo через NODE_EXTRA_CA_CERTS
 if [ -n "$TLS_CA" ]; then
   install -D -m 644 "$TLS_CA" "$ROOT/orbit/ca/ca.pem"
-  VARS[ORBIT_CA_ENV]="      NODE_EXTRA_CA_CERTS: /ca/ca.pem"
-  VARS[ORBIT_CA_VOLUME]="      - ./ca/ca.pem:/ca/ca.pem:ro"
 fi
 
 if [ -z "$INSTALLED" ]; then
   (umask 077; render "$TPL/komodo.compose.env" > "$ROOT/komodo/compose.env")
   render "$TPL/komodo.compose.yaml" > "$ROOT/komodo/ferretdb.compose.yaml"
-  render "$TPL/orbit.compose.yaml" > "$ROOT/orbit/compose.yaml"
+  # compose Orbit рендерит сам образ Orbit: тот же рендер использует обновление контроллера
+  ORBIT_ARGS=(--image "$ORBIT_IMAGE" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" --server-name "$SERVER_NAME"
+    --cert-mode "$CERT_MODE" --acme-email "$ACME_EMAIL" --acme-server "$ACME_SERVER")
+  [ -z "$TLS_CA" ] || ORBIT_ARGS+=(--ca)
+  [ "$IPV6" = 1 ] || ORBIT_ARGS+=(--no-ipv6)
+  docker run --rm "$ORBIT_IMAGE" node server/src/cli/render-controller-orbit.ts "${ORBIT_ARGS[@]}" > "$ROOT/orbit/compose.yaml" || die "не удалось отрендерить compose Orbit"
 fi
 # ---------------------------------------------------------------- Komodo
+dck() { docker compose -p komodo -f "$ROOT/komodo/ferretdb.compose.yaml" --env-file "$ROOT/komodo/compose.env" "$@"; }
+if [ -z "$INSTALLED" ]; then
+  log "Скачивание образов Komodo"
+  retry dck pull --policy missing || die "Komodo: не удалось скачать образы Komodo, FerretDB и PostgreSQL. Проверьте доступ к реестрам и повторите установщик: повтор безопасен"
+fi
 log "Запуск Komodo"
-docker compose -p komodo -f "$ROOT/komodo/ferretdb.compose.yaml" --env-file "$ROOT/komodo/compose.env" up -d
+dck up -d
 
 # ---------------------------------------------------------------- ingress и сертификат
 # nginx и acme.sh контроллера: экземпляр модуля ingress-nginx в /opt/orbit/ingress (проект orbit-ingress).
@@ -322,6 +344,8 @@ if [ "$OWN_INGRESS" = 1 ]; then
 
     # prepare: самоподписанная пара на 1 день для доменов без сертификата (nginx без неё не стартует);
     # reload: nginx -t и перезагрузка, затем при ACME выпуск настоящего сертификата тем же скриптом (путь один, что и у Orbit)
+    log "Скачивание образов nginx и acme.sh"
+    (cd "$INGRESS" && retry docker compose -p orbit-ingress pull --policy missing) || die "ingress: не удалось скачать образы nginx и acme.sh. Проверьте доступ к реестру и повторите установщик: повтор безопасен"
     log "Запуск nginx${ACME_SERVER:+ и выпуск сертификата ($ACME_SERVER)}"
     (
       cd "$INGRESS"
@@ -361,7 +385,7 @@ else
   # скачивание отдельно от запуска: при сбое ни один контейнер стека не создаётся
   log "Скачивание образов Gatus и пробы"
   # --policy missing: образы, уже лежащие локально, не запрашиваются, и сбой реестра им не мешает
-  (cd "$GATUS" && docker compose -p orbit-gatus pull --policy missing) || die "gatus: не удалось скачать образы Gatus и пробы; стек Gatus не запускался, Orbit уже запущен. Проверьте доступ к ghcr.io и повторите установщик: он продолжит установку"
+  (cd "$GATUS" && retry docker compose -p orbit-gatus pull --policy missing) || die "gatus: не удалось скачать образы Gatus и пробы; стек Gatus не запускался, Orbit уже запущен. Проверьте доступ к ghcr.io и повторите установщик: повтор безопасен, он продолжит установку"
   log "Запуск Gatus и пробы"
   (cd "$GATUS" && docker compose -p orbit-gatus up -d) || die "gatus: не удалось запустить стек"
   touch "$GATUS/.orbit-installed"

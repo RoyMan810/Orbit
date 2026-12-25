@@ -110,7 +110,8 @@ describe('installer', () => {
 
   it('все поля @@KEY@@ шаблонов определены в VARS установщика', () => {
     const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
-    for (const name of readdirSync(templates)) {
+    // orbit.compose.yaml рендерит не bash, а render-controller-orbit.ts (свой тест рядом с CLI)
+    for (const name of readdirSync(templates).filter((n) => n !== 'orbit.compose.yaml')) {
       for (const [, key] of read(name).matchAll(/@@([A-Z0-9_]+)@@/g)) {
         expect(sh, `${name}: @@${key}@@`).toMatch(new RegExp(`\\[${key}\\]=`));
       }
