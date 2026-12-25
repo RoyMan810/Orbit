@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
+import { markInterruptedProcedures } from '../journal.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
 import { setSetting } from '../setup/index.ts';
@@ -311,6 +312,8 @@ describe('ежемесячная проверка', () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
     db.prepare("DELETE FROM drafts WHERE id = 'applied'").run();
     expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key']);
+    db.prepare("DELETE FROM settings WHERE key = 'telegram.chat_id'").run();
+    expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key', 'no_telegram']);
   });
 });
 
@@ -522,6 +525,36 @@ describe('восстановление', () => {
     calls.length = 0;
     await (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'try' }, 'admin')).done;
     expect(calls.map((c) => c.job?.mode)).toEqual(['run', 'restore']);
+  });
+  it('окно обслуживания: открыто на restore и health, закрыто после успеха и сбоя; откат обновления своё не открывает', async () => {
+    const id = addCopy();
+    const windows = () => (db.prepare('SELECT scope, duration_minutes FROM maintenance_windows').all() as { scope: string; duration_minutes: number }[]).map((w) => ({ ...w }));
+    const open = [{ scope: '["service:main:test-bpanel.bpanel"]', duration_minutes: 90 }];
+    const seen: Record<string, unknown> = {};
+    handler = (_s, job) => {
+      seen[String(job.mode)] = windows();
+      return job.mode === 'run' ? { ok: true, file: 'main-svc-pre_restore-20261217T060000Z.tar.gz.age', bytes: 5, sha256: 'a'.repeat(64) } : { ok: true, files: [] };
+    };
+    const health = (ok: boolean) => async () => { seen.health = windows(); return { ok, detail: 'x' }; };
+    for (const ok of [true, false]) {
+      await (await startRestore(deps({ health: health(ok) }), { kind: 'backup', id }, { preRestore: 'required' }, 'admin')).done;
+      expect(seen).toEqual({ run: [], restore: open, health: open });
+      expect(windows()).toEqual([]);
+    }
+    await (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip', finish: health(true) }, 'admin')).done;
+    expect(seen).toMatchObject({ restore: [], health: [] });
+  });
+  it('перезапуск Orbit посреди восстановления закрывает его окно', async () => {
+    const id = addCopy();
+    handler = (_s, job) => (job.mode === 'run' ? { ok: true, file: 'main-svc-pre_restore-20261217T060000Z.tar.gz.age', bytes: 5, sha256: 'a'.repeat(64) } : { ok: true, files: [] });
+    const gate: { open?: () => void } = {};
+    const health = () => new Promise<{ ok: boolean; detail: string }>((r) => { gate.open = () => r({ ok: true, detail: '' }); });
+    const { done } = await startRestore(deps({ health }), { kind: 'backup', id }, { preRestore: 'skip' }, 'admin');
+    await vi.waitFor(() => expect(gate.open).toBeTypeOf('function'));
+    markInterruptedProcedures(db);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM maintenance_windows').get()).toEqual({ n: 0 });
+    gate.open!();
+    await done;
   });
   it('health не прошёл: процедура failed', async () => {
     const id = addCopy();

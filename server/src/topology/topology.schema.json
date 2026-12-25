@@ -263,9 +263,6 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "version": {
-            "type": "string"
-          },
           "auto_update": {
             "type": "boolean"
           },

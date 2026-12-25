@@ -46,7 +46,7 @@ export function Overview() {
           {d.risks.length > 0 && <ul>{d.risks.map((r) => <li key={r}>{r}</li>)}</ul>}
         </li>))}</ul> : <p>{text.drift.noAdopted}</p>} <Link href="/servers">{text.drift.toServers}</Link>
       <h3>{w.backups}</h3>
-      {failed.warns ? <p role="alert">{t.notLoaded}</p> : warns.length ? <ul>{warns.map((x, n) => <li key={n}>{x.message}{x.code === 'no_key' && <> <Link href="/settings">{w.toSettings}</Link></>}</li>)}</ul> : <p>{w.none}</p>} <Link href="/backups">{w.toBackups}</Link>
+      {failed.warns ? <p role="alert">{t.notLoaded}</p> : warns.length ? <ul>{warns.map((x, n) => <li key={n}>{x.message}{(x.code === 'no_key' || x.code === 'no_telegram') && <> <Link href="/settings">{w.toSettings}</Link></>}</li>)}</ul> : <p>{w.none}</p>} <Link href="/backups">{w.toBackups}</Link>
       <h3>{w.updates}</h3>
       {mods.filter(needsDecision).flatMap((m) => m.pending.map((u) => <p key={`${m.module}${u.id}`} role="alert"><strong>{m.module} (#{u.id}): {w.needsDecision}</strong></p>))}
       <p>{failed.mods ? t.notLoaded : avail ? w.updatesAvail(avail) : w.noUpdates} <Link href="/updates">{w.toUpdates}</Link></p>

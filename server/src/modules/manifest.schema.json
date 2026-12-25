@@ -117,6 +117,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 60, "description": "Название роли в единственном числе для сообщений, например «Панель Remnawave»" },
         "description": { "type": "string", "description": "Описание роли для интерфейса" },
         "stack": {
           "type": "object",
@@ -208,6 +209,16 @@
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
         "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
         "placement": { "enum": ["link-from", "has-backup"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; has-backup (ADR 0007): на серверы, где у роли есть backup, и на контроллер; вручную не назначается" },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["volumes", "secrets"],
+          "description": "Тома с данными и секреты, привязанные к ним (ADR 0009): если том есть, а секрета нет, план отклоняется",
+          "properties": {
+            "volumes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }, "description": "Полные имена томов Docker, как их создаёт Docker Compose (<проект>_<том>, если у тома нет name)" },
+            "secrets": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты из stack.secrets роли, без которых данные не прочитать" }
+          }
+        },
         "migrates_on_start": { "type": "boolean", "description": "Роль мигрирует БД при старте: откат образа без восстановления БД невозможен (ADR 0007)" },
         "backup": {
           "type": "object",
@@ -249,6 +260,7 @@
     }
   },
   "properties": {
+    "title": { "type": "string", "minLength": 1, "maxLength": 60, "description": "Название модуля для сообщений, например «Remnawave»" },
     "id": { "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "description": "Идентификатор модуля, kebab-case; совпадает с именем каталога" },
     "version": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$", "description": "semver" },
     "roles": {

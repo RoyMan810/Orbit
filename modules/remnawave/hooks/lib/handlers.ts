@@ -275,7 +275,10 @@ export const health: Handler = async (input, deps) => {
         if (r.status !== 200) return fail(`Подписка ${MONITOR_USER}: HTTP ${r.status} (${b})`);
         const working = hasWorkingConfigs(r.body);
         if (working === null) return fail(`Подписка ${MONITOR_USER}: ответ не Xray JSON (${b})`);
-        return working ? ok(`Подписка ${MONITOR_USER} содержит рабочие конфигурации (${b})`) : fail(`Подписка ${MONITOR_USER} отвечает 200, но содержит только заглушки (${b})`);
+        if (working) return ok(`Подписка ${MONITOR_USER} содержит рабочие конфигурации (${b})`);
+        // CR-53: без нод подписке нечего отдать, это порядок установки, а не сбой страницы
+        if (!(await c.listNodes(token)).some((n) => n.isConnected)) return { status: 'degraded', message: `Подписка ${MONITOR_USER} отвечает, но подключённых нод в панели пока нет: рабочих конфигураций не будет до их запуска (${b})` };
+        return fail(`Подписка ${MONITOR_USER} отвечает 200, но содержит только заглушки (${b})`);
       } catch (e) {
         errors.push(`${b}: ${(e as Error).message}`);
       }

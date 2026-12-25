@@ -79,7 +79,7 @@ wait_komodo() { # wait_komodo ожидаемая_версия
         a=$(containers_state $ids); sleep "$STABLE"
         # shellcheck disable=SC2086
         b=$(containers_state $ids)
-        if [ "$a" = "$b" ] && ! printf '%s\n' "$b" | grep -qv '^running '; then return 0; fi
+        if [ "$a" = "$b" ] && ! grep -qv '^running ' <<<"$b"; then return 0; fi
       fi
     fi
     sleep 2; i=$((i + 2))
@@ -107,7 +107,8 @@ km() { # km backup|restore
   fi
   rc=$?
   rm -f "$envf"
-  [ "$rc" -eq 0 ] && ! sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -q 'ERROR' || return 1
+  # лог читается напрямую: в канале ранний выход grep убивал sed, и под pipefail ERROR в большом логе считался успехом
+  [ "$rc" -eq 0 ] && ! grep -q 'ERROR' "$log" || return 1
   # restore возвращает rc 0 и при испорченной коллекции (стенд): успех только когда Restored N совпадает с Backed up N по каждой коллекции
   [ "$1" = backup ] || { local b; b=$(kmcounts "$SNAP/km-backup.log" 'Backed up'); [ -n "$b" ] && [ "$b" = "$(kmcounts "$log" Restored)" ]; }
 }

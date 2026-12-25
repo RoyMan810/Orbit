@@ -7,7 +7,7 @@ import type { KomodoStack, StackApi, StackConfig } from '../komodo/client.ts';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';
 import { capabilityProvider, grantNeeds, grantScopes, placedRoles, variableName } from '../render/context.ts';
 import { renderTopology, type ImagePin, type RenderedStack } from '../render/render.ts';
-import { adminSecretNames, markerRevs } from '../topology/secrets.ts';
+import { adminSecretNames, markerRevs, maskDeadman } from '../topology/secrets.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { adoptedStacks, adoptionSteps, type AdoptedStack, type DiscoveredServer } from '../adoption/stacks.ts';
 import { firewallStep } from '../firewall/step.ts';
@@ -18,6 +18,8 @@ import { monitoringSteps, roleSecretsStep } from '../monitoring/step.ts';
 import type { Regrant } from '../monitoring/role-secrets.ts';
 import { servicePermissionsStep, type ServicePermissions } from './service-permissions.ts';
 import { unifiedDiff } from './diff.ts';
+import { checkPlan, type LostSecret } from './checks.ts';
+import type { AdoptedPin } from '../adoption/stacks.ts';
 
 export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'stack.adopt' | 'stack.release' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token' | 'topology.save';
 
@@ -68,7 +70,11 @@ export interface PlanInput {
   /** Стеки, созданные Orbit при принятии установок. */
   adoptedStacks?: AdoptedStack[];
   /** Принятые стеки, версию которых закрепил Orbit (файл закрепления входит в file_paths). */
-  adoptedPins?: Record<string, unknown>;
+  adoptedPins?: Record<string, AdoptedPin>;
+  /** Имена и id серверов Komodo; нет: наличие серверов не проверяется. */
+  servers?: string[];
+  /** Существующие тома ролей с data по серверам (collectVolumes); null: не прочитаны. */
+  volumes?: Record<string, Set<string> | null>;
   /** Итоги последнего обнаружения по серверам. */
   discovered?: Record<string, DiscoveredServer>;
   /** Последний результат хука health по имени стека; не ok = в плане повторная проверка. */
@@ -88,14 +94,17 @@ export interface PlanInput {
   /** Закреплённые версии образов (image_pins); подменяют строки из images.lock. */
   pins?: ImagePin[];
   /** План строит процедура обновления модуля: версия из закрепления выкатывается с бэкапом pre_update, предупреждения о закреплении не нужны. */
-  viaUpdate?: boolean;
+  viaUpdate?: string[];
 }
 
 /** Ошибка модуля, найденная при построении плана (определённая, не «исход неизвестен»). */
 export class PlanError extends Error {
-  constructor(message: string) {
+  /** Секреты, значения которых можно ввести через POST /api/plan/secrets. */
+  secrets?: LostSecret[];
+  constructor(message: string, secrets?: LostSecret[]) {
     super(message);
     this.name = 'PlanError';
+    this.secrets = secrets;
   }
 }
 
@@ -227,6 +236,10 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const needs = grantNeeds(registry, st.module, role);
   const regrant = new Map((input.regrant ?? []).map((x) => [x.variable, x.phase]));
   const granted = new Set(needs.map((n) => n.secret));
+  // шаги недоступного сервера отбрасываются: общий секрет должна выпустить первая доступная роль
+  const claim = (v: string) => {
+    if (!Object.hasOwn(input.unreachable ?? {}, st.server)) scheduled.add(v);
+  };
   const missing = spec.secrets?.filter((s, i) => !adminSecrets.has(s) && !granted.has(s) && !spec.core_secrets?.includes(s) && !komodo.variables.includes(st.secrets[i]) && !scheduled.has(st.secrets[i])) ?? [];
   // grant: Variable потребителя ещё нет; поставщик раньше по orderStacks, его wire уже в плане выше
   const all = placedRoles(input.topology, registry);
@@ -236,7 +249,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     const prov = capabilityProvider(all, registry, n.capability, st.server);
     if (!prov?.moduleId) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но возможность "${n.capability}" никто не предоставляет`);
     if (!registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
-    scheduled.add(variable);
+    claim(variable);
     // Variable одна на модуль: scopes объединяются по всем размещённым ролям модуля с тем же секретом
     const scopes = grantScopes(all, registry, st.module, n);
     steps.push(
@@ -250,7 +263,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   }
   for (const s of missing) {
     const name = st.secrets[spec.secrets!.indexOf(s)];
-    scheduled.add(name);
+    claim(name);
     steps.push(mk('variable.create', name, `Создать секретную Variable ${name} (значение выдаёт хук install, в плане его нет)`, { data: { name, secret: s } }));
   }
 
@@ -541,6 +554,7 @@ export function buildPlan(input: PlanInput): Plan {
   const warnings: string[] = [...adoption.warnings];
   for (const [server, info] of Object.entries(input.firewall ?? {})) {
     const r = firewallStep(topology, server, info, adoption.keepRules(server));
+    if (r.refused) throw new PlanError(r.refused);
     warnings.push(...r.warnings);
     if (!r.step) continue;
     const at = steps.findIndex((x) => x.server === server && isLate(x));
@@ -566,6 +580,7 @@ export function buildPlan(input: PlanInput): Plan {
       if (roleOf(st, registry).migrates_on_start) for (const s of steps) if (s.stack === st.name && (s === hit || s.kind === 'stack.deploy')) s.dangerous = true;
     }
   }
+  warnings.push(...checkPlan(input, want, steps, scheduled));
   // недоступный сервер не останавливает план остальных; план сверяется с Komodo, поэтому шаги вернутся, когда сервер ответит
   const down = input.unreachable ?? {};
   const dropped = (x: Step) => Object.hasOwn(down, x.server) && !CORE_ONLY.has(x.kind);
@@ -590,7 +605,7 @@ export function buildPlan(input: PlanInput): Plan {
         stack: 'orbit',
         kind: 'topology.save',
         summary: `Сохранить настройки Orbit: ${paths.join(', ')}`,
-        diff: unifiedDiff(pretty(before), pretty(next), 'применено', 'черновик'),
+        diff: unifiedDiff(...(maskDeadman(before, next).map((t) => pretty(t!)) as [string, string]), 'применено', 'черновик'),
         restarts: [],
         dangerous: false,
       });

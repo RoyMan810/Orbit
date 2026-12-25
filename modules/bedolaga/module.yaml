@@ -1,11 +1,13 @@
 # Модуль bedolaga: бот Telegram Bedolaga (с PostgreSQL и Redis) и веб-кабинет. Отклонения и хуки: README.md
 id: bedolaga
+title: Bedolaga
 version: 1.0.0
 config_schema: config_schema.json
 images: images.lock
 compatibility: compat.yaml
 roles:
   bot:
+    title: Бот Bedolaga
     description: Бот Bedolaga, PostgreSQL и Redis одним стеком по docker-compose.local.yml; веб-сервер бота только на 127.0.0.1
     restart_dangerous: true
     # Бот мигрирует БД (Alembic) при старте, пути отката нет (ADR 0007)
@@ -17,6 +19,8 @@ roles:
       files: [data, uploads]
       compare_files: [.env]
       stop: [remnawave_bot]
+    # пароль БД задаётся при инициализации тома. Имена <project_name>_<том>: у томов compose нет name; postgres_data — том прежней версии PostgreSQL, его читает сторож
+    data: {volumes: [bedolaga_postgres18_data, bedolaga_postgres_data], secrets: [POSTGRES_PASSWORD]}
     expose: {port: {config_key: web_api_port, default: 8080}, kind: webhook, domain_key: bot}
     checks: templates/checks/bot.yaml.hbs
     # хук health проверяет webhook через Bot API токеном бота (CR-30)
@@ -26,6 +30,8 @@ roles:
     requires:
       # токен панели выдаёт хук grant модуля remnawave (CR-22); права из docs/m3/research-bedolaga.md, «Права токена панели для бота»
       - capability: remnawave.api
+        # значение remnawave_min из compat.yaml
+        min: 3.0.0
         secret: REMNAWAVE_API_KEY
         scopes: [users:*, internal-squads:*, external-squads:*, nodes:*, hwid-user-devices:*, subscription-page-configs:*, hosts:read, subscriptions:read, system:read, bandwidth-stats:read, connections:read, config-profiles:read, subscription-request-history:read]
     stack:
@@ -44,6 +50,7 @@ roles:
       files:
         - {template: templates/bot.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   cabinet:
+    title: Кабинет Bedolaga
     description: Веб-кабинет Bedolaga (готовый образ, nginx внутри); /api/ на своём домене ingress направляет в бот
     checks: templates/checks/cabinet.yaml.hbs
     expose:

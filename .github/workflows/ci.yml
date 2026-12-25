@@ -9,11 +9,12 @@ permissions:
   contents: read
 
 jobs:
+  # имя задачи не менять: на нём держится защита main
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -21,4 +22,25 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
+      - run: npm run build
+      # тот же скрипт считает теги в images.yml: поломка должна быть видна до тега
+      - run: node .github/images.ts
+      # SC2148: часть скриптов это фрагменты без shebang (их запускает Orbit), разбираются как bash.
+      # Эталоны golden генерируются из шаблонов: SC2041 (цикл по одному домену) и SC2154 (rc внутри trap) там ложные.
+      # SC2010 в orbit-backup.sh: правка файла сменила бы тег образа бэкапа, имена копий заданы самим скриптом.
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          git ls-files -z '*.sh' ':!:*/test/golden*' ':!:modules/backup/orbit-backup.sh' | xargs -0 shellcheck -S warning -e SC2148
+          shellcheck -S warning -e SC2010 modules/backup/orbit-backup.sh
+          git ls-files -z '*/test/golden*.sh' | xargs -0 shellcheck -S warning -e SC2148,SC2041,SC2154
       - run: npm audit --audit-level=high
+
+  # только сборка, без публикации: публикует images.yml
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: docker build --platform linux/amd64 .
+      - run: docker build --platform linux/amd64 modules/monitoring-gatus/probe
+      - run: docker build --platform linux/amd64 modules/backup

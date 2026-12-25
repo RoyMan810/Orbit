@@ -7,12 +7,13 @@ import type { FastifyInstance } from 'fastify';
 import { saveVariable } from '../apply/apply.ts';
 import { appliedTopology } from '../backup/run.ts';
 import { runScript } from '../firewall/host.ts';
-import { finishProcedure, startProcedure } from '../journal.ts';
+import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import type { EnvParam } from '../modules/registry.ts';
 import { variableName } from '../render/context.ts';
 import type { ClientFactory } from '../servers.ts';
 import type { Topology } from '../topology/types.ts';
 import { adoptedHealth, claimModule, closeWindow, DEFAULT_WINDOW_MIN, openWindow, UpdateRefusal, type Deployed, type UpdateDeps } from '../updates/module-update.ts';
+import { effectiveVersions } from '../updates/pins.ts';
 import { msg, shellQuote as q } from '../util.ts';
 import { isOwnEnv, noteEnv } from './drift.ts';
 import { adoptedStacks, discoverySalt, readAdoptedEnv, writeAdoptedEnv } from './stacks.ts';
@@ -128,14 +129,14 @@ export function startEnv(d: UpdateDeps, p: Prepared, author: string): { id: numb
   const release = claimModule(d.db, p.module);
   // значения секретов в подробности не попадают
   const id = startProcedure(d.db, 'adopted.env', author, { stack: p.plan.stack, server: p.plan.server, project: p.plan.project, params: Object.keys(p.set), diff: p.plan.steps[0].diff });
-  const done = execute(d, p).then(
+  const done = execute(d, p, author).then(
     ({ state, detail }) => { finishProcedure(d.db, id, state === 'ok' ? 'succeeded' : state, detail || undefined); },
     (e: unknown) => { finishProcedure(d.db, id, 'unknown', `исход неизвестен: ${msg(e)}`); },
   ).finally(release);
   return { id, done };
 }
 
-async function execute(d: UpdateDeps, p: Prepared): Promise<Deployed> {
+async function execute(d: UpdateDeps, p: Prepared, author: string): Promise<Deployed> {
   const { install, set } = p;
   const c = { role: install.role, main: install.live!.main, healthy: install.live!.healthy };
   const change: Change = {
@@ -172,6 +173,8 @@ async function execute(d: UpdateDeps, p: Prepared): Promise<Deployed> {
     const secret = (name: string) => !!p.params.find((x) => x.name === name)?.secret;
     noteEnv(d.db, install, set);
     writeAdoptedEnv(d.db, install.stack, Object.fromEntries(Object.entries(set).map(([k, v]) => [k, secret(k) ? null : v])));
+    // в тексте плана значения секретов заменены на «(новый секрет)»
+    addRevision(d.db, author, `Принятая установка ${install.stack}: изменены параметры ${Object.keys(set).join(', ')}`, { diff: p.plan.steps[0].diff }, { topology: appliedTopology(d.db)!, versions: effectiveVersions(d.db, d.registry) });
     for (const [k, v] of Object.entries(set)) {
       // текст ошибки Komodo не пересказывается: в нём может оказаться значение
       if (secret(k)) await saveVariable(d.client, variableName(p.module, k), v).catch(() => { r.detail = [r.detail, `${k} записан на сервере, но не сохранён в Komodo: повторите сохранение`].filter(Boolean).join('; '); });

@@ -14,7 +14,7 @@ export const EXTERNAL_INGRESS = 'external';
 /** Запись принятого compose-проекта: приходит готовой из обнаружения, Console её не собирает. */
 export interface AdoptedEntry { project: string; run_directory: string; files: string[]; level: 'observe' | 'manage'; roles: Record<string, unknown> }
 export interface TServer { id: string; address?: string; roles: string[]; ingress?: string; adopted?: AdoptedEntry[]; adopted_static?: { role: string; root: string }[]; role_config?: Record<string, Record<string, unknown>> }
-export interface TModule { version?: string; auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
+export interface TModule { auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
 export interface TLink { id: string; kind: 'cascade'; from: string; to: string; outbound: 'vless' | 'hysteria2'; bridge_port: number; expected_exit_ip: string; thresholds?: Thresholds; service_user?: string }
 export interface Thresholds { failure?: number; success?: number }
 export interface TMonitoring { points?: string[]; interval_seconds?: number; thresholds?: Thresholds }
@@ -534,3 +534,72 @@ export const setDomain = (t: Topology, key: string, value: string): Topology =>
 
 /** Непустые строки текста без пробелов по краям. */
 export const parseLines = (s: string): string[] => s.split('\n').map((x) => x.trim()).filter(Boolean);
+
+export interface RevisionDiffView {
+  /** Unified diff (применение, параметры принятой установки). */
+  diffs: string[];
+  rows: { key: string; value: string | string[] }[];
+  /** Неизвестная форма: показывается как есть. */
+  raw?: string;
+}
+
+const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string');
+const fmtValue = (v: unknown): string =>
+  v === null || v === '' || (Array.isArray(v) && !v.length) ? '—' : typeof v === 'boolean' ? (v ? 'да' : 'нет') : isStrings(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : String(v);
+
+/** Поле diff ревизии (строка JSON): unified diff отдельно, остальное строками «было → стало»; ничего не отбрасывается. */
+export function revisionDiff(source: string): RevisionDiffView {
+  const out: RevisionDiffView = { diffs: [], rows: [] };
+  let data: unknown;
+  try {
+    data = JSON.parse(source);
+  } catch {
+    return { ...out, raw: source };
+  }
+  if (!isObj(data)) return { ...out, raw: source };
+  // обновление модуля пишет from и to соседними полями
+  const pair = 'from' in data && 'to' in data;
+  for (const [key, v] of Object.entries(data)) {
+    if (pair && (key === 'from' || key === 'to')) continue;
+    if ((key === 'topology' || key === 'diff') && typeof v === 'string') {
+      if (v) out.diffs.push(v);
+    } else if (isObj(v) && Object.keys(v).length === 2 && 'from' in v && 'to' in v) out.rows.push({ key, value: `${fmtValue(v.from)} → ${fmtValue(v.to)}` });
+    else out.rows.push({ key, value: isStrings(v) ? v : fmtValue(v) });
+  }
+  if (pair) out.rows.push({ key: 'version', value: `${fmtValue(data.from)} → ${fmtValue(data.to)}` });
+  return out;
+}
+
+export interface CandidateSecret { module: string; path: string[]; name: string; /** Многострочное поле по схеме (PEM). */ multiline?: boolean }
+type Version = { tag: string; digest: string };
+/** Ответ POST /api/revisions/:id/candidate. */
+export interface Candidate {
+  topology: Topology;
+  errors: Issue[];
+  secrets: CandidateSecret[];
+  versions: { module?: string; stack?: string; image: string; revision: Version | null; current: Version | null }[];
+  warnings: string[];
+}
+
+/** Помечает секреты, для которых схема модуля задаёт textarea: в однострочном поле PEM теряет переводы строк. */
+export function markMultiline(secrets: CandidateSecret[], modules: ModuleInfo[]): CandidateSecret[] {
+  return secrets.map((s) => {
+    let node: unknown = modules.find((m) => m.id === s.module)?.config_schema;
+    for (const k of s.path) node = isObj(node) ? (isObj(node.properties) && Object.hasOwn(node.properties, k) ? node.properties[k] : node.additionalProperties) : undefined;
+    return { ...s, multiline: isObj(node) && node['ui:widget'] === 'textarea' };
+  });
+}
+
+/** Копия топологии с введёнными секретами в modules[module].config по path; исходная не меняется. */
+export function withSecrets(t: Topology, secrets: CandidateSecret[], values: string[]): Topology {
+  const out = structuredClone(t);
+  secrets.forEach((s, i) => {
+    // только по собственным ключам: path с __proto__ или constructor не дотянется до прототипов
+    if (!Object.hasOwn(out.modules, s.module)) return;
+    let node: unknown = (out.modules[s.module].config ??= {});
+    for (const k of s.path.slice(0, -1)) node = isObj(node) && Object.hasOwn(node, k) ? node[k] : undefined;
+    const last = s.path[s.path.length - 1];
+    if (isObj(node) && last !== '__proto__' && last !== 'constructor') node[last] = values[i];
+  });
+  return out;
+}

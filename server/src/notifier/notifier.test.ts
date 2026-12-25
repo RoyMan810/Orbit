@@ -16,23 +16,32 @@ const json = (body: object, status = 200) => new Response(JSON.stringify(body), 
 const ok = () => json({ ok: true, result: {} });
 
 describe('тексты', () => {
-  const open = { incident_id: 5, object: 'service:ru1:remnawave.node', title: 'Нода ru1 <в панели>', message: 'Нода не подключена', location: 'ctl', started_at: '2026-03-04T05:06:00Z' };
+  const open = { incident_id: 5, object: 'service:ru-1:remnawave.node', title: 'Нода ru1 <в панели>', message: 'Нода не подключена', location: 'ctl', started_at: '2026-03-04T05:06:00Z' };
   it('открытие: что, где, причина, время в поясе читателя, ссылка; значения экранированы', () => {
-    expect(formatMessage('incident.open', { ...open, skipped: [{ check_title: 'C1' }, { check_title: 'C1' }, { check_title: 'C2' }] }, 'orbit.test')).toBe([
-      '🔴 <b>Инцидент #5: remnawave.node на сервере ru1</b>', '',
-      '<b>Что сломалось:</b> Нода ru1 &lt;в панели&gt;', '<b>Причина:</b> Нода не подключена', '<b>Точки наблюдения:</b> ctl',
-      '<b>Начало:</b> <tg-time unix="1772600760" format="dt">04.03.2026 05:06 UTC</tg-time>', '',
-      '<b>Не проверяется из-за этого инцидента:</b>', '• C1', '• C2', '',
-      '<a href="https://orbit.test/incidents/5">Открыть инцидент в Orbit</a>',
+    expect(formatMessage('incident.open', { ...open, skipped: [{ check_title: 'C1' }, { check_title: 'C1' }, { check_title: 'C2' }], count_7d: 2 }, 'orbit.test', { 'remnawave.node': 'Нода Remnawave' })).toBe([
+      '<b>[ОТКРЫТ] 🔴 Нода Remnawave не работает</b>', '',
+      '<code>Инцидент:</code> <a href="https://orbit.test/incidents/5">#5</a>', '<code>Сервер:  </code> <b>ru-1</b>', '<code>Сервис:  </code> Нода Remnawave',
+      '<code>Проверка:</code> Нода ru1 &lt;в панели&gt;', '<code>Причина: </code> Нода не подключена', '<code>Видно с: </code> ctl',
+      '<code>Начало:  </code> <tg-time unix="1772600760" format="dt">04.03.2026 05:06 UTC</tg-time>', '<code>Частота: </code> 2-й раз за 7 дней',
+      '<code>Ссылки:  </code> <a href="https://orbit.test/incidents/5">инцидент</a> · <a href="https://orbit.test/journal">журнал</a>', '',
+      '<b>Не проверяется из-за этого инцидента</b>', '<blockquote>• C1', '• C2</blockquote>',
+      '#инцидент #ru_1 #remnawave',
     ].join('\n'));
-    expect(formatMessage('incident.open', open)).not.toContain('Открыть');
+    expect(formatMessage('incident.open', open)).not.toMatch(/href|Ссылки/);
+    expect(formatMessage('incident.open', open)).toContain('remnawave.node не работает'); // без названия виден идентификатор
     expect(esc('a<b>&"c')).toBe('a&lt;b&gt;&amp;&quot;c');
   });
   it('закрытие: длительность; снятая проверка не выдаётся за восстановление', () => {
     const closed = { ...open, closed_at: '2026-03-04T06:11:00Z', duration_s: 3900 };
-    expect(formatMessage('incident.close', closed)).toMatch(/^🟢 <b>Инцидент #5 закрыт[^]*Длительность:<\/b> 1 ч 5 мин[^]*Начало[^]*Конец/);
-    expect(formatMessage('incident.close', { ...closed, reason: 'проверка снята' })).toMatch(/^⚪[^]*Почему закрыт:<\/b> проверка снята/);
+    expect(formatMessage('incident.close', closed)).toMatch(/^<b>\[ЗАКРЫТ\] ✅ remnawave\.node снова работает[^]*Начало[^]*Конец[^]*Длилось: *<\/code> <b>1 ч 5 мин/);
+    expect(formatMessage('incident.close', { ...closed, reason: 'проверка снята' })).toMatch(/^<b>\[ЗАКРЫТ\] ⚪ remnawave\.node: инцидент закрыт[^]*Почему: *<\/code> проверка снята/);
     expect([45, 180, 3900, 7200].map(formatDuration)).toEqual(['45 с', '3 мин', '1 ч 5 мин', '2 ч']);
+  });
+  it('применение: по стеку одна строка, файлы вместе', () => {
+    const at = { server: 'main', stack: 'main-panel' };
+    const t = formatMessage('config.applied', { steps: [{ ...at, summary: 'Записать новый файл a.yaml', file: 'a.yaml' }, { ...at, summary: 'Записать новый файл b.env', file: 'b.env' }, { ...at, summary: 'Запустить стек main-panel' }] });
+    expect(t).toContain('<blockquote>• main-panel: файлы a.yaml, b.env; Запустить стек main-panel</blockquote>');
+    expect(t).toContain('#конфигурация #main');
   });
   it('любое сообщение короче 4096 знаков, теги закрыты, данные не дают своей разметки', () => {
     const x = '<b>&"😀'.repeat(1500);
@@ -40,10 +49,10 @@ describe('тексты', () => {
     const p = {
       incident_id: 1, object: x, title: x, message: x, location: x, started_at: '2026-03-04T05:06:00Z', closed_at: '2026-03-04T05:07:00Z', duration_s: 60, reason: x, cause: { incident_id: 2, object: x, title: x },
       skipped: many.map((check_title) => ({ check_title })), server: x, level: x, error: x, file: x, bytes: 1, seconds: 1, files: many.map((name) => ({ name, same: false })), moved: many, regrant: many,
-      module: x, image: x, current: x, tag: x, from: x, to: x, result: 'needs_restore', backup_id: 1, warnings: many, komodo: x, orbit: x, topic: x, summary: x,
+      module: x, image: x, current: x, tag: x, from: x, to: x, result: 'needs_restore', backup_id: 1, warnings: many, komodo: x, orbit: x, topic: x, steps: [],
     };
-    const kinds = ['incident.open', 'incident.reopen', 'incident.close', 'incident.absorbed', 'config.applied', 'backup.failed', 'backup.no_external', 'backup.ok', 'backup.verify', 'backup.restore', 'update.available', 'update.refused', 'update.result', 'controller.update', 'test', 'other'];
-    for (const [kind, over] of [...kinds.map((k) => [k, {}] as const), ['config.applied', { steps: many }] as const, ['controller.update', { steps: many.map((step) => ({ step, ok: false })) }] as const]) {
+    const kinds = ['incident.open', 'incident.reopen', 'incident.close', 'incident.absorbed', 'config.applied', 'backup.failed', 'backup.no_external', 'backup.ok', 'backup.verify', 'backup.restore', 'update.available', 'update.refused', 'update.result', 'controller.update', 'export.failed', 'export.ok', 'test', 'other'];
+    for (const [kind, over] of [...kinds.map((k) => [k, {}] as const), ['config.applied', { steps: many.flatMap((x) => [{ server: x, stack: x, summary: x }, { server: x, stack: x, summary: x, file: x }]) }] as const, ['controller.update', { steps: many.map((step) => ({ step, ok: false })) }] as const]) {
       const t = formatMessage(kind, { ...p, ...over }, 'orbit.test');
       const tags = [...t.matchAll(/<(\/?)([a-z-]+)[^>]*>/g)];
       const stack: string[] = [];
@@ -104,7 +113,7 @@ describe('очередь', () => {
     setSetting(db, 'telegram.topic_backups', '12');
     setSetting(db, 'telegram.topic_updates', '13');
     const kinds = ['incident.close', 'backup.failed', 'update.available', 'controller.update', 'config.applied'];
-    for (const k of kinds) enqueue(db, k, { started_at: '2026-03-04T05:00:00Z' });
+    for (const k of kinds) enqueue(db, k, { started_at: '2026-03-04T05:00:00Z', steps: [] });
     for (let i = 0; i < kinds.length; i++) { await n.tick(); advance(1000); }
     expect(kinds.map((_, i) => thread(i))).toEqual([11, 12, 13, 13, 7]);
     setSetting(db, 'telegram.topic_updates', '');
@@ -244,6 +253,7 @@ describe('очередь', () => {
     await n.tick();
     expect(getSetting(db, 'telegram.chat_id')).toBe('-100777');
     expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body)).chat_id).toBe('-100777');
+    expect((db.prepare('SELECT diff FROM revisions ORDER BY id DESC LIMIT 1').get() as { diff: string }).diff).toContain('-100777');
     expect(rows()[0].sent_at).not.toBeNull();
   });
 

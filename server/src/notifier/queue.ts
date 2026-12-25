@@ -1,10 +1,11 @@
 // Очередь уведомлений Telegram (ТЗ 12.2): таблица notify_queue, цикл раз в 1 с.
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
+import { addRevision } from '../journal.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { appliedTopology } from '../topology/types.ts';
 import { createTelegram, scrubToken, TelegramError, type TelegramFetch } from './telegram.ts';
-import { formatMessage } from './texts.ts';
+import { formatMessage, type Names } from './texts.ts';
 import { readToken } from './token.ts';
 import { isTopicError, markTopic, topicId, topicOf } from './topics.ts';
 
@@ -26,6 +27,7 @@ export interface NotifierOptions {
   config: Pick<Config, 'secretsDir'>;
   log: Logger;
   fetch?: TelegramFetch;
+  names?: Names;
 }
 
 export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promise<void> } {
@@ -69,7 +71,7 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
       const tg = createTelegram(token, o.fetch);
       let topic = topicId(o.db, topicOf(row.kind));
       const payload = JSON.parse(row.payload) as { incident_id?: number };
-      const text = formatMessage(row.kind, payload, controllerDomain());
+      const text = formatMessage(row.kind, payload, controllerDomain(), o.names);
       // закрытие, повторное открытие и поглощение отвечают на последнее сообщение об открытии этого инцидента
       const incident = row.kind.startsWith('incident.') ? payload.incident_id : undefined;
       const opened = incident === undefined ? undefined
@@ -93,8 +95,11 @@ export function startNotifier(o: NotifierOptions): { stop(): void; tick(): Promi
           if (!(e instanceof TelegramError)) return fail('внутренняя ошибка', backoff);
           if (e.httpStatus === 429) return fail(e.message, (e.retryAfter ?? 1) * 1000);
           if (e.httpStatus === 400 && e.migrateTo && String(e.migrateTo) !== chat) {
+            const from = chat;
             chat = String(e.migrateTo);
             setSetting(o.db, 'telegram.chat_id', chat);
+            // ревизия: новый chat_id должен попасть в экспорт
+            addRevision(o.db, 'notifier', 'Настройки: чат Telegram стал супергруппой', { chat_id: { from, to: chat } });
             continue; // повтор в новый чат
           }
           if (topic && isTopicError(e)) {

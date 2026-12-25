@@ -126,6 +126,7 @@ usre='"([^"]*)",pid=([0-9]+)'
 ss -H -tlnp | while read -r _ _ _ addr _ users; do
   port=${addr##*:}
   [ "$port" = 80 ] || [ "$port" = 443 ] || continue
+  # shellcheck disable=SC1007  # намеренно присваиваются пустые строки
   proc= cid=
   if [[ $users =~ $usre ]]; then
     proc=${BASH_REMATCH[1]}
@@ -273,6 +274,7 @@ printf '%s\n' "$web" | while IFS=$'\t' read -r src _ directive root _; do
   dir=$ROOT$root
   if [ "$src" != host ]; then
     # путь внутри контейнера переводится в путь хоста по самому длинному монтированию
+    # shellcheck disable=SC1007  # намеренно присваиваются пустые строки
     dir= best=0
     while IFS=$'\t' read -r cid from to; do
       [ "$cid" = "$src" ] && [[ $root/ == "${to%/}"/* ]] && [ ${#to} -gt $best ] || continue

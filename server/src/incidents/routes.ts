@@ -157,7 +157,7 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
     const unknown = scope.find((x) => !known.has(x));
     if (unknown) return reply.code(400).send({ error: 'unknown_scope', message: `Неизвестный объект окна: ${unknown}. Допустимы server:<id>, link:<id>, service:<сервер>:<модуль>.<роль> из применённой топологии.` });
     const startsAt = new Date(b.starts_at).toISOString();
-    const r = db.prepare('INSERT INTO maintenance_windows (title, starts_at, duration_minutes, repeat, scope, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    const r = db.prepare('INSERT INTO maintenance_windows (title, starts_at, duration_minutes, repeat, scope, created_at, admin) VALUES (?, ?, ?, ?, ?, ?, 1)')
       .run(String(b.title ?? ''), startsAt, dur!, repeat, JSON.stringify(scope), now().toISOString());
     const id = Number(r.lastInsertRowid);
     addRevision(db, req.session?.username ?? 'unknown', `Окно обслуживания #${id} добавлено`, { window: { id, starts_at: startsAt, duration_minutes: dur, repeat, scope } });

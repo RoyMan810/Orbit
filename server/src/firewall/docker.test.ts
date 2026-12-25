@@ -121,9 +121,17 @@ describe('шаг плана и проверка снаружи', () => {
     expect(closedPorts(s('nftables'))).toEqual([]);
   });
   it('отказ не мешает остальным правилам', () => {
-    const r = firewallStep(t, 'main', { ...info(docker({ backend: 'nftables' })), desired: [{ port: 443, proto: 'tcp', from: null, tag: 'i' }] });
+    const r = firewallStep(t, 'main', { ...info(docker({ backend: null })), desired: [{ port: 443, proto: 'tcp', from: null, tag: 'i' }] });
     expect(r.step!.data).not.toHaveProperty('docker');
-    expect(r.warnings.join()).toContain('не закрыты');
+    expect(r.warnings.join()).toContain('не определён');
+  });
+  it('nftables с суффиксом драйвера тоже отклоняется', () => {
+    expect(firewallStep(t, 'main', info(docker({ backend: 'nftables+firewalld' }))).refused).toContain('nftables');
+  });
+  it('nftables: шага нет, отказ с причиной (CR-52)', () => {
+    const r = firewallStep(t, 'main', info(docker({ backend: 'nftables' })));
+    expect(r.step).toBeUndefined();
+    expect(r.refused).toContain('daemon.json');
   });
   it('закрытый порт ожидается закрытым, даже если правило UFW открывает его всем; адрес мониторинга из разрешённых не проверяется', () => {
     const f: FirewallInfo = { ...info(docker()), desired: [{ port: 8080, proto: 'tcp', from: null, tag: 'i' }], close: closeList(t, 'main') };

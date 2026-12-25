@@ -72,7 +72,7 @@ describe('пометка перевыпуска ключей потребите�
 describe('итог восстановления', () => {
   it('говорит, какие ключи будут перевыпущены и что нужен план', () => {
     const text = formatMessage('backup.restore', { server: 'main', ok: true, regrant: ['bot.web на main (REMNAWAVE_API_KEY)'] });
-    expect(text).toContain('Ключи будут перевыпущены:</b> bot.web на main (REMNAWAVE_API_KEY)');
+    expect(text).toContain('Ключи будут перевыпущены</b>\n<blockquote>• bot.web на main (REMNAWAVE_API_KEY)');
     expect(text).toContain('Примените план');
   });
 });

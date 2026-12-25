@@ -179,6 +179,14 @@ describe('заданное Orbit', () => {
     expect(driftOf(db, registry, topo('observe'))[0].items).toEqual([]);
   });
 
+  it('принятие пропавшего закрепления пишет ревизию со снимком', async () => {
+    writeAdoptedPin(db, STACK, { image: PANEL, tag: '3.4.11', digest: OLD });
+    await new Promise((r) => setTimeout(r, 5));
+    const d = await check();
+    expect((await accept(d, d.items.find((i) => i.id === 'pin')!)).statusCode).toBe(200);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM revisions WHERE versions IS NOT NULL').get()).toEqual({ n: 1 });
+  });
+
   it('UFW: чужие правила принимаются, правила Orbit возвращает план, применение Orbit расхождением не становится', async () => {
     ufwOut = '';
     await check();

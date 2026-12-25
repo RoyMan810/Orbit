@@ -20,6 +20,8 @@ import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
+import { effectiveVersions } from '../updates/pins.ts';
+import { maskDeadman } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
@@ -568,12 +570,13 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
     // прежде всего фиксируем применённое состояние: оно нужно следующему плану
     const next = appliedAfter(d.topology, d.applied, plan.skipped_servers ?? [], registry);
-    const before = d.applied ? JSON.stringify(d.applied, null, 2) : '';
-    const after = JSON.stringify(next, null, 2);
+    const [was, now] = maskDeadman(d.applied, next);
+    const before = was ? JSON.stringify(was, null, 2) : '';
+    const after = JSON.stringify(now, null, 2);
     db.prepare(
       'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
     ).run('applied', JSON.stringify(next), d.author, new Date().toISOString());
-    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) });
+    addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) }, { topology: next, versions: effectiveVersions(db, registry) });
   }
   // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
   // monitoring === null: мониторинга в топологии нет (точек нет), строки gatus убираются; undefined: применение без мониторинга (тесты)
@@ -591,7 +594,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
   if (status === 'succeeded' && record && plan.steps.length) {
-    enqueue(db, 'config.applied', { steps: plan.steps.map((s) => s.summary) });
+    enqueue(db, 'config.applied', { steps: plan.steps.map((s) => ({ server: s.server, stack: s.stack, summary: s.summary.replace(` (стек ${s.stack})`, ''), ...(s.kind === 'file.write' ? { file: s.id.slice(`${s.stack}:file.write:`.length) } : {}) })) });
   }
   emit({ type: 'done', status, ...(error ? { error } : {}) });
   return status;

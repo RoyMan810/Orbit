@@ -22,7 +22,7 @@ export const isMarker = (x: unknown): x is SecretMarker => isObj(x) && x.$secret
 
 /**
  * writeOnly-поля схемы на любой глубине: properties всегда, additionalProperties-словарь по ключам из данных.
- * shortcut: $ref, allOf/oneOf и массивы не обходятся; добавить, когда схема модуля начнёт их использовать.
+ * $ref, allOf/oneOf и массивы не обходятся: writeOnly там отклоняется при загрузке модуля (writeOnlyProblems).
  */
 export function secretFields(schema: Record<string, unknown>, data: unknown, path: string[] = []): SecretField[] {
   const out: SecretField[] = [];
@@ -40,7 +40,7 @@ export function secretFields(schema: Record<string, unknown>, data: unknown, pat
 
 /**
  * Все writeOnly-поля схемы без данных (для проверки при загрузке манифеста): properties и additionalProperties.
- * shortcut: $ref, allOf/oneOf не обходятся (как в secretFields).
+ * $ref, allOf/oneOf не обходятся (как в secretFields).
  */
 export function writeOnlyInSchema(schema: Record<string, unknown>, path: string[] = []): { path: string[]; schema: Record<string, unknown> }[] {
   const out: { path: string[]; schema: Record<string, unknown> }[] = [];
@@ -54,11 +54,53 @@ export function writeOnlyInSchema(schema: Record<string, unknown>, path: string[
   return out;
 }
 
+// ключи, под которыми лежат имена свойств (не ключевые слова), и ключи, под которыми лежат данные (не схемы)
+const NAME_MAPS = new Set(['properties', 'patternProperties', 'definitions', '$defs', 'dependencies']);
+const DATA_KEYS = new Set(['default', 'const', 'enum', 'examples']);
+const REF_KEYS = ['$ref', '$dynamicRef', '$recursiveRef'];
+
+function scanSchema(schema: unknown, seen: Set<unknown>, withData: boolean) {
+  const unseen: string[] = [];
+  const notBoolean: string[] = [];
+  const refs: { at: string; target: unknown }[] = [];
+  const walk = (node: unknown, path: string[]) => {
+    if (Array.isArray(node)) return node.forEach((x, i) => walk(x, [...path, String(i)]));
+    if (!isObj(node)) return;
+    const at = path.join('.') || '(корень)';
+    if ('writeOnly' in node && typeof node.writeOnly !== 'boolean') notBoolean.push(at);
+    if (node.writeOnly === true && !seen.has(node)) unseen.push(at);
+    for (const k of REF_KEYS) if (k in node) refs.push({ at, target: node[k] });
+    for (const [k, v] of Object.entries(node)) {
+      if (!withData && DATA_KEYS.has(k)) continue;
+      if (NAME_MAPS.has(k) && isObj(v)) for (const [name, sub] of Object.entries(v)) walk(sub, [...path, k, name]);
+      else walk(v, [...path, k]);
+    }
+  };
+  walk(schema, []);
+  return { unseen, notBoolean, refs };
+}
+
+/**
+ * Способы, которыми секрет ушёл бы от маскировки. `seen`: поля, найденные writeOnlyInSchema.
+ * `unseen`: пути `writeOnly: true` вне `seen`; `other`: прочие ошибки схемы.
+ */
+export function writeOnlyProblems(schema: unknown, seen: Set<unknown> = new Set()): { unseen: string[]; other: string[] } {
+  let r = scanSchema(schema, seen, false);
+  // $ref может указывать внутрь default и других данных: тогда это тоже схема
+  if (r.refs.length) r = scanSchema(schema, seen, true);
+  const other = r.notBoolean.map((at) => `writeOnly в ${at} должно быть true или false`);
+  for (const { at, target } of r.refs) {
+    if (typeof target !== 'string' || !target.startsWith('#')) other.push(`$ref в ${at}: допустимы только ссылки внутри схемы (#/…)`);
+    else if (seen.size || r.unseen.length) other.push(`$ref в ${at} вместе с writeOnly в схеме: ссылка увела бы секрет из-под маскировки, опишите поле без $ref`);
+  }
+  return { unseen: r.unseen, other };
+}
+
 /** Имя секрета: путь полей в UPPER_SNAKE (всё, кроме [A-Za-z0-9], заменяется на `_`). */
 export const secretName = (path: string[]): string => path.join('_').replace(/[^A-Za-z0-9]+/g, '_').toUpperCase();
 
-const getAt = (o: Record<string, unknown>, path: string[]): unknown => path.reduce<unknown>((a, k) => (isObj(a) ? a[k] : undefined), o);
-function setAt(o: Record<string, unknown>, path: string[], v: unknown) {
+export const getAt = (o: Record<string, unknown>, path: string[]): unknown => path.reduce<unknown>((a, k) => (isObj(a) ? a[k] : undefined), o);
+export function setAt(o: Record<string, unknown>, path: string[], v: unknown) {
   const parent = getAt(o, path.slice(0, -1));
   if (!isObj(parent)) return;
   if (v === undefined) delete parent[path.at(-1)!];
@@ -126,6 +168,13 @@ export function sealSecrets(merged: Topology, writes: SecretWrite[], failed: Sec
     setAt(out.modules[w.moduleId].config!, w.path, isMarker(old) ? old : undefined);
   }
   return out;
+}
+
+/** Топологии для текста различий: deadman_url секрет, виден только факт изменения. */
+export function maskDeadman(before: Topology | null, after: Topology): [Topology | null, Topology] {
+  const url = (t: Topology | null) => t?.notifications?.deadman_url;
+  const mask = <T extends Topology | null>(t: T, note = ''): T => (url(t) ? { ...t!, notifications: { ...t!.notifications, deadman_url: `***${note}` } } : t);
+  return [mask(before), mask(after, url(before) === url(after) ? '' : ' (изменён)')];
 }
 
 /** Метки смены секретов топологии: `<модуль>/<имя секрета>` → rev. */

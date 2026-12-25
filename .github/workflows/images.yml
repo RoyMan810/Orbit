@@ -1,0 +1,111 @@
+# Публикация образов пробы и бэкапа в ghcr.io по тегу images-<N> (ADR 0009).
+# Тег образа = 12 знаков sha256 исходников, уже опубликованный тег не перезаписывается.
+name: images
+
+on:
+  push:
+    tags: ['images-*']
+  # Только для первой публикации: запуск вручную с тега images-<N>, если обычный запуск получил от ghcr.io отказ
+  workflow_dispatch:
+    inputs:
+      first_publish:
+        description: Пакета в ghcr.io ещё нет, отказ в доступе при проверке считать отсутствием образа
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# два тега подряд не должны публиковать один образ одновременно
+concurrency: images
+
+jobs:
+  # сторонний код из npm работает только здесь, без права записи в реестр
+  hashes:
+    runs-on: ubuntu-latest
+    outputs:
+      probe_tag: ${{ steps.src.outputs.probe_tag }}
+      probe_sha: ${{ steps.src.outputs.probe_sha }}
+      backup_tag: ${{ steps.src.outputs.backup_tag }}
+      backup_sha: ${{ steps.src.outputs.backup_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Коммит тега входит в main
+        run: |
+          [[ "$GITHUB_REF" == refs/tags/images-* ]] || { echo "::error::Запускать только с тега images-<N>"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Коммит $GITHUB_SHA не входит в main: публикуется только слитый код"; exit 1; }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: npm ci --ignore-scripts
+      - name: Хеши исходников
+        id: src
+        run: |
+          out=$(node .github/images.ts)
+          echo "$out" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: hashes
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Вход в ghcr.io
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Сборка и публикация
+        shell: bash # с pipefail: сбой inspect перед jq не должен выглядеть как чужая метка
+        env:
+          PROBE_TAG: ${{ needs.hashes.outputs.probe_tag }}
+          PROBE_SHA: ${{ needs.hashes.outputs.probe_sha }}
+          BACKUP_TAG: ${{ needs.hashes.outputs.backup_tag }}
+          BACKUP_SHA: ${{ needs.hashes.outputs.backup_sha }}
+          FIRST_PUBLISH: ${{ inputs.first_publish }}
+        run: |
+          publish() { # имя, тег, полный хеш, каталог
+            ref="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/orbit-$1:$2"
+            absent=''
+            if out=$(docker buildx imagetools inspect "$ref" 2>&1); then
+              label=$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}' | jq -r ".config.Labels[\"orbit.$1.sha256\"] // empty")
+              if [ "$label" != "$3" ]; then
+                echo "::error::$ref уже есть, но его метка orbit.$1.sha256 ('$label') не равна ожидаемой $3. Образ не перезаписывается: проверьте, кто его опубликовал, и удалите эту версию пакета"
+                return 1
+              fi
+              state='уже опубликован'
+            elif grep -qiE 'not found|manifest unknown|name unknown' <<<"$out"; then
+              absent=1
+            elif grep -qiE 'denied|403' <<<"$out"; then
+              # отказ не означает, что образа нет: так же выглядит пакет без доступа для этого репозитория
+              if [ "$FIRST_PUBLISH" != true ]; then
+                echo "$out" >&2
+                echo "::error::ghcr.io отказал в проверке $ref. Откройте список пакетов владельца. Пакета orbit-$1 нет: Actions, images, Run workflow, выберите этот тег и включите first_publish. Пакет есть: в его настройках, Manage Actions access, дайте репозиторию роль Write и перезапустите задачу"
+                return 1
+              fi
+              absent=1
+            else
+              echo "$out" >&2
+              echo "::error::Не удалось проверить $ref (сбой реестра?), перезапустите задачу"
+              return 1
+            fi
+            if [ -n "$absent" ]; then
+              # provenance выключен: с ним digest указывал бы на индекс с записью unknown/unknown, а нужен
+              # digest самого образа linux/amd64, пригодный для docker pull image@digest и закрепления в шаблонах
+              docker buildx build --platform linux/amd64 --provenance=false --push -t "$ref" \
+                --label "orbit.$1.sha256=$3" \
+                --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+                "$4"
+              state='опубликован'
+            fi
+            digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+            echo "- $state: \`$ref@$digest\`" >> "$GITHUB_STEP_SUMMARY"
+          }
+          publish probe "$PROBE_TAG" "$PROBE_SHA" modules/monitoring-gatus/probe
+          publish backup "$BACKUP_TAG" "$BACKUP_SHA" modules/backup

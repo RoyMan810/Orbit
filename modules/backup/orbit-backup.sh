@@ -121,13 +121,18 @@ tg_send() { # $1 файл копии; печатает JSON telegram
     i=$((i + 1))
     sum=$(sha256sum "$p" | cut -c1-16)
     # server, level и scope проверены схемой задания (латиница, цифры, дефис): экранировать нечего
-    cap="📦 <b>Бэкап: $server</b>
+    # вид как у сообщений Orbit (server/src/notifier/texts.ts); подписи выровнены пробелами вручную: printf считает байты, а не буквы
+    cap="<b>[КОПИЯ] 📦 Бэкап сервера $server</b>
 
-<b>Данные:</b> $what
-<b>Тип:</b> $type
-<b>Часть:</b> $i из $n
-<b>sha256 части:</b> <code>$sum</code>
-<b>sha256 архива:</b> <code>$whole</code>"
+<code>Сервер:</code> <b>$server</b>
+<code>Данные:</code> $what
+<code>Тип:   </code> $type
+<code>Часть: </code> $i из $n
+
+<b>Контрольные суммы SHA-256</b>
+<blockquote expandable>часть: <code>$sum</code>
+архив: <code>$whole</code></blockquote>
+#бэкап #$(printf %s "$server" | tr -c 'A-Za-z0-9' _)"
     tg_part "$p" "$cap" || { jq -nc --arg e "$tg_err" --argjson n "$n" --argjson t "$tg_topic_failed" '{status:"failed",parts:$n,error:$e} + (if $t then {topic_failed:true} else {} end)'; return; }
   done
   jq -nc --argjson n "$n" --argjson t "$tg_topic_failed" '{status:"sent",parts:$n} + (if $t then {topic_failed:true} else {} end)'

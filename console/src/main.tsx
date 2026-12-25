@@ -1,6 +1,7 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Journal } from './Journal.tsx';
+import { Rollback } from './Candidate.tsx';
 import { Servers } from './Servers.tsx';
 import { Adopt } from './Adopt.tsx';
 import { Topology } from './Topology.tsx';
@@ -52,6 +53,7 @@ function App() {
         {path === '/cascades' && <Cascades />}
         {path === '/settings' && <Settings />}
         {path === '/journal' && <Journal />}
+        {path.startsWith('/rollback/') && <Rollback key={path} id={path.slice('/rollback/'.length)} />}
         {path === '/servers' && <Servers />}
         {path === '/adopt' && <Adopt />}
         {path === '/topology' && <Topology />}

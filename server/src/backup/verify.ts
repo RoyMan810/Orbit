@@ -79,7 +79,7 @@ export function startVerifyScheduler(d: OpsDeps & { tickMs?: number }): { stop()
   return { stop: () => clearInterval(timer) };
 }
 
-export interface BackupWarning { code: 'no_key' | 'single_external' | 'no_external' | 'not_verified' | 'adopted_no_data'; server?: string; message: string }
+export interface BackupWarning { code: 'no_key' | 'no_telegram' | 'single_external' | 'no_external' | 'not_verified' | 'adopted_no_data'; server?: string; message: string }
 
 /** Предупреждения для Обзора (ТЗ 14.1, 14.2, 16): ключ, единственная внешняя копия, давняя проверка. */
 export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?: () => Date }): BackupWarning[] {
@@ -88,10 +88,11 @@ export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?:
   const w: BackupWarning[] = [];
   // без ключа бэкапы не запускаются: «предупреждений нет» было бы нечестным статусом даже до включения модуля backup
   if (!hasKey(d.db)) w.push({ code: 'no_key', message: 'Ключ не создан: бэкапы не запускаются.' });
+  if (!getSetting(d.db, 'telegram.chat_id')) w.push({ code: 'no_telegram', message: 'Telegram не настроен: сообщений об инцидентах нет, внешней копии бэкапов тоже.' });
   const applied = appliedTopology(d.db);
   for (const p of applied ? adoptedWithoutBackup(applied, d.registry) : []) w.push({ code: 'adopted_no_data', server: p.server.id, message: noBackupMessage(p) });
   if (!servers.length) return w;
-  const tg = applied?.backups?.telegram ?? true;
+  const tg = (applied?.backups?.telegram ?? true) && !!getSetting(d.db, 'telegram.chat_id'); // без чата копии в Telegram не уходят
   if (tg) w.push({ code: 'single_external', message: 'Внешняя копия только одна (Telegram), а он хранение не гарантирует. SFTP и S3 появятся в следующей версии.' });
   for (const server of servers) {
     const last = d.db.prepare("SELECT * FROM backups WHERE server = ? AND scope = 'service' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1").get(server) as (Copy & { telegram_status: string | null }) | undefined;

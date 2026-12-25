@@ -1,9 +1,11 @@
 # Модуль ingress-caddy: альтернатива ingress-nginx, один ingress на сервер (R3, R4). Документация и отклонения: README.md
 id: ingress-caddy
+title: Caddy
 version: 0.1.0
 config_schema: config_schema.json
 roles:
   ingress:
+    title: Веб-сервер Caddy
     description: Caddy в host-сети на 80/443, проксирует к службам на 127.0.0.1
     network_mode: host
     # Перезапуск ingress контроллера отрезает администратора от Orbit

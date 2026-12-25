@@ -43,6 +43,7 @@ while next; do
   line=${raw%$'\r'}
   whole=$raw$eol
   if [[ ! $line =~ $kvre ]]; then out+=$whole; continue; fi
+  # shellcheck disable=SC1007  # намеренно присваиваются пустые строки
   head=${BASH_REMATCH[1]} name=${BASH_REMATCH[3]} val=${BASH_REMATCH[4]} rest= re= multi=
   case $val in \"*) re=$dq ;; \'*) re=$sq ;; esac
   if [ -n "$re" ]; then

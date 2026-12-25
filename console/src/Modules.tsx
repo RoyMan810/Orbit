@@ -41,7 +41,6 @@ export function Modules() {
             {cur && (
               <>
                 <div>
-                  <label>{text.modules.version} <input value={cur.version ?? ''} onChange={(e) => setModule(m.id, { ...cur, version: e.target.value || undefined })} /></label>{' '}
                   <label><input type="checkbox" checked={!!cur.auto_update} onChange={(e) => setModule(m.id, { ...cur, auto_update: e.target.checked })} /> {text.modules.autoUpdate}</label>{' '}
                   <label><input type="checkbox" checked={!!cur.allow_latest} onChange={(e) => setModule(m.id, { ...cur, allow_latest: e.target.checked })} /> {text.modules.allowLatest}</label>
                 </div>

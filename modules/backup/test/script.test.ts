@@ -156,7 +156,7 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(log[0]).toContain('message_thread_id=7');
     expect(log[0]).toMatch(/\.tar\.gz\.age\.part\.000/);
     expect(log[2]).toMatch(/\.tar\.gz\.age\.part\.002/);
-    expect(log[2]).toContain('<b>Часть:</b> 3 из 3 <b>sha256 части:</b> <code>');
+    expect(log[2]).toContain('<code>Часть: </code> 3 из 3');
     expect(r.stdout + r.stderr).not.toContain('SECRET-TOKEN');
     expect(log.join('')).not.toContain('SECRET-TOKEN');
   });
@@ -198,7 +198,7 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
 
   it('подпись части содержит sha256 всего архива', () => {
     const { result } = run({ telegram: { enabled: true, chat_id: '-100' } }, {}, ['200|{}']);
-    expect(curlLog()[0]).toContain(`<b>sha256 архива:</b> <code>${result.sha256}</code>`);
+    expect(curlLog()[0]).toContain(`архив: <code>${result.sha256}</code>`);
   });
 
   it('бюджет времени отправки исчерпан: telegram failed, копия остаётся, ok=true, паузы нет', () => {

@@ -1,4 +1,6 @@
 import type { Db } from './db/index.ts';
+import type { Topology } from './topology/types.ts';
+import type { RevisionVersions } from './updates/pins.ts';
 
 export interface Revision {
   id: number;
@@ -6,6 +8,14 @@ export interface Revision {
   author: string;
   summary: string;
   diff: string;
+  /** Есть снимок топологии: к ревизии можно откатиться. */
+  can_rollback: boolean;
+}
+
+/** Что ревизия помнит для отката и экспорта. */
+export interface Snapshot {
+  topology: Topology;
+  versions: RevisionVersions;
 }
 
 export interface Procedure {
@@ -21,10 +31,18 @@ export interface Procedure {
 
 const now = () => new Date().toISOString();
 
-export function addRevision(db: Db, author: string, summary: string, diff: unknown = {}): number {
+/** deadman_url это секрет (ADR 0009): в снимок не попадает, откат берёт его из черновика. */
+function withoutSecrets(t: Topology): Topology {
+  if (!t.notifications?.deadman_url) return t;
+  const notifications = { ...t.notifications };
+  delete notifications.deadman_url;
+  return { ...t, notifications };
+}
+
+export function addRevision(db: Db, author: string, summary: string, diff: unknown = {}, snapshot?: Snapshot): number {
   const r = db
-    .prepare('INSERT INTO revisions (created_at, author, summary, diff) VALUES (?, ?, ?, ?)')
-    .run(now(), author, summary, JSON.stringify(diff));
+    .prepare('INSERT INTO revisions (created_at, author, summary, diff, topology, versions) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(now(), author, summary, JSON.stringify(diff), snapshot ? JSON.stringify(withoutSecrets(snapshot.topology)) : null, snapshot ? JSON.stringify(snapshot.versions) : null);
   return Number(r.lastInsertRowid);
 }
 
@@ -47,6 +65,8 @@ export function finishProcedure(db: Db, id: number, status: 'succeeded' | 'faile
 
 // Процедура, прерванная остановкой Orbit, имеет неизвестный исход (ТЗ 5): требуется сверка.
 export function markInterruptedProcedures(db: Db): number {
+  // у прерванного восстановления не выполнился finally: его окно обслуживания глушило бы инциденты дальше
+  db.prepare("DELETE FROM maintenance_windows WHERE id IN (SELECT json_extract(details, '$.window_id') FROM procedures WHERE kind = 'backup.restore' AND status = 'running')").run();
   const r = db
     .prepare("UPDATE procedures SET status = 'unknown', finished_at = NULL WHERE status = 'running'")
     .run();
@@ -55,7 +75,9 @@ export function markInterruptedProcedures(db: Db): number {
 
 export function listJournal(db: Db, limit = 50) {
   return {
-    revisions: db.prepare('SELECT * FROM revisions ORDER BY id DESC LIMIT ?').all(limit) as unknown as Revision[],
+    // полная топология каждой строки в список не отдаётся
+    revisions: (db.prepare('SELECT id, created_at, author, summary, diff, topology IS NOT NULL AS can_rollback FROM revisions ORDER BY id DESC LIMIT ?').all(limit) as unknown as Revision[])
+      .map((r) => ({ ...r, can_rollback: !!r.can_rollback })),
     procedures: db.prepare('SELECT * FROM procedures ORDER BY id DESC LIMIT ?').all(limit) as unknown as Procedure[],
   };
 }

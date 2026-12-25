@@ -76,8 +76,10 @@ valid_domain() { [[ $1 =~ ^([a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2
 
 # Порты 80/443 заняты не нашим nginx? (0 = заняты чужим)
 port_busy_by_other() {
-  if docker ps --filter name='^orbit-nginx$' --filter status=running -q | grep -q .; then return 1; fi
-  ss -ltnpH "( sport = :80 or sport = :443 )" | grep -q .
+  # без канала в grep -q: под pipefail его ранний выход при большом выводе менял бы результат
+  local out
+  if out=$(docker ps --filter name='^orbit-nginx$' --filter status=running -q) && [ -n "$out" ]; then return 1; fi
+  out=$(ss -ltnpH "( sport = :80 or sport = :443 )") && [ -n "$out" ]
 }
 
 install_docker() {
@@ -177,6 +179,12 @@ valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo
 
 [ -z "$ORBIT_IMAGE_FILE" ] || [ -r "$ORBIT_IMAGE_FILE" ] || die "не читается --orbit-image-file: $ORBIT_IMAGE_FILE"
 
+# ТЗ 11, CR-52: с бэкендом nftables и UFW контейнеры теряют выход в сеть. Поля нет в старом Docker или демон не отвечает: не отказ
+# значение бывает с суффиксом (nftables+firewalld)
+if command -v docker >/dev/null && [[ "$(docker info -f '{{.FirewallBackend.Driver}}' 2>/dev/null || true)" == nftables* ]]; then
+  die 'Docker работает с бэкендом nftables, он не поддерживается: уберите "firewall-backend": "nftables" из /etc/docker/daemon.json и перезагрузите сервер'
+fi
+
 install_docker
 if [ -n "$ORBIT_IMAGE_FILE" ]; then
   log "Загрузка образа Orbit из $ORBIT_IMAGE_FILE"
@@ -202,7 +210,7 @@ OWN_INGRESS=1
 if [ -n "$INSTALLED" ]; then
   log "Контроллер уже установлен: файлы не перерендериваются, параметры и --orbit-image не применяются (обновления и настройки в интерфейсе Orbit), только запуск"
   # ingress сменили на Caddy или его не ставили (порты 80/443 были заняты): nginx установщика не трогаем
-  if [ ! -e "$ROOT/ingress/.orbit-installed" ] || docker ps -a --filter name='^orbit-caddy$' -q | grep -q .; then OWN_INGRESS=0; fi
+  if [ ! -e "$ROOT/ingress/.orbit-installed" ] || { caddy=$(docker ps -a --filter name='^orbit-caddy$' -q) && [ -n "$caddy" ]; }; then OWN_INGRESS=0; fi
 elif port_busy_by_other; then
   OWN_INGRESS=0
   log "Порты 80/443 заняты:"

@@ -112,6 +112,13 @@ async function apply(set: Record<string, string>) {
 }
 
 describe.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0)('параметры .env', { timeout: 60_000 }, () => {
+  it('смена параметров создаёт ревизию со снимком, секрет в неё не попадает', async () => {
+    await apply({ IS_TELEGRAM_NOTIFICATIONS_ENABLED: 'true', TELEGRAM_BOT_TOKEN: TOKEN });
+    const rows = db.prepare('SELECT summary, diff, topology, versions FROM revisions WHERE topology IS NOT NULL').all();
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toContain(TOKEN);
+  });
+
   it('меняет только нужные строки, секрет не виден нигде, кроме Variable', async () => {
     const seen = (await app.inject({ url: URL })).json() as { params: object[] };
     expect(seen.params).toEqual([expect.objectContaining({ name: 'IS_TELEGRAM_NOTIFICATIONS_ENABLED', value: 'false', set: true }), expect.objectContaining({ name: 'TELEGRAM_BOT_TOKEN', value: null, set: true })]);
