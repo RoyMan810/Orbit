@@ -123,7 +123,7 @@ describe('monitoring-gatus: файлы', () => {
   });
   it('Dockerfile: базовые образы по digest, Xray копируется из официального образа', () => {
     const d = readFileSync(join(modDir, 'probe/Dockerfile'), 'utf8');
-    expect(d).toContain('FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818');
+    expect(d).toContain('FROM node:26-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e');
     expect(d).toContain('FROM ghcr.io/xtls/xray-core:26.11.9@sha256:9812e382e229e9ed63fd179bf1a4e3fe244c12ff3ae4fd8128745d79c87575ab AS xray');
     expect(d).toContain('COPY --from=xray /usr/local/bin/xray');
     expect(d).not.toMatch(/^FROM (?!\S+@sha256:[0-9a-f]{64}( AS \w+)?$)/m);

@@ -26,3 +26,7 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    # Remnawave 3.4.11 отдаёт VLESS в форме settings.vnext, а Xray 26.12.22 её не принимает: проба каскада перестала бы работать.
+    # Обновлять вручную, когда панель перейдёт на плоскую форму.
+    ignore:
+      - dependency-name: xtls/xray-core
