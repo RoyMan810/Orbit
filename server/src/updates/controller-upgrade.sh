@@ -2,7 +2,15 @@
 # Обновление контроллера (ТЗ 13, A13, ADR 0007): Komodo Core и periphery контроллера, затем Orbit.
 # Работает на хосте контроллера отдельным юнитом orbit-upgrade.service: юнит переживает перезапуск Core, periphery и Orbit, а после kill или
 # перезагрузки systemd запускает скрипт снова, и он продолжает с места обрыва (метка <каталог>/started, снимки в upgrade-tmp). Запускает Orbit: server/src/updates/controller.ts кладёт скрипт и upgrade.env в <каталог>.
-# Использование: controller-upgrade.sh <каталог>. upgrade.env: DO_KOMODO, CORE_VERSION, FROM_VERSION, CORE_IMAGE, PERIPHERY_IMAGE, KM_IMAGE (cli версии FROM_VERSION), DO_ORBIT, ORBIT_IMAGE, ORBIT_IMAGE_ID.
+# Использование: controller-upgrade.sh <каталог>.
+#
+# upgrade.env это контракт между версиями: пишет работающий (старый) Orbit, а при обновлении Orbit читает скрипт из НОВОГО образа.
+# Поэтому поля не переименовываются и не меняют смысл; новое поле необязательно и имеет значение по умолчанию.
+#   DO_KOMODO, DO_ORBIT        1 или 0, обязательны
+#   CORE_VERSION, FROM_VERSION, CORE_IMAGE, PERIPHERY_IMAGE, KM_IMAGE (cli версии FROM_VERSION): при DO_KOMODO=1
+#   ORBIT_IMAGE (образ:тег или образ:тег@digest), ORBIT_IMAGE_ID (.Id на этом контроллере): при DO_ORBIT=1
+#   ORBIT_COMPOSE_FILE         имя файла в <каталоге> с новым compose.yaml Orbit, отрендеренным новым образом;
+#                              по умолчанию пусто: в прежнем compose меняются только строки образа (так делали версии до 1.0)
 # Итог по шагам: <каталог>/result.json (тот же формат, что у controller-restore.sh). Шаги: dump, komodo, orbit.
 # Сбой шага возвращает прежний compose ТОЛЬКО этого шага; прежние успешные шаги остаются. Повтор безопасен: уже обновлённый шаг только проверяется.
 # Официальной страницы обновления Komodo 2.3.4 нет: процедура = смена image в compose, pull и up -d (docs/m6/research-komodo.md, раздел 3).
@@ -206,7 +214,11 @@ if [ "$DO_ORBIT" = 1 ]; then
     [ "$(docker image inspect -f '{{.Id}}' "$ORBIT_IMAGE" 2>/dev/null)" = "$ORBIT_IMAGE_ID" ] || fail orbit "образа $ORBIT_IMAGE с ожидаемым ID нет на хосте: ничего не менялось"
     has_image "$ORBIT_IMAGE" "$OC" || cp -p "$OC" "$OC.prev"
     base=$OC.prev; [ -e "$base" ] || base=$OC
-    sed "s|^\( *image: \).*|\1$ORBIT_IMAGE|" "$base" >"$OC.next" || fail orbit "не удалось подготовить compose"
+    if [ -n "${ORBIT_COMPOSE_FILE:-}" ]; then
+      cp "$DIR/$ORBIT_COMPOSE_FILE" "$OC.next" || fail orbit "не удалось подготовить compose"
+    else
+      sed "s|^\( *image: \).*|\1$ORBIT_IMAGE|" "$base" >"$OC.next" || fail orbit "не удалось подготовить compose"
+    fi
     has_image "$ORBIT_IMAGE" "$OC.next" || { rm -f "$OC.next"; fail orbit "в compose нет строки image"; }
     # переменная ORBIT_IMAGE в окружении Orbit (образ знает сам Orbit); в compose старой установки её нет: добавляется
     if grep -q '^ *ORBIT_IMAGE:' "$OC.next"; then sed -i "s|^\( *ORBIT_IMAGE:\).*|\1 $ORBIT_IMAGE|" "$OC.next"

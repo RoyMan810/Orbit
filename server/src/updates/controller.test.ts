@@ -33,7 +33,7 @@ const fetchStub = (async (url: string) => {
 }) as unknown as typeof fetch;
 
 const deps = (over: Partial<ControllerDeps> = {}): ControllerDeps => ({
-  db, registry, log, fetch: fetchStub, poll: { intervalMs: 1, timeoutMs: 200 },
+  db, registry, log, fetch: fetchStub, version: '0.5.0', retryMs: 1, poll: { intervalMs: 1, timeoutMs: 200 },
   config: { secretsDir: '/nonexistent', dataDir: dir, komodoUrl: 'https://k', controller: { serverName: 'main', certMode: 'acme_http01' } },
   client: { executeTerminal: terminal, listServers: async () => servers, getVersion: async () => ({ version }) } as never,
   backup: async () => ({ ok: true, backupId: 5 }), ...over,
@@ -246,6 +246,7 @@ describe('итог после перезапуска Orbit', () => {
     return buf;
   };
   const loaded = `ORBIT_IMAGE_ID=${D('c')}`;
+  const inspected = ['ORBIT_VERSION=0.6.0', 'ORBIT_MODULES=remnawave ingress-nginx '];
   it('не tar отвергается, файл не остаётся', async () => {
     await expect(uploadOrbitImage(deps(), Readable.from([Buffer.alloc(2048, 1)]), 'admin')).rejects.toThrow(/не tar/);
     expect(terminal).not.toHaveBeenCalled();
@@ -256,7 +257,7 @@ describe('итог после перезапуска Orbit', () => {
     await expect(uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:latest'])]), 'admin')).rejects.toThrow(/плавающий/);
   });
   it('tar с тегом: docker load на хосте, ID и версия в записи, файл удалён', async () => {
-    terminal.mockResolvedValue({ lines: ['Loaded image: orbit:0.6.0', loaded], exitCode: 0 });
+    terminal.mockResolvedValue({ lines: ['Loaded image: orbit:0.6.0', loaded, ...inspected], exitCode: 0 });
     const row = await uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:0.6.0'])]), 'admin');
     expect(row).toMatchObject({ tag: 'orbit:0.6.0', image_id: D('c'), version: '0.6.0' });
     expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain('docker load -i /opt/orbit/orbit/data/orbit-images/');

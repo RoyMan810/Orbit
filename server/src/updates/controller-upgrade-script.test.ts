@@ -275,3 +275,37 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
   });
 });
+
+(hasBash ? describe : describe.skip)('controller-upgrade.sh: compose нового образа (ORBIT_COMPOSE_FILE)', { timeout: 60_000 }, () => {
+  const NEW = 'services:\n  orbit:\n    image: orbit:new\n    restart: unless-stopped\n    environment:\n      ORBIT_IMAGE: orbit:new\n';
+  let old: string;
+  beforeEach(() => {
+    setup();
+    old = readFileSync(OC(), 'utf8');
+    put(join(work, 'orbit.compose.yaml'), NEW);
+    writeFileSync(join(work, 'upgrade.env'), `DO_KOMODO=0\nDO_ORBIT=1\nORBIT_IMAGE='orbit:new'\nORBIT_IMAGE_ID='sha256:id1'\nORBIT_COMPOSE_FILE='orbit.compose.yaml'\n`);
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it('compose берётся из файла целиком', () => {
+    expect(run().result.state).toBe('ok');
+    expect(readFileSync(OC(), 'utf8')).toBe(NEW);
+  });
+  it('обрыв на запуске нового Orbit и продолжение', () => {
+    run({ STUB_KILL: 'up -d orbit' });
+    expect(run({}, true).result.state).toBe('ok');
+    expect(readFileSync(OC(), 'utf8')).toBe(NEW);
+  });
+  it('откат возвращает прежний compose целиком и базу', () => {
+    expect(run({ STUB_ORBIT_BAD: '1' }).result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false, rolled_back: true });
+    expect(readFileSync(OC(), 'utf8')).toBe(old);
+    expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('OLDDB');
+  });
+  it('файла нет или в нём другой образ: Orbit не останавливается', () => {
+    put(join(work, 'orbit.compose.yaml'), NEW.replaceAll('orbit:new', 'orbit:else'));
+    const { result, log } = run();
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false });
+    expect(log).not.toContain('stop orbit');
+    expect(readFileSync(OC(), 'utf8')).toBe(old);
+  });
+});
