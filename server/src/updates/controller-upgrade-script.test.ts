@@ -26,6 +26,7 @@ case "$*" in
   *"km database backup"*) echo x >"$STUB_DUMP/t1.gz"; [ "\${STUB_BIG_ERROR:-0}" != 1 ] || { echo "ERROR boom"; yes "$(printf '%0100d' 0)" | head -n 4000; }; [ "\${STUB_NO_COUNTS:-0}" = 1 ] || { echo "2026-12-18T10:00:00Z  INFO [Server]: Backed up 6 items"; echo "2026-12-18T10:00:00Z  INFO [Stack]: Backed up 3 items"; } ;;
   *"km database restore"*) echo "2026-12-18T10:00:01Z  INFO [Server]: Restored 6 items"; echo "2026-12-18T10:00:01Z  INFO [Stack]: Restored \${STUB_RESTORE_STACK:-3} items" ;;
   *"ps -q"*) echo cid1; echo cid2 ;;
+  *"{{.Image}}"*) echo "\${STUB_OLD_ID:-}" ;;
   "inspect"*) echo "running 0" ;;
   "image inspect"*) echo "$STUB_IMG_ID" ;;
 esac
@@ -300,6 +301,16 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(run({ STUB_ORBIT_BAD: '1' }).result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false, rolled_back: true });
     expect(readFileSync(OC(), 'utf8')).toBe(old);
     expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('OLDDB');
+  });
+  it('тег перевешен после обрыва: чужой образ не запускается, откат', () => {
+    run({ STUB_KILL: 'up -d orbit' });
+    const { result } = run({ STUB_IMG_ID: 'sha256:other' }, true);
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false, rolled_back: true });
+    expect(readFileSync(OC(), 'utf8')).toBe(old);
+  });
+  it('тег прежнего образа перевешен: откат возвращает его на ID работавшего Orbit', () => {
+    const { log } = run({ STUB_ORBIT_BAD: '1', STUB_OLD_ID: 'sha256:old-running' });
+    expect(log).toContain('tag sha256:old-running orbit:old');
   });
   it('файла нет или в нём другой образ: Orbit не останавливается', () => {
     put(join(work, 'orbit.compose.yaml'), NEW.replaceAll('orbit:new', 'orbit:else'));

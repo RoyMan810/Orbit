@@ -11,10 +11,11 @@ import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
 import { loadModules } from '../modules/registry.ts';
-import { getSetting } from '../setup/index.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
-import { attachSignature, planController, registerControllerUpdates, startControllerUpdate, uploadOrbitImage, type ControllerDeps, type ControllerRefusal } from './controller.ts';
+import { attachSignature, planController, readImages, registerControllerUpdates, startControllerUpdate, uploadOrbitImage, type ControllerDeps, type ControllerRefusal } from './controller.ts';
 import { checkOrbitRelease, readRelease } from './orbit-release.ts';
+import { formatMessage } from '../notifier/texts.ts';
 import { compareSemver, isOlder } from './versions.ts';
 
 const registry = loadModules(join(import.meta.dirname, '../../../modules'));
@@ -49,14 +50,19 @@ const github = (...releases: Release[]) => vi.fn(async (url: string) => {
 let db: Db, dir: string, stubs: string, scripts: string[];
 const log = { warn: vi.fn(), error: vi.fn() };
 
-// заглушка docker: образ «есть» после pull; create и cp отдают package.json и модули; run печатает compose и отличие
+// заглушка docker: тег «есть» после load, образ по digest после pull; create и cp отдают package.json и модули; run печатает compose и отличие
 const DOCKER = `#!/bin/bash
 echo "$*" >>"$STUB_LOG"
 case "$1 $2" in
-  "image inspect") [ -e "$STUB_DIR/pulled" ] || [ -n "\${STUB_LOCAL:-}" ] || exit 1; case "$*" in *ORBIT_IMAGE_ID*) echo "ORBIT_IMAGE_ID=$STUB_ID" ;; *) echo "$STUB_ID" ;; esac ;;
+  "image inspect") case "\${@: -1}" in
+      "$STUB_TAG") if [ -e "$STUB_DIR/loaded" ]; then echo "$STUB_ID"; elif [ -n "\${STUB_PREV:-}" ]; then echo "$STUB_PREV"; else exit 1; fi ;;
+      *@sha256:*) [ -e "$STUB_DIR/pulled" ] || exit 1; echo "$STUB_ID" ;;
+      *) exit 1 ;;
+    esac ;;
+  "load -i") echo "Loaded image: $STUB_TAG"; [ -z "\${STUB_EXTRA:-}" ] || echo "Loaded image: $STUB_EXTRA"; touch "$STUB_DIR/loaded" ;;
   "pull -q") [ -z "\${STUB_PULL_FAIL:-}" ] || { echo "connection reset"; exit 1; }; touch "$STUB_DIR/pulled" ;;
-  "create "*) echo cid ;;
-  "cp cid:/app/package.json") printf '{\\n  "name": "orbit",\\n  "version": "%s",\\n' "$STUB_VERSION" >"$3" ;;
+  "create "*) [ -z "\${STUB_CREATE_FAIL:-}" ] || { echo "no command specified" >&2; exit 1; }; echo cid ;;
+  "cp cid:/app/package.json") printf '{\\n  "name": "orbit",\\n  "version": "%s",\\n' "$STUB_VERSION" >"$3"; [ -z "\${STUB_LINK:-}" ] || { mv "$3" "$STUB_DIR/host.json"; ln -s "$STUB_DIR/host.json" "$3"; } ;;
   "cp cid:/app/modules") mkdir -p "$3"; for m in $STUB_MODULES; do mkdir -p "$3/$m"; echo "id: $m" >"$3/$m/module.yaml"; done ;;
   "run --rm") [ -z "\${STUB_RENDER_FAIL:-}" ] || { echo "Ошибка: в файле есть то, чего нет в шаблоне" >&2; echo "SECRET_LINE" >&2; exit 1; }
     echo 'services.orbit.restart: "always" → "unless-stopped"' >&2; printf 'services:\\n  orbit:\\n    image: new\\n' ;;
@@ -69,10 +75,10 @@ const terminal = vi.fn(async (_s: string, cmd: string) => {
   const script = decode(cmd);
   scripts.push(script);
   if (script === 'systemctl is-active --quiet orbit-upgrade') return { lines: [] as string[], exitCode: 3 };
-  if (script.includes('docker load')) return { lines: [`ORBIT_IMAGE_ID=${ID}`, `ORBIT_VERSION=${stubEnv.STUB_VERSION}`, `ORBIT_MODULES=${stubEnv.STUB_MODULES} `], exitCode: 0 };
-  if (!script.includes('render-controller-orbit')) return { lines: [], exitCode: 0 };
+  // юнит и проверка работающего контейнера не выполняются
+  if (!/^(R=|\[ -f \/opt|docker (rmi|tag) )/.test(script)) return { lines: [], exitCode: 0 };
   const compose = posix(join(dir, 'compose.yaml'));
-  const r = spawnSync('bash', ['-c', `export PATH="$(cygpath -u '${posix(stubs)}' 2>/dev/null || echo '${posix(stubs)}'):$PATH"; sleep() { :; }\n${script.replaceAll('/opt/orbit/orbit/compose.yaml', compose)}`], { encoding: 'utf8', env: { ...process.env, ...stubEnv } });
+  const r = spawnSync('bash', ['-c', `export PATH="$(cygpath -u '${posix(stubs)}' 2>/dev/null || echo '${posix(stubs)}'):$PATH"; sleep() { [ "$1" != 60 ] || command sleep 1; }\n${script.replaceAll('/opt/orbit/orbit/compose.yaml', compose)}`], { encoding: 'utf8', env: { ...process.env, ...stubEnv } });
   return { lines: r.stdout.split('\n'), exitCode: r.status };
 });
 
@@ -93,7 +99,7 @@ beforeEach(() => {
   writeFileSync(join(stubs, 'docker'), DOCKER);
   chmodSync(join(stubs, 'docker'), 0o755);
   writeFileSync(join(dir, 'compose.yaml'), 'x');
-  stubEnv = { STUB_DIR: posix(dir), STUB_LOG: posix(join(dir, 'docker.log')), STUB_ID: ID, STUB_VERSION: '1.1.0', STUB_MODULES: 'remnawave ingress-nginx' };
+  stubEnv = { STUB_TAG: 'orbit:1.1.0', STUB_DIR: posix(dir), STUB_LOG: posix(join(dir, 'docker.log')), STUB_ID: ID, STUB_VERSION: '1.1.0', STUB_MODULES: 'remnawave ingress-nginx' };
   scripts = [];
   terminal.mockClear();
   apply(['panel', 'ingress'], 'nginx');
@@ -110,13 +116,47 @@ describe('сравнение версий', () => {
     expect(compareSemver('v1.0.0', '1.0.0')).toBe(0);
   });
   it('теги образов компонентов ведут себя как раньше: суффикс варианта и не версии несравнимы', () => {
-    for (const [a, b] of [['7.4.1-alpine', '7.4.1'], ['18.4', '18.5'], ['stable', '1.0.0'], ['9-alpine', '10-alpine']]) expect(isOlder(a, b)).toBe(false);
+    for (const [a, b] of [['7.4.1-alpine', '7.4.1'], ['18.4', '18.5'], ['stable', '1.0.0'], ['9-alpine', '10-alpine'], ['1.0.0-rc10', '1.0.0-rc2'], ['1.0.0-rc2', '1.0.0-rc10'], ['2.3', 'v5.1.0'], ['latest', 'v5.1.0'], ['3.4.6-alpine', '3.4.6']]) expect(isOlder(a, b), a).toBe(false);
+    expect(isOlder('v5.0.0', 'v5.1.0')).toBe(true);
     expect(isOlder('v2.3.4', '2.3.5')).toBe(true);
   });
 });
 
 describe('проверка релиза', () => {
-  const check = async (fetch: unknown, version = '1.0.0') => ({ failed: await checkOrbitRelease({ db, log, fetch: fetch as never, version, releaseKeys: trusted, retryMs: 1 }), ...readRelease(db, version) });
+  const check = async (fetch: unknown, version = '1.0.0') => ({ failed: await checkOrbitRelease({ db, log, fetch: fetch as never, version, releaseKeys: trusted, retryMs: 1 }), ...readRelease(db, version, trusted) });
+  const notified = () => (db.prepare("SELECT payload FROM notify_queue WHERE kind = 'update.available'").all() as { payload: string }[]).map((r) => JSON.parse(r.payload) as Record<string, unknown>);
+
+  it('Telegram: раз на версию, только подписанный релиз, с пометкой предварительной', async () => {
+    await check(github({ version: '1.1.0-rc.1', key: alien.privateKey }), '1.0.0-dev');
+    expect(notified()).toEqual([]);
+    await check(github({ version: '1.1.0-rc.1' }), '1.0.0-dev');
+    await check(github({ version: '1.1.0-rc.1' }), '1.0.0-dev');
+    expect(notified()).toEqual([{ module: 'orbit', current: '1.0.0-dev', tag: '1.1.0-rc.1', prerelease: true }]);
+    const text = formatMessage('update.available', notified()[0], 'orbit.test');
+    expect(text).toContain('<b>1.1.0-rc.1</b> (предварительная)');
+    expect(text).not.toContain('не проверена');
+    await check(github({ version: '1.1.0' }), '1.0.0-dev');
+    expect(notified()).toHaveLength(2);
+    expect(formatMessage('update.available', notified()[1], 'orbit.test')).not.toContain('предварительная');
+  });
+  it.each([403, 451, 503])('ответ %i на SHA256SUMS: «не проверено», а не «не подписан», прежний результат остаётся', async (status) => {
+    await check(github({ version: '1.1.0' }));
+    const next = github({ version: '1.2.0' });
+    const s = await check(async (url: string) => (url.endsWith('SHA256SUMS') ? new Response('', { status }) : next(url)));
+    expect(s).toMatchObject({ failed: true, error: expect.stringContaining(String(status)), available: { version: '1.1.0', signed: true } });
+  });
+  it('слишком большой файл: чтение прекращается по пределу', async () => {
+    const ok = github({ version: '1.1.0' });
+    let pulled = 0;
+    const endless = () => new Response(new ReadableStream({ pull(c) { pulled++; c.enqueue(new Uint8Array(100_000)); } }));
+    const s = await check(async (url: string) => (url.endsWith('SHA256SUMS') ? endless() : ok(url)));
+    expect(s).toMatchObject({ failed: true, error: expect.stringContaining('большой') });
+    expect(pulled).toBeLessThan(20);
+  });
+  it('другой набор доверенных ключей: сохранённый результат сбрасывается', async () => {
+    await check(github({ version: '1.1.0' }));
+    expect(readRelease(db, '1.0.0', [trusted[0]])).toMatchObject({ checked_at: null, available: null });
+  });
 
   it.each([['рабочий', main], ['запасной', spare]])('%s ключ: версия, образ, коммит и модули из подписанного release.json', async (_n, key) => {
     const s = await check(github({ version: '1.1.0', key: key.privateKey }));
@@ -165,10 +205,11 @@ describe('проверка релиза', () => {
   });
 });
 
-const imageTar = (tag: string) => {
+const imageTar = (tag: string, ociName?: string) => {
   const src = mkdtempSync(join(tmpdir(), 'orbit-img-'));
   writeFileSync(join(src, 'manifest.json'), JSON.stringify([{ RepoTags: [tag] }]));
-  spawnSync('tar', ['-cf', 'image.tar', 'manifest.json'], { cwd: src });
+  if (ociName) writeFileSync(join(src, 'index.json'), JSON.stringify({ manifests: [{ annotations: { 'io.containerd.image.name': ociName } }] }));
+  spawnSync('tar', ['-cf', 'image.tar', 'manifest.json', ...(ociName ? ['index.json'] : [])], { cwd: src });
   const buf = readFileSync(join(src, 'image.tar'));
   rmSync(src, { recursive: true, force: true });
   return buf;
@@ -178,9 +219,53 @@ const imageTar = (tag: string) => {
   const upload = (d: ControllerDeps, buf: Buffer) => uploadOrbitImage(d, Readable.from([buf]), 'admin');
   const gz = gzipSync(imageTar('orbit:1.1.0'));
   const signedDeps = () => deps({ fetch: github({ version: '1.1.0', imageSha: sha(gz) }) as never });
+  const forget = () => db.prepare("DELETE FROM settings WHERE key = 'controller.orbit_images'").run();
+  const dockerLog = () => readFileSync(join(dir, 'docker.log'), 'utf8');
 
+  it('тег занят записью или имя в index.json другое: отказ до docker load', async () => {
+    await upload(signedDeps(), gz);
+    rmSync(join(dir, 'docker.log'));
+    await expect(upload(signedDeps(), gz)).rejects.toThrow(/уже загружен/);
+    forget();
+    await expect(upload(signedDeps(), imageTar('orbit:1.1.0', 'docker.io/library/orbit:1.0.0'))).rejects.toThrow(/другое имя/);
+    expect(existsSync(join(dir, 'docker.log'))).toBe(false);
+    expect(await upload(signedDeps(), imageTar('orbit:1.1.0', 'docker.io/library/orbit:1.1.0'))).toMatchObject({ version: '1.1.0' });
+  });
+  it('отказ после загрузки: под тегом остаётся то, что было, или тег снимается', async () => {
+    stubEnv.STUB_VERSION = '0.9.0';
+    await expect(upload(deps(), gz)).rejects.toThrow(/понижение/);
+    expect(dockerLog()).toContain('rmi orbit:1.1.0');
+    rmSync(join(dir, 'loaded'));
+    stubEnv.STUB_PREV = DIGEST;
+    await expect(upload(deps(), gz)).rejects.toThrow(/понижение/);
+    expect(dockerLog()).toContain(`tag ${DIGEST} orbit:1.1.0`);
+    stubEnv.STUB_VERSION = '1.1.0';
+    stubEnv.STUB_EXTRA = 'orbit:1.0.0';
+    await expect(upload(deps(), gz)).rejects.toThrow(/другими именами/);
+    expect(readImages(db, trusted)).toEqual([]);
+  });
+  it('идёт обновление контроллера: загрузка отклоняется', async () => {
+    setSetting(db, 'controller.upgrade_pending', JSON.stringify({ procedure_id: 1 }));
+    expect(await code(upload(deps(), gz))).toBe('busy');
+    expect(terminal).not.toHaveBeenCalled();
+  });
+  it('сбой docker create это отдельная причина', async () => {
+    stubEnv.STUB_CREATE_FAIL = '1';
+    await expect(upload(deps(), gz)).rejects.toThrow(/docker create.*no command specified/);
+  });
+  it.skipIf(process.platform === 'win32')('package.json ссылкой на файл хоста не читается', async () => {
+    stubEnv.STUB_LINK = '1';
+    await expect(upload(deps(), gz)).rejects.toThrow(/не образ Orbit/);
+  });
+  it('подпись, проверенная другими ключами, не действует', async () => {
+    const img = await upload(signedDeps(), gz);
+    expect(img.signed).toBe(true);
+    expect(readImages(db, [trusted[0]])[0]).toMatchObject({ signed: false, signature_note: expect.stringContaining('другими доверенными ключами') });
+    expect(await code(planController(deps({ releaseKeys: [trusted[0]] }), { orbit_image: img.id }))).toBe('unsigned');
+  });
   it('gzip с подписанной суммой: подписан; тот же образ несжатым tar: не подписан, причина видна', async () => {
-    expect(await upload(signedDeps(), gz)).toMatchObject({ signed: true, signature_note: null, version: '1.1.0', modules: ['remnawave', 'ingress-nginx'] });
+    expect(await upload(signedDeps(), gz)).toMatchObject({ signed: true, signature_note: null, version: '1.1.0', modules: expect.arrayContaining(['remnawave', 'ingress-nginx']) });
+    forget();
     expect(await upload(signedDeps(), imageTar('orbit:1.1.0'))).toMatchObject({ signed: false, signature_note: expect.stringContaining('не совпала') });
   });
   it('битый gzip и gzip не от tar отвергаются до docker load', async () => {
@@ -191,6 +276,7 @@ const imageTar = (tag: string) => {
   it('понижение версии и образ без версии отклоняются: версия из образа, а не из тега', async () => {
     stubEnv.STUB_VERSION = '0.9.0';
     await expect(upload(deps(), gz)).rejects.toThrow(/понижение/);
+    rmSync(join(dir, 'loaded'));
     stubEnv.STUB_VERSION = '';
     await expect(upload(deps(), gz)).rejects.toThrow(/не образ Orbit/);
   });
@@ -206,7 +292,6 @@ const imageTar = (tag: string) => {
   });
   it('неподписанный: без confirm_unsigned код образа не запускается, с ним в плане опасный шаг', async () => {
     const img = await upload(deps({ fetch: github() as never }), gz);
-    stubEnv.STUB_LOCAL = '1';
     terminal.mockClear();
     expect(await code(planController(deps(), { orbit_image: img.id }))).toBe('unsigned');
     expect(terminal).not.toHaveBeenCalled();
@@ -214,8 +299,13 @@ const imageTar = (tag: string) => {
     expect(plan.orbit).toMatchObject({ source: 'file', signed: false });
     expect(plan.steps.find((s) => s.id === 'unsigned')).toMatchObject({ dangerous: true, summary: expect.stringContaining('НЕ проверено') });
     expect(scripts.join('\n')).not.toContain('docker pull');
+    expect(dockerLog()).toContain(`--read-only --memory 256m -v`);
+    expect(dockerLog()).toContain(`compose.yaml:ro ${ID} node`);
+    // тег перевешен на другой образ: ни run, ни create
     stubEnv.STUB_ID = DIGEST;
+    rmSync(join(dir, 'docker.log'));
     expect(await code(planController(deps(), { orbit_image: img.id, confirm_unsigned: true }))).toBe('image_changed');
+    expect(dockerLog()).not.toMatch(/^(run|create)/m);
   });
   it('в образе нет модуля, роль которого стоит: отказ (и для ingress)', async () => {
     stubEnv.STUB_MODULES = 'remnawave';
@@ -248,7 +338,7 @@ const imageTar = (tag: string) => {
     // свой скрипт не копируется: только из нового образа
     expect(existsSync(join(dir, 'upgrade/controller-upgrade.sh'))).toBe(false);
     const launch = scripts.at(-1)!;
-    expect(launch).toContain(`docker create '${image}'`);
+    expect(launch).toContain(`docker create '${ID}'`);
     expect(launch).toContain('docker cp "$C:/app/server/src/updates/controller-upgrade.sh" /opt/orbit/orbit/data/upgrade/controller-upgrade.sh');
     expect(launch.indexOf('docker cp')).toBeLessThan(launch.indexOf('systemctl start'));
   });

@@ -30,7 +30,7 @@ import { applyLock } from '../apply/apply.ts';
 import { anyUpdating, DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
 import { compareSemver, fetchDigest, isOlder } from './versions.ts';
-import { ORBIT_VERSION, readRelease, signedSums, UnsignedRelease, verifySums, type ReleaseDeps } from './orbit-release.ts';
+import { keysFingerprint, ORBIT_VERSION, readRelease, signedSums, UnsignedRelease, verifySums, type ReleaseDeps } from './orbit-release.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
@@ -104,29 +104,49 @@ export interface OrbitImage {
   version: string;
   /** SHA-256 загруженного файла, его подпись релизом и причина, почему подписи нет. Нет полей: образ загружен старой версией Orbit. */
   sha256?: string; signed?: boolean; signature_note?: string | null;
+  /** Отпечаток ключей, с которыми проверена подпись. */
+  keys?: string;
   /** id модулей, лежащих в образе. */
   modules?: string[];
 }
-export const readImages = (db: Db): OrbitImage[] => JSON.parse(getSetting(db, 'controller.orbit_images') ?? '[]') as OrbitImage[];
+export function readImages(db: Db, releaseKeys?: string[]): OrbitImage[] {
+  let fingerprint: string | undefined;
+  return (JSON.parse(getSetting(db, 'controller.orbit_images') ?? '[]') as OrbitImage[]).map((i) => (!i.signed || i.keys === (fingerprint ??= keysFingerprint(releaseKeys))
+    ? i
+    : { ...i, signed: false, signature_note: 'Подпись проверялась с другими доверенными ключами: приложите её заново' }));
+}
 const writeImages = (db: Db, v: OrbitImage[]) => setSetting(db, 'controller.orbit_images', JSON.stringify(v));
 
-/** manifest.json из tar без распаковки на диск: именно так docker save описывает образы. */
-function tarManifest(file: string, gzip: boolean): Promise<{ RepoTags?: string[] | null }[]> {
+/** JSON-файл из tar без распаковки на диск. */
+function tarJson<T>(file: string, gzip: boolean, entry: string): Promise<T> {
   return new Promise((res, rej) => {
     // относительное имя при cwd каталога файла: GNU tar принимает «C:/...» за удалённый хост
-    const p = spawn('tar', [gzip ? '-xzOf' : '-xOf', basename(file), 'manifest.json'], { cwd: dirname(file), stdio: ['ignore', 'pipe', 'ignore'] });
+    const p = spawn('tar', [gzip ? '-xzOf' : '-xOf', basename(file), entry], { cwd: dirname(file), stdio: ['ignore', 'pipe', 'ignore'] });
     let out = '';
     p.stdout.on('data', (c: Buffer) => { if (out.length < 1_000_000) out += c.toString(); });
     p.on('error', () => rej(new BackupError('tar недоступен на контроллере')));
     p.on('close', (code) => {
       try {
-        if (code !== 0) throw new Error('нет manifest.json');
-        res(JSON.parse(out) as { RepoTags?: string[] | null }[]);
+        if (code !== 0) throw new Error(`нет ${entry}`);
+        res(JSON.parse(out) as T);
       } catch {
-        rej(new BackupError('Файл не похож на tar из docker save (нет читаемого manifest.json)'));
+        rej(new BackupError(`Файл не похож на tar из docker save (нет читаемого ${entry})`));
       }
     });
   });
+}
+
+/** Имя образа без префикса Docker Hub: так его называют containerd (docker.io/library/…) и manifest.json. */
+const shortName = (name: string) => name.replace(/^docker\.io\/(library\/)?/, '');
+
+/** manifest.json из docker save и имена из index.json (OCI): docker load в containerd берёт имя оттуда, оно может отличаться. */
+async function archiveTags(file: string, gzip: boolean): Promise<string[]> {
+  const tags = (await tarJson<{ RepoTags?: string[] | null }[]>(file, gzip, 'manifest.json')).flatMap((m) => m.RepoTags ?? []);
+  // index.json есть не во всех архивах
+  const index = await tarJson<{ manifests?: { annotations?: Record<string, string> }[] }>(file, gzip, 'index.json').catch(() => null);
+  const named = (index?.manifests ?? []).flatMap((m) => m.annotations?.['io.containerd.image.name'] ?? []);
+  if (tags.length === 1 && named.some((n) => shortName(n) !== shortName(tags[0]))) throw new BackupError(`В index.json архива другое имя образа (${named.join(', ').slice(0, 200)}), чем в manifest.json (${tags[0]}): сохраните образ заново одним docker save`);
+  return tags;
 }
 
 const hasUstar = (head: Buffer) => head.length >= 512 && head.subarray(257, 262).toString() === 'ustar';
@@ -154,14 +174,24 @@ async function checkArchive(file: string): Promise<{ gzip: boolean }> {
   return { gzip: true };
 }
 
-/** Версия и модули из образа без запуска его кода: docker create и docker cp. */
-const inspectImage = (tag: string) => [
-  `T=$(mktemp -d) || exit 1; C=$(docker create '${tag}') && docker cp "$C:/app/package.json" "$T/package.json" && docker cp "$C:/app/modules" "$T/modules"`,
-  '[ -z "$C" ] || docker rm "$C" >/dev/null',
-  `echo "ORBIT_VERSION=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\\([0-9A-Za-z.+-]*\\)".*/\\1/p' "$T/package.json" | head -n1)"`,
-  `echo "ORBIT_MODULES=$(for f in "$T"/modules/*/module.yaml; do sed -n "s/^id:[[:space:]]*[\\"']\\{0,1\\}\\([a-z0-9._-]*\\).*/\\1/p" "$f" | head -n1; done | tr '\\n' ' ')"`,
+/**
+ * Версия и модули из образа "$ID" без запуска его кода: docker create и docker cp. Образ непроверенный, а читает хост от root:
+ * только обычные файлы, не ссылки (ни сами, ни каталоги над ними; FIFO не проходит -f), с пределом размера и временем.
+ */
+const INSPECT_IMAGE = [
+  'T=$(mktemp -d) || exit 1',
+  'C=$(docker create "$ID" 2>"$T/err") || { echo "ORBIT_CREATE_FAILED=$(tail -n1 "$T/err" | cut -c1-200)"; rm -rf "$T"; exit 0; }',
+  'timeout 60 docker cp "$C:/app/package.json" "$T/package.json"; timeout 120 docker cp "$C:/app/modules" "$T/modules"',
+  'docker rm -v "$C" >/dev/null',
+  'plain() { [ -f "$1" ] && [ ! -L "$1" ]; }; dir() { [ -d "$1" ] && [ ! -L "$1" ]; }',
+  'read_file() { plain "$1" && timeout 10 head -c 65536 "$1"; }',
+  `echo "ORBIT_VERSION=$(read_file "$T/package.json" | sed -n 's/^[[:space:]]*"version":[[:space:]]*"\\([0-9A-Za-z.+-]*\\)".*/\\1/p' | head -n1)"`,
+  `echo "ORBIT_MODULES=$(if dir "$T/modules"; then for m in "$T"/modules/*; do dir "$m" && read_file "$m/module.yaml" | sed -n "s/^id:[[:space:]]*[\\"']\\{0,1\\}\\([a-z0-9._-]*\\).*/\\1/p" | head -n1; done; fi | head -n 200 | tr '\\n' ' ')"`,
   'rm -rf "$T"',
 ].join('\n');
+
+/** Идёт docker load: обновление и вторая загрузка ждут, иначе тег сменился бы под ними. */
+let loading = false;
 
 /** Подпись файла: его SHA-256 записан в подписанном SHA256SUMS релиза его версии. */
 function matchSums(sums: Map<string, string>, version: string, sha256: string): { signed: boolean; signature_note: string | null } {
@@ -180,6 +210,12 @@ const releaseDeps = (d: Pick<ControllerDeps, 'db' | 'now' | 'fetch' | 'version' 
  */
 export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' | 'client' | 'now' | 'fetch' | 'version' | 'releaseKeys' | 'retryMs'>, stream: Readable, author: string): Promise<OrbitImage> {
   if (!d.config.controller) throw new ControllerRefusal('no_controller', 'Orbit не знает имя сервера контроллера (ORBIT_CONTROLLER_SERVER).');
+  const refuseBusy = () => {
+    if (isUpgrading(d.db) || loading) throw new ControllerRefusal('busy', 'Идёт обновление контроллера или загрузка другого образа: повторите после.');
+  };
+  refuseBusy();
+  let locked = false;
+  let undo: string | null = null;
   const dir = imagesDir(d.config);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const name = randomBytes(8).toString('hex');
@@ -199,11 +235,15 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     const { gzip } = await checkArchive(part);
     const sha256 = hash.digest('hex');
     await rename(part, file);
-    const tags = (await tarManifest(file, gzip)).flatMap((m) => m.RepoTags ?? []);
+    const tags = await archiveTags(file, gzip);
     if (tags.length !== 1) throw new BackupError(tags.length ? 'В tar несколько образов: сохраните один (docker save <образ:тег>)' : 'В tar нет тега образа: сохраните образ с тегом (docker save <образ:тег>)');
     const tag = tags[0];
     if (!/^[A-Za-z0-9./_-]+:[A-Za-z0-9._-]+$/.test(tag)) throw new BackupError(`Некорректный тег образа: ${tag}`);
     if (isFloating(tag.split(':').pop()!)) throw new BackupError(`Тег ${tag} плавающий: нужен уникальный тег версии, иначе откат на прежний образ невозможен`);
+    // за время приёма файла могло начаться обновление; дальше блокировка до конца загрузки
+    refuseBusy();
+    loading = locked = true;
+    if (readImages(d.db).some((i) => i.tag === tag)) throw new BackupError(`Образ с тегом ${tag} уже загружен: сначала удалите его из списка`);
     // тот же тег, что у работающего образа: docker load перетёр бы его, прежний образ остался бы без тега и откат стал бы невозможен
     // работающий образ читается из контейнера orbit (старая установка без ORBIT_IMAGE в окружении тоже защищена); не проверено на стенде: метки compose
     const probe = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(RUNNING_PROBE, true), 'orbit-image-load', 60_000).catch(() => null);
@@ -214,15 +254,31 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     // ID работающего образа берётся до загрузки (после неё тег мог бы указывать уже на новый)
     const pre = seen ? `R=${seen[2]}; ` : running ? `R=$(docker image inspect -f '{{.Id}}' '${running}' 2>/dev/null); ` : 'R=; ';
     // пустая строка раз в минуту: молчащий ответ терминала fetch обрывает через 300 с
-    const script = `${pre}( while sleep 60 </dev/null >/dev/null 2>&1; do echo; done ) & H=$!; docker load -i ${HOST_IMAGES_DIR}/${name}.tar; RC=$?; kill $H; [ $RC = 0 ] && docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}}' '${tag}' && echo "ORBIT_RUNNING_ID=$R" || exit 1\n${inspectImage(tag)}`;
+    const bare = running?.replace(/@sha256:[0-9a-f]{64}$/, '');
+    const script = [
+      // P: что было под тегом до загрузки (вернуть при отказе); Q: образ под тегом работающего Orbit (вернуть, если загрузка его перевесит)
+      `${pre}P=$(docker image inspect -f '{{.Id}}' '${tag}' 2>/dev/null); Q=${bare ? `$(docker image inspect -f '{{.Id}}' '${bare}' 2>/dev/null)` : ''}`,
+      '( while sleep 60 </dev/null >/dev/null 2>&1; do echo; done ) & H=$!',
+      `OUT=$(docker load -i ${HOST_IMAGES_DIR}/${name}.tar 2>&1); RC=$?; kill $H`,
+      `printf '%s\\n' "$OUT" | tail -n 3`,
+      ...(bare ? [`[ -z "$Q" ] || [ "$(docker image inspect -f '{{.Id}}' '${bare}' 2>/dev/null)" = "$Q" ] || docker tag "$Q" '${bare}'`] : []),
+      `printf '%s\\n' "$OUT" | sed -n 's/^Loaded image: /ORBIT_LOADED=/p'`,
+      'echo "ORBIT_PREV_ID=$P"',
+      `[ $RC = 0 ] && ID=$(docker image inspect -f '{{.Id}}' '${tag}') && echo "ORBIT_IMAGE_ID=$ID" && echo "ORBIT_RUNNING_ID=$R" || exit 1`,
+      INSPECT_IMAGE,
+    ].join('\n');
     const r = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(script, true), 'orbit-image-load', 15 * 60_000);
     if (r.exitCode === null) throw new BackupError('Исход docker load неизвестен: проверьте образы на хосте контроллера');
     const info = /ORBIT_IMAGE_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'));
-    if (r.exitCode !== 0 || !info) throw new BackupError(`docker load не удался (код ${r.exitCode}): ${r.lines.slice(-3).join(' ').slice(0, 200)}`);
-    if (info[1] === /ORBIT_RUNNING_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'))?.[1]) {
-      await d.client.executeTerminal(d.config.controller.serverName, hostCommand(`docker rmi '${tag}'`, true), 'orbit-image-load', 2 * 60_000).catch(() => undefined); // снять лишний тег
-      throw new BackupError(`Тег ${tag} указывает на тот же образ (ID), что работает сейчас. ${same}`);
-    }
+    if (r.exitCode !== 0 || !info) throw new BackupError(`docker load не удался (код ${r.exitCode}): ${r.lines.filter((l) => !l.startsWith('ORBIT_')).slice(-3).join(' ').slice(0, 200)}`);
+    // с этого места образ на хосте: при отказе под тегом остаётся то, что было до загрузки
+    const prev = /ORBIT_PREV_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'))?.[1];
+    undo = !prev ? `docker rmi '${tag}'` : prev !== info[1] ? `docker tag ${prev} '${tag}'` : null;
+    const extra = r.lines.flatMap((l) => /^ORBIT_LOADED=(\S+)/.exec(l.trim())?.[1] ?? []).filter((n) => shortName(n) !== shortName(tag));
+    if (extra.length) throw new BackupError(`docker load загрузил образы с другими именами (${extra.join(', ').slice(0, 200)}): проверьте их на хосте контроллера, файл не принят`);
+    if (info[1] === /ORBIT_RUNNING_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'))?.[1]) throw new BackupError(`Тег ${tag} указывает на тот же образ (ID), что работает сейчас. ${same}`);
+    const createFailed = /^ORBIT_CREATE_FAILED=(.*)$/m.exec(r.lines.join('\n'))?.[1];
+    if (createFailed !== undefined) throw new BackupError(`Не удалось создать контейнер из образа ${tag} для проверки (docker create): ${createFailed.trim()}`);
     const version = /^ORBIT_VERSION=(\S+)/m.exec(r.lines.join('\n'))?.[1] ?? '';
     const current = d.version ?? ORBIT_VERSION;
     const order = compareSemver(version, current);
@@ -234,13 +290,16 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
       (sums) => matchSums(sums, version, sha256),
       (e: unknown) => ({ signed: false, signature_note: `Подпись не проверена: ${msg(e)}` }),
     );
-    const row: OrbitImage = { id: name, tag, image_id: info[1], version, bytes, sha256, ...signature, modules, loaded_at: (d.now ?? (() => new Date()))().toISOString() };
-    writeImages(d.db, [...readImages(d.db).filter((i) => i.tag !== tag), row]);
+    const row: OrbitImage = { id: name, tag, image_id: info[1], version, bytes, sha256, ...signature, keys: keysFingerprint(d.releaseKeys), modules, loaded_at: (d.now ?? (() => new Date()))().toISOString() };
+    writeImages(d.db, [...readImages(d.db, d.releaseKeys), row]);
+    undo = null;
     addRevision(d.db, author, `Обновления: загружен образ Orbit ${tag}`, { image_id: row.image_id, bytes });
     return row;
   } catch (e) {
-    throw e instanceof BackupError ? e : new BackupError(`Загрузка образа не удалась: ${msg(e)}`);
+    if (undo) await d.client.executeTerminal(d.config.controller.serverName, hostCommand(undo, true), 'orbit-image-load', 2 * 60_000).catch(() => undefined);
+    throw e instanceof BackupError || e instanceof ControllerRefusal ? e : new BackupError(`Загрузка образа не удалась: ${msg(e)}`);
   } finally {
+    if (locked) loading = false;
     await rm(part, { force: true }).catch(() => undefined);
     await rm(file, { force: true }).catch(() => undefined);
   }
@@ -248,7 +307,7 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
 
 /** Проверка загруженного файла по SHA256SUMS и подписи, принесённым вручную (контроллер без доступа к GitHub). */
 export function attachSignature(d: Pick<ControllerDeps, 'db' | 'now' | 'version' | 'releaseKeys'>, id: string, sums: string, signature: string, author: string): OrbitImage {
-  const img = readImages(d.db).find((i) => i.id === id);
+  const img = readImages(d.db, d.releaseKeys).find((i) => i.id === id);
   if (!img) throw new ControllerRefusal('not_found', 'Образ не найден.');
   if (!img.sha256) throw new ControllerRefusal('reupload', 'Образ загружен прежней версией Orbit: загрузите файл заново.');
   let signed: Map<string, string>;
@@ -258,9 +317,9 @@ export function attachSignature(d: Pick<ControllerDeps, 'db' | 'now' | 'version'
     if (!(e instanceof UnsignedRelease)) throw e;
     throw new ControllerRefusal('bad_signature', msg(e));
   }
-  const row: OrbitImage = { ...img, ...matchSums(signed, img.version, img.sha256) };
+  const row: OrbitImage = { ...img, ...matchSums(signed, img.version, img.sha256), keys: keysFingerprint(d.releaseKeys) };
   if (!row.signed) throw new ControllerRefusal('bad_signature', row.signature_note!);
-  writeImages(d.db, readImages(d.db).map((i) => (i.id === id ? row : i)));
+  writeImages(d.db, readImages(d.db, d.releaseKeys).map((i) => (i.id === id ? row : i)));
   addRevision(d.db, author, `Обновления: проверена подпись образа Orbit ${img.tag}`, { image_id: img.image_id });
   return row;
 }
@@ -316,11 +375,15 @@ const setPending = (db: Db, p: Pending | null) => (p ? setSetting(db, 'controlle
 let starting = false;
 export const isUpgrading = (db: Db): boolean => starting || !!pending(db);
 
+/** Предел вывода рендера: compose и отличия. */
+const MAX_RENDER = 65536;
 /**
- * Подготовка нового образа на контроллере, служба при этом не меняется: скачивание по digest с повтором (pull) и рендер compose.yaml
- * из НОВОГО образа по действующему файлу. --user 0:0: compose после обновления принадлежит root с правами 600.
+ * Подготовка нового образа на контроллере, служба при этом не меняется: скачивание по digest с повтором (без expected) и рендер compose.yaml
+ * из НОВОГО образа по действующему файлу. Запускается по ID, и только после того, как ID сверен с expected (ID загруженного файла):
+ * тег мог перевесить другой docker load. --user 0:0: compose после обновления принадлежит root с правами 600.
  */
-async function prepareImage(d: ControllerDeps, ref: string, pull: boolean): Promise<{ image_id: string; compose: string; diff: string[] }> {
+async function prepareImage(d: ControllerDeps, ref: string, expected: string | null): Promise<{ image_id: string; compose: string; diff: string[] }> {
+  const pull = !expected;
   const image = q(ref);
   const script = [
     `[ -f ${HOST_ORBIT_COMPOSE} ] || { echo "нет файла ${HOST_ORBIT_COMPOSE}"; exit 1; }`,
@@ -330,11 +393,16 @@ async function prepareImage(d: ControllerDeps, ref: string, pull: boolean): Prom
       `RC=0; if ! docker image inspect ${image} >/dev/null 2>&1; then RC=1; for n in 1 2 3 4 5; do docker pull -q ${image} && { RC=0; break; }; sleep $((n * 5)); done; fi`,
       'kill $H; [ $RC = 0 ] || exit 1',
     ] : []),
-    `docker image inspect -f 'ORBIT_IMAGE_ID={{.Id}}' ${image} || exit 1`,
+    `ID=$(docker image inspect -f '{{.Id}}' ${image}) || exit 1; echo "ORBIT_IMAGE_ID=$ID"`,
+    ...(expected ? [`[ "$ID" = ${q(expected)} ] || exit 0`] : []),
     'T=$(mktemp -d) || exit 1',
-    `docker run --rm --pull never --network none --user 0:0 -v ${HOST_ORBIT_COMPOSE}:/in/compose.yaml:ro ${image} node server/src/cli/render-controller-orbit.ts --from /in/compose.yaml --image ${image} >"$T/out" 2>"$T/err"; RC=$?`,
-    'echo ORBIT_ERR_BEGIN; head -c 8000 "$T/err" | base64; echo ORBIT_ERR_END',
-    'echo ORBIT_OUT_BEGIN; base64 "$T/out"; echo ORBIT_OUT_END',
+    `timeout 120 docker run --rm --name orbit-render-$$ --pull never --network none --user 0:0 --cap-drop ALL --security-opt no-new-privileges --read-only --memory 256m -v ${HOST_ORBIT_COMPOSE}:/in/compose.yaml:ro "$ID" node server/src/cli/render-controller-orbit.ts --from /in/compose.yaml --image ${image} >"$T/out" 2>"$T/err"; RC=$?`,
+    // timeout завершает только клиент docker: контейнер убирается отдельно
+    '[ $RC != 124 ] || { docker rm -f orbit-render-$$ >/dev/null 2>&1; echo "рендер не уложился в 120 с" >"$T/err"; }',
+    `echo ORBIT_ERR_BEGIN; head -c ${MAX_RENDER} "$T/err" | base64; echo ORBIT_ERR_END`,
+    `[ "$(wc -c <"$T/err")" -le ${MAX_RENDER} ] || echo ORBIT_ERR_CUT`,
+    `echo ORBIT_OUT_BEGIN; head -c ${MAX_RENDER} "$T/out" | base64; echo ORBIT_OUT_END`,
+    `[ "$(wc -c <"$T/out")" -le ${MAX_RENDER} ] || RC=1`,
     'rm -rf "$T"; echo "ORBIT_RENDER_RC=$RC"',
   ].join('\n');
   let r: { lines: string[]; exitCode: number | null };
@@ -348,6 +416,7 @@ async function prepareImage(d: ControllerDeps, ref: string, pull: boolean): Prom
   if (r.exitCode !== 0 || !image_id) {
     throw new ControllerRefusal(pull ? 'pull_failed' : 'image_missing', `Образ ${ref} ${pull ? 'не скачан на контроллер' : 'не найден на контроллере'}: ${lines.filter(Boolean).slice(-3).join(' ').slice(0, 300)}. Ничего не менялось, повтор безопасен.`);
   }
+  if (expected && image_id !== expected) throw new ControllerRefusal('image_changed', `Тег ${ref} на контроллере указывает на другой образ: удалите запись и загрузите файл заново.`);
   const block = (name: string): string => {
     const [a, b] = [lines.indexOf(`ORBIT_${name}_BEGIN`), lines.indexOf(`ORBIT_${name}_END`)];
     return a < 0 || b < a ? '' : Buffer.from(lines.slice(a + 1, b).join(''), 'base64').toString('utf8');
@@ -357,7 +426,9 @@ async function prepareImage(d: ControllerDeps, ref: string, pull: boolean): Prom
     // только первая строка: разбор YAML цитирует файл, а в нём могут быть секреты администратора
     throw new ControllerRefusal('render_failed', `Новый образ не смог собрать compose.yaml, обновление невозможно: ${(errors[0] ?? 'причина не получена').slice(0, 1000)}`);
   }
-  return { image_id, compose, diff: errors.filter((l) => l.startsWith('services.')) };
+  const diff = errors.filter((l) => l.startsWith('services.'));
+  if (lines.includes('ORBIT_ERR_CUT')) diff.push('показаны не все отличия: вывод рендера длиннее предела');
+  return { image_id, compose, diff };
 }
 
 /** Модули, роли которых стоят в применённой топологии. */
@@ -379,15 +450,15 @@ async function planOrbit(d: ControllerDeps, t: Topology, req: ControllerRequest)
   let signed = true;
   let prepared: Awaited<ReturnType<typeof prepareImage>>;
   if (req.orbit_release) {
-    const { available } = readRelease(d.db, current);
+    const { available } = readRelease(d.db, current, d.releaseKeys);
     if (compareSemver(req.orbit_release, current)! <= 0) throw new ControllerRefusal('downgrade', `Работает Orbit ${current}: установить можно только более новую версию.`);
     if (!available?.signed || !available.image || available.version !== req.orbit_release) throw new ControllerRefusal('no_release', `Подписанного релиза ${req.orbit_release} нет среди найденных: проверьте версии заново.`);
     requireModules(d, t, available.modules, available.version);
-    prepared = await prepareImage(d, available.image, true);
+    prepared = await prepareImage(d, available.image, null);
     to = { id: available.version, tag: available.image, image_id: prepared.image_id, version: available.version };
     steps.push({ id: 'download', summary: `Образ Orbit ${available.version} скачан по digest на контроллер (подпись релиза проверена, коммит ${available.commit ?? 'не указан'})`, dangerous: false });
   } else {
-    const img = readImages(d.db).find((i) => i.id === req.orbit_image);
+    const img = readImages(d.db, d.releaseKeys).find((i) => i.id === req.orbit_image);
     if (!img) throw new ControllerRefusal('no_image', 'Образ Orbit не найден среди загруженных.');
     if (!img.modules) throw new ControllerRefusal('reupload', 'Образ загружен прежней версией Orbit: удалите его и загрузите файл заново.');
     if (compareSemver(img.version, current)! < 0) throw new ControllerRefusal('downgrade', `В образе версия ${img.version}, работает ${current}: понижение версии запрещено.`);
@@ -395,8 +466,7 @@ async function planOrbit(d: ControllerDeps, t: Topology, req: ControllerRequest)
     // до подтверждения код неподписанного образа не запускается (рендер compose это уже запуск)
     if (!signed && !req.confirm_unsigned) throw new ControllerRefusal('unsigned', `Происхождение образа ${img.tag} не проверено: ${img.signature_note ?? 'подписи релиза нет'}. Для установки нужен confirm_unsigned.`);
     requireModules(d, t, img.modules, img.version);
-    prepared = await prepareImage(d, img.tag, false);
-    if (prepared.image_id !== img.image_id) throw new ControllerRefusal('image_changed', `Тег ${img.tag} на контроллере указывает на другой образ: загрузите файл заново.`);
+    prepared = await prepareImage(d, img.tag, img.image_id);
     to = { id: img.id, tag: img.tag, image_id: img.image_id, version: img.version };
     if (!signed) steps.push({ id: 'unsigned', summary: `Происхождение образа ${img.tag} НЕ проверено (${img.signature_note ?? 'подписи релиза нет'}). Код из него получит управление всеми серверами: продолжайте, только если сами знаете, откуда файл`, dangerous: true });
   }
@@ -466,6 +536,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
  */
 export function startControllerUpdate(d: ControllerDeps, plan: ControllerPlan, author: string): { id: number; done: Promise<void> } {
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Обновление контроллера уже идёт.');
+  if (loading && plan.orbit) throw new ControllerRefusal('busy', 'Идёт загрузка образа Orbit: обновление после неё.');
   // перезапуск Core оборвал бы идущие выкатки
   if (applyLock.running || anyUpdating() || serversRunning) throw new ControllerRefusal('busy', 'Идёт применение или обновление модуля либо серверов: контроллер обновляется после него.');
   starting = true;
@@ -532,9 +603,10 @@ export async function launchUpgrade(d: Pick<ControllerDeps, 'config' | 'client'>
     'set -e',
     ...(plan.orbit ? [
       `[ "$(docker image inspect -f '{{.Id}}' ${q(plan.orbit.to.tag)})" = ${q(plan.orbit.to.image_id)} ]`,
-      `C=$(docker create ${q(plan.orbit.to.tag)})`,
-      `docker cp "$C:${IMAGE_SCRIPT}" ${HOST_UPGRADE_DIR}/controller-upgrade.sh || { docker rm "$C" >/dev/null; exit 1; }`,
-      'docker rm "$C" >/dev/null',
+      `C=$(docker create ${q(plan.orbit.to.image_id)})`,
+      `docker cp "$C:${IMAGE_SCRIPT}" ${HOST_UPGRADE_DIR}/controller-upgrade.sh || { docker rm -v "$C" >/dev/null; exit 1; }`,
+      'docker rm -v "$C" >/dev/null',
+      `[ -f ${HOST_UPGRADE_DIR}/controller-upgrade.sh ] && [ ! -L ${HOST_UPGRADE_DIR}/controller-upgrade.sh ]`,
     ] : []),
     `printf %s ${q(UNIT_FILE)} >/etc/systemd/system/${UPGRADE_UNIT}.service`,
     'systemctl daemon-reload',
@@ -693,9 +765,9 @@ export async function updateServers(d: ControllerDeps, author: string): Promise<
 }
 
 // ---------------------------------------------------------------- маршруты
-function orbitState(d: Pick<ControllerRouteDeps, 'db' | 'config' | 'version'>) {
+function orbitState(d: Pick<ControllerRouteDeps, 'db' | 'config' | 'version' | 'releaseKeys'>) {
   const version = d.version ?? ORBIT_VERSION;
-  const s = readRelease(d.db, version);
+  const s = { ...readRelease(d.db, version, d.releaseKeys), keys: undefined };
   return { image: d.config.orbitImage ?? null, version, ...s, status: !s.checked_at || s.error ? 'unknown' : s.available ? 'update_available' : 'current' };
 }
 
@@ -742,7 +814,7 @@ export function registerControllerUpdates(app: FastifyInstance, d: ControllerRou
         available, verified: !!v?.verified, compatible: !available || !!v?.verified || isKomodoSameMinor(available), checked_at: v?.checked_at ?? null, error: v?.error ?? null,
         status: !v || v.error || !target ? 'unknown' : available && available !== target ? 'update_available' : 'current',
       },
-      images: readImages(d.db),
+      images: readImages(d.db, d.releaseKeys),
       orbit: orbitState(d),
       running: isUpgrading(d.db), procedure_id: p?.procedure_id ?? null,
       last: last ? (JSON.parse(last) as LastUpgrade) : null,

@@ -192,6 +192,13 @@ rollback_orbit() { # всегда заканчивается fail; метка: �
     rm -f "$O"/data/orbit.db "$O"/data/orbit.db-wal "$O"/data/orbit.db-shm
     cp -a "$SNAP"/orbit-db-pre/orbit.db* "$O/data/" 2>/dev/null && db_back=1
   fi
+  # тег прежнего образа (без digest) мог быть перевешен: возвращается на ID, с которым Orbit работал до обновления
+  old=$(cat "$SNAP/orbit-old-id" 2>/dev/null)
+  prev_ref=$(awk '$1 == "image:" { print $2; exit }' "$OC")
+  case "$old:$prev_ref" in
+    *@sha256:*) ;;
+    sha256:*) [ "$(docker image inspect -f '{{.Id}}' "$prev_ref" 2>/dev/null)" = "$old" ] || docker tag "$old" "$prev_ref" >/dev/null 2>&1 ;;
+  esac
   if [ "$db_back" = 1 ] && oc up -d orbit >/dev/null 2>&1 && wait_orbit; then fail orbit "новый Orbit не прошёл проверку, возвращены прежний compose и база" true; fi
   fail orbit "новый Orbit не прошёл проверку, откат не удался (снимок базы $([ "$db_back" = 1 ] && echo 'возвращён' || echo 'не возвращён, живая база не удалялась без снимка') или прежний Orbit не запустился): восстановите контроллер из копии pre_update" false
 }
@@ -200,18 +207,21 @@ start_orbit() {
   ok_step orbit
   rm -rf "$SNAP/orbit-db-pre"
 }
+# тег мог перевесить другой docker load: запускается только образ с ID из плана
+same_image() { [ "$(docker image inspect -f '{{.Id}}' "$ORBIT_IMAGE" 2>/dev/null)" = "$ORBIT_IMAGE_ID" ]; }
 if [ "$DO_ORBIT" = 1 ]; then
   : "${ORBIT_IMAGE:?}" "${ORBIT_IMAGE_ID:?}"
   # старая установка без ORBIT_IMAGE в compose: тег работающего контейнера Orbit берётся из compose (docker inspect) при загрузке образа (controller.ts)
   [ ! -e "$SNAP/orbit-rollback" ] || rollback_orbit
   if has_image "$ORBIT_IMAGE" "$OC" && [ -s "$SNAP/orbit-db-pre/orbit.db" ]; then
+    same_image || rollback_orbit
     start_orbit # обрыв после замены compose: снимок базы полный, новый он не снимается (база уже могла мигрировать)
-  elif has_image "$ORBIT_IMAGE" "$OC" && wait_orbit; then
+  elif has_image "$ORBIT_IMAGE" "$OC" && same_image && wait_orbit; then
     ok_step orbit "уже обновлено"
   else
     # прерванный запуск мог остановить Orbit: отказ ниже не должен оставить его выключенным
-    [ "$RESUME" = 0 ] || oc up -d orbit >/dev/null 2>&1
-    [ "$(docker image inspect -f '{{.Id}}' "$ORBIT_IMAGE" 2>/dev/null)" = "$ORBIT_IMAGE_ID" ] || fail orbit "образа $ORBIT_IMAGE с ожидаемым ID нет на хосте: ничего не менялось"
+    [ "$RESUME" = 0 ] || { has_image "$ORBIT_IMAGE" "$OC" && ! same_image; } || oc up -d orbit >/dev/null 2>&1
+    same_image || fail orbit "образа $ORBIT_IMAGE с ожидаемым ID нет на хосте: ничего не менялось"
     has_image "$ORBIT_IMAGE" "$OC" || cp -p "$OC" "$OC.prev"
     base=$OC.prev; [ -e "$base" ] || base=$OC
     if [ -n "${ORBIT_COMPOSE_FILE:-}" ]; then
@@ -223,6 +233,7 @@ if [ "$DO_ORBIT" = 1 ]; then
     # переменная ORBIT_IMAGE в окружении Orbit (образ знает сам Orbit); в compose старой установки её нет: добавляется
     if grep -q '^ *ORBIT_IMAGE:' "$OC.next"; then sed -i "s|^\( *ORBIT_IMAGE:\).*|\1 $ORBIT_IMAGE|" "$OC.next"
     else sed -i "/^ *environment:/a\\      ORBIT_IMAGE: $ORBIT_IMAGE" "$OC.next"; fi
+    docker inspect -f '{{.Image}}' "$(oc ps -q orbit 2>/dev/null | head -n1)" >"$SNAP/orbit-old-id" 2>/dev/null
     # остановка до снимка: SQLite копируется без записи; новая версия может мигрировать схему
     oc stop orbit >/dev/null 2>&1 || fail orbit "не удалось остановить Orbit"
     rm -rf "$SNAP/orbit-db-pre"; install -d -m 700 "$SNAP/orbit-db-pre"
