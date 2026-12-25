@@ -24,6 +24,7 @@ import { msg } from '../util.ts';
 import { generateKey, isBranch, parseAddress, scrub } from './git.ts';
 import { emptyConfig, type ExportService } from './service.ts';
 import type { Db } from '../db/index.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 
 const body = (properties: object, required: string[] = []) => ({ schema: { body: { type: 'object', additionalProperties: false, required, properties } } });
 const fail = (reply: FastifyReply, status: number, error: string, message: string) => reply.code(status).send({ error, message });
@@ -70,7 +71,8 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
   app.delete('/api/export', async (request) => {
     await x.lock(() => {
       x.writeConfig(emptyConfig());
-      x.patch({ failure: null, pending: null, foreign: null, public: null, occupied: null, komodo_error: null, allow: null, hold: false });
+      // идущий импорт держит отправку и без настроек: иначе после повторной настройки в Git ушла бы неполная топология
+      x.patch({ failure: null, pending: null, foreign: null, public: null, occupied: null, komodo_error: null, allow: null, hold: !!getSetting(db, 'import.state') });
       log(request.session!.username, 'экспорт в Git отключён');
     });
     return x.view();
@@ -143,6 +145,8 @@ export function registerExport(app: FastifyInstance, db: Db, x: ExportService) {
     const ok = await x.lock(() => {
       if (!x.state().hold) return false;
       x.patch({ hold: false });
+      // «Импорт завершён» с экрана экспорта закрывает и сам импорт (import/routes.ts)
+      setSetting(db, 'import.state', '');
       x.retryNow();
       log(request.session!.username, 'экспорт: импорт завершён, отправка возобновлена');
       return true;

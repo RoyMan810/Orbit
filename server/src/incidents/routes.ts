@@ -6,7 +6,7 @@ import { addRevision } from '../journal.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { effectiveRoles, placedRoles } from '../render/context.ts';
-import { adoptedStackName, appliedTopology, isAdopted } from '../topology/types.ts';
+import { adoptedStackName, appliedTopology, isAdopted, type Topology } from '../topology/types.ts';
 import { linksState } from '../monitoring/state.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
@@ -59,7 +59,11 @@ export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): C
 /** Объекты применённой топологии, к которым можно привязать окно обслуживания. */
 export function scopeObjects(db: Db, registry: ModuleRegistry): Set<string> {
   const t = appliedTopology(db);
-  if (!t) return new Set();
+  return t ? objectsOf(t, registry) : new Set();
+}
+
+/** Объекты топологии, на которые может ссылаться окно обслуживания. */
+export function objectsOf(t: Topology, registry: ModuleRegistry): Set<string> {
   return new Set([
     ...t.servers.map((s) => `server:${s.id}`),
     ...t.links.map((l) => `link:${l.id}`),

@@ -131,6 +131,17 @@ export async function openRepo(dir: string, remote: Remote, ssh: SshFiles) {
       // неизвестный объект (код 128) тоже «нет»: дошедший коммит пришёл бы вместе с историей ветки
       return (await raw(['merge-base', '--is-ancestor', commit, of])).code === 0;
     },
+    /** Содержимое обычного файла коммита без checkout; null: файла нет. Ссылки и подмодули отвергаются. */
+    async read(commit: string, path: string, maxBytes: number): Promise<string | null> {
+      const entry = await git(['ls-tree', commit, '--', path]);
+      if (!entry) return null;
+      const [mode, type, blob] = entry.split(/\s+/);
+      if (type !== 'blob' || !mode.startsWith('100')) throw new GitError(`${path} в репозитории не обычный файл (символическая ссылка или каталог)`);
+      if (Number(await git(['cat-file', '-s', blob])) > maxBytes) throw new GitError(`${path} в репозитории больше ${maxBytes} байт`);
+      const r = await raw(['cat-file', 'blob', blob]);
+      if (r.code !== 0) throw new GitError(r.stderr || `${path}: не прочитан`);
+      return r.stdout;
+    },
     async has(commit: string, path: string): Promise<boolean> {
       return (await git(['ls-tree', '--name-only', commit, '--', path])) !== '';
     },
