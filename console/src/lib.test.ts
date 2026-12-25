@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -471,4 +471,39 @@ describe('замечания ревью экспорта и импорта', () 
     expect(extraWarnings(v).map((x) => x.code)).toEqual(['komodo_toml']);
   });
   it('перед подсказкой ставится точка', () => expect(withHint('Komodo не ответил', 'komodo_unavailable')).toBe('Komodo не ответил. Повторите позже.'));
+});
+
+describe('перевыпуск секрета', () => {
+  const fail = (status?: number, code?: string) => rotateFailure(status, code, 'm', 'lost');
+  it('отказом считается только ясный ответ, остальное: исход неизвестен', () => {
+    expect(fail(409, 'busy')).toEqual({ kind: 'error', text: 'm' });
+    expect(fail(404, 'not_found').kind).toBe('error');
+    expect(fail(502, 'rotate_failed').kind).toBe('error');
+    expect(fail(502, 'outcome_unknown')).toEqual({ kind: 'unknown', text: 'm' });
+  });
+  it('обрыв связи, 500 и 504: подсказка вместо технического текста', () => {
+    for (const r of [fail(), fail(500, 'Internal Server Error'), fail(504)]) expect(r).toEqual({ kind: 'unknown', text: 'lost' });
+  });
+  it('пустое тело 200 и незнакомый status: исход неизвестен', () => {
+    for (const body of [{}, null, { status: 'done' }, { status: 'other', message: 'm' }]) expect(rotateSuccess(body, 'lost')).toEqual({ kind: 'unknown', text: 'lost' });
+    expect(rotateSuccess({ status: 'planned', message: 'm' }, 'lost')).toEqual({ kind: 'planned', text: 'm' });
+  });
+  it('заголовок не повторяет начало сообщения', () => {
+    expect(labelled('Перевыпущен', 'Перевыпущен, прежний ключ отозван')).toBe('Перевыпущен, прежний ключ отозван');
+    expect(labelled('Не перевыпущен', 'm')).toBe('Не перевыпущен. m');
+  });
+});
+
+describe('подтверждение и подсказки перевыпуска', () => {
+  it('называет секрет, потребителя и когда сменится ключ', () => {
+    const now = text.secrets.confirm('Ключ', 'бот', 'now');
+    expect(now).toContain('«Ключ»');
+    expect(now).toContain('бот');
+    expect(now).toContain('действует сразу');
+    expect(text.secrets.confirm('Ключ', 'бот', 'plan')).toContain('отменить его здесь нельзя');
+  });
+  it('повтор: про ещё один ключ говорится только там, где он выпускается сразу', () => {
+    expect(text.secrets.lost('now')).toContain('ещё один ключ');
+    expect(text.secrets.lost('plan')).not.toContain('ещё один ключ');
+  });
 });
