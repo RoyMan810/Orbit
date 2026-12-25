@@ -23,6 +23,9 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      # браузерный тест на заглушке Komodo (ТЗ 19); trace не выгружается, причина падения видна в логе
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
       # расхождение исходников пробы и бэкапа с закреплённым образом это предупреждение; images.ts здесь тот же, что в images.yml
       - run: node .github/check-images.ts
       # SC2148: часть скриптов это фрагменты без shebang (их запускает Orbit), разбираются как bash.

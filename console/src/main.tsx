@@ -20,6 +20,7 @@ import { Setup, Welcome } from './Setup.tsx';
 import { Import } from './Import.tsx';
 import { Login } from './Login.tsx';
 import { Link, mayLeave, setDirty, usePath } from './nav.tsx';
+import { SESSION_ENDED } from './api.ts';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
 function App() {
@@ -31,6 +32,15 @@ function App() {
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { username: string } | null) => setUser(d?.username ?? null), () => setUser(null));
   useEffect(() => void check(), []);
+  useEffect(() => {
+    const ended = () => setUser(null);
+    addEventListener(SESSION_ENDED, ended);
+    return () => removeEventListener(SESSION_ENDED, ended);
+  }, []);
+  // не все экраны ходят через api(): при переходе сессия проверяется отдельно; обрыв связи из системы не выкидывает
+  useEffect(() => {
+    void fetch('/api/auth/me').then((r) => { if (r.status === 401) setUser(null); }, () => undefined);
+  }, [path]);
   const logout = () => {
     if (!mayLeave()) return;
     void fetch('/api/auth/logout', { method: 'POST' }).then(() => { setDirty(false); setUser(null); });

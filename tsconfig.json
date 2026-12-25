@@ -17,6 +17,8 @@
     "server/**/*.ts",
     "modules/**/*.ts",
     "installer/**/*.ts",
+    "e2e/**/*.ts",
+    "playwright.config.ts",
     ".github/*.ts"
   ]
 }
