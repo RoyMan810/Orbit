@@ -27,7 +27,7 @@ sudo ./installer/install.sh --orbit-image <образ>   # или --orbit-image-
 | `--acme-email` | сертификат Let's Encrypt, проверка HTTP-01 через webroot (порт 80 открыт для всех) |
 | `--acme-staging` | выпуск на staging Let's Encrypt (`acme_server: letsencrypt_test`, проверка на VPS; сертификат не доверенный) |
 | `--tls-cert`, `--tls-key` | свой сертификат (fullchain PEM) и ключ вместо ACME; должен покрывать оба домена; копируется в `ingress/certs/<домен>/` каждого домена |
-| `--tls-ca` | необязательно: корень PEM непубличного УЦ; монтируется в Orbit, `NODE_EXTRA_CA_CERTS=/ca/ca.pem`, чтобы Orbit доверял Komodo |
+| `--tls-ca` | необязательно: корень PEM непубличного УЦ; монтируется в Orbit, `NODE_EXTRA_CA_CERTS=/ca/ca.pem`, чтобы Orbit доверял Komodo. Положите корень и в системное хранилище сервера (`/usr/local/share/ca-certificates`, `update-ca-certificates`) до установки: ему доверяют Gatus и Core |
 | `--orbit-image` | образ Orbit; по умолчанию образ этого релиза по digest (`orbit-image.ref` из архива), в клоне репозитория обязателен |
 | `--orbit-image-file` | tar из `docker save`: после установки Docker выполняется `docker load -i`; образ берётся из `--orbit-image` или из вывода `docker load`. Для установки без реестра (`orbit-image-<версия>.tar.gz` из релиза) и для стенда |
 
