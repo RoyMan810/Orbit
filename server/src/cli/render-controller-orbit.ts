@@ -2,11 +2,13 @@
 // Установка: node server/src/cli/render-controller-orbit.ts --image <образ> --orbit-domain o.example.com --komodo-domain k.example.com --admin-allow 203.0.113.5 --server-name ctl --cert-mode custom [--ca] [--no-ipv6] [--acme-email a@b.c --acme-server letsencrypt]
 // Обновление: node server/src/cli/render-controller-orbit.ts --from /in/compose.yaml --image <новый образ>: все значения берутся из действующего файла.
 // Добавленные администратором extra_hosts и environment переносятся; другие поля и тома сверх шаблона это отказ с названием поля.
-// Значения, заданные самим шаблоном (порт, адрес Komodo, user и т. п.), берутся из нового шаблона.
+// Значения, заданные самим шаблоном (порт, адрес Komodo, user и т. п.), берутся из нового шаблона. Каждое такое отличие печатается в stderr строкой
+// «поле: было → стало» (значения в JSON, null: поля не было; похожее на секрет заменено на ***). Отличия image и ORBIT_IMAGE не печатаются.
+// Комментарии действующего файла не переносятся.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { parse } from 'yaml';
+import { isScalar, parse, parseDocument } from 'yaml';
 
 const TEMPLATE = resolve(import.meta.dirname, '../../../installer/templates/orbit.compose.yaml');
 
@@ -40,8 +42,25 @@ function render(values: Values, ca: boolean, template: string): string {
   })}\n`;
 }
 
-function fromExisting(file: string, image: string, template: string): string {
-  const doc = parse(readFileSync(file, 'utf8')) as { services?: Record<string, Service> } | null;
+const SECRET_NAME = /PASSWORD|SECRET|TOKEN|KEY|PRIVATE|CREDENTIAL|AUTH/i;
+const URL_WITH_PASSWORD = /\/\/[^/@\s]*:[^/@\s]*@/;
+
+/** Значения службы, заданные шаблоном и отличающиеся в действующем файле. */
+function differences(old: Service, next: Service): string[] {
+  const show = (name: string, v: unknown) => (v === undefined ? 'null' : SECRET_NAME.test(name) || URL_WITH_PASSWORD.test(String(v)) ? '***' : JSON.stringify(v));
+  const line = (path: string, name: string, was: unknown, now: unknown) => (JSON.stringify(was) === JSON.stringify(now) ? [] : [`${path}: ${show(name, was)} → ${show(name, now)}`]);
+  return [
+    ...Object.keys(next).filter((k) => !['image', 'environment', 'volumes'].includes(k)).flatMap((k) => line(`services.orbit.${k}`, k, old[k], next[k])),
+    ...Object.keys(next.environment!).filter((k) => k !== 'ORBIT_IMAGE').flatMap((k) => line(`services.orbit.environment.${k}`, k, old.environment![k], next.environment![k])),
+    ...(next.volumes ?? []).filter((v) => !old.volumes?.includes(v)).flatMap((v) => line('services.orbit.volumes', 'volumes', undefined, v)),
+  ];
+}
+
+function fromExisting(file: string, image: string, template: string, warn: (line: string) => void): string {
+  // failsafe: каждый скаляр остаётся исходным текстом, числа не искажаются (0777, 1.10, длинные идентификаторы)
+  const source = parseDocument(readFileSync(file, 'utf8'), { schema: 'failsafe' });
+  if (source.errors.length) throw new Error(`${file}: ${source.errors[0].message}`);
+  const doc = source.toJS() as { services?: Record<string, Service> } | null;
   const old = doc?.services?.orbit;
   const env = old?.environment;
   if (!old || !env || Array.isArray(env)) throw new Error(`${file}: нет services.orbit с environment в виде «КЛЮЧ: значение»`);
@@ -58,7 +77,7 @@ function fromExisting(file: string, image: string, template: string): string {
     IPV6: get('ORBIT_IPV6', '1'),
   }, env.NODE_EXTRA_CA_CERTS === '/ca/ca.pem', template);
 
-  const next = (parse(out) as { services: { orbit: Service } }).services.orbit;
+  const next = (parse(out, { schema: 'failsafe' }) as { services: { orbit: Service } }).services.orbit;
   const unknown = [
     ...Object.keys(doc!).filter((k) => k !== 'services'),
     ...Object.keys(doc!.services!).filter((k) => k !== 'orbit').map((k) => `services.${k}`),
@@ -68,13 +87,18 @@ function fromExisting(file: string, image: string, template: string): string {
   ];
   if (unknown.length) throw new Error(`в ${file} есть то, чего нет в шаблоне и что пропало бы: ${unknown.join(', ')}. Уберите это из файла и повторите`);
 
-  // JSON это допустимый YAML: значение переносится без потерь в одну строку
-  const extraEnv = Object.keys(env).filter((k) => !(k in next.environment!)).map((k) => `      ${k}: ${JSON.stringify(env[k])}\n`).join('');
+  differences(old, next).forEach(warn);
+  // значение без кавычек пишется как было, остальное как JSON (допустимый YAML в одну строку)
+  const written = (k: string) => {
+    const node = source.getIn(['services', 'orbit', 'environment', k], true);
+    return isScalar(node) && node.type === 'PLAIN' && !node.tag ? (node.source ?? '') : JSON.stringify(env[k]);
+  };
+  const extraEnv = Object.keys(env).filter((k) => !(k in next.environment!)).map((k) => `      ${k}: ${written(k)}\n`).join('');
   const hosts = old.extra_hosts === undefined || 'extra_hosts' in next ? '' : `    extra_hosts: ${JSON.stringify(old.extra_hosts)}\n`;
   return out.replace(/^ {4}environment:\n/m, () => `${hosts}    environment:\n${extraEnv}`);
 }
 
-export function renderControllerOrbit(argv: string[], templateFile = TEMPLATE): string {
+export function renderControllerOrbit(argv: string[], templateFile = TEMPLATE, warn: (line: string) => void = console.error): string {
   const { values: v } = parseArgs({
     args: argv,
     options: {
@@ -87,7 +111,7 @@ export function renderControllerOrbit(argv: string[], templateFile = TEMPLATE): 
   if (v.from) {
     const extra = Object.keys(v).filter((k) => k !== 'from' && k !== 'image');
     if (extra.length) throw new Error(`с --from задаётся только --image, лишнее: --${extra.join(', --')}`);
-    return fromExisting(v.from, v.image, template);
+    return fromExisting(v.from, v.image, template, warn);
   }
   for (const k of ['orbit-domain', 'komodo-domain', 'admin-allow', 'server-name'] as const) if (!v[k]) throw new Error(`не задан --${k}`);
   return render({

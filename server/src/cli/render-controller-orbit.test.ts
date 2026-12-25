@@ -11,10 +11,12 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const OLD = 'ghcr.io/royman810/orbit:1.0.0@sha256:' + 'a'.repeat(64);
 const NEW = 'ghcr.io/royman810/orbit:1.1.0@sha256:' + 'b'.repeat(64);
 const install = (...more: string[]) => renderControllerOrbit(['--image', OLD, '--orbit-domain', 'o.example.com', '--komodo-domain', 'k.example.com', '--admin-allow', '203.0.113.5,2001:db8::/64', '--server-name', 'ctl', '--cert-mode', 'acme_http01', '--acme-email', 'a@example.com', '--acme-server', 'letsencrypt', ...more]);
+let warnings: string[] = [];
 const from = (yaml: string, image = OLD) => {
   const file = join(dir, 'compose.yaml');
   writeFileSync(file, yaml);
-  return renderControllerOrbit(['--from', file, '--image', image]);
+  warnings = [];
+  return renderControllerOrbit(['--from', file, '--image', image], undefined, (line) => warnings.push(line));
 };
 type Compose = { services: { orbit: { image: string; extra_hosts?: unknown; environment: Record<string, string>; volumes: string[] } } };
 const orbit = (yaml: string) => (parse(yaml) as Compose).services.orbit;
@@ -31,6 +33,31 @@ describe('render-controller-orbit', () => {
   it('--from с новым образом меняет только две строки образа', () => {
     const first = install('--ca');
     expect(from(first, NEW)).toBe(first.replaceAll(OLD, NEW));
+    expect(warnings).toEqual([]);
+  });
+
+  it('правки значений шаблона заменяются, каждая названа; секреты не печатаются', () => {
+    const edited = install()
+      .replace('restart: unless-stopped', 'restart: always')
+      .replace('"10001:10001"', '"0:0"')
+      .replace('ORBIT_PORT: "8080"', 'ORBIT_PORT: 9090')
+      .replace('KOMODO_URL: http://127.0.0.1:9120', 'KOMODO_URL: http://admin:hunter2@komodo:9120')
+      .replace('ORBIT_SECRETS_DIR: /secrets', 'ORBIT_SECRETS_DIR: /other');
+    expect(from(edited)).toBe(install());
+    expect(warnings).toEqual([
+      'services.orbit.restart: "always" → "unless-stopped"',
+      'services.orbit.user: "0:0" → "10001:10001"',
+      'services.orbit.environment.ORBIT_PORT: "9090" → "8080"',
+      'services.orbit.environment.KOMODO_URL: *** → "http://127.0.0.1:9120"',
+      'services.orbit.environment.ORBIT_SECRETS_DIR: *** → ***',
+    ]);
+  });
+
+  it('числа без кавычек в добавленных переменных не искажаются', () => {
+    const lines = '      A: 12345678901234567890\n      B: 0777\n      C: 1.10\n      D:\n';
+    const out = from(install().replace('    environment:\n', () => `    environment:\n${lines}`), NEW);
+    expect(out).toContain('      A: 12345678901234567890\n      B: 0777\n      C: 1.10\n      D: \n');
+    expect(from(out, NEW)).toBe(out);
   });
 
   it('добавленные extra_hosts и environment переносятся и повторный рендер их не меняет', () => {
