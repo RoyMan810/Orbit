@@ -16,7 +16,8 @@ import { Updates } from './Updates.tsx';
 import { Overview } from './Overview.tsx';
 import { text } from './text.ts';
 import { RestoreNotice } from './RestoreNotice.tsx';
-import { Setup } from './Setup.tsx';
+import { Setup, Welcome } from './Setup.tsx';
+import { Import } from './Import.tsx';
 import { Login } from './Login.tsx';
 import { Link, mayLeave, setDirty, usePath } from './nav.tsx';
 
@@ -52,6 +53,8 @@ function App() {
         {/^\/incidents(\/\d+)?$/.test(path) && <Incidents key={path} />}
         {path === '/cascades' && <Cascades />}
         {path === '/settings' && <Settings />}
+        {path === '/import' && <Import />}
+        {path === '/welcome' && <Welcome />}
         {path === '/journal' && <Journal />}
         {path.startsWith('/rollback/') && <Rollback key={path} id={path.slice('/rollback/'.length)} />}
         {path === '/servers' && <Servers />}

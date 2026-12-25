@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from './api.ts';
-import { countUpdates, needsDecision, r8Issues, type Incident, type ServerDrift, type Issue, type UpdateModule } from './lib.ts';
+import { countUpdates, exportProblem, needsDecision, r8Issues, type ExportView, type ImportView, type Incident, type ServerDrift, type Issue, type UpdateModule } from './lib.ts';
 import { IssueItem } from './Issues.tsx';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
@@ -18,6 +18,8 @@ export function Overview() {
   const [warns, setWarns] = useState<{ code: string; message: string }[]>([]);
   const [mods, setMods] = useState<UpdateModule[]>([]);
   const [drift, setDrift] = useState<ServerDrift[]>([]);
+  const [exp, setExp] = useState<ExportView | null>(null);
+  const [importing, setImporting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // блок, чей запрос не удался, показывает «не загружено», а не «нет предупреждений»
   const [failed, setFailed] = useState<Record<string, boolean>>({});
@@ -29,7 +31,10 @@ export function Overview() {
     api<{ warnings: { code: string; message: string }[] }>('/api/backups/warnings').then((w) => setWarns(w.warnings), bad('warns'));
     api<{ modules: UpdateModule[] }>('/api/updates').then((u) => setMods(u.modules), bad('mods'));
     api<{ servers: ServerDrift[] }>('/api/adoption/drift').then((d) => setDrift(d.servers), bad('drift'));
+    api<ExportView>('/api/export').then(setExp, bad('export'));
+    api<ImportView>('/api/import').then((i) => setImporting(i.active), bad('export'));
   }, []);
+  const exportLine = exp && exportProblem(exp, importing);
   const avail = countUpdates(mods);
   const w = text.overviewWarn;
   return (
@@ -37,6 +42,9 @@ export function Overview() {
       <h2>{text.nav.overview}</h2>
       {err && <p role="alert">{err}</p>}
       <p>{open === null ? (err ? '—' : text.loading) : t.openIncidents(open)} <Link href="/incidents">{t.toIncidents}</Link></p>
+      {importing && <p role="alert">{text.import.overview} <Link href="/import">{text.export.toImport}</Link></p>}
+      {exportLine && <p role="alert">{text.export.title}: {exportLine} <Link href="/settings">{text.overviewWarn.toSettings}</Link></p>}
+      {failed.export && <p role="alert">{text.export.title}: {t.notLoaded}</p>}
       <h3>{t.split}</h3>
       {failed.split ? <p role="alert">{t.notLoaded}</p> : split.length ? <ul>{split.map((c) => <li key={c.id}>{t.splitItem(c.title, c.signals.filter((x) => x.state === 'fail').map((x) => x.point))}</li>)}</ul> : <p>{t.noSplit}</p>}
       <h3>{t.adopted}</h3>
