@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config.ts';
 import { applyLock } from '../apply/apply.ts';
 import { openDb, type Db } from '../db/index.ts';
@@ -12,7 +12,7 @@ import { registerExport } from '../export/routes.ts';
 import { createExport, type ExportService } from '../export/service.ts';
 import { loadModules } from '../modules/registry.ts';
 import { variableName } from '../render/context.ts';
-import { getSetting } from '../setup/index.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 import { controllerTopology } from '../topology/controller.ts';
 import { secretName } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
@@ -21,6 +21,13 @@ import { buildImportCandidate, type Choices, type Options } from './candidate.ts
 import { registerImport } from './routes.ts';
 import type { settingsDiff } from './settings.ts';
 import { parseTopologyFile, parseYaml } from './source.ts';
+
+/** Идущее обновление модуля: его множество наружу не выставлено. */
+const updating = vi.hoisted(() => ({ module: false }));
+vi.mock('../updates/module-update.ts', async (load) => {
+  const real = await load<typeof import('../updates/module-update.ts')>();
+  return { ...real, anyUpdating: () => updating.module || real.anyUpdating() };
+});
 
 const registry = loadModules(resolve(import.meta.dirname, '../../../modules'));
 const OLD = '11111111-1111-4111-8111-111111111111';
@@ -173,6 +180,7 @@ describe('кандидат импорта на сервере с частичн�
     expect(first.topology.firewall.per_server!.entry.manage).toBeUndefined();
     expect(first.topology.firewall.per_server!.exit.manage).toBeUndefined();
     expect(first.warnings.join()).toContain('Файрвол сервера entry');
+    expect(first.warnings.join()).toContain('каскад c1');
     const roles = { 'entry/node': { config_profile: NEW }, 'exit/node': { config_profile: NEW } };
     const second = await candidate(managed(), first.topology, first.topology, { roles });
     expect(second.topology.firewall.per_server).toMatchObject({ entry: { manage: true }, exit: { manage: true } });
@@ -195,6 +203,52 @@ describe('кандидат импорта на сервере с частичн�
     expect(c.topology.servers[0].roles).toContain('panel');
     expect(c.deferred.find((x) => x.role === 'panel')!.kept).toBe(true);
     expect(c.adopted).toEqual([]);
+  });
+
+  const adoptedOn = (server: Topology['servers'][number], role: string) => {
+    server.adopted = [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { [role]: { containers: ['remnawave'] } } }];
+  };
+
+  it('бывший чужой ingress: здешний nginx остаётся и без оставленной принятой роли', async () => {
+    const draft = fresh();
+    draft.servers.push({ id: 'live', address: '203.0.113.40', roles: ['ingress', 'subscription-page'], ingress: 'nginx' });
+    draft.modules.remnawave = { config: {} };
+    draft.domains.subscription = 'sub.example.com';
+    const file = old();
+    file.servers.push({ id: 'live', address: '203.0.113.40', roles: ['subscription-page'], ingress: 'external' });
+    file.domains.subscription = 'sub.example.com';
+    const c = await candidate(file, draft);
+    expect(c.errors).toEqual([]);
+    expect(c.topology.servers.find((s) => s.id === 'live')).toMatchObject({ ingress: 'nginx', roles: expect.arrayContaining(['ingress', 'subscription-page']) });
+  });
+
+  it('свой сертификат оставленного сайта переносится вместе с доменом', async () => {
+    const draft = fresh();
+    draft.servers[0].roles.push('panel');
+    draft.modules.remnawave = { config: {} };
+    draft.domains.panel = 'panel.new.example.com';
+    const cert = { fullchain: '-----BEGIN', key: { $secret: 'set' as const, rev: 5 } };
+    draft.modules['ingress-nginx'].config = { cert_mode: 'custom', custom_certs: { 'panel.new.example.com': cert } };
+    const file = old();
+    adoptedOn(file.servers[0], 'panel');
+    const c = await candidate(file, draft);
+    expect(c.topology.domains.panel).toBe('panel.new.example.com');
+    expect(c.topology.modules['ingress-nginx'].config!.custom_certs).toEqual({ 'panel.new.example.com': cert });
+  });
+
+  it('роль, уже принятую здесь мастером, импорт не трогает и принимать заново не просит', async () => {
+    const draft = fresh();
+    draft.servers[0].roles.push('panel');
+    adoptedOn(draft.servers[0], 'panel');
+    draft.modules.remnawave = { config: {} };
+    draft.domains.panel = 'panel.example.com';
+    const orbit = await candidate(old(), draft);
+    expect(orbit.errors).toEqual([]);
+    expect(orbit.topology.servers[0].adopted).toEqual(draft.servers[0].adopted);
+    expect(orbit.warnings.join()).toContain('принята мастером');
+    const file = old();
+    adoptedOn(file.servers[0], 'panel');
+    expect((await candidate(file, draft)).adopted).toEqual([]);
   });
 
   it('то, что применённое потеряет от файла, перечисляется', async () => {
@@ -330,6 +384,20 @@ describe('API импорта', () => {
     db.exec('DROP TABLE revisions');
     expect((await apply()).statusCode).toBe(500);
     expect([getSetting(db, 'telegram.chat_id'), readPins(db)]).toEqual([null, []]);
+  });
+
+  it('во время обновления модуля или контроллера настройки не пишутся', async () => {
+    await send('POST', '/api/import', files());
+    const { hash } = await diffNow();
+    const apply = async () => (await send('POST', '/api/import/settings', { hash, confirm: true, confirm_unverified: true })).json().error;
+    updating.module = true;
+    try {
+      expect(await apply()).toBe('busy');
+    } finally {
+      updating.module = false;
+    }
+    setSetting(db, 'controller.upgrade_pending', '{}');
+    expect(await apply()).toBe('busy');
   });
 
   it('окна: неверная дата отклоняется, на отсутствующие объекты не добавляется', async () => {
