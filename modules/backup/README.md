@@ -10,10 +10,12 @@
 
 **Стек `orbit-backup`** (каталог `/opt/orbit/backup`, проект compose `orbit-backup`):
 
-- `backup`: постоянный сервис, `entrypoint: sleep infinity`, `restart: unless-stopped`, собирает образ. Нужен потому, что Komodo не выкатывает стек, где все сервисы под `profiles` (стенд M6, S1).
-- `backup-run`: тот же образ с `pull_policy: never` и `profiles: [run]`. Через него идут разовые запуски (`run`, `verify`, `restore`, `put`, `get`). Образ он не собирает.
+- `backup`: постоянный сервис, `entrypoint: sleep infinity`, `restart: unless-stopped`, при деплое скачивает образ. Нужен потому, что Komodo не выкатывает стек, где все сервисы под `profiles` (стенд M6, S1).
+- `backup-run`: тот же образ с `pull_policy: never` и `profiles: [run]`. Через него идут разовые запуски (`run`, `verify`, `restore`, `put`, `get`). В реестр он не ходит, поэтому разовые запуски работают без интернета.
 
-**Образ** собирается на самом сервере из `Dockerfile` до M8, пока образы не публикуются в реестре. Тег: `orbit-backup:<12 знаков sha256 Dockerfile и orbit-backup.sh>`. Полный хеш лежит в метке `orbit.backup.sha256`. Перед каждым запуском Orbit сверяет метку. При расхождении запуск отменяется с понятной причиной, а пересборку предлагает план.
+**Образ** `ghcr.io/royman810/orbit-backup` берётся из реестра по digest, строка `образ:тег@digest` лежит в `images.lock` (`orbit_images`): версию задаёт релиз Orbit, на экране «Обновления» и в экспорте образа нет. Тег: первые 12 знаков sha256 `Dockerfile` и `orbit-backup.sh`, полный хеш в метке `orbit.backup.sha256` (ставит `images.yml`). Перед каждым запуском Orbit сверяет начало метки с тегом; при расхождении запуск отменяется с понятной причиной, а новый образ предлагает план. Стек, собранный на сервере прежней версией Orbit, переходит на реестр обычным планом; `Dockerfile` и `orbit-backup.sh` остаются в каталоге стека, но не используются (Komodo файлы не удаляет).
+
+**Смена исходников:** после слияния в main поставить тег `images-<N>`, записать новую строку в `images.lock` и обновить golden. До этого `node .github/check-images.ts` в CI предупреждает, а с `--strict` (выпуск релиза) падает.
 
 **Запуск.** Orbit запускает бэкап по расписанию (`backups.schedule`, по умолчанию `0 3 * * *`, время контроллера) или кнопкой. Команда идёт через терминал агента сервера `orbit-backup`:
 
@@ -111,7 +113,7 @@ docker compose -p orbit-backup --env-file .env run --rm -T -v … --entrypoint /
 | Ротация по числу копий уровня (`keep`), `BACKUP_RETENTION_DAYS=-1` | offen умеет только дни; уровни daily/weekly/monthly/pre_update хранятся по числу |
 | Отправка в Telegram своим кодом (`split`, `sendDocument` через curl) | у offen нет нужного: части 45 МиБ (лимит загрузки 50 МБ), повтор при 429 по `retry_after` |
 | Дампы `docker exec <контейнер> pg_dump` вместо меток `docker-volume-backup.archive-pre` | exec-метки читаются только с целевых контейнеров, у Orbit контейнеры чужих стеков |
-| Постоянный сервис `backup` с `sleep infinity` и разовый `backup-run` | Komodo не выкатывает стек, где все сервисы под `profiles` (S1 стенда M6). Разовый запуск через `backup-run`, потому что у `docker compose run` нет подтверждённого флага «не собирать»; `pull_policy: build` пересобирал образ при каждом запуске. Не проверено на стенде |
+| Постоянный сервис `backup` с `sleep infinity` и разовый `backup-run` | Komodo не выкатывает стек, где все сервисы под `profiles` (S1 стенда M6). Разовый запуск через `backup-run` с `pull_policy: never`: он берёт скачанный при деплое образ и не обращается в реестр. Не проверено на стенде |
 | `BACKUP_STOP_DURING_BACKUP_LABEL=orbit-backup-never-<сервер>` | offen с docker.sock останавливает контейнеры с меткой `docker-volume-backup.stop-during-backup`; на принятых серверах такие могут быть. Уникальная метка исключает чужие контейнеры, а нужное при restore останавливает сам Orbit |
 | Токен бота `TELEGRAM_BOT_TOKEN` как секрет модуля | модулю недоступна чужая Variable `ORBIT_TELEGRAM_BOT_TOKEN`; ядро пишет её копию в Variable модуля (`core_secrets`) |
 
