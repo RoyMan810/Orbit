@@ -8,7 +8,9 @@ const WRAPPERS = new Set(['$ref', 'allOf', 'if', 'properties', 'patternPropertie
 
 function run(schema: RJSFSchema, data: unknown): OutputUnit[] {
   // копия: библиотека дописывает в объекты схемы служебные свойства
-  return new Validator(structuredClone(schema) as Schema, '7', false).validate(data).errors;
+  // пустые поля RJSF передаёт как undefined, библиотека на них бросает: через JSON их просто нет, как у AJV
+  const json = data === undefined ? null : (JSON.parse(JSON.stringify(data)) as unknown);
+  return new Validator(structuredClone(schema) as Schema, '7', false).validate(json).errors;
 }
 
 function toError({ keyword, instanceLocation, keywordLocation, error }: OutputUnit): RJSFValidationError {

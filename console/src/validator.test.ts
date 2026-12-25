@@ -20,6 +20,9 @@ describe('проверка форм без eval', () => {
     expect(errors).toHaveLength(2);
     expect(errors.find((e) => e.name === 'required')?.params).toEqual({ missingProperty: 'key' });
     expect((errorSchema as unknown as { port: { __errors: string[] } }).port.__errors).toHaveLength(1);
+    // пустые поля формы приходят как undefined и проверку не ломают
+    expect(validator.validateFormData({ mode: 'a', key: undefined, port: 70000 }, schema).errors.map((e) => e.name)).toEqual(['maximum']);
+    expect(validator.isValid({ type: 'object' }, { x: undefined }, schema)).toBe(true);
     expect(validator.isValid({ const: 'b' }, 'b', schema)).toBe(true);
     expect(validator.isValid({ $ref: '#/definitions/n' }, 'x', { definitions: { n: { type: 'integer' } } })).toBe(false);
   });

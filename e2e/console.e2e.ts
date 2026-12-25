@@ -59,7 +59,7 @@ test('форма модуля строится из схемы и проверя
   const replicas = module.getByRole('spinbutton', { name: 'replicas' });
   await expect(replicas).toBeVisible();
   await replicas.fill('0');
-  await expect(module.getByText('must be >= 1')).toBeVisible();
+  await expect(module.getByText('0 is less than 1')).toBeVisible();
 });
 
 test('экраны меню открываются без ошибок в консоли браузера', async ({ page }) => {
