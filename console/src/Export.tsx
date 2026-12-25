@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { api, saveFile, useAction } from './api.ts';
 import { openGitImport } from './Import.tsx';
-import { exportPolls, extraWarnings, reloadOnError, when, type ExportView, type HostKey } from './lib.ts';
+import { pollDelay, extraWarnings, reloadOnError, when, type ExportView, type HostKey } from './lib.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 
@@ -28,12 +28,12 @@ export function ExportSettings() {
   useEffect(() => void run(async () => fill(await api<ExportView>('/api/export'))), [run]);
   /** Любое действие: после отказа состояние перечитывается. */
   const act = (fn: () => Promise<string | void>) => void run(() => reloadOnError(fn, reload));
-  const polls = exportPolls(view);
+  const delay = pollDelay(view);
   useEffect(() => {
-    if (!polls) return;
-    const timer = setInterval(() => void api<ExportView>('/api/export').then(setView, () => undefined), 5000);
+    if (delay === null) return;
+    const timer = setInterval(() => void api<ExportView>('/api/export').then(setView, () => undefined), delay);
     return () => clearInterval(timer);
-  }, [polls]);
+  }, [delay]);
 
   const save = (e: FormEvent) => {
     e.preventDefault();

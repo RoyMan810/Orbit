@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { api, ApiError, saveDraft, useAction } from './api.ts';
 import { CandidateView } from './Candidate.tsx';
 import { IssueList } from './Issues.tsx';
-import { afterPick, candidateLock, certFileBlocked, choiceTargets, dropLostEdits, importBody, markMultiline, optionItems, roleValues, settingsNothing, shortDigest, when, withHint, type Choices, type ImportCandidate, type ImportSource, type ImportView, type Issue, type ModuleInfo, type SettingsDiff, type Topology } from './lib.ts';
+import { candidateLock, certFileBlocked, choiceTargets, dropLostEdits, importBody, markMultiline, optionItems, roleValues, settingsNothing, shortDigest, when, withHint, type Choices, type ImportCandidate, type ImportSource, type ImportView, type Issue, type ModuleInfo, type SettingsDiff, type Topology } from './lib.ts';
 import { Link, navigate } from './nav.tsx';
 import { text } from './text.ts';
 
@@ -118,7 +118,8 @@ function Start({ busy, act, onStarted }: { busy: boolean; act: (fn: () => Promis
 }
 
 interface Users { service_user?: unknown; message?: string; failed?: string }
-interface Computed { candidate: ImportCandidate; modules: ModuleInfo[]; users: Users }
+/** n: номер расчёта, списки роли перечитываются с каждым. */
+interface Computed { candidate: ImportCandidate; modules: ModuleInfo[]; users: Users; n: number }
 
 /** Что получится из импорта: тот же CandidateView, что у отката, плюс отложенное и выбор. */
 function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) => Promise<void> }) {
@@ -135,11 +136,15 @@ function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) =>
     setStale(true);
     const [c, modules] = await Promise.all([api<ImportCandidate>('/api/import/candidate', 'POST', pick), api<ModuleInfo[]>('/api/modules')]);
     // списка пользователей может не быть (панель не работает): тогда причину объясняет сам отложенный пункт
-    const users: Users = await api<Users>('/api/links/service-user-options').catch((e: Error) => ({ failed: e.message }));
+    // выбор берётся с сервера: он хранит его вместе с импортом
+    const view = await api<ImportView>('/api/import');
+    const now = view.active ? view.choices : {};
+    const linked = c.deferred.some((d) => d.link) || Object.keys(now.service_users ?? {}).length > 0;
+    const users: Users = linked ? await api<Users>('/api/links/service-user-options').catch((e: Error) => ({ failed: e.message })) : {};
     const warnings = draftReplaced ? dropLostEdits(c.warnings) : c.warnings;
     if (certFileBlocked(c)) setBlocked(true);
-    setData({ candidate: { ...c, warnings, secrets: markMultiline(c.secrets, modules) }, modules, users });
-    setChoices((old) => afterPick(old, pick, true));
+    setData((old) => ({ candidate: { ...c, warnings, secrets: markMultiline(c.secrets, modules) }, modules, users, n: (old?.n ?? 0) + 1 }));
+    setChoices(now);
     setStale(false);
   }, async (e) => {
     // прежний кандидат остаётся на экране вместе с введёнными секретами, но в черновик не уходит
@@ -196,7 +201,7 @@ function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) =>
               {c.deferred.some((d) => d.reason.includes('ещё не применена')) && <p>{t.deferredHint}</p>}
             </>
           )}
-          {targets?.roles.map((r) => <RoleChoice key={`${r.server}/${r.role}`} {...r} busy={lock.choose} onPick={(values) => void load({ roles: { [`${r.server}/${r.role}`]: values } })} />)}
+          {targets?.roles.map((r) => <RoleChoice key={`${r.server}/${r.role}`} {...r} run={data.n} busy={lock.choose} onPick={(values) => void load({ roles: { [`${r.server}/${r.role}`]: values } })} />)}
           {!!targets?.links.length && (
             <>
               {data.users.failed && <p role="alert">{t.listFailed}: {data.users.failed}</p>}
@@ -238,12 +243,12 @@ function UserChoice({ link, saved, users, busy, onPick }: { link: string; saved?
 }
 
 /** Обязательные значения роли из списков работающей панели; сделанный выбор можно сменить. */
-function RoleChoice({ server, role, module, fields, saved, busy, onPick }: { server: string; role: string; module: string; fields: string[]; saved?: Values; busy: boolean; onPick: (v: Values) => void }) {
+function RoleChoice({ server, role, module, fields, saved, run, busy, onPick }: { server: string; role: string; module: string; fields: string[]; saved?: Values; run: number; busy: boolean; onPick: (v: Values) => void }) {
   const [list, setList] = useState<{ options: Record<string, unknown>; message?: string; failed?: string } | null>(null);
   const [picked, setPicked] = useState<Values>({});
   useEffect(() => {
     api<{ options: Record<string, unknown>; message?: string }>(`/api/modules/${encodeURIComponent(module)}/options?role=${encodeURIComponent(role)}&server=${encodeURIComponent(server)}`).then(setList, (e: Error) => setList({ options: {}, failed: e.message }));
-  }, [module, role, server]);
+  }, [module, role, server, run]);
   if (!list) return <p role="status">{text.loading}</p>;
   const next = roleValues(fields, saved, picked);
   return (

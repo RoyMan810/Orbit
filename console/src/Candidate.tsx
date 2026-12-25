@@ -14,6 +14,11 @@ export function CandidateView({ data, onSave, disabled }: { disabled?: boolean; 
   const [issues, setIssues] = useState<Issue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // новый расчёт: прежние ошибки сохранения к нему не относятся (поля с секретами не трогаются)
+  useEffect(() => {
+    setIssues([]);
+    setError(null);
+  }, [data]);
 
   // поля неуправляемые: значения читаются из формы и стираются до отправки при любом её исходе
   const save = async (form: HTMLFormElement) => {

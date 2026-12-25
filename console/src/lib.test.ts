@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, afterPick, candidateLock, choiceTargets, exportPolls, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -436,10 +436,6 @@ describe('замечания ревью экспорта и импорта', () 
     expect(roleValues(['a'], { a: 1 }, {})).toBeNull();
     expect(roleValues(['a'], { a: 1 }, { a: 2 })).toEqual({ a: 2 });
   });
-  it('после сбоя остаётся прежний выбор', () => {
-    expect(afterPick({ cert_mode: 'current' }, { cert_mode: 'file' }, false)).toEqual({ cert_mode: 'current' });
-    expect(afterPick({ cert_mode: 'current', service_users: { l: 'a' } }, { cert_mode: 'file', service_users: { k: 'b' } }, true)).toMatchObject({ cert_mode: 'file', service_users: { l: 'a', k: 'b' } });
-  });
   it('«настройки совпадают» только когда различий нет совсем', () => {
     const d = { changes: [], versions: [], windows: [], windows_skipped: [] } as unknown as SettingsDiff;
     expect(settingsNothing(d)).toBe(text.import.nothing);
@@ -454,10 +450,14 @@ describe('замечания ревью экспорта и импорта', () 
     expect(candidateLock({ ...idle, stale: true })).toEqual({ choose: false, place: true });
     expect(candidateLock({ ...idle, saving: true })).toEqual({ choose: true, place: true });
   });
-  it('состояние экспорта перечитывается, пока pending, и после ошибки действия', async () => {
-    expect(exportPolls({ status: 'pending' } as ExportView)).toBe(true);
-    expect(exportPolls({ status: 'ok' } as ExportView)).toBe(false);
-    expect(exportPolls(null)).toBe(false);
+  it('состояние экспорта перечитывается в фоне и после ошибки действия', async () => {
+    const delay = (status: ExportView['status']) => pollDelay({ status } as ExportView);
+    expect(delay('pending')).toBe(5000);
+    // прошедшая «следующая попытка» не должна висеть на экране
+    expect(delay('error')).toBeGreaterThan(5000);
+    expect(delay('unknown')).toBe(delay('error'));
+    expect(delay('ok')).toBeNull();
+    expect(pollDelay(null)).toBeNull();
     let reloads = 0;
     const reload = async () => { reloads++; throw new Error('нет связи'); };
     await expect(reloadOnError(async () => 'ok', reload)).resolves.toBe('ok');

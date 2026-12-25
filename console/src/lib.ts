@@ -649,11 +649,6 @@ export const when = (iso: string): string => new Date(iso).toLocaleString('ru-RU
 /** Черновик уже заменён этим экраном: предупреждение о потере его правок больше не к месту. */
 export const dropLostEdits = (warnings: string[]): string[] => warnings.filter((w) => !w.includes('правки будут потеряны'));
 
-/** Выбор на экране меняется только после удачного ответа: иначе остаётся прежний. */
-export function afterPick(saved: Choices, pick: Choices, ok: boolean): Choices {
-  return ok ? { ...saved, ...pick, roles: { ...saved.roles, ...pick.roles }, service_users: { ...saved.service_users, ...pick.service_users } } : saved;
-}
-
 /** Что можно выбрать или сменить: отложенное и уже выбранное, иначе ошибочный выбор не исправить. */
 export function choiceTargets(deferred: Deferred[], choices: Choices, modules: ModuleInfo[]) {
   const roleKeys = new Set([...deferred.flatMap((d) => (d.server && d.role ? [`${d.server}/${d.role}`] : [])), ...Object.keys(choices.roles ?? {})]);
@@ -684,8 +679,8 @@ export function settingsNothing(d: SettingsDiff): string | null {
   return d.versions.length || d.windows_skipped.length ? text.import.nothingHere : text.import.nothing;
 }
 
-/** Отправка идёт в фоне: пока ревизии не ушли, состояние перечитывается. */
-export const exportPolls = (v: ExportView | null): boolean => v?.status === 'pending';
+/** Через сколько мс перечитать состояние: отправка и повторы идут в фоне; null: само оно не изменится. */
+export const pollDelay = (v: ExportView | null): number | null => (v?.status === 'pending' ? 5000 : v?.status === 'error' || v?.status === 'unknown' ? 30_000 : null);
 
 /** После отказа действия состояние на сервере могло измениться: перечитываем, сам отказ не теряется. */
 export async function reloadOnError<T>(action: () => Promise<T>, reload: () => Promise<unknown>): Promise<T> {
