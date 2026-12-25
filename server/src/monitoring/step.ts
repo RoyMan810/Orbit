@@ -5,6 +5,7 @@ import type { StackApi } from '../komodo/client.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import type { Step } from '../plan/plan.ts';
 import { setHookSecret } from '../incidents/routes.ts';
+import { writeHookRotation } from '../secrets/state.ts';
 import { ALERTER_NAME, type MonitoringInfo } from './collect.ts';
 import type { CheckRow } from './gatus.ts';
 
@@ -61,7 +62,7 @@ export async function applyMonitoringSecrets(
   s: Step,
   d: { db: Db; client: Pick<StackApi, 'getVariable'>; info: MonitoringInfo; save: (name: string, value: string) => Promise<void> },
 ): Promise<string[]> {
-  const data = s.data as { hooks: { source: 'gatus' | 'komodo'; variable: string; create: boolean }[]; targets: string[] };
+  const data = s.data as { hooks: { source: 'gatus' | 'komodo'; variable: string; create: boolean; rotate?: boolean }[]; targets: string[] };
   const hidden: string[] = [];
   // запись до смены Variables: прерывание до stack.deploy не должно потерять передеплой
   const valuesSha = createHash('sha256').update(JSON.stringify(Object.entries(d.info.values).sort())).digest('hex');
@@ -75,7 +76,9 @@ export async function applyMonitoringSecrets(
       await d.save(h.variable, value);
     } else value = (await d.client.getVariable(h.variable)).value;
     hidden.push(value);
-    setHookSecret(d.db, h.source, value);
+    // смена по запросу: Gatus ещё шлёт прежний секрет, хеш переключается после передеплоя
+    if (h.rotate) writeHookRotation(d.db, 'deploy');
+    else setHookSecret(d.db, h.source, value);
   }
   for (const name of data.targets) {
     const value = d.info.values[name];

@@ -14,6 +14,8 @@ import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
 import { clearRotated, MASKED, readRoleSecrets, readRegrant, readRotated, recordRotation, syncRoleSecrets, writeRegrant, type Rotated } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
+import { setHookSecret } from '../incidents/routes.ts';
+import { gatusHook, noteRotated, readHookRotation, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
@@ -119,6 +121,20 @@ export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry
   }
   for (const [k, v] of Object.entries(out)) if (v === MASKED) delete out[k];
   return out;
+}
+
+const consumerStacks = (all: ReturnType<typeof placedRoles>, variable: string) =>
+  all.filter((p) => p.moduleId && p.role.stack?.secrets?.some((k) => variableName(p.moduleId!, k) === variable)).map((p) => `${p.server.id}-${p.name}`);
+
+/** Почему прежний ключ отзывать рано; null: все потребители передеплоены и их проверка прошла. */
+function revokeWaits(db: Db, registry: ModuleRegistry, topology: Topology, variable: string, deployedOk: Set<string>): string | null {
+  const stacks = consumerStacks(placedRoles(topology, registry), variable);
+  const mark = readRegrant(db).find((x) => x.variable === variable);
+  if (mark?.phase === 'grant') return 'новый ещё не выпущен';
+  if (mark?.phase !== 'revoke' && !stacks.every((n) => deployedOk.has(n))) return 'не все потребители перезапущены с новым';
+  const health = readHealth(db);
+  const bad = stacks.filter((n) => health[n] && health[n].status !== 'ok');
+  return bad.length ? `проверка не пройдена: ${bad.join(', ')}` : null;
 }
 
 /** I8: имена стеков, созданных Orbit (drafts.orbit_stacks, JSON-массив): учёт сирот при частичном применении. */
@@ -380,6 +396,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         await client.deleteStack(s.stack);
         return;
       case 'hook': {
+        if (data.revoke) {
+          const waiting = revokeWaits(db, registry, d.topology, data.variable as string, deployedOk);
+          if (waiting) return `Прежний ключ пока не отозван: ${waiting}. Отзыв вернётся в следующем плане`;
+        }
         const moduleId = data.module as string;
         const role = data.role as string;
         const file = join(registry.dirOf(moduleId), registry.get(moduleId)!.hooks![data.hook as HookName]!);
@@ -405,14 +425,17 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             context: buildContext(topo, registry, server, role),
             secrets: roleSecrets,
             // CR-22: хук grant работает на роли-поставщике, потребитель передаётся отдельно
-            ...(data.hook === 'grant' ? { grant: { capability: data.capability as string, scopes: data.scopes as string[], consumer: data.consumer as never } } : {}),
+            ...(data.hook === 'grant' ? { grant: { capability: data.capability as string, scopes: data.scopes as string[], consumer: data.consumer as never, ...(data.rotate ? { rotate: { action: data.revoke ? 'revoke' : 'issue', id: data.rotate as string } } : {}) } } : {}),
           },
           hookRunOptions(registry.get(moduleId)!, d.hookOptions),
         );
         Object.values(out.secrets ?? {}).forEach((v) => known.add(v));
         if (out.secret) known.add(out.secret);
         if (out.status === 'fail') throw new HookError(`Хук ${String(data.hook)} (${moduleId}): ${out.message ?? 'отказ'}`);
-        if (data.hook === 'grant') {
+        if (data.revoke) {
+          writeRegrant(db, readRegrant(db).filter((x) => x.variable !== data.variable));
+          noteRotated(db, data.variable as string, d.author);
+        } else if (data.hook === 'grant') {
           if (!out.secret) throw new HookError(`Хук grant (${moduleId}) не вернул secret`);
           await saveVariable(client, data.variable as string, out.secret); // сразу: повтор хука выпустил бы второй токен
           // перевыпуск после восстановления: ключ записан, осталось перезапустить потребителей (повторный grant выпустил бы лишний токен)
@@ -554,11 +577,30 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const marks = readRegrant(db);
   if (marks.length) {
     const all = placedRoles(d.topology, registry);
-    const left = marks.filter((m) => {
-      const stacks = all.filter((p) => p.moduleId && p.role.stack?.secrets?.some((k) => variableName(p.moduleId!, k) === m.variable)).map((p) => `${p.server.id}-${p.name}`);
-      return stacks.length > 0 && (m.phase === 'grant' || !stacks.every((n) => deployedOk.has(n))); // потребителей больше нет: пометка не нужна
+    const left = marks.flatMap((m) => {
+      const stacks = consumerStacks(all, m.variable);
+      if (!stacks.length) return []; // потребителей больше нет: пометка не нужна
+      if (m.phase !== 'deploy' || !stacks.every((n) => deployedOk.has(n))) return [m];
+      return m.rotate ? [{ ...m, phase: 'revoke' as const }] : []; // перевыпуск кнопкой ждёт отзыва прежнего ключа
     });
-    if (left.length !== marks.length) writeRegrant(db, left);
+    writeRegrant(db, left);
+  }
+
+  // новый секрет приёмника Gatus: все стеки точек передеплоены (ожидающих не осталось), прежний перестаёт приниматься
+  if (readHookRotation(db) === 'deploy') {
+    const pending = new Set((db.prepare('SELECT stack FROM pending_redeploy').all() as { stack: string }[]).map((r) => r.stack));
+    const hook = gatusHook(registry, d.topology);
+    if (hook && !hook.stacks.some((n) => pending.has(n))) {
+      try {
+        const value = (await client.getVariable(hook.variable)).value;
+        known.add(value);
+        setHookSecret(db, 'gatus', value);
+        writeHookRotation(db, null);
+        noteRotated(db, hook.variable, d.author);
+      } catch {
+        // прежний секрет продолжает приниматься, переключение повторит следующее применение
+      }
+    }
   }
 
   const record = d.recordApplied !== false;

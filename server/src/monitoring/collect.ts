@@ -15,6 +15,7 @@ import type { Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
 import { buildCatalog, monitoringPoints, type Catalog } from './gatus.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
+import { readHookRotation } from '../secrets/state.ts';
 import { msg } from '../util.ts';
 
 export const KOMODO_HOOK_VARIABLE = 'ORBIT_HOOK_KOMODO';
@@ -30,7 +31,7 @@ export interface MonitoringInfo {
   server: string;
   secrets: {
     /** Секреты приёмников: create = Variable нет, её создаёт Orbit; иначе значение уже есть и в hook_secrets пишется только хеш. */
-    hooks: { source: 'gatus' | 'komodo'; variable: string; create: boolean }[];
+    hooks: { source: 'gatus' | 'komodo'; variable: string; create: boolean; rotate?: boolean }[];
     /** Variables с целями пробы, которые нужно записать. */
     targets: string[];
     /** Что изменится, без значений. */
@@ -139,7 +140,14 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   for (const [source, variable] of [['gatus', variableName(moduleId, mon.hook_secret)], ['komodo', KOMODO_HOOK_VARIABLE]] as const) {
     const value = await valueOf(variable);
     const row = db.prepare('SELECT sha256 FROM hook_secrets WHERE source = ?').get(source) as { sha256: string } | undefined;
-    if (value === null) {
+    const rotating = source === 'gatus' ? readHookRotation(db) : null;
+    // новый секрет уже в Variable, а Gatus ещё на прежнем: хеш меняется после передеплоя (apply), а не «принятием» здесь
+    if (rotating === 'deploy' && value !== null && stacksOf(mon.hook_secret).some((x) => redeploy.has(x))) continue;
+    if (rotating === 'create' && value !== null) {
+      hooks.push({ source, variable, create: true, rotate: true });
+      stacksOf(mon.hook_secret).forEach((x) => redeploy.add(x));
+      notes.push(`сменить секрет приёмника ${source} (Variable ${variable})`);
+    } else if (value === null) {
       hooks.push({ source, variable, create: true });
       // новый секрет приёмника Gatus: стеки точек (в том числе Gatus контроллера) перечитывают env только при пересоздании
       if (source === 'gatus') stacksOf(mon.hook_secret).forEach((x) => redeploy.add(x));
