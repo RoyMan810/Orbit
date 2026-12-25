@@ -5,6 +5,7 @@ import { enqueue } from '../notifier/queue.ts';
 import type { StackApi } from '../komodo/client.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { planUpdate, startUpdate, UpdateRefusal, type UpdateDeps } from './module-update.ts';
+import { checkOrbitRelease } from './orbit-release.ts';
 import { checkVersions, sameDigest, updatableModules, type VersionDeps } from './versions.ts';
 import { msg } from '../util.ts';
 
@@ -63,6 +64,7 @@ export function startUpdateChecker(o: AutoDeps & VersionDeps & { tickMs?: number
     try {
       setSetting(o.db, 'updates.last_check', new Date().toISOString());
       await checkVersions(o);
+      await checkOrbitRelease(o);
       await runAutoUpdates(o);
     } catch (e) {
       o.log.warn({ err: e instanceof Error ? e.message : String(e) }, 'обновления: сбой суточной проверки');
