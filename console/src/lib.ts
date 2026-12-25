@@ -755,6 +755,18 @@ export interface SecretItem {
 }
 export interface RotateOutcome { kind: 'done' | 'planned' | 'incomplete' | 'error' | 'unknown'; text: string }
 
-/** Отказом считается только ясный ответ сервера: 4xx или rotate_failed. Обрыв связи, 500 и outcome_unknown оставляют исход неизвестным. */
-export const rotateFailure = (status: number | undefined, code: unknown, message: string): RotateOutcome =>
-  ({ kind: (status !== undefined && status < 500) || code === 'rotate_failed' ? 'error' : 'unknown', text: message });
+/** Отказом считается только ясный ответ сервера: 4xx или rotate_failed. При outcome_unknown сервер объясняет сам, при обрыве связи, 500 и 504 показываем `lost`. */
+export function rotateFailure(status: number | undefined, code: unknown, message: string, lost: string): RotateOutcome {
+  if ((status !== undefined && status < 500) || code === 'rotate_failed') return { kind: 'error', text: message };
+  return { kind: 'unknown', text: code === 'outcome_unknown' ? message : lost };
+}
+
+/** Ответ 200: пустое или оборванное тело и незнакомый status не считаются ни успехом, ни отказом. */
+export function rotateSuccess(body: unknown, lost: string): RotateOutcome {
+  const r = body as { status?: unknown; message?: unknown } | null;
+  const kind = (['done', 'planned', 'incomplete'] as const).find((k) => k === r?.status);
+  return kind && typeof r?.message === 'string' ? { kind, text: r.message } : { kind: 'unknown', text: lost };
+}
+
+/** Заголовок исхода перед сообщением, если сообщение само с него не начинается. */
+export const labelled = (label: string, message: string): string => (message.startsWith(label) ? message : `${label}. ${message}`);

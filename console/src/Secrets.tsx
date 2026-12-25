@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from './api.ts';
-import { rotateFailure, when, type RotateOutcome, type SecretItem } from './lib.ts';
+import { labelled, rotateFailure, rotateSuccess, when, type RotateOutcome, type SecretItem } from './lib.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 
@@ -8,8 +8,10 @@ const t = text.secrets;
 const DOC = 'https://github.com/RoyMan810/Orbit/blob/main/docs/secrets.md';
 const COLORS = { done: '#1b5e20', planned: '#1b5e20', incomplete: '#8a6d00', unknown: '#8a6d00', error: '#b00020' } as const;
 
-/** Раздел «Секреты» (CR-48): значений секретов здесь нет, только состояние и перевыпуск. */
-/** revision растёт, когда ключ меняют в соседнем разделе: список перечитывается. */
+/**
+ * Раздел «Секреты» (CR-48): значений секретов здесь нет, только состояние и перевыпуск.
+ * revision растёт, когда ключ меняют в соседнем разделе: список перечитывается.
+ */
 export function Secrets({ revision }: { revision: number }) {
   const [items, setItems] = useState<SecretItem[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -22,16 +24,15 @@ export function Secrets({ revision }: { revision: number }) {
   useEffect(() => void load(), [revision]);
 
   const rotate = async (s: SecretItem) => {
-    if (!window.confirm(t.confirm(s.title, s.used_by, s.apply))) return;
+    if (!window.confirm(t.confirm(s.title, s.used_by, s.apply!))) return;
     setBusy(s.id);
     setResult(null);
     try {
-      const r = await api<{ status: 'done' | 'planned' | 'incomplete'; message: string }>(s.action!.path, s.action!.method, s.action!.body);
-      setResult({ kind: r.status, text: r.message, title: s.title });
+      setResult({ ...rotateSuccess(await api(s.action!.path, s.action!.method, s.action!.body), t.lost(s.apply!)), title: s.title });
     } catch (e) {
       const status = e instanceof ApiError ? e.status : undefined;
       const code = e instanceof ApiError ? e.body.error : undefined;
-      setResult({ ...rotateFailure(status, code, (e as Error).message), title: s.title });
+      setResult({ ...rotateFailure(status, code, (e as Error).message, t.lost(s.apply!)), title: s.title });
     }
     await load();
     setBusy(null);
@@ -45,7 +46,8 @@ export function Secrets({ revision }: { revision: number }) {
       {busy && <p role="status">{t.working}</p>}
       {result && (
         <p role={result.kind === 'done' || result.kind === 'planned' ? 'status' : 'alert'} style={{ color: COLORS[result.kind] }}>
-          <strong>{result.title}. {t.result[result.kind]}.</strong> {result.text}
+          <strong>{result.title}.</strong> {labelled(t.result[result.kind], result.text)}
+          {result.kind === 'unknown' && <> <button onClick={() => void load()}>{t.refresh}</button></>}
           {result.kind === 'planned' && <> {t.plannedHint} <Link href="/plan">{t.toPlan}</Link></>}
         </p>
       )}
