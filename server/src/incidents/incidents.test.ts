@@ -42,10 +42,11 @@ describe('A7: проба и точка', () => {
     expect(incidents().map((i) => [i.object, i.state])).toEqual([['link:l1', 'absorbed'], ['service:n1:mg.cascade-probe', 'open']]);
   });
 
-  it('стек удаляет идущее применение: его остановка не инцидент, остановка соседа и после конца применения инцидент', () => {
+  it('стек удаляет или меняет идущее применение: его остановка не инцидент, остановка соседа и после конца применения инцидент', () => {
     const c = { ...at(0), stackObject: (s: string, n: string) => `service:${s}:mg.${n}` };
-    db.prepare("INSERT INTO procedures (id, kind, status, started_at, author, details) VALUES (1, 'apply', 'running', '', 'a', ?)").run(JSON.stringify({ plan: { steps: [{ id: 'n1-old:stack.remove' }] } }));
+    db.prepare("INSERT INTO procedures (id, kind, status, started_at, author, details) VALUES (1, 'apply', 'running', '', 'a', ?)").run(JSON.stringify({ plan: { steps: [{ id: 'n1-old:stack.remove' }, { id: 'n1-ingress:ingress.switch' }] } }));
     stackDown(c, 'n1', 'n1-old', 'down');
+    stackDown(c, 'n1', 'n1-ingress', 'down');
     expect(incidents()).toEqual([]);
     stackDown(c, 'n1', 'n1-web', 'down');
     db.prepare("UPDATE procedures SET status = 'failed'").run();
