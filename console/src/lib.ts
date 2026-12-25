@@ -746,3 +746,14 @@ export function withSecrets(t: Topology, secrets: CandidateSecret[], values: str
   });
   return out;
 }
+
+export interface SecretItem {
+  id: string; title: string; what: string; used_by: string; method: 'button' | 'procedure';
+  action?: { method: string; path: string; body: object };
+  rotated_at: string | null; available: boolean; reason: string | null; pending: string | null;
+}
+export interface RotateOutcome { kind: 'done' | 'planned' | 'incomplete' | 'error' | 'unknown'; text: string }
+
+/** Отказом считается только ясный ответ сервера: 4xx или rotate_failed. Обрыв связи, 500 и outcome_unknown оставляют исход неизвестным. */
+export const rotateFailure = (status: number | undefined, code: unknown, message: string): RotateOutcome =>
+  ({ kind: (status !== undefined && status < 500) || code === 'rotate_failed' ? 'error' : 'unknown', text: message });

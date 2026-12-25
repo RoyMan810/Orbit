@@ -4,6 +4,7 @@ import { ExportSettings } from './Export.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology } from './lib.ts';
 import { Link, navigate, setKeyShown } from './nav.tsx';
+import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
 
 const t = text.settings;
@@ -157,6 +158,7 @@ export function Settings() {
       <h2>{text.nav.settings}</h2>
       <Telegram />
       <BackupKey />
+      <Secrets />
       <h3>{t.monitoring}</h3>
       <p>{t.monitoringHint}</p>
       <IssueList issues={d.issues} />

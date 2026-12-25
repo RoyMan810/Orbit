@@ -85,7 +85,7 @@ export function ExportSettings() {
   const pending = view?.host_key_pending;
   const bad = view && !['ok', 'pending', 'waiting_apply', 'off'].includes(view.status);
   return (
-    <section>
+    <section id="export-git" tabIndex={-1}>
       <h3>{t.title}</h3>
       <p>{t.intro}</p>
       {message && <p role={message.error ? 'alert' : 'status'}>{message.text}</p>}
