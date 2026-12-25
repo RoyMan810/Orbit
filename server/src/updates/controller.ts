@@ -290,7 +290,7 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     // подписанные суммы берутся из релиза; без интернета их можно приложить отдельно (attachSignature)
     const signature = await signedSums(releaseDeps(d), version).then(
       (sums) => matchSums(sums, version, sha256),
-      (e: unknown) => ({ signed: false, signature_note: `Подпись не проверена: ${msg(e)}` }),
+      (e: unknown) => ({ signed: false, signature_note: msg(e) }),
     );
     const row: OrbitImage = { id: name, tag, image_id: info[1], version, bytes, sha256, ...signature, keys: keysFingerprint(d.releaseKeys), modules, loaded_at: (d.now ?? (() => new Date()))().toISOString() };
     writeImages(d.db, [...readImages(d.db, d.releaseKeys), row]);
