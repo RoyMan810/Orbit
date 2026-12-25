@@ -171,6 +171,7 @@ export function Updates() {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
+  const [checks, setChecks] = useState(0);
   const load = useCallback(() => api<{ modules: UpdateModule[]; window_default: number }>('/api/updates').then((r) => { setMods(r.modules); setWinDef(r.window_default); }, (e: Error) => setErr(e.message)), []);
   useEffect(() => void load(), [load]);
   const check = async () => {
@@ -182,6 +183,7 @@ export function Updates() {
       setErr((e as Error).message);
     }
     setBusy(false);
+    setChecks((n) => n + 1);
     void load();
   };
   const close = () => { setJob(null); void load(); };
@@ -222,7 +224,7 @@ export function Updates() {
       <p>{t.intro}</p>
       {err && <p role="alert">{err}</p>}
       <p><button disabled={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</button></p>
-      <ControllerUpdates />
+      <ControllerUpdates revision={checks} />
       <WindowEditor def={winDef} />
       <h3>{text.nav.modules}</h3>
       {job && <Flow key={`${job.kind}${job.module}${job.image}${job.kind === 'pin' ? job.stack : ''}`} job={job} onClose={close} />}

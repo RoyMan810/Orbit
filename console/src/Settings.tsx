@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { api, ApiError, saveFile, useDraft } from './api.ts';
 import { ExportSettings } from './Export.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology } from './lib.ts';
+import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology, sourceRef } from './lib.ts';
 import { Link, navigate, setKeyShown } from './nav.tsx';
 import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
@@ -189,7 +189,11 @@ export function Settings() {
         <Link href="/plan">{t.toPlan}</Link> {d.status}
       </p>
       <ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} />
-      {version && <p><small>Orbit {version}</small></p>}
+      <p><small>
+        {version && `Orbit ${version} · `}
+        <a href={sourceRef(version).code} target="_blank" rel="noreferrer">{t.sourceCode}</a>{' · '}
+        <a href={sourceRef(version).license} target="_blank" rel="noreferrer">{t.license}</a>
+      </small></p>
     </>
   );
 }
