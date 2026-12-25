@@ -63,7 +63,7 @@ const deps = (extra: Partial<RestoreDeps> = {}): RestoreDeps => ({
         rms.push({ server, command });
         return { lines: [], exitCode: 0 };
       }
-      if (command.includes('orbit.backup.sha256')) return { lines: [expectedLabel(topo(), registry, server) ?? ''], exitCode: 0 };
+      if (command.includes('orbit.backup.sha256')) return { lines: [(expectedLabel(topo(), registry, server) ?? '').padEnd(64, '0')], exitCode: 0 };
       const job = JSON.parse(Buffer.from(command.split(' ').at(-1)!, 'base64').toString()) as Record<string, unknown>;
       calls.push({ server, terminal, command, job });
       const r = await handler(server, job);

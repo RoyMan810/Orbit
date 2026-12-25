@@ -17,6 +17,6 @@
     "server/**/*.ts",
     "modules/**/*.ts",
     "installer/**/*.ts",
-    ".github/images.ts"
+    ".github/*.ts"
   ]
 }

@@ -36,9 +36,6 @@ roles:
         - {template: templates/monitoring.compose.yaml.hbs, path: compose.yaml, compose: true}
         # Каталог config монтируется целиком (однофайловый bind-mount теряет обновления). Остальные файлы каталога пишет ядро.
         - {template: templates/00-core.yaml.hbs, path: config/00-core.yaml, on_change: restart, services: [gatus]}
-        - {template: probe/Dockerfile, path: probe/Dockerfile}
-        - {template: probe/lib.ts, path: probe/lib.ts}
-        - {template: probe/probe.ts, path: probe/probe.ts}
   monitoring-ui:
     title: Веб-страница Gatus
     description: "Публикует веб Gatus этого сервера через ingress (нужны роль monitoring, ingress и domains.monitoring); сайт открыт только администратору"
@@ -64,9 +61,6 @@ roles:
       env_template: templates/cascade-probe.env.hbs
       files:
         - {template: templates/cascade-probe.compose.yaml.hbs, path: compose.yaml, compose: true}
-        - {template: probe/Dockerfile, path: probe/Dockerfile}
-        - {template: probe/lib.ts, path: probe/lib.ts}
-        - {template: probe/probe.ts, path: probe/probe.ts}
 # Образ Gatus обновляется процедурой модуля (ТЗ 13): окно, копия контроллера, проверка Docker, автооткат на прежний digest.
 # Не проверено на стенде: формы тегов релизов TwiN/gatus (v5.x.y) и ghcr.io/twin/gatus; закреплённый тег stable плавающий, обновление идёт на версионный тег.
 images: images.lock

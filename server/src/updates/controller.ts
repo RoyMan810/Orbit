@@ -2,7 +2,7 @@
 // Orbit не переживает собственный перезапуск, поэтому работу делает скрипт controller-upgrade.sh отдельным юнитом systemd на хосте
 // (как controller-restore.ts: запуск через терминал Komodo и nsenter, итог result.json, чтение итога Orbit при старте).
 // Gatus и ingress контроллера сюда не входят: они обновляются процедурой модуля (updates.sources, module-update.ts) с копией контроллера
-// перед обновлением. Образ бэкапа собирается из Dockerfile модуля backup: обычный план по метке хеша.
+// перед обновлением. Образы пробы и бэкапа задаёт релиз Orbit: обычный план.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createWriteStream, existsSync } from 'node:fs';

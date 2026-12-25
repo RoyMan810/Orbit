@@ -358,9 +358,12 @@ else
   # секрет передаётся окружением (-e без значения), а не аргументом: аргументы видны в списке процессов
   ORBIT_HOOK_GATUS="$HOOK_GATUS" docker run --rm --user 0:0 -e ORBIT_HOOK_GATUS -v "$GATUS:/out" "$ORBIT_IMAGE" node server/src/cli/render-controller-gatus.ts \
     --out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" || die "не удалось отрендерить Gatus контроллера"
-  # образ пробы собирается на сервере (до публикации образов в реестре, M8): нужен выход к Docker Hub и ghcr.io
-  log "Запуск Gatus и сборка образа пробы"
-  (cd "$GATUS" && docker compose -p orbit-gatus up -d) || die "gatus: не удалось собрать пробу или запустить стек (нужен доступ к Docker Hub и ghcr.io)"
+  # скачивание отдельно от запуска: при сбое ни один контейнер стека не создаётся
+  log "Скачивание образов Gatus и пробы"
+  # --policy missing: образы, уже лежащие локально, не запрашиваются, и сбой реестра им не мешает
+  (cd "$GATUS" && docker compose -p orbit-gatus pull --policy missing) || die "gatus: не удалось скачать образы Gatus и пробы; стек Gatus не запускался, Orbit уже запущен. Проверьте доступ к ghcr.io и повторите установщик: он продолжит установку"
+  log "Запуск Gatus и пробы"
+  (cd "$GATUS" && docker compose -p orbit-gatus up -d) || die "gatus: не удалось запустить стек"
   touch "$GATUS/.orbit-installed"
 fi
 

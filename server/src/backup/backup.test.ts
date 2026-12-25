@@ -72,7 +72,7 @@ describe('размещение has-backup', () => {
     const one = singleServer();
     const t = { ...one, servers: [{ ...one.servers[0], roles: [...one.servers[0].roles, 'bpanel'] }], modules: { 'test-bpanel': {}, 'test-backup': {} } };
     expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
-    expect(renderRole(t, registry, 'main', 'backup')?.files[0].contents).toContain('orbit.backup.sha256');
+    expect(renderRole(t, registry, 'main', 'backup')?.files[0].contents).toContain('orbit-backup:');
   });
   it('T2: контроллер получает роль всегда (бэкап ctl), сервер без данных нет', () => {
     const t = { ...twoServers(), modules: { 'test-backup': {} } };
@@ -139,7 +139,8 @@ describe('сборка задания', () => {
     expect(cmd).toContain("-v '/var/backups/orbit:/archive' --entrypoint /usr/local/bin/orbit-backup backup-run run ");
     const payload = cmd.split(' ').at(-1)!;
     expect(JSON.parse(Buffer.from(payload, 'base64').toString())).toEqual(b.job);
-    expect(labelCommand(b)).toContain('orbit.backup.sha256');
+    // метка образа из compose (backup-run под профилем run), а не работающего контейнера
+    expect(labelCommand(b)).toContain("--profile run config --images backup-run) && docker image inspect -f");
   });
 });
 
@@ -186,7 +187,7 @@ describe('разбор итога', () => {
 
 describe('метка образа', () => {
   it('ожидаемая метка берётся из рендера роли backup', () => {
-    expect(expectedLabel(topo(), registry, 'main')).toMatch(/^[0-9a-f]{64}$/);
+    expect(expectedLabel(topo(), registry, 'main')).toBe('0123456789ab');
     expect(expectedLabel(topo(), registry, 'bare')).toBeUndefined();
   });
 });
@@ -202,7 +203,7 @@ describe('выполнение и планировщик', () => {
   /** Терминал: метка, затем итог; сервер "down" недоступен. */
   const terminal = (label: string, out = ok([result()])) => vi.fn(async (server: string, command: string) => {
     if (server === 'sub') throw new Error('agent offline');
-    return command.includes('docker inspect') ? ok([label]) : out;
+    return command.includes('docker image inspect') ? ok([label]) : out;
   });
 
   beforeEach(() => {
@@ -212,7 +213,7 @@ describe('выполнение и планировщик', () => {
   });
 
   it('расписание: недоступный сервер пропущен, остальные идут; копия записана, терминал свой', async () => {
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     const exec = terminal(label);
     await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
     // main = контроллер и панель: сначала копия сервисов, потом контроллера
@@ -228,8 +229,19 @@ describe('выполнение и планировщик', () => {
     expect(queued()).toEqual(['backup.failed']); // успех без notify_success молчит
   });
 
+  it.each([
+    ['образа из compose нет на сервере', { lines: ['Error response from daemon: No such image'], exitCode: 1 }, /образ бэкапа не скачан/],
+    ['метка другая', ok(['b'.repeat(64)]), /не совпадает с модулем/],
+  ])('%s: отказ до запуска', async (_name, answer, error) => {
+    const exec = vi.fn(async () => answer);
+    await startBackup(deps(exec), 'main', 'manual', 'a').done;
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(procs()).toEqual([{ status: 'failed', error: expect.stringMatching(error) }]);
+    expect(db.prepare("SELECT payload FROM notify_queue WHERE kind = 'backup.failed'").get()).toMatchObject({ payload: expect.stringContaining('orbit_refused') });
+  });
+
   it('планировщик перечитывает расписание из применённой топологии без перезапуска', async () => {
-    const exec = terminal(expectedLabel(topo(), registry, 'main')!);
+    const exec = terminal(expectedLabel(topo(), registry, 'main')!.padEnd(64, '0'));
     const at = new Date(2026, 11, 17, 4, 0);
     const s = startBackupScheduler({ ...deps(exec), now: () => at, tickMs: 5 });
     try {
@@ -256,14 +268,14 @@ describe('выполнение и планировщик', () => {
   it('метка не совпала: запуск отменён с причиной, бэкап не стартовал', async () => {
     const exec = terminal('f'.repeat(64));
     await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
-    expect(exec.mock.calls.some((c) => !(c[1] as string).includes('docker inspect') && (c[0] === 'main'))).toBe(false);
+    expect(exec.mock.calls.some((c) => !(c[1] as string).includes('docker image inspect') && (c[0] === 'main'))).toBe(false);
     expect(procs().some((p) => /не совпадает/.test(p.error ?? ''))).toBe(true);
     expect(db.prepare('SELECT COUNT(*) AS n FROM backups').get()).toEqual({ n: 0 });
   });
 
   it('успех уведомляется при backup.notify_success, сбой Telegram даёт предупреждение', async () => {
     setSetting(db, 'backup.notify_success', '1');
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     await runScheduledBackups(deps(terminal(label)), new Date(2026, 11, 17, 3, 0));
     expect(queued()).toContain('backup.ok');
     const t = topo();
@@ -291,7 +303,7 @@ describe('выполнение и планировщик', () => {
   });
 
   it('нет маркера кода: исход unknown, копия не записана', async () => {
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
     t.servers[0].roles = ['bpanel']; // не контроллер: одна копия сервисов
@@ -302,14 +314,14 @@ describe('выполнение и планировщик', () => {
   });
 
   it('исход неизвестен: сверка каталога дописывает недостающие копии (размер из stat), существующие не дублируются', async () => {
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
     t.servers[0].roles = ['bpanel']; // не контроллер: одна копия сервисов
     setApplied(t);
     db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('main', 'service', 'daily', 'main-svc-daily-20261216T030000Z.tar.gz.age', 'x')").run();
     const exec = vi.fn(async (_s: string, command: string) => {
-      if (command.includes('docker inspect')) return ok([label]);
+      if (command.includes('docker image inspect')) return ok([label]);
       // поля: файл, размер, mtime, время сервера; последний файл ещё пишется (моложе 120 с) и не записывается
       if (command.includes('stat -c')) return ok(['main-svc-daily-20261216T030000Z.tar.gz.age 10 1000 9000', 'main-svc-manual-20261217T030000Z.tar.gz.age 4096 1000 9000', 'main-ctl-daily-20261217T030000Z.tar.gz.age 77 1000 9000', 'main-evil.tar.gz.age 5 1000 9000', 'other-svc-daily-20261217T030000Z.tar.gz.age 1 1000 9000', 'main-svc-weekly-20261217T040000Z.tar.gz.age 50 8950 9000']);
       return ok([result()], null); // маркера кода нет
@@ -339,7 +351,7 @@ describe('выполнение и планировщик', () => {
     t.servers = t.servers.filter((s) => s.id === 'main');
     t.servers[0].roles = ['bpanel'];
     setApplied(t);
-    const exec = terminal(expectedLabel(t, registry, 'main')!);
+    const exec = terminal(expectedLabel(t, registry, 'main')!.padEnd(64, '0'));
     for (const at of [new Date(2026, 11, 1, 0, 0), new Date(2026, 11, 1, 6, 0), new Date(2027, 0, 1, 0, 0)]) await runScheduledBackups({ ...deps(exec), now: () => at }, at);
     expect(db.prepare('SELECT level FROM backups ORDER BY id').all()).toEqual([{ level: 'monthly' }, { level: 'daily' }, { level: 'monthly' }]);
   });
@@ -362,7 +374,7 @@ describe('выполнение и планировщик', () => {
   });
 
   it('нет ключа служебного пользователя и ошибка рендера: отказ Orbit, а не «сервер недоступен»', async () => {
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
     setApplied(t);
@@ -374,14 +386,14 @@ describe('выполнение и планировщик', () => {
   });
 
   it('два бэкапа одного сервера одновременно не запускаются', async () => {
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     const t = topo();
     t.servers = t.servers.filter((s) => s.id === 'main');
     setApplied(t);
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const exec = vi.fn(async (_s: string, command: string) => {
-      if (command.includes('docker inspect')) return ok([label]);
+      if (command.includes('docker image inspect')) return ok([label]);
       await gate;
       return ok([result()]);
     });
@@ -426,11 +438,11 @@ describe('выполнение и планировщик', () => {
       expect(db.prepare('SELECT deleted_at FROM backups WHERE id = ?').get(id)).not.toEqual({ deleted_at: null });
     });
     it('DELETE: идёт бэкап сервера: 409, терминал не трогается', async () => {
-      const label = expectedLabel(topo(), registry, 'main')!;
+      const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
       const exec = vi.fn(async (_s: string, command: string) => {
-        if (command.includes('docker inspect')) return ok([label]);
+        if (command.includes('docker image inspect')) return ok([label]);
         await gate;
         return ok([result()]);
       });
@@ -476,7 +488,7 @@ describe('выполнение и планировщик', () => {
       expect(exec).not.toHaveBeenCalled();
     });
     it('POST run: 202 с id процедуры; сервер без роли 404; без ключа 422', async () => {
-      const label = expectedLabel(topo(), registry, 'main')!;
+      const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
       const a = app(terminal(label));
       const r = await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main' } });
       expect(r.statusCode).toBe(202);
