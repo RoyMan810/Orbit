@@ -51,10 +51,14 @@ clean() { printf %s "$1" | tr -d '"\\\000-\037' | cut -c1-300; }
 write_result() { # write_result state [ошибка]
   local err=null
   [ -z "${2:-}" ] || err="\"$(clean "$2")\""
-  printf '{"state":"%s","started":"%s","updated":"%s","steps":[%s],"error":%s}\n' "$1" "$STARTED" "$(now)" "$STEPS" "$err" >"$RESULT.tmp"
-  chmod 644 "$RESULT.tmp"
-  mv -f "$RESULT.tmp" "$RESULT"
+  # диск полон: прежний итог не затирается пустым; окончательный пишется ещё раз после удаления снимков
+  put_result "$1" "$err" || [ "$1" = running ] || { rm -rf "$SNAP"; put_result "$1" "$err"; }
   [ "$1" = running ] || rm -rf "$SNAP"
+}
+put_result() { # put_result state ошибка_json
+  printf '{"state":"%s","started":"%s","updated":"%s","steps":[%s],"error":%s}\n' "$1" "$STARTED" "$(now)" "$STEPS" "$2" >"$RESULT.tmp" &&
+    chmod 644 "$RESULT.tmp" && mv -f "$RESULT.tmp" "$RESULT" && return 0
+  rm -f "$RESULT.tmp"; return 1
 }
 has_step() { case "$STEPS" in *"\"step\":\"$1\",\"ok\":true"*) return 0 ;; esac; return 1; }
 ok_step() { has_step "$1" || STEPS="${STEPS:+$STEPS,}{\"step\":\"$1\",\"ok\":true,\"at\":\"$(now)\"${2:+,\"note\":\"$(clean "$2")\"}}"; write_result running; }
@@ -186,21 +190,24 @@ rollback_orbit() { # всегда заканчивается fail; метка: �
   touch "$SNAP/orbit-rollback"; sync
   oc stop orbit >/dev/null 2>&1
   [ ! -e "$OC.prev" ] || mv -f "$OC.prev" "$OC"
-  # живая база удаляется только при непустом снимке и заменяется им
-  db_back=0
-  if [ -s "$SNAP/orbit-db-pre/orbit.db" ]; then
+  # живая база удаляется, только когда снимок целиком скопирован рядом (на полном диске копия не удалась бы уже после удаления)
+  db_back=0; back=$O/data/orbit-db-back
+  rm -rf "$back"
+  if [ -s "$SNAP/orbit-db-pre/orbit.db" ] && mkdir "$back" && cp -a "$SNAP"/orbit-db-pre/orbit.db* "$back/" 2>/dev/null; then
     rm -f "$O"/data/orbit.db "$O"/data/orbit.db-wal "$O"/data/orbit.db-shm
-    cp -a "$SNAP"/orbit-db-pre/orbit.db* "$O/data/" 2>/dev/null && db_back=1
+    mv -f "$back"/orbit.db* "$O/data/" && db_back=1
   fi
+  rm -rf "$back"
   # тег прежнего образа (без digest) мог быть перевешен: возвращается на ID, с которым Orbit работал до обновления
   old=$(cat "$SNAP/orbit-old-id" 2>/dev/null)
   prev_ref=$(awk '$1 == "image:" { print $2; exit }' "$OC")
   case "$old:$prev_ref" in
     *@sha256:*) ;;
-    sha256:*) [ "$(docker image inspect -f '{{.Id}}' "$prev_ref" 2>/dev/null)" = "$old" ] || docker tag "$old" "$prev_ref" >/dev/null 2>&1 ;;
+    sha256:*) [ "$(docker image inspect -f '{{.Id}}' "$prev_ref" 2>/dev/null)" = "$old" ] || docker tag "$old" "$prev_ref" >/dev/null 2>&1 ||
+      fail orbit "новый Orbit не прошёл проверку, а вернуть тег $prev_ref прежнему образу не удалось: Orbit не запущен, чтобы не запустить другой образ. Восстановите контроллер из копии pre_update" false ;;
   esac
   if [ "$db_back" = 1 ] && oc up -d orbit >/dev/null 2>&1 && wait_orbit; then fail orbit "новый Orbit не прошёл проверку, возвращены прежний compose и база" true; fi
-  fail orbit "новый Orbit не прошёл проверку, откат не удался (снимок базы $([ "$db_back" = 1 ] && echo 'возвращён' || echo 'не возвращён, живая база не удалялась без снимка') или прежний Orbit не запустился): восстановите контроллер из копии pre_update" false
+  fail orbit "новый Orbit не прошёл проверку, откат не удался (снимок базы $([ "$db_back" = 1 ] && echo 'возвращён' || echo 'не возвращён, живая база не тронута') или прежний Orbit не запустился): восстановите контроллер из копии pre_update" false
 }
 start_orbit() {
   { oc up -d orbit >/dev/null 2>&1 && wait_orbit; } || rollback_orbit

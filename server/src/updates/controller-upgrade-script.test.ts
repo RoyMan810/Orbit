@@ -302,6 +302,26 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(readFileSync(OC(), 'utf8')).toBe(old);
     expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('OLDDB');
   });
+  it('откат на полном диске: снимок не скопировался, живая база цела и текст об этом честный', () => {
+    put(join(stubs, 'cp'), '#!/bin/bash\n[[ "$*" != *orbit-db-back* ]] || { echo "No space left on device" >&2; exit 1; }\nexec /usr/bin/cp "$@"\n');
+    chmodSync(join(stubs, 'cp'), 0o755);
+    const { result } = run({ STUB_ORBIT_BAD: '1' });
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false, rolled_back: false });
+    expect(result.error).toContain('живая база не тронута');
+    expect(readFileSync(join(root, 'orbit/data/orbit.db'), 'utf8')).toBe('NEWDB\n');
+    expect(existsSync(join(root, 'orbit/data/orbit-db-back'))).toBe(false);
+  });
+  it('тег прежнего образа не вернулся: Orbit под чужим образом не запускается', () => {
+    const { result, log } = run({ STUB_ORBIT_BAD: '1', STUB_OLD_ID: 'sha256:old-running', STUB_FAIL: 'tag sha256:old-running' });
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false, rolled_back: false });
+    expect(log.match(/up -d orbit/g)).toHaveLength(1);
+  });
+  it('итог не записался: прежний result.json не затирается пустым', () => {
+    put(join(stubs, 'chmod'), '#!/bin/bash\n[[ "$*" != *result.json.tmp* || ! -e "${STUB_OC}.prev" ]] || exit 1\nexec /usr/bin/chmod "$@"\n');
+    chmodSync(join(stubs, 'chmod'), 0o755);
+    expect(run().result.state).toBe('running');
+    expect(existsSync(join(work, 'result.json.tmp'))).toBe(false);
+  });
   it('тег перевешен после обрыва: чужой образ не запускается, откат', () => {
     run({ STUB_KILL: 'up -d orbit' });
     const { result } = run({ STUB_IMG_ID: 'sha256:other' }, true);

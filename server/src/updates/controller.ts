@@ -270,10 +270,12 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     const r = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(script, true), 'orbit-image-load', 15 * 60_000);
     if (r.exitCode === null) throw new BackupError('Исход docker load неизвестен: проверьте образы на хосте контроллера');
     const info = /ORBIT_IMAGE_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'));
-    if (r.exitCode !== 0 || !info) throw new BackupError(`docker load не удался (код ${r.exitCode}): ${r.lines.filter((l) => !l.startsWith('ORBIT_')).slice(-3).join(' ').slice(0, 200)}`);
-    // с этого места образ на хосте: при отказе под тегом остаётся то, что было до загрузки
-    const prev = /ORBIT_PREV_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'))?.[1];
-    undo = !prev ? `docker rmi '${tag}'` : prev !== info[1] ? `docker tag ${prev} '${tag}'` : null;
+    // образ мог загрузиться и при ошибке дальше: при отказе под тегом остаётся то, что было до загрузки
+    const before = /ORBIT_PREV_ID=(sha256:[0-9a-f]{64})?/.exec(r.lines.join('\n'));
+    const prev = before?.[1];
+    undo = !before ? null : !prev ? `docker rmi '${tag}'` : prev !== info?.[1] ? `docker tag ${prev} '${tag}'` : null;
+    if (r.exitCode !== 0 && info) throw new BackupError(`Образ ${tag} загружен, но проверить его на хосте контроллера не удалось (код ${r.exitCode}): загрузка отменена`);
+    if (!info) throw new BackupError(`docker load не удался (код ${r.exitCode}): ${r.lines.filter((l) => !l.startsWith('ORBIT_')).slice(-3).join(' ').slice(0, 200)}`);
     const extra = r.lines.flatMap((l) => /^ORBIT_LOADED=(\S+)/.exec(l.trim())?.[1] ?? []).filter((n) => shortName(n) !== shortName(tag));
     if (extra.length) throw new BackupError(`docker load загрузил образы с другими именами (${extra.join(', ').slice(0, 200)}): проверьте их на хосте контроллера, файл не принят`);
     if (info[1] === /ORBIT_RUNNING_ID=(sha256:[0-9a-f]{64})/.exec(r.lines.join('\n'))?.[1]) throw new BackupError(`Тег ${tag} указывает на тот же образ (ID), что работает сейчас. ${same}`);
@@ -536,7 +538,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
  */
 export function startControllerUpdate(d: ControllerDeps, plan: ControllerPlan, author: string): { id: number; done: Promise<void> } {
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Обновление контроллера уже идёт.');
-  if (loading && plan.orbit) throw new ControllerRefusal('busy', 'Идёт загрузка образа Orbit: обновление после неё.');
+  if (loading) throw new ControllerRefusal('busy', 'Идёт загрузка образа Orbit: обновление после неё.');
   // перезапуск Core оборвал бы идущие выкатки
   if (applyLock.running || anyUpdating() || serversRunning) throw new ControllerRefusal('busy', 'Идёт применение или обновление модуля либо серверов: контроллер обновляется после него.');
   starting = true;
@@ -699,6 +701,8 @@ async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion:
 export function startUpgradeWatcher(db: Db, config: Pick<Config, 'dataDir'>, log: { warn(o: object, m: string): void }, getVersion?: () => Promise<string>): { stop(): void } {
   const tick = () => void finalizeUpgrade(db, config, getVersion, process.uptime() * 1000).catch((e: unknown) => log.warn({ err: msg(e) }, 'сверка обновления контроллера'));
   tick();
+  // файл образа, загрузку которого оборвал перезапуск Orbit: до 3 ГиБ, продолжить её нельзя
+  void rm(imagesDir(config), { recursive: true, force: true }).catch((e: unknown) => log.warn({ err: msg(e) }, 'уборка недогруженных образов'));
   const timer = setInterval(tick, 5000);
   timer.unref();
   return { stop: () => clearInterval(timer) };
