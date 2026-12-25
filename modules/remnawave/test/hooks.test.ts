@@ -431,17 +431,20 @@ describe('grant (CR-22)', () => {
     expect(out(r).status).toBe('ok');
     expect(panel.state.tokens.get(secretOf(r))).toEqual(['users:read', 'system:read']);
     const call = panel.calls.filter((c) => c.path === '/api/tokens').at(-1)!;
-    expect(call.body).toMatchObject({ name: 'orbit-bedolaga-bot', scopes: ['users:read', 'system:read'] });
+    expect(call.body).toMatchObject({ name: expect.stringMatching(/^orbit-bedolaga-bot-r[0-9a-f]{8}$/), scopes: ['users:read', 'system:read'] });
     expect(r.out).not.toContain('Pw-1');
   });
 
-  it('повтор grant удаляет прежний токен с тем же именем и не трогает чужие', async () => {
+  it('повтор grant удаляет прежний токен по uuid и не трогает чужие с тем же именем', async () => {
     const { panel } = await wired();
     const other = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'cabinet' }, ['users:read'])));
-    const first = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
-    const second = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
-    const names = [...panel.state.tokenInfo.values()].filter((t) => t.name === 'orbit-bedolaga-bot');
-    expect(names).toHaveLength(1);
+    const foreign = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
+    const firstRun = await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read']));
+    const first = secretOf(firstRun);
+    const again = g({ module: 'bedolaga', role: 'bot' }, ['users:read']);
+    again.grant!.revoke = [(JSON.parse(firstRun.out!) as { token: { id: string } }).token.id];
+    const second = secretOf(await run(grant, panel, again));
+    expect(panel.state.tokens.has(foreign)).toBe(true);
     expect(panel.state.tokens.has(first)).toBe(false);
     expect(panel.state.tokens.has(second)).toBe(true);
     expect(panel.state.tokens.has(other)).toBe(true);

@@ -66,10 +66,14 @@ async function write(secretsDir: string, file: string, secrets: Record<string, s
   const dir = dirOf(secretsDir);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700); // mode при создании зависит от umask, а каталог мог появиться раньше
-  const path = join(dir, file);
+  await writeSecretJson(join(dir, file), secrets);
+}
+
+/** Атомарная запись JSON с правами 600. */
+export async function writeSecretJson(path: string, value: unknown): Promise<void> {
   const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(secrets), { mode: 0o600 });
-  await chmod(tmp, 0o600); // то же для файла, в том числе уцелевшего tmp
+  await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+  await chmod(tmp, 0o600); // в том числе уцелевшего tmp
   await rename(tmp, path);
 }
 
@@ -161,7 +165,13 @@ export async function collectRoleSecrets(d: { db: Db; client: Pick<StackApi, 'li
  * grant: план ставит шаг grant, как будто Variable нет; deploy: ключ уже в Variable, осталось перезапустить потребителей.
  * Пометка снимается, когда деплой стеков всех потребителей Variable прошёл успешно.
  */
-export interface Regrant { variable: string; phase: 'grant' | 'deploy' }
+export interface Regrant {
+  variable: string;
+  /** revoke: потребители передеплоены на новый ключ, осталось отозвать прежний (только при rotate). */
+  phase: 'grant' | 'deploy' | 'revoke';
+  /** Перевыпуск кнопкой (CR-48): id выпуска. Прежний ключ живёт, пока потребители не проверены на новом. */
+  rotate?: string;
+}
 const REGRANT = 'roles.regrant';
 export function readRegrant(db: Db): Regrant[] {
   try {
@@ -174,4 +184,6 @@ export function readRegrant(db: Db): Regrant[] {
 /** Заменяет пометки с теми же Variable на новые (фаза grant сбрасывается и у уже стоящих). */
 export const markRegrant = (db: Db, variables: string[]) =>
   setSetting(db, REGRANT, JSON.stringify([...readRegrant(db).filter((x) => !variables.includes(x.variable)), ...variables.map((variable) => ({ variable, phase: 'grant' as const }))]));
+export const markRotate = (db: Db, variable: string, id: string) =>
+  setSetting(db, REGRANT, JSON.stringify([...readRegrant(db).filter((x) => x.variable !== variable), { variable, phase: 'grant', rotate: id }]));
 export const writeRegrant = (db: Db, list: Regrant[]) => setSetting(db, REGRANT, JSON.stringify(list));

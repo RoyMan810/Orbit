@@ -47,12 +47,12 @@ export interface BackupDeps {
 }
 
 /** Серверы с запущенным бэкапом: два бэкапа одного сервера одновременно не запускаются. */
-const busy = new Set<string>();
+const busy = new Map<string, string>(); // сервер -> чем занят, если не копией
 export const isBusy = (server: string) => busy.has(server);
 /** Общий замок сервера для проверки, восстановления и переноса копий (терминал orbit-backup один): null, если занят. */
-export function tryLock(server: string): (() => void) | null {
+export function tryLock(server: string, why = ''): (() => void) | null {
   if (busy.has(server)) return null;
-  busy.add(server);
+  busy.set(server, why);
   return () => void busy.delete(server);
 }
 
@@ -113,8 +113,10 @@ export function startBackup(d: BackupDeps, server: string, level: Level, author:
   const built = buildJob(d.db, t, d.registry, server, level, { ...extra, kmImage: extra.scope === 'controller' ? 'pending' : undefined });
   // locked: замок сервера уже у вызывающей процедуры (восстановление держит его от переноса до health)
   if (!extra.locked) {
-    if (busy.has(server)) throw new BackupError(`на сервере "${server}" бэкап уже выполняется`);
-    busy.add(server);
+    const why = busy.get(server);
+    // планировщик молчит только про «уже выполняется»: другая причина попадает в журнал и уведомление
+    if (why !== undefined) throw new BackupError(why ? `на сервере "${server}" ${why}, копия не запущена` : `на сервере "${server}" бэкап уже выполняется`);
+    busy.set(server, '');
   }
   const id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
   const done = execute(d, t, built, id, server, level, extra.scope ?? 'service', extra).catch((e: unknown) => {

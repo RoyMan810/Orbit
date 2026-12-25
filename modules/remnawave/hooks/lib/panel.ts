@@ -168,8 +168,8 @@ export class PanelClient {
     return (await this.call<{ accessToken: string }>('POST', '/api/auth/login', null, { username, password }, false)).accessToken;
   }
   /** Токен выпускает только JWT администратора; scopes всегда явно (без них токен получает полный доступ). */
-  async createToken(jwt: string, p: { name: string; scopes: string[]; expiresInDays: number }): Promise<string> {
-    return (await this.call<{ token: string }>('POST', '/api/tokens', { jwt }, p)).token;
+  async createToken(jwt: string, p: { name: string; scopes: string[]; expiresInDays: number }): Promise<{ token: string; uuid: string }> {
+    return this.call<{ token: string; uuid: string }>('POST', '/api/tokens', { jwt }, p); // R2: ответ несёт uuid
   }
   /** Токены панели (стенд M3, R2: `response.tokens[]` с uuid и name); только JWT администратора. */
   async listTokens(jwt: string): Promise<{ uuid: string; name: string }[]> {

@@ -1,6 +1,7 @@
 # Фикстура: панель
 id: test-panel
 version: 0.1.0
+grant_rotation: true
 roles:
   test-panel:
     restart_dangerous: true

@@ -235,6 +235,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const adminSecrets = adminSecretNames(input.topology, st.module, registry);
   const needs = grantNeeds(registry, st.module, role);
   const regrant = new Map((input.regrant ?? []).map((x) => [x.variable, x.phase]));
+  const rotate = new Map((input.regrant ?? []).flatMap((x) => (x.rotate ? [[x.variable, x.rotate] as const] : [])));
   const granted = new Set(needs.map((n) => n.secret));
   // шаги недоступного сервера отбрасываются: общий секрет должна выпустить первая доступная роль
   const claim = (v: string) => {
@@ -246,17 +247,18 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   for (const n of needs) {
     const variable = variableName(st.module, n.secret);
     if ((komodo.variables.includes(variable) && regrant.get(variable) !== 'grant') || scheduled.has(variable)) continue;
-    const prov = capabilityProvider(all, registry, n.capability, st.server);
-    if (!prov?.moduleId) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но возможность "${n.capability}" никто не предоставляет`);
-    if (!registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${n.secret}, но у поставщика возможности "${n.capability}" нет хука grant`);
     claim(variable);
     // Variable одна на модуль: scopes объединяются по всем размещённым ролям модуля с тем же секретом
-    const scopes = grantScopes(all, registry, st.module, n);
-    steps.push(
-      mk('hook', `grant:${n.secret}`, `Хук grant (${prov.moduleId}): выдать секрет ${n.secret} роли ${st.role} на сервере ${st.server} (Variable ${variable})`, {
-        data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability: n.capability, scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable, secret: n.secret },
-      }),
-    );
+    steps.push(grantStep(st, registry, all, n.capability, grantScopes(all, registry, st.module, n), n.secret, rotate.get(variable)));
+  }
+  // перевыпуск секрета своего модуля (кнопкой или после восстановления панели): выпускает grant поставщика возможности того же модуля
+  for (const s of spec.secrets ?? []) {
+    const variable = variableName(st.module, s);
+    if (granted.has(s) || regrant.get(variable) !== 'grant' || scheduled.has(variable)) continue;
+    const capability = ownCapability(st, registry, all);
+    if (!capability) throw new PlanError(`Секрет ${s} роли ${st.role} перевыпустить нечем: поставщика возможности в модуле ${st.module} нет`);
+    claim(variable);
+    steps.push(grantStep(st, registry, all, capability, [], s, rotate.get(variable)));
   }
   if (manifest.hooks?.install && (missing.length || !exists)) {
     steps.push(hook('install', `Хук install роли ${st.role}: подготовка${missing.length ? ' и выдача секретов' : ''}`, { secrets: spec.secrets ?? [] }));
@@ -305,7 +307,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const rotated = input.applied?.modules?.[st.module] ? (spec.secrets ?? []).filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotated.length) force = restartAll = changed = true;
   // ключ перевыпускается после восстановления панели: контейнер читает env только при старте (шаг grant этой роли или другого потребителя Variable идёт раньше деплоя)
-  const regranted = exists ? (spec.secrets ?? []).filter((s) => regrant.has(variableName(st.module, s))) : [];
+  const regranted = exists ? (spec.secrets ?? []).filter((s) => ['grant', 'deploy'].includes(regrant.get(variableName(st.module, s)) ?? '')) : [];
   if (regranted.length) force = restartAll = changed = true;
   // смена core-секрета (цели пробы, секрет приёмника) шагом мониторинга: Variable по файлам не видна, контейнер читает env только при старте
   const monRedeploy = exists && !!(input.monitoring?.redeploy.includes(st.name) || input.backupToken?.redeploy.includes(st.name));
@@ -369,7 +371,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
     const restarts = !exists || stopped ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} перевыпускается после восстановления панели)` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} ${regranted.every((s) => rotate.has(variableName(st.module, s))) ? 'перевыпущен по запросу' : 'перевыпускается после восстановления панели'})` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
         // compose up не перезапускает контейнер из-за нового содержимого смонтированного файла
@@ -398,6 +400,52 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     }
   }
   return steps;
+}
+
+/** Возможность роли, которую даёт её же модуль. */
+function ownCapability(st: RenderedStack, registry: ModuleRegistry, all: ReturnType<typeof placedRoles>): string | undefined {
+  return [...(roleOf(st, registry).requires ?? []), ...(registry.get(st.module)!.requires ?? [])]
+    .map((x) => x.capability)
+    .find((c) => capabilityProvider(all, registry, c, st.server)?.moduleId === st.module);
+}
+
+function grantStep(st: RenderedStack, registry: ModuleRegistry, all: ReturnType<typeof placedRoles>, capability: string, scopes: string[], secret: string, rotate?: string): Step {
+  const variable = variableName(st.module, secret);
+  const prov = capabilityProvider(all, registry, capability, st.server);
+  if (!prov?.moduleId) throw new PlanError(`Роли ${st.role} нужен секрет ${secret}, но возможность "${capability}" никто не предоставляет`);
+  if (!registry.get(prov.moduleId)?.hooks?.grant) throw new PlanError(`Роли ${st.role} нужен секрет ${secret}, но у поставщика возможности "${capability}" нет хука grant`);
+  return {
+    id: `${st.name}:hook:grant:${secret}`,
+    server: st.server,
+    stack: st.name,
+    kind: 'hook',
+    summary: `Хук grant (${prov.moduleId}): ${rotate ? 'выпустить новый' : 'выдать'} секрет ${secret} роли ${st.role} на сервере ${st.server} (Variable ${variable})`,
+    restarts: [],
+    dangerous: false,
+    data: { hook: 'grant', module: prov.moduleId, role: prov.name, server: prov.server.id, capability, scopes, consumer: { module: st.module, role: st.role, server: st.server }, variable, secret, ...(rotate && registry.get(prov.moduleId)!.grant_rotation ? { rotate } : {}) },
+  };
+}
+
+/** Отзыв прежних ключей идёт последним: после деплоя и проверки всех потребителей (это проверяет применение). */
+function revokeSteps(input: PlanInput, want: RenderedStack[]): Step[] {
+  const { registry } = input;
+  return (input.regrant ?? []).flatMap((m) => {
+    if (!m.rotate || !input.komodo.variables.includes(m.variable)) return [];
+    for (const st of want) {
+      const role = roleOf(st, registry);
+      const secret = role.stack?.secrets?.find((s) => variableName(st.module, s) === m.variable);
+      if (!secret) continue;
+      const all = placedRoles(input.topology, registry);
+      const need = grantNeeds(registry, st.module, role).find((n) => n.secret === secret);
+      const capability = need?.capability ?? ownCapability(st, registry, all);
+      if (!capability) return [];
+      const step = grantStep(st, registry, all, capability, need ? grantScopes(all, registry, st.module, need) : [], secret, m.rotate);
+      if (!step.data!.rotate) return []; // поставщик не объявил grant_rotation
+      // мягкий шаг (retry): отказ отзыва не останавливает остальной план, повторит следующий
+      return [{ ...step, id: `${st.name}:hook:revoke:${secret}`, summary: `Отозвать прежний ключ ${secret} (после проверки потребителей на новом)`, data: { ...step.data, revoke: true, retry: true } }];
+    }
+    return [];
+  });
 }
 
 function removeSteps(st: RenderedStack, registry: ModuleRegistry): Step[] {
@@ -549,6 +597,7 @@ export function buildPlan(input: PlanInput): Plan {
     });
   }
   steps.push(...adoption.tail);
+  steps.push(...revokeSteps(input, want));
   for (const x of steps) if (x.kind === 'stack.create' && adoption.over.has(x.stack)) x.dangerous = true;
   // шаг файрвола сервера перед его первым wire/health (правила ролей к тому времени уже стоят), иначе в конец
   const warnings: string[] = [...adoption.warnings];
