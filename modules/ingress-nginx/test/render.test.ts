@@ -296,6 +296,13 @@ describe('ingress-nginx: свой сертификат из формы', () => {
     expect(cmd.endsWith('&& sh ./certs.sh prepare')).toBe(true);
     expect(cmd).toContain(Buffer.from(chain).toString('base64'));
   });
+  it('порядок доменов в форме команду не меняет (импорт того же экспорта: план пуст)', () => {
+    const one = (d: string) => [d, { fullchain: '-----BEGIN CERTIFICATE-----\nQQ==\n-----END CERTIFICATE-----\n', key: { $secret: 'set', rev: 1 } }];
+    const pre = (...d: string[]) => renderRole(withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: {}, custom_certs: Object.fromEntries(d.map(one)) }), registry, 'main', 'ingress')!.pre_deploy;
+    expect(JSON.stringify(pre('b.example.com', 'a.example.com'))).toContain('a.example.com');
+    expect(pre('b.example.com', 'a.example.com')).toEqual(pre('a.example.com', 'b.example.com'));
+  });
+
   it('без custom_certs pre_deploy прежний', () => {
     expect(renderRole(withNginx(topologyFixtures.t1()), registry, 'main', 'ingress')!.pre_deploy).toBe('sh ./certs.sh prepare');
   });
