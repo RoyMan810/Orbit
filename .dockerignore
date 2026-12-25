@@ -7,6 +7,8 @@ coverage
 docs
 installer/*
 !installer/compat.yaml
+!installer/templates/orbit.compose.yaml
+!installer/keys/*.pub.pem
 .env
 .env.*
 *.sqlite

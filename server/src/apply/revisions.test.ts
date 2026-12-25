@@ -7,6 +7,7 @@ import { addRevision } from '../journal.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { singleServer, twoServers } from '../../test/topology-fixtures.ts';
 import type { Topology } from '../topology/types.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const config = {
   ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
@@ -33,8 +34,8 @@ const last = () => db.prepare('SELECT topology, versions, diff FROM revisions OR
 beforeEach(async () => {
   k = fakeKomodo();
   db = openDb(':memory:');
-  app = await buildApp(config, db, { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) } as never, () => k.api as never);
-  cookie = `orbit_session=${(await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } })).cookies[0].value}`;
+  app = await buildApp(config, db, komodoStub() as never, () => k.api as never);
+  cookie = await loginCookie(app);
 });
 afterEach(() => app.close());
 

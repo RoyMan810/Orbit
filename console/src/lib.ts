@@ -1,5 +1,6 @@
 // Чистые функции Console без DOM: сопоставление ошибок по path, разбор diff, подстановка options в схему.
 // Console не знает ничего про конкретные модули: всё приходит из /api/modules и черновика.
+import { text } from './text.ts';
 
 export interface Issue {
   rule: string;
@@ -581,6 +582,148 @@ export interface Candidate {
   warnings: string[];
 }
 
+// --- Экспорт в Git и импорт (CR-43, CR-44) ---
+export type ExportStatus = 'off' | 'no_key' | 'no_host_key' | 'not_confirmed' | 'hold' | 'occupied' | 'public' | 'error' | 'unknown' | 'waiting_apply' | 'pending' | 'ok';
+export interface HostKey { type: string; fingerprint: string }
+/** Ответ GET /api/export. */
+export interface ExportView {
+  status: ExportStatus; address: string; branch: string; private_confirmed: boolean;
+  public_key: string | null; host_key: HostKey | null; host_key_pending: HostKey | null;
+  visibility: 'public' | 'private' | 'unknown' | null;
+  revision: number; sent: { revision: number; commit: string; at: string } | null;
+  error: string | null; failing_since: string | null; next_retry_at: string | null; hold: boolean;
+  warnings: { code: string; message: string }[];
+}
+
+/** Строка для «Обзора»: null, если экспорт не настроен или в порядке. Идущий импорт показывается своей строкой. */
+export function exportProblem(v: ExportView, importing: boolean): string | null {
+  if (!v.address || ['off', 'ok', 'pending', 'waiting_apply'].includes(v.status) || (v.status === 'hold' && importing)) return null;
+  return text.export.status[v.status];
+}
+
+export interface Choices { cert_mode?: 'file' | 'current'; roles?: Record<string, Record<string, string | number | boolean>>; service_users?: Record<string, string> }
+/** Ответ GET /api/import. */
+export type ImportView = { active: false } | { active: true; source: ImportSource; started_at: string; has_settings: boolean; choices: Choices };
+export interface Deferred { server?: string; role?: string; link?: string; reason: string; kept: boolean }
+/** Ответ POST /api/import/candidate. */
+export type ImportCandidate = Omit<Candidate, 'versions'> & {
+  deferred: Deferred[];
+  adopted: { server: string; project?: string; roles: string[] }[];
+  choose: { cert_mode?: { file: string; current: string } };
+};
+/** Ответ GET и POST /api/import/settings. */
+export interface SettingsDiff {
+  changes: { key: string; from: unknown; to: unknown }[];
+  versions: { module: string; image: string; from: Version | null; to: Version; verified: boolean; apply: boolean; reason: string | null }[];
+  windows: { title: string; starts_at: string; duration_minutes: number; repeat: 'none' | 'daily' | 'weekly'; scope: string[] }[];
+  windows_skipped: { title: string; reason: string }[];
+  shown: { admin_allow: string[]; age_public: string | null };
+  hash: string;
+}
+
+export type ImportSource = 'files' | 'export' | 'git';
+/** Тело POST /api/import из выбранного источника; строка: чего не хватает. */
+export function importBody(source: ImportSource, input: { topology?: string; settings?: string; exported?: string }): object | string {
+  if (source === 'git') return { git: true };
+  if (source === 'files') {
+    if (input.topology === undefined) return text.import.needTopology;
+    return { topology: input.topology, ...(input.settings === undefined ? {} : { settings: input.settings }) };
+  }
+  if (input.exported === undefined) return text.import.needExport;
+  try {
+    const parsed: unknown = JSON.parse(input.exported);
+    // revision и прочее сервер не читает
+    if (isObj(parsed)) return { export: { format: parsed.format, version: parsed.version, files: parsed.files } };
+  } catch { /* не JSON */ }
+  return text.import.badExport;
+}
+
+/** Текст ошибки импорта с подсказкой, что делать, по коду ответа. */
+export function withHint(message: string, code: unknown): string {
+  const hints: Record<string, string> = text.import.hints;
+  return typeof code === 'string' && Object.hasOwn(hints, code) ? `${/[.!?]$/.test(message) ? message : `${message}.`} ${hints[code]}` : message;
+}
+
+export const when = (iso: string): string => new Date(iso).toLocaleString('ru-RU');
+
+/** Черновик уже заменён этим экраном: предупреждение о потере его правок больше не к месту. */
+export const dropLostEdits = (warnings: string[]): string[] => warnings.filter((w) => !w.includes('правки будут потеряны'));
+
+/** Что можно выбрать или сменить: отложенное и уже выбранное, иначе ошибочный выбор не исправить. */
+export function choiceTargets(deferred: Deferred[], choices: Choices, modules: ModuleInfo[]) {
+  const roleKeys = new Set([...deferred.flatMap((d) => (d.server && d.role ? [`${d.server}/${d.role}`] : [])), ...Object.keys(choices.roles ?? {})]);
+  const links = new Set([...deferred.flatMap((d) => (d.link ? [d.link] : [])), ...Object.keys(choices.service_users ?? {})]);
+  return {
+    roles: roleChoices([...roleKeys].map((key) => ({ server: key.slice(0, key.indexOf('/')), role: key.slice(key.indexOf('/') + 1), reason: '', kept: false })), modules)
+      .map((r) => ({ ...r, saved: choices.roles?.[`${r.server}/${r.role}`] })),
+    links: [...links].map((link) => ({ link, saved: choices.service_users?.[link] })),
+  };
+}
+
+type Values = Record<string, string | number | boolean>;
+/** Значения роли для отправки; null: заполнено не всё или ничего не изменилось. */
+export function roleValues(fields: string[], saved: Values | undefined, picked: Values): Values | null {
+  const next = { ...saved, ...picked };
+  return fields.every((f) => f in next) && fields.some((f) => next[f] !== saved?.[f]) ? next : null;
+}
+
+/** stale: последний пересчёт не удался, на экране прежний кандидат. */
+export function candidateLock(s: { calculating: boolean; stale: boolean; saving: boolean }) {
+  const choose = s.calculating || s.saving;
+  return { choose, place: choose || s.stale };
+}
+
+/** Текст, когда применять нечего; null: есть что применять. */
+export function settingsNothing(d: SettingsDiff): string | null {
+  if (d.changes.length || d.windows.length || d.versions.some((v) => v.apply)) return null;
+  return d.versions.length || d.windows_skipped.length ? text.import.nothingHere : text.import.nothing;
+}
+
+/** Через сколько мс перечитать состояние: отправка и повторы идут в фоне; null: само оно не изменится. */
+export const pollDelay = (v: ExportView | null): number | null => (v?.status === 'pending' ? 5000 : v?.status === 'error' || v?.status === 'unknown' ? 30_000 : null);
+
+/** После отказа действия состояние на сервере могло измениться: перечитываем, сам отказ не теряется. */
+export async function reloadOnError<T>(action: () => Promise<T>, reload: () => Promise<unknown>): Promise<T> {
+  try {
+    return await action();
+  } catch (e) {
+    await reload().catch(() => undefined);
+    throw e;
+  }
+}
+
+/** Предупреждения без тех, что уже сказаны строкой состояния или текстом ошибки. */
+export const extraWarnings = (v: ExportView) => v.warnings.filter((w) => w.code !== v.status && !(w.code === 'failed' && v.error));
+
+/**
+ * «Как в файле» не сработает: свои сертификаты доменов контроллера из файла не берутся, и сервер ответит ошибкой.
+ * Видно по развилке (в файле custom, здесь нет) или по ошибке после такого выбора.
+ */
+export function certFileBlocked(c: Pick<ImportCandidate, 'choose' | 'errors'>): boolean {
+  const mode = c.choose.cert_mode;
+  return (mode?.file === 'custom' && mode.current !== 'custom') || c.errors.some((e) => /^modules\.ingress-[^.]+\.config\.custom_certs$/.test(e.path));
+}
+
+/** Варианты из хука options: {const, title} или сами значения; исходный тип значения сохраняется. */
+export function optionItems(list: unknown): { value: string | number | boolean; title: string }[] {
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((o: unknown) => {
+    const value = isObj(o) ? o.const : o;
+    if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'boolean') return [];
+    return [{ value, title: isObj(o) && typeof o.title === 'string' ? o.title : String(value) }];
+  });
+}
+
+/** Отложенные роли, у которых есть обязательные поля из списков работающей службы: для них показывается выбор. */
+export function roleChoices(deferred: Deferred[], modules: ModuleInfo[]): { server: string; role: string; module: string; fields: string[] }[] {
+  return deferred.flatMap(({ server, role }) => {
+    if (!server || !role) return [];
+    const m = modules.find((x) => x.roles.some((r) => r.name === role && r.config_schema));
+    const required = m?.roles.find((r) => r.name === role)?.config_schema?.required;
+    return m && Array.isArray(required) && required.length ? [{ server, role, module: m.id, fields: required as string[] }] : [];
+  });
+}
+
 /** Помечает секреты, для которых схема модуля задаёт textarea: в однострочном поле PEM теряет переводы строк. */
 export function markMultiline(secrets: CandidateSecret[], modules: ModuleInfo[]): CandidateSecret[] {
   return secrets.map((s) => {
@@ -602,4 +745,88 @@ export function withSecrets(t: Topology, secrets: CandidateSecret[], values: str
     if (isObj(node) && last !== '__proto__' && last !== 'constructor') node[last] = values[i];
   });
   return out;
+}
+
+export interface SecretItem {
+  id: string; title: string; what: string; used_by: string; method: 'button' | 'procedure';
+  action?: { method: string; path: string; body: object };
+  apply?: 'now' | 'plan';
+  rotated_at: string | null; available: boolean; reason: string | null; pending: string | null;
+}
+export interface RotateOutcome { kind: 'done' | 'planned' | 'incomplete' | 'error' | 'unknown'; text: string }
+
+/** Отказом считается только ясный ответ сервера: 4xx или rotate_failed. При outcome_unknown сервер объясняет сам, при обрыве связи, 500 и 504 показываем `lost`. */
+export function rotateFailure(status: number | undefined, code: unknown, message: string, lost: string): RotateOutcome {
+  if ((status !== undefined && status < 500) || code === 'rotate_failed') return { kind: 'error', text: message };
+  return { kind: 'unknown', text: code === 'outcome_unknown' ? message : lost };
+}
+
+/** Ответ 200: пустое или оборванное тело и незнакомый status не считаются ни успехом, ни отказом. */
+export function rotateSuccess(body: unknown, lost: string): RotateOutcome {
+  const r = body as { status?: unknown; message?: unknown } | null;
+  const kind = (['done', 'planned', 'incomplete'] as const).find((k) => k === r?.status);
+  return kind && typeof r?.message === 'string' ? { kind, text: r.message } : { kind: 'unknown', text: lost };
+}
+
+/** Заголовок исхода перед сообщением, если сообщение само с него не начинается; в конце всегда точка. */
+export const labelled = (label: string, message: string): string => (message.startsWith(label) ? message : `${label}. ${message}`).replace(/[^.!?]$/, '$&.');
+
+// ---------------------------------------------------------------- обновление самого Orbit (ADR 0009)
+export interface OrbitState {
+  image: string | null; version: string; status: 'current' | 'update_available' | 'unknown'; checked_at: string | null; error: string | null;
+  available: null | { version: string; prerelease: boolean; signed: boolean; commit: string | null; image: string | null; modules: string[]; url: string };
+}
+export type OrbitKind = 'never' | 'failed' | 'unsigned' | 'available' | 'current';
+
+/** Что сказать о новой версии Orbit и можно ли её ставить: offer только у подписанного релиза после удачной проверки. */
+export function orbitReleaseView(o: OrbitState): { kind: OrbitKind; text: string; offer: string | null } {
+  const t = text.updates.ctl.release;
+  const a = o.available;
+  const no = (kind: OrbitKind, msg: string) => ({ kind, text: msg, offer: null });
+  if (!o.checked_at) return no('never', t.never);
+  // неподписанный релиз приходит вместе с ошибкой проверки: это отдельный случай, а не «не проверено»
+  if (a && !a.signed) return no('unsigned', t.unsigned(a.version, o.error));
+  if (o.status === 'unknown') return no('failed', t.failed(o.error, a?.version ?? null));
+  if (o.status === 'update_available' && a) return { kind: 'available', text: t.available(a.version), offer: a.version };
+  return no('current', t.current);
+}
+
+/** Образ из файла без подписи релиза ставится только с отдельным согласием. */
+export const needsUnsignedOk = (img: { signed?: boolean } | undefined): boolean => !!img && img.signed !== true;
+
+/** Можно ли строить план из выбранных Komodo и загруженного образа. */
+export function canPlanController(f: { komodo: boolean; needUnverified: boolean; unverifiedOk: boolean; image: { signed?: boolean } | undefined; unsignedOk: boolean }): boolean {
+  if (!f.komodo && !f.image) return false;
+  return (!f.needUnverified || f.unverifiedOk) && (!needsUnsignedOk(f.image) || f.unsignedOk);
+}
+
+/**
+ * Ошибка запуска обновления: ясный отказ сервера или неизвестный исход. Обрыв связи и ответ 5xx не от Orbit (без кода) не значат,
+ * что обновление не началось. 502 с кодом Orbit (komodo_unavailable, launch_failed) это отказ до запуска.
+ */
+export const updateOutcome = (status: number | undefined, code: unknown): 'refused' | 'unknown' =>
+  status !== undefined && (status < 500 || (status === 502 && typeof code === 'string')) ? 'refused' : 'unknown';
+
+export const isImageFile = (name: string): boolean => /\.(tar|tar\.gz|tgz)$/i.test(name);
+
+/** Адрес исходников этой версии (AGPL): у релиза есть тег v<версия>, у сборки -dev тега нет. */
+export const sourceRef = (version: string): { code: string; license: string } => {
+  const repo = 'https://github.com/RoyMan810/Orbit';
+  const tag = version && !version.endsWith('-dev') ? `v${version}` : null;
+  return { code: tag ? `${repo}/tree/${tag}` : repo, license: `${repo}/blob/${tag ?? 'main'}/LICENSE` };
+};
+
+/** Слежение за обновлением: номер процедуры неизвестен, пока делается копия контроллера; after это номер прошлого итога на тот момент. */
+export interface UpdateWatch { procedureId: number | null; after: number }
+export interface WatchState { running: boolean; procedure_id: number | null; last: { procedure_id: number } | null }
+export type WatchStep = { next: 'wait'; watch: UpdateWatch; lost: boolean } | { next: 'done' } | { next: 'relogin' };
+
+/** Один ответ опроса. 401: Orbit уже отвечает, но сессия пропала при перезапуске; прочие ошибки: связи нет, ждём. */
+export function watchStep(watch: UpdateWatch, res: { state: WatchState } | { status: number | undefined }): WatchStep {
+  if (!('state' in res)) return res.status === 401 ? { next: 'relogin' } : { next: 'wait', watch, lost: true };
+  const { running, procedure_id, last } = res.state;
+  const id = watch.procedureId ?? procedure_id;
+  // >=: итог мог записать уже следующую процедуру; меньший номер значит, что наша ещё не записана
+  if (!running && last && (id !== null ? last.procedure_id >= id : last.procedure_id > watch.after)) return { next: 'done' };
+  return { next: 'wait', watch: { ...watch, procedureId: id }, lost: false };
 }

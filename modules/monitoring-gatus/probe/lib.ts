@@ -33,6 +33,8 @@ export interface Target {
 
 const nowIso = () => new Date().toISOString();
 const result = (status: CheckStatus, message: string, latency_ms: number | null = null): CheckResult => ({ status, message, latency_ms, checked_at: nowIso() });
+/** Конфигов подписки на одну связь; больше не проверяется. */
+const MAX_ENTRIES = 20;
 const errCode = (e: unknown): string => {
   const x = e as { code?: string; cause?: { code?: string }; name?: string };
   return x?.cause?.code ?? x?.code ?? x?.name ?? 'error';
@@ -337,7 +339,10 @@ export async function checkC2(t: Target, o: ProbeOptions): Promise<CheckResult> 
   } catch (e) {
     return result('fail', `подписка недоступна: ${errCode(e)}`);
   }
-  const entries = selectEntries(sub, t.entry_address);
+  // каждый конфиг запускает свой Xray: взломанная панель не должна исчерпать память сервера
+  const all = selectEntries(sub, t.entry_address);
+  const entries = all.slice(0, MAX_ENTRIES);
+  const part = all.length > MAX_ENTRIES ? [`проверены ${MAX_ENTRIES} из ${all.length} конфигов подписки`] : [];
   if (!entries.length) return result('fail', `в подписке нет конфигов с адресом ноды-входа ${t.entry_address}`);
   const rs = await Promise.all(entries.map((e) => runEntry(e, t.expected_exit_ip!, o).catch((err) => result('fail', `${e.protocol}: внутренняя ошибка пробы (${errCode(err)})`))));
   const failed = rs.filter((r) => r.status === 'fail');
@@ -345,7 +350,7 @@ export async function checkC2(t: Target, o: ProbeOptions): Promise<CheckResult> 
   const latency = lat.length ? Math.max(...lat) : null;
   if (failed.length) return result('fail', failed.map((r) => r.message).join('; '), latency);
   if (rs.every((r) => r.status === 'skipped')) return result('skipped', rs.map((r) => r.message).join('; '));
-  return result('ok', rs.map((r) => r.message).join('; '), latency);
+  return result('ok', [...part, ...rs.map((r) => r.message)].join('; '), latency);
 }
 
 // ---------------------------------------------------------------- сервис

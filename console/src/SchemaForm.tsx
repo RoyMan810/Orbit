@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Form from '@rjsf/core';
-import validator from '@rjsf/validator-ajv8';
+import validator from './validator.ts';
 import type { IconButtonProps, RJSFSchema } from '@rjsf/utils';
 import { api } from './api.ts';
 import { applyOptions, dropSecretErrors, hideMarkers, restoreMarkers, secretUiSchema } from './lib.ts';

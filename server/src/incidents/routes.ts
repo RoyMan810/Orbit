@@ -1,14 +1,16 @@
 // Приёмники событий (ТЗ 4.2) и API инцидентов для Console.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { effectiveRoles, placedRoles } from '../render/context.ts';
-import { adoptedStackName, appliedTopology, isAdopted } from '../topology/types.ts';
+import { adoptedStackName, appliedTopology, isAdopted, type Topology } from '../topology/types.ts';
 import { linksState } from '../monitoring/state.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
+const HOOK_BODY_LIMIT = 64 * 1024;
 const sha = (v: string) => createHash('sha256').update(v).digest();
 
 export function setHookSecret(db: Db, source: 'gatus' | 'komodo', value: string): void {
@@ -18,9 +20,23 @@ export function setHookSecret(db: Db, source: 'gatus' | 'komodo', value: string)
   ).run(source, sha(value).toString('hex'), new Date().toISOString());
 }
 
-function secretOk(db: Db, source: string, value: string): boolean {
+// На время смены (CR-48) принимаются и прежние хеши: не все отправители уже получили новое значение.
+const previousKey = (source: string) => `hooks.previous.${source}`;
+const previousHashes = (db: Db, source: string) => JSON.parse(getSetting(db, previousKey(source)) || '[]') as string[];
+export function keepPreviousHookSecret(db: Db, source: 'gatus' | 'komodo'): void {
   const r = db.prepare('SELECT sha256 FROM hook_secrets WHERE source = ?').get(source) as { sha256: string } | undefined;
-  return !!r && timingSafeEqual(Buffer.from(r.sha256, 'hex'), sha(value));
+  if (!r) return;
+  const list = [...new Set([...previousHashes(db, source), r.sha256])];
+  // первый это значение, действовавшее до всех неудачных попыток: его не вытесняем
+  setSetting(db, previousKey(source), JSON.stringify(list.length > 5 ? [list[0], ...list.slice(-4)] : list));
+}
+export const hasPreviousHookSecrets = (db: Db, source: 'gatus' | 'komodo') => previousHashes(db, source).length > 0;
+export const dropPreviousHookSecrets = (db: Db, source: 'gatus' | 'komodo') => setSetting(db, previousKey(source), '');
+
+export function hookSecretAccepted(db: Db, source: string, value: string): boolean {
+  const r = db.prepare('SELECT sha256 FROM hook_secrets WHERE source = ?').get(source) as { sha256: string } | undefined;
+  const given = sha(value);
+  return !!r && [r.sha256, ...previousHashes(db, source)].some((h) => timingSafeEqual(Buffer.from(h, 'hex'), given));
 }
 
 /** Секрет в пути не должен попасть в лог: всё после /hooks/ заменяется на ***. */
@@ -48,7 +64,11 @@ export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): C
 /** Объекты применённой топологии, к которым можно привязать окно обслуживания. */
 export function scopeObjects(db: Db, registry: ModuleRegistry): Set<string> {
   const t = appliedTopology(db);
-  if (!t) return new Set();
+  return t ? objectsOf(t, registry) : new Set();
+}
+
+/** Объекты топологии, на которые может ссылаться окно обслуживания. */
+export function objectsOf(t: Topology, registry: ModuleRegistry): Set<string> {
   return new Set([
     ...t.servers.map((s) => `server:${s.id}`),
     ...t.links.map((l) => `link:${l.id}`),
@@ -90,8 +110,15 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
       }
     }
 
-    s.post<{ Params: { point: string; secret: string }; Body: string }>('/hooks/gatus/:point/:secret', async (req, reply) => {
-      if (!secretOk(db, 'gatus', req.params.secret)) return reply.code(404).send();
+    // секрет проверяется до чтения тела; тела Gatus это сотни байт, алерты Komodo единицы килобайт
+    const guard = (source: 'gatus' | 'komodo') => ({
+      bodyLimit: HOOK_BODY_LIMIT,
+      onRequest: async (req: FastifyRequest, reply: FastifyReply) => {
+        if (!hookSecretAccepted(db, source, (req.params as { secret: string }).secret)) return reply.code(404).send();
+      },
+    });
+
+    s.post<{ Params: { point: string; secret: string }; Body: string }>('/hooks/gatus/:point/:secret', guard('gatus'), async (req, reply) => {
       const body = typeof req.body === 'string' ? req.body : '';
       const e = parseLoose(body);
       const state = e.state === 'TRIGGERED' || e.state === 'RESOLVED' ? e.state : null;
@@ -103,8 +130,7 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
       return { ok: true };
     });
 
-    s.post<{ Params: { secret: string }; Body: string }>('/hooks/komodo/:secret', async (req, reply) => {
-      if (!secretOk(db, 'komodo', req.params.secret)) return reply.code(404).send();
+    s.post<{ Params: { secret: string }; Body: string }>('/hooks/komodo/:secret', guard('komodo'), async (req) => {
       const body = typeof req.body === 'string' ? req.body : '';
       const a = parseLoose(body) as KomodoAlert;
       ingest('komodo', komodoDedupKey(a), body, () => recordKomodo(db, ctxFromDb(db, registry, now()), a), req.log);

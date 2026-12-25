@@ -43,6 +43,10 @@ describe('runHook', () => {
     expect((await runHook(hook('firewall-ok.ts'), input)).firewall?.rules).toHaveLength(2);
     await expect(runHook(hook('firewall-bad.ts'), input)).rejects.toThrow('firewall неверной формы');
   });
+  it('секрет с переводом строки или ссылкой на Variable отклоняется', async () => {
+    await expect(runHook(hook('secret-newline.ts'), input)).rejects.toThrow('неверной формы');
+    await expect(runHook(hook('secret-ref.ts'), input)).rejects.toThrow('неверной формы');
+  });
   it('вывод больше лимита: ошибка', async () => {
     await expect(runHook(hook('echo-keys.ts'), input, { maxOutputBytes: 5 })).rejects.toThrow('вывод больше');
   });

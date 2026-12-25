@@ -9,11 +9,12 @@ import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import type { Step } from '../plan/plan.ts';
 import { capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
+import { tokensRevived } from '../secrets/state.ts';
 import { markRegrant } from '../monitoring/role-secrets.ts';
 import { closeWindow, dockerHealth, insertWindow } from '../updates/module-update.ts';
 import { readFile } from 'node:fs/promises';
 import { BackupError, FILE_PATTERN } from './job.ts';
-import { readPrivateKey } from './key.ts';
+import { hasKey, readPrivateKey } from './key.ts';
 import { buildOp, runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology, isBusy, startBackup, tryLock } from './run.ts';
 import { isAdopted } from '../topology/types.ts';
@@ -81,7 +82,7 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   if (copy.scope !== 'service' || !FILE_PATTERN.test(copy.file)) throw new RestoreRefusal('controller_scope', 'Копия контроллера восстанавливается через мастер, а не здесь.');
   const t = appliedTopology(d.db);
   if (!t) throw new RestoreRefusal('not_applied', 'Топология ещё не применена.');
-  if (!(await readPrivateKey(d.config.secretsDir))) throw new RestoreRefusal('no_key', 'Нет приватного ключа бэкапов в секретах Orbit: восстановление невозможно.');
+  if (!hasKey(d.db) || !(await readPrivateKey(d.config.secretsDir))) throw new RestoreRefusal('no_key', 'Нет приватного ключа бэкапов в секретах Orbit: восстановление невозможно.');
   const target = targetIn ?? copy.server;
   if (!target) throw new RestoreRefusal('target_required', 'Для файла, загруженного в интерфейс, нужно указать сервер.');
   if (!backupServers(d).includes(target)) throw new RestoreRefusal('no_backup_role', `На сервере "${target}" нет роли backup.`);
@@ -182,6 +183,8 @@ export async function defaultHealth(d: RestoreDeps, server: string, roles: strin
     // копия панели может быть старше ключа потребителя (бот): в восстановленной БД этого токена нет. Фон Variables не пишет:
     // ставим пометку, план администратора выдаст ключ заново (grant), запишет Variable и перезапустит потребителя (решение заказчика)
     const marks = regrantOf(d, all, p);
+    // копия старше отзыва вернула бы отозванные токены: снова числим их неотозванными (CR-48)
+    tokensRevived(d.db, [...marks.map((x) => x.variable), ...Object.keys(p.role.tokens ?? {}).map((s) => variableName(p.moduleId!, s))]);
     if (marks.length) {
       markRegrant(d.db, marks.map((x) => x.variable));
       regrant.push(...marks.map((x) => x.who));
@@ -193,9 +196,19 @@ export async function defaultHealth(d: RestoreDeps, server: string, roles: strin
 /** Потребители возможностей, которые предоставляет роль p: Variable их ключа (одна на модуль) и подпись для итога. */
 function regrantOf(d: RestoreDeps, all: ReturnType<typeof placedRoles>, p: ReturnType<typeof placedRoles>[number]): { variable: string; who: string }[] {
   const out = new Map<string, string>();
-  if (!d.registry.get(p.moduleId!)?.hooks?.grant) return [];
+  const module = d.registry.get(p.moduleId!);
+  if (!module?.hooks?.grant) return [];
   for (const c of all.filter((x) => x.moduleId && !isAdopted(x.server, x.name))) {
-    for (const n of grantNeeds(d.registry, c.moduleId!, c.role)) {
+    const needs = grantNeeds(d.registry, c.moduleId!, c.role);
+    // токены своего модуля (страница подписки): объявлены в tokens, выдаются grant того же поставщика
+    const required = [...(c.role.requires ?? []), ...(d.registry.get(c.moduleId!)?.requires ?? [])];
+    if (c.moduleId === p.moduleId && module.grant_rotation && required.some((r) => capabilityProvider(all, d.registry, r.capability, c.server.id) === p)) {
+      for (const s of c.role.stack?.secrets ?? []) {
+        const variable = variableName(c.moduleId!, s);
+        if (c.role.tokens?.[s] && !needs.some((n) => n.secret === s) && !out.has(variable)) out.set(variable, `${c.moduleId}.${c.name} на ${c.server.id} (${s})`);
+      }
+    }
+    for (const n of needs) {
       const prov = capabilityProvider(all, d.registry, n.capability, c.server.id);
       const variable = variableName(c.moduleId!, n.secret);
       if (prov?.moduleId === p.moduleId && prov.name === p.name && prov.server.id === p.server.id && !out.has(variable)) out.set(variable, `${c.moduleId}.${c.name} на ${c.server.id} (${n.secret})`);

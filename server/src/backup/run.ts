@@ -47,12 +47,12 @@ export interface BackupDeps {
 }
 
 /** Серверы с запущенным бэкапом: два бэкапа одного сервера одновременно не запускаются. */
-const busy = new Set<string>();
+const busy = new Map<string, string>(); // сервер -> чем занят, если не копией
 export const isBusy = (server: string) => busy.has(server);
 /** Общий замок сервера для проверки, восстановления и переноса копий (терминал orbit-backup один): null, если занят. */
-export function tryLock(server: string): (() => void) | null {
+export function tryLock(server: string, why = ''): (() => void) | null {
   if (busy.has(server)) return null;
-  busy.add(server);
+  busy.set(server, why);
   return () => void busy.delete(server);
 }
 
@@ -75,11 +75,14 @@ export async function serviceClient(d: Pick<BackupDeps, 'config' | 'makeClient'>
   return (d.makeClient ?? ((x) => new KomodoClient({ baseUrl: d.config.komodoUrl, auth: { type: 'apiKey', apiKey: x.key, apiSecret: x.secret } })))(k);
 }
 
-/** Метка orbit.backup.sha256, которую рендер модуля backup ставит в compose сервера. */
+/**
+ * Тег образа бэкапа из compose сервера: 12 знаков sha256 исходников, с них начинается метка orbit.backup.sha256 образа
+ * (и опубликованного, и собранного на сервере прежними версиями Orbit).
+ */
 export function expectedLabel(t: Topology, registry: ModuleRegistry, server: string): string | undefined {
   const st = renderRole(t, registry, server, 'backup');
   for (const f of st?.files ?? []) {
-    const m = /orbit\.backup\.sha256:\s*"?([0-9a-f]{64})/.exec(f.contents);
+    const m = /orbit-backup:([0-9a-f]{12})@/.exec(f.contents);
     if (m) return m[1];
   }
   return undefined;
@@ -110,8 +113,10 @@ export function startBackup(d: BackupDeps, server: string, level: Level, author:
   const built = buildJob(d.db, t, d.registry, server, level, { ...extra, kmImage: extra.scope === 'controller' ? 'pending' : undefined });
   // locked: замок сервера уже у вызывающей процедуры (восстановление держит его от переноса до health)
   if (!extra.locked) {
-    if (busy.has(server)) throw new BackupError(`на сервере "${server}" бэкап уже выполняется`);
-    busy.add(server);
+    const why = busy.get(server);
+    // планировщик молчит только про «уже выполняется»: другая причина попадает в журнал и уведомление
+    if (why !== undefined) throw new BackupError(why ? `на сервере "${server}" ${why}, копия не запущена` : `на сервере "${server}" бэкап уже выполняется`);
+    busy.set(server, '');
   }
   const id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
   const done = execute(d, t, built, id, server, level, extra.scope ?? 'service', extra).catch((e: unknown) => {
@@ -145,13 +150,13 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
     if (scope === 'controller') return fail(`Отказ Orbit: ${msg(e)}`, false, 'orbit_refused');
     throw e;
   }
-  if (!expected) return fail('Отказ Orbit: у стека backup нет метки образа orbit.backup.sha256 (проверьте шаблон модуля)', false, 'orbit_refused');
+  if (!expected) return fail('Отказ Orbit: у стека backup нет образа orbit-backup с тегом (проверьте шаблон модуля)', false, 'orbit_refused');
   try {
-    // метка образа: расхождение значит, что образ собран из других файлов; пересборку делает план
+    // метка образа: расхождение значит, что на сервере другой образ; нужный скачивает применение плана
     const l = await client.executeTerminal(server, labelCommand(built), BACKUP_TERMINAL, LABEL_TIMEOUT_MS);
     const actual = l.exitCode === 0 ? l.lines.map((x) => x.replace(ANSI, '').trim()).filter((x) => /^[0-9a-f]{64}$/.test(x)).at(-1) : undefined;
-    if (actual !== expected) {
-      return fail(!actual ? 'стек backup не развёрнут на сервере или у образа нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для пересборки', false, 'orbit_refused');
+    if (!actual?.startsWith(expected)) {
+      return fail(!actual ? 'стек backup не развёрнут на сервере, образ бэкапа не скачан или у него нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для обновления образа', false, 'orbit_refused');
     }
   } catch (e) {
     d.log.warn({ server, err: msg(e) }, 'бэкап: сервер недоступен, пропуск');

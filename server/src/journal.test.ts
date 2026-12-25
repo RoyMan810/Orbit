@@ -7,6 +7,7 @@ import { buildApp } from './app.ts';
 import { loadConfig } from './config.ts';
 import { migrate, openDb } from './db/index.ts';
 import { addRevision, finishProcedure, listJournal, markInterruptedProcedures, startProcedure } from './journal.ts';
+import { komodoStub, loginCookie } from '../test/auth.ts';
 
 const version = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
 
@@ -103,13 +104,9 @@ describe('journal', () => {
     const db = openDb(':memory:');
     addRevision(db, 'admin', 'first', { a: 1 });
     startProcedure(db, 'deploy', 'admin');
-    const app = await buildApp({ ...loadConfig({ KOMODO_URL: 'https://k.test' }), consoleDir: tmpdir() }, db, {
-      loginLocalUser: async () => ({ type: 'jwt', jwt: 'J' }),
-      completeTotpLogin: async () => 'J',
-      getUser: async () => ({ username: 'a' }) as never,
-    });
-    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'a', password: 'p' } });
-    const cookies = { orbit_session: login.cookies[0].value };
+    const app = await buildApp({ ...loadConfig({ KOMODO_URL: 'https://k.test' }), consoleDir: tmpdir() }, db, komodoStub());
+    const login = await loginCookie(app, 'a');
+    const cookies = { orbit_session: login.slice('orbit_session='.length) };
     const res = await app.inject({ url: '/api/journal', cookies });
     expect(res.statusCode).toBe(200);
     expect(res.json().revisions[0].summary).toBe('first');

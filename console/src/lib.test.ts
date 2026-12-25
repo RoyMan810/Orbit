@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -373,5 +374,200 @@ describe('секреты при откате', () => {
   it('многострочное поле берётся из схемы модуля', () => {
     const schema = { properties: { certs: { additionalProperties: { properties: { key: { 'ui:widget': 'textarea' } } } } } };
     expect(markMultiline(secrets, [{ id: 'i', version: '1', roles: [], config_schema: schema }]).map((s) => s.multiline)).toEqual([false, true]);
+  });
+});
+
+describe('экспорт и импорт', () => {
+  const view = (status: ExportView['status'], address = 'git@h:o/r.git') => ({ status, address }) as ExportView;
+  it('«Обзор» молчит о ненастроенном и исправном экспорте', () => {
+    for (const s of ['ok', 'pending', 'waiting_apply', 'off'] as const) expect(exportProblem(view(s), false)).toBeNull();
+    expect(exportProblem(view('no_key', ''), false)).toBeNull();
+    expect(exportProblem(view('error'), false)).toContain('Отправка не удалась');
+  });
+  it('приостановка из-за идущего импорта не дублируется', () => {
+    expect(exportProblem(view('hold'), true)).toBeNull();
+    expect(exportProblem(view('hold'), false)).not.toBeNull();
+  });
+  it('тело запроса импорта по источнику', () => {
+    expect(importBody('git', {})).toEqual({ git: true });
+    expect(importBody('files', { topology: 't' })).toEqual({ topology: 't' });
+    expect(importBody('files', { topology: 't', settings: 's' })).toEqual({ topology: 't', settings: 's' });
+    expect(typeof importBody('files', { settings: 's' })).toBe('string');
+    expect(importBody('export', { exported: '{"format":"orbit-export","version":1,"revision":3,"files":{}}' })).toEqual({ export: { format: 'orbit-export', version: 1, files: {} } });
+    expect(typeof importBody('export', { exported: 'не json' })).toBe('string');
+    expect(typeof importBody('export', { exported: '[]' })).toBe('string');
+  });
+  it('подсказка добавляется только к известным кодам', () => {
+    expect(withHint('м', 'busy')).toBe('м. Дождитесь конца и повторите.');
+    expect(withHint('м', 'toString')).toBe('м');
+    expect(withHint('м', undefined)).toBe('м');
+  });
+  it('«как в файле» с custom недоступен, пока здесь другой способ', () => {
+    expect(certFileBlocked({ choose: { cert_mode: { file: 'custom', current: 'acme' } }, errors: [] })).toBe(true);
+    expect(certFileBlocked({ choose: { cert_mode: { file: 'acme', current: 'custom' } }, errors: [] })).toBe(false);
+    expect(certFileBlocked({ choose: {}, errors: [issue('modules.ingress-nginx.config.custom_certs')] })).toBe(true);
+    expect(certFileBlocked({ choose: {}, errors: [issue('modules.ingress-nginx.config.custom_certs.a')] })).toBe(false);
+  });
+  it('варианты хука сохраняют тип значения', () => {
+    expect(optionItems([{ const: 'u', title: 'Профиль' }, 5, null, {}])).toEqual([{ value: 'u', title: 'Профиль' }, { value: 5, title: '5' }]);
+    expect(optionItems(undefined)).toEqual([]);
+  });
+  it('выбор предлагается только отложенным ролям с обязательными полями', () => {
+    const modules = [{ id: 'm', version: '1', config_schema: null, roles: [{ name: 'node', optional: false, config_schema: { required: ['profile'] } }, { name: 'x', optional: false }] }] as ModuleInfo[];
+    const d = (role?: string, server?: string) => ({ role, server, reason: '', kept: false });
+    expect(roleChoices([d('node', 'de1'), d('x', 'de1'), d()], modules)).toEqual([{ server: 'de1', role: 'node', module: 'm', fields: ['profile'] }]);
+  });
+});
+
+describe('замечания ревью экспорта и импорта', () => {
+  const modules = [{ id: 'm', version: '1', config_schema: null, roles: [{ name: 'node', optional: false, config_schema: { required: ['profile'] } }] }] as ModuleInfo[];
+  const deferred = [{ server: 'de1', role: 'node', link: undefined, reason: '', kept: false }, { link: 'a-b', reason: '', kept: false }];
+
+  it('сделанный выбор остаётся на экране и после того, как роль и каскад перестали быть отложенными', () => {
+    const saved = { roles: { 'de1/node': { profile: 'p1' } }, service_users: { 'a-b': 'u' } };
+    const want = { roles: [{ server: 'de1', role: 'node', module: 'm', fields: ['profile'], saved: { profile: 'p1' } }], links: [{ link: 'a-b', saved: 'u' }] };
+    expect(choiceTargets([], saved, modules)).toEqual(want);
+    expect(choiceTargets(deferred, saved, modules)).toEqual(want);
+    expect(choiceTargets(deferred, {}, modules).links).toEqual([{ link: 'a-b', saved: undefined }]);
+  });
+  it('выбор роли отправляется, только когда заполнены все поля и что-то изменилось', () => {
+    expect(roleValues(['a', 'b'], undefined, { a: 1 })).toBeNull();
+    expect(roleValues(['a', 'b'], undefined, { a: 1, b: 2 })).toEqual({ a: 1, b: 2 });
+    expect(roleValues(['a'], { a: 1 }, {})).toBeNull();
+    expect(roleValues(['a'], { a: 1 }, { a: 2 })).toEqual({ a: 2 });
+  });
+  it('«настройки совпадают» только когда различий нет совсем', () => {
+    const d = { changes: [], versions: [], windows: [], windows_skipped: [] } as unknown as SettingsDiff;
+    expect(settingsNothing(d)).toBe(text.import.nothing);
+    expect(settingsNothing({ ...d, versions: [{ apply: false }] } as unknown as SettingsDiff)).toBe(text.import.nothingHere);
+    expect(settingsNothing({ ...d, windows_skipped: [{ title: 'w', reason: 'r' }] })).toBe(text.import.nothingHere);
+    expect(settingsNothing({ ...d, versions: [{ apply: true }] } as unknown as SettingsDiff)).toBeNull();
+  });
+  it('старый кандидат не уходит в черновик, во время сохранения выбор заблокирован', () => {
+    const idle = { calculating: false, stale: false, saving: false };
+    expect(candidateLock(idle)).toEqual({ choose: false, place: false });
+    expect(candidateLock({ ...idle, calculating: true })).toEqual({ choose: true, place: true });
+    expect(candidateLock({ ...idle, stale: true })).toEqual({ choose: false, place: true });
+    expect(candidateLock({ ...idle, saving: true })).toEqual({ choose: true, place: true });
+  });
+  it('состояние экспорта перечитывается в фоне и после ошибки действия', async () => {
+    const delay = (status: ExportView['status']) => pollDelay({ status } as ExportView);
+    expect(delay('pending')).toBe(5000);
+    // прошедшая «следующая попытка» не должна висеть на экране
+    expect(delay('error')).toBeGreaterThan(5000);
+    expect(delay('unknown')).toBe(delay('error'));
+    expect(delay('ok')).toBeNull();
+    expect(pollDelay(null)).toBeNull();
+    let reloads = 0;
+    const reload = async () => { reloads++; throw new Error('нет связи'); };
+    await expect(reloadOnError(async () => 'ok', reload)).resolves.toBe('ok');
+    expect(reloads).toBe(0);
+    await expect(reloadOnError(async () => { throw new Error('отказ'); }, reload)).rejects.toThrow('отказ');
+    expect(reloads).toBe(1);
+  });
+  it('предупреждения не повторяют состояние и текст ошибки', () => {
+    const w = (code: string) => ({ code, message: code });
+    const v = { status: 'occupied', error: 'e', warnings: [w('occupied'), w('failed'), w('komodo_toml')] } as ExportView;
+    expect(extraWarnings(v).map((x) => x.code)).toEqual(['komodo_toml']);
+  });
+  it('перед подсказкой ставится точка', () => expect(withHint('Komodo не ответил', 'komodo_unavailable')).toBe('Komodo не ответил. Повторите позже.'));
+});
+
+describe('перевыпуск секрета', () => {
+  const fail = (status?: number, code?: string) => rotateFailure(status, code, 'm', 'lost');
+  it('отказом считается только ясный ответ, остальное: исход неизвестен', () => {
+    expect(fail(409, 'busy')).toEqual({ kind: 'error', text: 'm' });
+    expect(fail(404, 'not_found').kind).toBe('error');
+    expect(fail(502, 'rotate_failed').kind).toBe('error');
+    expect(fail(502, 'outcome_unknown')).toEqual({ kind: 'unknown', text: 'm' });
+  });
+  it('обрыв связи, 500 и 504: подсказка вместо технического текста', () => {
+    for (const r of [fail(), fail(500, 'Internal Server Error'), fail(504)]) expect(r).toEqual({ kind: 'unknown', text: 'lost' });
+  });
+  it('пустое тело 200 и незнакомый status: исход неизвестен', () => {
+    for (const body of [{}, null, { status: 'done' }, { status: 'other', message: 'm' }]) expect(rotateSuccess(body, 'lost')).toEqual({ kind: 'unknown', text: 'lost' });
+    expect(rotateSuccess({ status: 'planned', message: 'm' }, 'lost')).toEqual({ kind: 'planned', text: 'm' });
+  });
+  it('заголовок не повторяет начало сообщения', () => {
+    expect(labelled('Перевыпущен', 'Перевыпущен, прежний ключ отозван')).toBe('Перевыпущен, прежний ключ отозван.');
+    expect(labelled('Не перевыпущен', 'm')).toBe('Не перевыпущен. m.');
+  });
+});
+
+describe('подтверждение и подсказки перевыпуска', () => {
+  it('называет секрет, потребителя и когда сменится ключ', () => {
+    const now = text.secrets.confirm('Ключ', 'бот', 'now');
+    expect(now).toContain('«Ключ»');
+    expect(now).toContain('бот');
+    expect(now).toContain('действует сразу');
+    expect(text.secrets.confirm('Ключ', 'бот', 'plan')).toContain('отменить его здесь нельзя');
+  });
+  it('повтор: про ещё один ключ говорится только там, где он выпускается сразу', () => {
+    expect(text.secrets.lost('now')).toContain('ещё один ключ');
+    expect(text.secrets.lost('plan')).not.toContain('ещё один ключ');
+  });
+});
+
+describe('обновление Orbit', () => {
+  const found = { version: '1.1.0', prerelease: false, signed: true, commit: null, image: 'i', modules: [], url: 'u' };
+  const view = (p: Partial<OrbitState>) => orbitReleaseView({ image: null, version: '1.0.0', status: 'current', checked_at: '2026-12-25T00:00:00Z', error: null, available: null, ...p });
+  it('непроверенное не выдаётся за «обновлений нет»', () => {
+    expect(view({ status: 'unknown', checked_at: null })).toMatchObject({ kind: 'never', offer: null });
+    const failed = view({ status: 'unknown', error: 'лимит GitHub' });
+    expect(failed).toMatchObject({ kind: 'failed', offer: null });
+    expect(failed.text).toContain('лимит GitHub');
+    expect(view({ status: 'unknown', error: 'e', available: found })).toMatchObject({ kind: 'failed', offer: null });
+    expect(view({}).kind).toBe('current');
+  });
+  it('предлагается только подписанный релиз', () => {
+    expect(view({ status: 'update_available', available: found }).offer).toBe('1.1.0');
+    const unsigned = view({ status: 'unknown', error: 'подпись неверна', available: { ...found, signed: false } });
+    expect(unsigned).toMatchObject({ kind: 'unsigned', offer: null });
+    expect(unsigned.text).toContain('подпись неверна');
+  });
+  it('неподписанный образ: план только с отдельным согласием', () => {
+    const f = { komodo: false, needUnverified: false, unverifiedOk: false, unsignedOk: false };
+    expect(canPlanController({ ...f, image: undefined })).toBe(false);
+    expect(canPlanController({ ...f, image: { signed: true } })).toBe(true);
+    for (const image of [{ signed: false }, {}]) {
+      expect(needsUnsignedOk(image)).toBe(true);
+      expect(canPlanController({ ...f, image })).toBe(false);
+      expect(canPlanController({ ...f, image, unsignedOk: true })).toBe(true);
+    }
+    expect(canPlanController({ ...f, komodo: true, needUnverified: true, image: undefined })).toBe(false);
+  });
+  it('отказ и неизвестный исход', () => {
+    expect(updateOutcome(422, 'unsigned')).toBe('refused');
+    expect(updateOutcome(409, 'busy')).toBe('refused');
+    expect(updateOutcome(502, 'komodo_unavailable')).toBe('refused');
+    for (const [s, c] of [[undefined, undefined], [502, undefined], [500, 'Internal Server Error'], [504, undefined]] as const) expect(updateOutcome(s, c)).toBe('unknown');
+  });
+  it('расширения файла образа', () => {
+    for (const n of ['a.tar', 'orbit-image-1.0.0.tar.gz', 'a.TGZ']) expect(isImageFile(n)).toBe(true);
+    for (const n of ['a.gz', 'a.zip', 'a.tar.xz', 'tar']) expect(isImageFile(n)).toBe(false);
+  });
+  it('ссылка на исходники этой версии', () => {
+    expect(sourceRef('1.0.0').code).toBe('https://github.com/RoyMan810/Orbit/tree/v1.0.0');
+    expect(sourceRef('1.0.0-dev').code).toBe('https://github.com/RoyMan810/Orbit');
+  });
+});
+
+describe('опрос хода обновления', () => {
+  const w = { procedureId: null, after: 3 };
+  const st = (running: boolean, procedure_id: number | null, last: number | null) => ({ state: { running, procedure_id, last: last === null ? null : { procedure_id: last } } });
+  it('401: войти заново; обрыв и 502: ждать', () => {
+    expect(watchStep(w, { status: 401 })).toEqual({ next: 'relogin' });
+    for (const status of [undefined, 502]) expect(watchStep(w, { status })).toEqual({ next: 'wait', watch: w, lost: true });
+  });
+  it('копия ещё делается: номера нет, затем он появляется', () => {
+    expect(watchStep(w, st(true, null, 3))).toEqual({ next: 'wait', watch: w, lost: false });
+    expect(watchStep(w, st(true, 7, 3))).toEqual({ next: 'wait', watch: { procedureId: 7, after: 3 }, lost: false });
+  });
+  it('итог: новый last без номера или не меньше своего номера', () => {
+    expect(watchStep(w, st(false, null, 4))).toEqual({ next: 'done' });
+    expect(watchStep(w, st(false, null, 3)).next).toBe('wait');
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, 6)).next).toBe('wait');
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, 7))).toEqual({ next: 'done' });
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, null)).next).toBe('wait');
   });
 });

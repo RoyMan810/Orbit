@@ -79,6 +79,10 @@ describe('installer', () => {
     const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
     expect(sh).toContain('render-controller-gatus.ts');
     expect(sh).toContain('docker compose -p orbit-gatus up -d');
+    // образы скачиваются по digest до запуска стека, ничего не собирается на сервере
+    expect(sh.indexOf('docker compose -p orbit-gatus pull --policy missing')).toBeGreaterThan(0);
+    expect(sh.indexOf('docker compose -p orbit-gatus pull --policy missing')).toBeLessThan(sh.lastIndexOf('docker compose -p orbit-gatus up -d'));
+    expect(sh).not.toMatch(/(docker|compose) build/);
     // секрет приёмника только окружением (-e без значения): аргументы видны в списке процессов
     expect(sh).toMatch(/ORBIT_HOOK_GATUS="\$HOOK_GATUS" docker run [^\n]*-e ORBIT_HOOK_GATUS /);
     expect(sh).not.toMatch(/--hook-secret|-e ORBIT_HOOK_GATUS=/);
@@ -106,7 +110,8 @@ describe('installer', () => {
 
   it('все поля @@KEY@@ шаблонов определены в VARS установщика', () => {
     const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
-    for (const name of readdirSync(templates)) {
+    // orbit.compose.yaml рендерит не bash, а render-controller-orbit.ts (свой тест рядом с CLI)
+    for (const name of readdirSync(templates).filter((n) => n !== 'orbit.compose.yaml')) {
       for (const [, key] of read(name).matchAll(/@@([A-Z0-9_]+)@@/g)) {
         expect(sh, `${name}: @@${key}@@`).toMatch(new RegExp(`\\[${key}\\]=`));
       }

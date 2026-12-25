@@ -16,5 +16,3 @@ roles:
       env_template: templates/backup.env.hbs
       files:
         - {template: templates/backup.compose.yaml.hbs, path: compose.yaml, compose: true}
-        - {template: Dockerfile, path: Dockerfile}
-        - {template: orbit-backup.sh, path: orbit-backup.sh}

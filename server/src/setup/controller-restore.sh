@@ -175,6 +175,8 @@ if ! has_step orbit; then
   install -m 600 "$SRC/files/orbit.data/orbit.db" "$O/data/orbit.db" || fail orbit "нет orbit.db в архиве"
   mkdir -p "$O/secrets" && find "$O/secrets" -mindepth 1 -delete && cp -a "$SRC/files/orbit.secrets/." "$O/secrets/" || fail orbit "нет secrets Orbit в архиве"
   chmod 700 "$O/secrets"
+  # одноразовые секреты мастера: в восстановленной установке мастер завершён, они не нужны
+  rm -f "$O/secrets/wizard-code" "$O/secrets/bootstrap-admin"
   if [ -d "$SRC/files/orbit.ca" ]; then replace_dir "$SRC/files/orbit.ca" "$O/ca" || fail orbit "не удалось вернуть ca"; fi
   own "$O/data/orbit.db" "$O/secrets" "$O/ca" 2>/dev/null
   oc up -d orbit >/dev/null 2>&1 || fail orbit "Orbit не запустился"

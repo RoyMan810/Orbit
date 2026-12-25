@@ -5,6 +5,7 @@ import { openDb, type Db } from './db/index.ts';
 import { listJournal } from './journal.ts';
 import { KomodoError } from './komodo/client.ts';
 import { mapState } from './servers.ts';
+import { komodoStub, loginCookie } from '../test/auth.ts';
 
 const config = {
   ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
@@ -29,15 +30,11 @@ beforeEach(async () => {
     listOnboardingKeys: vi.fn().mockResolvedValue([]),
     deleteOnboardingKey: vi.fn().mockResolvedValue({}),
   };
-  const komodo = {
-    loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
-    completeTotpLogin: vi.fn(),
-    getUser: vi.fn().mockResolvedValue({ username: 'admin' }),
-  };
+  const komodo = komodoStub();
   db = openDb(':memory:');
   app = await buildApp(config, db, komodo as never, () => api as never);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-  headers.cookie = `orbit_session=${login.cookies[0].value}`;
+  const login = await loginCookie(app);
+  headers.cookie = login;
 });
 afterEach(() => app.close());
 
@@ -65,10 +62,13 @@ describe('POST /api/servers', () => {
   it('команда с версией Core и ключом; журнал без ключа', async () => {
     const res = await send('POST', '/api/servers', { name: 'n1' });
     const { command, expiresAt } = res.json();
-    expect(command).toMatch(/^\{ command -v docker >\/dev\/null \|\| curl -fsSL https:\/\/get\.docker\.com \| sh; \} && curl -fsSL /);
+    expect(command).toMatch(/^\{ command -v docker >\/dev\/null \|\| curl -fsSL https:\/\/get\.docker\.com \| sh; \} && \(for f in .*\) && curl -fsSL /);
     expect(command).toContain('--version v2.3.4');
     expect(command).toContain('komodo/v2.3.4/config/periphery.config.toml');
     expect(command).toContain('--core-address https://pub.test --connect-as n1 --onboarding-key ' + SECRET);
+    // сервер прежнего контроллера: настройки агента и ключ старого Core отставляются до установки
+    expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeGreaterThan(0);
+    expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeLessThan(command.indexOf('setup-periphery.py'));
     expect(expiresAt).toBeGreaterThan(Date.now());
     expect(api.createOnboardingKey.mock.calls[0][0].name).toBe('orbit-n1');
     const journal = JSON.stringify(listJournal(db));
@@ -137,7 +137,7 @@ describe('уборка ключей: устойчивость', () => {
   });
   it('вход запускает уборку, после выхода без сессий таймер молчит', async () => {
     api.listOnboardingKeys.mockClear();
-    await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
+    await loginCookie(app);
     await new Promise((r) => setTimeout(r, 20));
     expect(api.listOnboardingKeys).toHaveBeenCalled();
   });

@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
-import { createAndStoreKey, hasKey } from '../backup/key.ts';
+import { confirmKey, createCandidate, hasKey } from '../backup/key.ts';
+import { CONFIRM_BODY, KEY_MISMATCH } from './backup-settings.ts';
 import { addRevision } from '../journal.ts';
 import { KomodoClient, KomodoError } from '../komodo/client.ts';
 import * as komodoAuth from '../komodo/auth.ts';
@@ -47,7 +48,7 @@ export const defaultWizardDeps: WizardDeps = {
 };
 
 const BOOTSTRAP_USER = 'orbit-bootstrap';
-const SERVICE_USER = 'orbit-service';
+export const SERVICE_USER = 'orbit-service';
 const SERVICE_GROUP = 'orbit-service';
 const SESSION_TTL_MS = 60 * 60_000;
 const MAX_FAILS = 5;
@@ -157,7 +158,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
 
   app.get('/api/setup/state', async () => ({
     steps: { addresses: getSetting(db, 'setup.step1') === '1', admin: getSetting(db, 'setup.step2') === '1', telegram: getSetting(db, 'setup.step3') === '1', backupKey: getSetting(db, 'setup.step4') === '1' },
-    backupKeyCreated: hasKey(db),
+    backupKeyCreated: hasKey(db) || !!getSetting(db, 'backup.age_pending'),
     orbitDomain: config.orbitDomain,
     komodoHost: new URL(config.komodoPublicUrl).host,
     adminAllow: allowList(),
@@ -300,7 +301,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         if (!(await readKey())) {
           step = 'ключ служебного пользователя';
           // Пользователь уже был, а файла нет: прошлый ключ мог быть выпущен (исход неизвестен), поэтому новый ключ с уникальным именем.
-          // TODO: API удаления ключа служебного пользователя не подтверждён, лишние ключи 'orbit*' удаляются вручную в Komodo.
+          // Такой осиротевший ключ Orbit не знает по id: удаляется вручную в Komodo (перевыпуск кнопкой: secrets/service.ts).
           const name = existing ? `orbit-${randomBytes(4).toString('hex')}` : 'orbit';
           const k = await c.createApiKeyForServiceUser({ user_id: svc._id.$oid, name, expires: 0 });
           const tmp = `${keyFile}.tmp`;
@@ -360,6 +361,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
             s.loginCookie = res.cookie;
             return { totp: true };
           }
+          if (res.type === 'passkey') return err(reply, 409, 'passkey_unsupported', 'Запись Komodo защищена ключом доступа (passkey). Замените его в профиле Komodo на TOTP и войдите снова.');
           jwt = res.jwt;
         }
         s.adminJwt = jwt;
@@ -455,28 +457,31 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     return { ok: true };
   });
 
-  // Шаг 4: ключ бэкапов. Приватный ключ возвращается только этим ответом; повтор без regenerate даёт 409.
-  // regenerate разрешён, пока шаг не подтверждён: иначе потеря ответа (обновили страницу) зашла бы в тупик.
-  app.post<{ Body: { regenerate?: boolean } }>(
-    '/api/setup/backup-key',
-    { schema: { body: { type: 'object', additionalProperties: false, properties: { regenerate: { type: 'boolean' } } } } },
-    async (request, reply) => {
-      if (getSetting(db, 'setup.step4') === '1') return err(reply, 409, 'already_done', 'Ключ уже создан и подтверждён.');
-      if (hasKey(db) && !request.body?.regenerate) return err(reply, 409, 'key_exists', 'Ключ уже создан, повторно он не показывается. Создайте новый, если не сохранили прежний.');
-      try {
-        const key = await createAndStoreKey(db, config.secretsDir);
-        addRevision(db, 'setup', 'Мастер: создан ключ шифрования бэкапов', { age_public: key.publicKey });
-        return { privateKey: key.privateKey, publicKey: key.publicKey, filename: 'age-key.txt' };
-      } catch (e) {
-        request.log.error({ err: (e as Error).name }, 'мастер: ключ бэкапов');
-        return err(reply, 500, 'key_failed', 'Не удалось создать ключ бэкапов.');
-      }
-    },
-  );
-  app.post('/api/setup/backup-key/confirm', async (_request, reply) => {
-    if (!hasKey(db)) return err(reply, 409, 'no_key', 'Сначала создайте ключ.');
-    setSetting(db, 'setup.step4', '1');
-    addRevision(db, 'setup', 'Мастер: администратор подтвердил, что сохранил ключ бэкапов вне контроллера');
+  // Шаг 4: ключ бэкапов. Приватный главный ключ возвращается только этим ответом. Пока шаг не подтверждён, создание можно повторять:
+  // иначе потеря ответа (обновили страницу) зашла бы в тупик. Неподтверждённый ключ не действует.
+  app.post('/api/setup/backup-key', async (request, reply) => {
+    if (getSetting(db, 'setup.step4') === '1') return err(reply, 409, 'already_done', 'Ключ уже создан и подтверждён.');
+    try {
+      const previous = !!getSetting(db, 'backup.age_public');
+      const key = await createCandidate(db, config.secretsDir);
+      return { privateKey: key.privateKey, publicKey: key.publicKey, previous, filename: 'age-key.txt' };
+    } catch (e) {
+      request.log.error({ err: (e as Error).name }, 'мастер: ключ бэкапов');
+      return err(reply, 500, 'key_failed', 'Не удалось создать ключ бэкапов.');
+    }
+  });
+  app.post<{ Body: { publicKey: string } }>('/api/setup/backup-key/confirm', { schema: { body: CONFIRM_BODY } }, async (request, reply) => {
+    const { publicKey } = request.body;
+    try {
+      if ((await confirmKey(db, config.secretsDir, publicKey)) === 'mismatch') return reply.code(409).send(KEY_MISMATCH);
+    } catch (e) {
+      request.log.error({ err: (e as Error).name }, 'мастер: подтверждение ключа бэкапов');
+      return err(reply, 500, 'key_failed', 'Не удалось включить ключ бэкапов. Повторите подтверждение.');
+    }
+    if (getSetting(db, 'setup.step4') !== '1') {
+      setSetting(db, 'setup.step4', '1');
+      addRevision(db, 'setup', 'Мастер: администратор подтвердил, что сохранил ключ бэкапов вне контроллера', { age_public: publicKey });
+    }
     return { ok: true };
   });
 

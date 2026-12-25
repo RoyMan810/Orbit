@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createAndConfirm } from '../../test/backup-key.ts';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,7 +13,7 @@ import { formatMessage } from '../notifier/texts.ts';
 import { setSetting } from '../setup/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { backupCommand } from './job.ts';
-import { createAndStoreKey, KEY_FILE } from './key.ts';
+import { KEY_FILE, readPrivateKey } from './key.ts';
 import { buildOp, runOp } from './ops.ts';
 import { planRestore, registerRestore, startRestore, type RestoreDeps } from './restore.ts';
 import { expectedLabel, isBusy } from './run.ts';
@@ -63,7 +64,7 @@ const deps = (extra: Partial<RestoreDeps> = {}): RestoreDeps => ({
         rms.push({ server, command });
         return { lines: [], exitCode: 0 };
       }
-      if (command.includes('orbit.backup.sha256')) return { lines: [expectedLabel(topo(), registry, server) ?? ''], exitCode: 0 };
+      if (command.includes('orbit.backup.sha256')) return { lines: [(expectedLabel(topo(), registry, server) ?? '').padEnd(64, '0')], exitCode: 0 };
       const job = JSON.parse(Buffer.from(command.split(' ').at(-1)!, 'base64').toString()) as Record<string, unknown>;
       calls.push({ server, terminal, command, job });
       const r = await handler(server, job);
@@ -82,7 +83,7 @@ beforeEach(async () => {
   registry = loadModules(join(fixtures, 'backup-modules'));
   setApplied(topo());
   setSetting(db, 'telegram.chat_id', '-1001');
-  privateKey = (await createAndStoreKey(db, dir)).privateKey;
+  privateKey = (await createAndConfirm(db, dir)).privateKey;
   calls.length = 0;
   rms.length = 0;
   resetTokens();
@@ -126,7 +127,8 @@ describe('маршруты ключа, загрузки и скачивания'
     const r = await a.inject({ url: `/api/backup/key/${t}` });
     expect(r.statusCode).toBe(200);
     expect(r.headers['cache-control']).toBe('no-store');
-    expect(r.body.trim()).toBe(privateKey);
+    expect(r.body.trim()).toBe(await readPrivateKey(dir)); // только служебный
+    expect(r.body).not.toContain(privateKey);
     expect((await a.inject({ url: `/api/backup/key/${t}` })).statusCode).toBe(404);
     expect((await a.inject({ url: '/api/backup/key/' + 'x'.repeat(43) })).statusCode).toBe(404);
     const exp = issueToken({ kind: 'key' }, Date.now() - TOKEN_TTL_MS - 1000);

@@ -4,7 +4,8 @@ import { KomodoError, assertHttps, authHeaders, komodoFetch } from './client.ts'
 
 export type LoginResult =
   | { type: 'jwt'; jwt: string }
-  | { type: 'totp'; cookie: string };
+  | { type: 'totp'; cookie: string }
+  | { type: 'passkey' };
 
 async function postJson(baseUrl: string, path: string, body: unknown, headers: Record<string, string> = {}) {
   assertHttps(baseUrl);
@@ -38,6 +39,7 @@ export async function loginLocalUser(baseUrl: string, username: string, password
     if (!cookie) throw new Error('Komodo: ответ Totp без cookie id');
     return { type: 'totp', cookie };
   }
+  if (data.type === 'Passkey') return { type: 'passkey' };
   throw new Error(`Komodo: неожиданный ответ LoginLocalUser: ${data.type}`);
 }
 

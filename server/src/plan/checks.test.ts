@@ -10,6 +10,7 @@ import { buildPlan } from './plan.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { singleServer } from '../../test/topology-fixtures.ts';
 import type { Topology } from '../topology/types.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 // копия фикстур: у панели есть том данных и images.lock, подписке нужна панель не ниже min
 const modules = mkdtempSync(join(tmpdir(), 'orbit-checks-'));
@@ -50,8 +51,8 @@ beforeEach(async () => {
     ? { lines: volumes ? ['\u001b[?2004l', '', ...volumes] : [], exitCode: volumes ? 0 : 1 }
     : { lines: ['ok'], exitCode: 0 }));
   db = openDb(':memory:');
-  app = await buildApp(config, db, { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) } as never, () => k.api as never);
-  cookie = `orbit_session=${(await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } })).cookies[0].value}`;
+  app = await buildApp(config, db, komodoStub() as never, () => k.api as never);
+  cookie = await loginCookie(app);
 });
 afterEach(() => app.close());
 

@@ -6,7 +6,7 @@ import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
 import { adopt, firewall, grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
-import { PanelClient, redactInbound } from '../hooks/lib/panel.ts';
+import { fetchSubscription, PanelClient, redactInbound } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
 
@@ -248,6 +248,24 @@ describe('node', () => {
   });
 });
 
+describe('перенаправления панели и подписки', () => {
+  const calls: (string | undefined)[] = [];
+  const deps = {
+    fetch: (async (url: string, init: RequestInit) => {
+      calls.push(init.redirect);
+      return url.endsWith('/api/auth/status') ? new Response('{}') : new Response(null, { status: 302, headers: { location: 'https://evil.test' } });
+    }) as typeof fetch,
+    sleep: async () => {},
+    now: () => new Date(),
+  };
+
+  it('не выполняются: понятная ошибка панели, код 3xx у подписки', async () => {
+    await expect(new PanelClient(['https://p'], deps).login('a', 'b')).rejects.toThrow(/HTTP 302: панель ответила перенаправлением/);
+    expect((await fetchSubscription(deps, 'https://s/x', 'ua')).status).toBe(302);
+    expect(new Set(calls)).toEqual(new Set(['manual']));
+  });
+});
+
 describe('subscription-page', () => {
   it('install: токен страницы с минимальными scopes от имени администратора', async () => {
     const { panel, secrets } = await wired();
@@ -431,17 +449,20 @@ describe('grant (CR-22)', () => {
     expect(out(r).status).toBe('ok');
     expect(panel.state.tokens.get(secretOf(r))).toEqual(['users:read', 'system:read']);
     const call = panel.calls.filter((c) => c.path === '/api/tokens').at(-1)!;
-    expect(call.body).toMatchObject({ name: 'orbit-bedolaga-bot', scopes: ['users:read', 'system:read'] });
+    expect(call.body).toMatchObject({ name: expect.stringMatching(/^orbit-bedolaga-bot-r[0-9a-f]{8}$/), scopes: ['users:read', 'system:read'] });
     expect(r.out).not.toContain('Pw-1');
   });
 
-  it('повтор grant удаляет прежний токен с тем же именем и не трогает чужие', async () => {
+  it('повтор grant удаляет прежний токен по uuid и не трогает чужие с тем же именем', async () => {
     const { panel } = await wired();
     const other = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'cabinet' }, ['users:read'])));
-    const first = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
-    const second = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
-    const names = [...panel.state.tokenInfo.values()].filter((t) => t.name === 'orbit-bedolaga-bot');
-    expect(names).toHaveLength(1);
+    const foreign = secretOf(await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read'])));
+    const firstRun = await run(grant, panel, g({ module: 'bedolaga', role: 'bot' }, ['users:read']));
+    const first = secretOf(firstRun);
+    const again = g({ module: 'bedolaga', role: 'bot' }, ['users:read']);
+    again.grant!.revoke = [(JSON.parse(firstRun.out!) as { token: { id: string } }).token.id];
+    const second = secretOf(await run(grant, panel, again));
+    expect(panel.state.tokens.has(foreign)).toBe(true);
     expect(panel.state.tokens.has(first)).toBe(false);
     expect(panel.state.tokens.has(second)).toBe(true);
     expect(panel.state.tokens.has(other)).toBe(true);

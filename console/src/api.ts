@@ -13,9 +13,17 @@ export class ApiError extends Error {
   }
 }
 
+/** Событие окна: сервер ответил, что сессии больше нет. */
+export const SESSION_ENDED = 'orbit:session-ended';
+
 export async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
   const r = await fetch(url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }).catch(() => { throw new Error(text.offline); });
   const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  // сессия кончилась посреди работы: App по этому событию показывает вход, если на экране нечего терять
+  if (r.status === 401 && data.error === 'unauthorized') {
+    data.message ??= text.sessionEnded;
+    dispatchEvent(new Event(SESSION_ENDED));
+  }
   if (!r.ok) throw new ApiError(r.status, data);
   return data as T;
 }
@@ -89,4 +97,32 @@ export function useDraft() {
   }, []);
 
   return { topology, setTopology: edit, modules, issues, error, status, validate, save };
+}
+
+/** Одно действие за раз: пока идёт запрос, кнопки блокируются; отказ остаётся текстом на экране. */
+export function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null);
+  const run = useCallback(async (fn: () => Promise<string | void>, fail: (e: Error) => string | Promise<string> = (e) => e.message) => {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const done = await fn();
+      if (done) setMessage({ error: false, text: done });
+    } catch (e) {
+      setMessage({ error: true, text: await fail(e as Error) });
+    }
+    setBusy(false);
+  }, []);
+  return { busy, message, run };
+}
+
+/** Отдаёт содержимое браузеру как файл. */
+export function saveFile(name: string, content: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/plain' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
 }

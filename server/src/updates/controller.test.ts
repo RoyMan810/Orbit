@@ -9,7 +9,7 @@ import { openDb, type Db } from '../db/index.ts';
 import { loadModules } from '../modules/registry.ts';
 import { getSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
-import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, updateServers, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
+import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
 import { requireKomodoCliImage } from './controller-compat.ts';
 import { applyLock } from '../apply/apply.ts';
 import { startUpdate } from './module-update.ts';
@@ -33,7 +33,7 @@ const fetchStub = (async (url: string) => {
 }) as unknown as typeof fetch;
 
 const deps = (over: Partial<ControllerDeps> = {}): ControllerDeps => ({
-  db, registry, log, fetch: fetchStub, poll: { intervalMs: 1, timeoutMs: 200 },
+  db, registry, log, fetch: fetchStub, version: '0.5.0', retryMs: 1, poll: { intervalMs: 1, timeoutMs: 200 },
   config: { secretsDir: '/nonexistent', dataDir: dir, komodoUrl: 'https://k', controller: { serverName: 'main', certMode: 'acme_http01' } },
   client: { executeTerminal: terminal, listServers: async () => servers, getVersion: async () => ({ version }) } as never,
   backup: async () => ({ ok: true, backupId: 5 }), ...over,
@@ -246,6 +246,7 @@ describe('итог после перезапуска Orbit', () => {
     return buf;
   };
   const loaded = `ORBIT_IMAGE_ID=${D('c')}`;
+  const inspected = ['ORBIT_VERSION=0.6.0', 'ORBIT_MODULES=remnawave ingress-nginx '];
   it('не tar отвергается, файл не остаётся', async () => {
     await expect(uploadOrbitImage(deps(), Readable.from([Buffer.alloc(2048, 1)]), 'admin')).rejects.toThrow(/не tar/);
     expect(terminal).not.toHaveBeenCalled();
@@ -256,7 +257,7 @@ describe('итог после перезапуска Orbit', () => {
     await expect(uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:latest'])]), 'admin')).rejects.toThrow(/плавающий/);
   });
   it('tar с тегом: docker load на хосте, ID и версия в записи, файл удалён', async () => {
-    terminal.mockResolvedValue({ lines: ['Loaded image: orbit:0.6.0', loaded], exitCode: 0 });
+    terminal.mockResolvedValue({ lines: ['Loaded image: orbit:0.6.0', loaded, ...inspected], exitCode: 0 });
     const row = await uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:0.6.0'])]), 'admin');
     expect(row).toMatchObject({ tag: 'orbit:0.6.0', image_id: D('c'), version: '0.6.0' });
     expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain('docker load -i /opt/orbit/orbit/data/orbit-images/');
@@ -276,11 +277,23 @@ describe('итог после перезапуска Orbit', () => {
   });
   it('другой тег, но тот же ID, что у работающего: отказ, лишний тег снимается, записи нет', async () => {
     const d = deps(); d.config.orbitImage = 'orbit:0.5.0';
-    terminal.mockResolvedValue({ lines: [loaded, `ORBIT_RUNNING_ID=${D('c')}`], exitCode: 0 });
+    terminal.mockResolvedValue({ lines: ['ORBIT_PREV_ID=', loaded, `ORBIT_RUNNING_ID=${D('c')}`], exitCode: 0 });
     await expect(uploadOrbitImage(d, Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/тот же образ/);
     expect(decode((terminal.mock.calls[1] as [string, string])[1])).toContain("docker image inspect -f '{{.Id}}' 'orbit:0.5.0'");
     expect(decode((terminal.mock.calls[2] as [string, string])[1])).toContain("docker rmi 'orbit:0.6.0'");
     expect(readImages(db)).toEqual([]);
+  });
+  it('образ загружен, а проверка на хосте сорвалась: под тегом возвращается прежний образ, причина названа', async () => {
+    terminal.mockResolvedValue({ lines: [`ORBIT_PREV_ID=${D('e')}`, loaded], exitCode: 1 });
+    await expect(uploadOrbitImage(deps(), Readable.from([makeTar(['orbit:0.6.0'])]), 'admin')).rejects.toThrow(/загружен, но проверить/);
+    expect(decode((terminal.mock.calls.at(-1) as [string, string])[1])).toContain(`docker tag ${D('e')} 'orbit:0.6.0'`);
+    expect(readImages(db)).toEqual([]);
+  });
+  it('старт Orbit убирает файл прерванной загрузки', async () => {
+    mkdirSync(join(dir, 'orbit-images'), { recursive: true });
+    writeFileSync(join(dir, 'orbit-images/x.tar.part'), 'x');
+    startUpgradeWatcher(db, deps().config, { warn: () => undefined }).stop();
+    await vi.waitFor(() => expect(existsSync(join(dir, 'orbit-images'))).toBe(false));
   });
   it('исход docker load неизвестен (обрыв): запись не создаётся', async () => {
     terminal.mockResolvedValue({ lines: [], exitCode: null });

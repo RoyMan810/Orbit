@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+test-results/
 *.log
 .env
 .env.*
@@ -8,6 +9,7 @@ coverage/
 *.sqlite
 *.sqlite-*
 *.db
+.claude/
 .claude/settings.local.json
 .claude/worktrees/
 .DS_Store

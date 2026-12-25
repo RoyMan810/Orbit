@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { text } from './text.ts';
 
-// Вход в два шага: логин/пароль, затем код TOTP (если включён в Komodo).
-export function Login({ onDone }: { onDone: () => void }) {
+// Вход в два шага: логин/пароль, затем код TOTP (без 2FA в Komodo вход не пускают).
+export function Login({ expired = false, onDone }: { expired?: boolean; onDone: () => void }) {
   const [step, setStep] = useState<'password' | 'totp'>('password');
   const [message, setMessage] = useState<string | null>(null);
   const [username, setUsername] = useState('');
@@ -29,6 +29,12 @@ export function Login({ onDone }: { onDone: () => void }) {
       setCode('');
       return setMessage('Код не принят или время вышло. Введите пароль заново.');
     }
+    if (status === 403 && typeof data.message === 'string') {
+      // ожидающий вход уже израсходован: снова с пароля
+      setStep('password');
+      setCode('');
+      return setMessage(data.message);
+    }
     if (status === 429) {
       return setMessage(typeof data.message === 'string' ? data.message : `Слишком много попыток, повторите через ${String(data.retryAfter)} с.`);
     }
@@ -38,14 +44,17 @@ export function Login({ onDone }: { onDone: () => void }) {
   return (
     <form onSubmit={(e) => void submit(e)}>
       <h2>Вход</h2>
-      {message && <p role="alert">{message}</p>}
+      {message ? <p role="alert">{message}</p> : expired && <p role="status">{text.loginAgain}</p>}
       {step === 'password' ? (
         <>
           <p><input placeholder="Имя" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} /></p>
           <p><input type="password" placeholder="Пароль" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
         </>
       ) : (
-        <p><input placeholder="Код TOTP" autoComplete="one-time-code" inputMode="numeric" autoFocus value={code} onChange={(e) => setCode(e.target.value)} /></p>
+        <>
+          <p><input placeholder="Код TOTP" autoComplete="one-time-code" inputMode="numeric" autoFocus value={code} onChange={(e) => setCode(e.target.value)} /></p>
+          <p><small>{text.loginRecovery}</small></p>
+        </>
       )}
       <button type="submit">{step === 'password' ? 'Войти' : 'Подтвердить'}</button>
     </form>

@@ -13,6 +13,7 @@ import { buildPlan, PlanError, type PlanInput } from '../plan/plan.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { desiredRules, diffRules } from '../firewall/desired.ts';
 import { changedContainers, keptRuleTags, readAdoptedEnv, readAdoptedStacks, writeAdoptedEnv, type AdoptedStack } from './stacks.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const STACK = 'ext-adopted-remnawave';
 const VAR = 'TEST_PANEL_APP_SECRET';
@@ -72,9 +73,9 @@ beforeEach(async () => {
   });
   k.api.listServers.mockImplementation(async () => ['main', 'ext'].map((n) => ({ id: `id-${n}`, name: n, info: { state: 'Ok' } })));
   db = openDb(':memory:');
-  const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+  const komodo = komodoStub();
   app = await buildApp(config, db, komodo as never, () => k.api as never);
-  cookie = `orbit_session=${(await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } })).cookies[0].value}`;
+  cookie = await loginCookie(app);
 });
 afterEach(() => app.close());
 

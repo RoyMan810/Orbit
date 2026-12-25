@@ -2,26 +2,24 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { KomodoError } from '../komodo/client.ts';
+import { ADMIN, komodoStub, loginCookie } from '../../test/auth.ts';
 import type { KomodoDeps } from './index.ts';
 
 const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd() };
 const body = { username: 'admin', password: 'pw' };
 
-let komodo: { [K in keyof KomodoDeps]: ReturnType<typeof vi.fn> };
+let komodo: ReturnType<typeof komodoStub>;
 let app: Awaited<ReturnType<typeof buildApp>>;
 
 const cookieOf = (res: { cookies: { name: string; value: string }[] }, name: string) =>
   res.cookies.find((c) => c.name === name)?.value;
+const session = async () => ({ orbit_session: (await loginCookie(app)).slice('orbit_session='.length) });
 const post = (url: string, payload: object, cookies: Record<string, string> = {}, ip = '203.0.113.1') =>
   app.inject({ method: 'POST', url, payload, cookies, remoteAddress: '127.0.0.1', headers: { 'x-forwarded-for': ip } });
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
-  komodo = {
-    loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
-    completeTotpLogin: vi.fn().mockResolvedValue('JWT'),
-    getUser: vi.fn().mockResolvedValue({ username: 'admin' }),
-  };
+  komodo = komodoStub();
   app = await buildApp(config, undefined, komodo as unknown as KomodoDeps);
 });
 afterEach(async () => {
@@ -30,9 +28,56 @@ afterEach(async () => {
 });
 
 describe('вход', () => {
-  it('без TOTP: сессия, cookie с флагами, /me и защищённый маршрут', async () => {
-    const res = await post('/api/auth/login', body);
-    expect(res.json()).toEqual({ ok: true });
+  it('без TOTP: 403 totp_required, сессии нет, JWT не используется, лимит не тратится', async () => {
+    komodo.loginLocalUser.mockResolvedValue({ type: 'jwt', jwt: 'JWT' });
+    for (let i = 0; i < 7; i++) {
+      const res = await post('/api/auth/login', body);
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ error: 'totp_required', message: expect.stringContaining('TOTP') });
+      expect(res.headers['set-cookie']).toBeUndefined();
+    }
+    expect(komodo.getUser).not.toHaveBeenCalled();
+  });
+
+  it('passkey вместо TOTP: 403 с причиной, лимит не тратится', async () => {
+    komodo.loginLocalUser.mockResolvedValue({ type: 'passkey' });
+    for (let i = 0; i < 7; i++) {
+      const res = await post('/api/auth/login', body);
+      expect(res.statusCode).toBe(403);
+      expect(res.json()).toMatchObject({ error: 'passkey_unsupported', message: expect.stringContaining('TOTP') });
+    }
+  });
+
+  it.each([
+    ['не администратор', { admin: false }],
+    ['без поля admin', { admin: undefined }],
+    ['отключённый', { enabled: false }],
+  ])('%s: 403 not_admin без сессии', async (_name, patch) => {
+    komodo.getUser.mockResolvedValue({ ...ADMIN, ...patch });
+    const first = await post('/api/auth/login', body);
+    const res = await post('/api/auth/totp', { code: '123456' }, { orbit_login: cookieOf(first, 'orbit_login')! });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ error: 'not_admin', message: expect.stringContaining('администратор') });
+    expect(cookieOf(res, 'orbit_session')).toBeUndefined();
+  });
+
+  it.each([
+    ['null', () => komodo.getUser.mockResolvedValue(null)],
+    ['бросил', () => komodo.getUser.mockRejectedValue(new KomodoError('/user', 401, 'x'))],
+  ])('getUser при входе %s: 502 без сессии, попытки не тратятся', async (_name, broken) => {
+    broken();
+    for (let i = 0; i < 7; i++) {
+      const first = await post('/api/auth/login', body);
+      const res = await post('/api/auth/totp', { code: '123456' }, { orbit_login: cookieOf(first, 'orbit_login')! });
+      expect(res.statusCode).toBe(502);
+      expect(res.json().error).toBe('komodo_unavailable');
+      expect(cookieOf(res, 'orbit_session')).toBeUndefined();
+    }
+  });
+
+  it('сессия: cookie с флагами, /me, защищённый маршрут, выход', async () => {
+    const first = await post('/api/auth/login', body);
+    const res = await post('/api/auth/totp', { code: '123456' }, { orbit_login: cookieOf(first, 'orbit_login')! });
     const raw = String(res.headers['set-cookie']);
     expect(raw).toMatch(/orbit_session=[0-9a-f]{64}/);
     for (const f of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/']) expect(raw).toContain(f);
@@ -40,6 +85,15 @@ describe('вход', () => {
     expect((await app.inject({ url: '/api/auth/me', cookies })).json()).toEqual({ username: 'admin' });
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(200);
     await post('/api/auth/logout', {}, cookies);
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
+  });
+
+  it.each([{ admin: false }, { enabled: false }])('права сняты (%o): сессия завершается', async (patch) => {
+    const cookies = await session();
+    vi.advanceTimersByTime(31_000);
+    komodo.getUser.mockResolvedValue({ ...ADMIN, ...patch });
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
+    komodo.getUser.mockResolvedValue(ADMIN);
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
   });
 
@@ -115,22 +169,23 @@ describe('защита /api/*', () => {
   });
 
   it('getUser null: 401, сессия удалена; в пределах 30 с Komodo не опрашивается', async () => {
-    const cookies = { orbit_session: cookieOf(await post('/api/auth/login', body), 'orbit_session')! };
+    const cookies = await session();
+    komodo.getUser.mockClear(); // вызов при самом входе
     await app.inject({ url: '/api/journal', cookies });
     expect(komodo.getUser).not.toHaveBeenCalled();
     vi.advanceTimersByTime(31_000);
     komodo.getUser.mockResolvedValue(null);
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
-    komodo.getUser.mockResolvedValue({ username: 'admin' });
+    komodo.getUser.mockResolvedValue(ADMIN);
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
   });
 
   it('Komodo перезапускается (getUser бросает): запрос не проходит, но сессия остаётся (аудит п. 10)', async () => {
-    const cookies = { orbit_session: cookieOf(await post('/api/auth/login', body), 'orbit_session')! };
+    const cookies = await session();
     vi.advanceTimersByTime(31_000);
     komodo.getUser.mockRejectedValueOnce(new KomodoError('/user', 502, 'Bad Gateway'));
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).not.toBe(200);
-    komodo.getUser.mockResolvedValue({ username: 'admin' });
+    komodo.getUser.mockResolvedValue(ADMIN);
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(200);
   });
 });
@@ -152,7 +207,7 @@ describe('лимит и ошибки Komodo', () => {
   it('сеть недоступна -> 502; успех снимает попытку', async () => {
     komodo.loginLocalUser.mockRejectedValue(new TypeError('fetch failed'));
     expect((await post('/api/auth/login', body)).statusCode).toBe(502);
-    komodo.loginLocalUser.mockResolvedValue({ type: 'jwt', jwt: 'J' });
+    komodo.loginLocalUser.mockResolvedValue({ type: 'totp', cookie: 'KID' });
     for (let i = 0; i < 8; i++) expect((await post('/api/auth/login', body)).statusCode).toBe(200);
   });
 
@@ -163,6 +218,14 @@ describe('лимит и ошибки Komodo', () => {
       const c = { orbit_login: cookieOf(await post('/api/auth/login', body), 'orbit_login')! };
       expect((await post('/api/auth/totp', { code: '1' }, c)).statusCode).toBe(502);
     }
+  });
+});
+
+describe('заголовки безопасности', () => {
+  it.each(['/', '/api/health', '/assets/missing.js', '/api/nope', '/a/%2e%2e/b'])('%s', async (url) => {
+    const res = await app.inject(url);
+    expect(res.headers['content-security-policy']).toBe("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    expect(res.headers).toMatchObject({ 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY' });
   });
 });
 

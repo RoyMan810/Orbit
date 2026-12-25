@@ -20,6 +20,8 @@ export interface CandidateInput {
   registry: ModuleRegistry;
   /** Имена Variables Komodo. */
   variables: string[];
+  /** Импорт: вложенный секрет (свой сертификат) без маркера черновика вводится заново, Variable с таким именем не в счёт. */
+  askNested?: boolean;
 }
 
 type Version = { tag: string; digest: string };
@@ -172,7 +174,8 @@ export function buildCandidate(input: CandidateInput): Candidate {
       }
       const name = variableName(id, secretName(path));
       // Variable на месте: маркер ревизии годится, значение уже в Komodo
-      if (!m.config || !isMarker(getAt(m.config, path)) || input.variables.includes(name)) continue;
+      // разные домены дают одно имя Variable (a.b-c.com и a-b.c.com), а старый ключ к новой цепочке не подойдёт
+      if (!m.config || !isMarker(getAt(m.config, path)) || (input.variables.includes(name) && !(input.askNested && path.length > 1))) continue;
       setAt(m.config, path, undefined);
       secrets.push({ module: id, path, name });
     }

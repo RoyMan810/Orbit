@@ -1,7 +1,7 @@
 // API экрана Бэкапы (ADR 0007). Все маршруты под /api/*: нужна сессия администратора (хук registerAuth).
 import type { FastifyInstance } from 'fastify';
 import { addRevision } from '../journal.ts';
-import { getSetting } from '../setup/index.ts';
+import { hasKey } from './key.ts';
 import { DEFAULT_SCHEDULE, nextRun } from './cron.ts';
 import { BackupError, DEFAULT_KEEP, DEFAULT_LOCAL_DIR, FILE_PATTERN, type Level } from './job.ts';
 import { appliedTopology, BACKUP_CHECK_TERMINAL, isBusy, onHost, serviceClient, startBackup, type BackupDeps } from './run.ts';
@@ -30,7 +30,7 @@ export function registerBackups(app: FastifyInstance, d: BackupDeps) {
       orphans: rows.filter((r) => !servers.includes(r.server)),
       schedule,
       next_run: next,
-      key_set: !!getSetting(d.db, 'backup.age_public'),
+      key_set: hasKey(d.db),
       local_dir: t?.backups?.local_dir ?? DEFAULT_LOCAL_DIR,
       telegram: t?.backups?.telegram ?? true,
       // значения, которые сервер берёт при пустом ключе topology.backups (редактор показывает их как подсказку)

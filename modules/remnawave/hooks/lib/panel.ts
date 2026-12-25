@@ -96,6 +96,8 @@ export class PanelClient {
         ...headers,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+      // пароль и токен панели не должны уехать по чужому адресу из Location
+      redirect: 'manual',
       signal: AbortSignal.timeout(this.deps.timeoutMs ?? 15_000),
     });
   }
@@ -140,6 +142,7 @@ export class PanelClient {
       if (write) throw new UnknownOutcomeError(`Remnawave ${method} ${path}: нет ответа (${(e as Error).message}), исход неизвестен`);
       throw new PanelUnreachable(`Remnawave ${method} ${path}: нет ответа (${(e as Error).message})`);
     }
+    if (res.status >= 300 && res.status < 400) throw new PanelError(method, path, res.status, 'панель ответила перенаправлением, по нему не переходим: проверьте адрес панели');
     if (!res.ok) {
       if (write && UNKNOWN_STATUSES.has(res.status)) throw new UnknownOutcomeError(`Remnawave ${method} ${path}: HTTP ${res.status}, исход неизвестен`);
       throw new PanelError(method, path, res.status, await res.text().catch(() => ''));
@@ -168,8 +171,8 @@ export class PanelClient {
     return (await this.call<{ accessToken: string }>('POST', '/api/auth/login', null, { username, password }, false)).accessToken;
   }
   /** Токен выпускает только JWT администратора; scopes всегда явно (без них токен получает полный доступ). */
-  async createToken(jwt: string, p: { name: string; scopes: string[]; expiresInDays: number }): Promise<string> {
-    return (await this.call<{ token: string }>('POST', '/api/tokens', { jwt }, p)).token;
+  async createToken(jwt: string, p: { name: string; scopes: string[]; expiresInDays: number }): Promise<{ token: string; uuid: string }> {
+    return this.call<{ token: string; uuid: string }>('POST', '/api/tokens', { jwt }, p); // R2: ответ несёт uuid
   }
   /** Токены панели (стенд M3, R2: `response.tokens[]` с uuid и name); только JWT администратора. */
   async listTokens(jwt: string): Promise<{ uuid: string; name: string }[]> {
@@ -288,6 +291,8 @@ export class PanelClient {
 export async function fetchSubscription(deps: Deps, url: string, userAgent: string): Promise<{ status: number; body: string }> {
   const res = await deps.fetch(url, {
     headers: { 'User-Agent': userAgent, 'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Proto': 'https' },
+    // перенаправление возвращается как есть (3xx): проверка подписки считает его отказом
+    redirect: 'manual',
     signal: AbortSignal.timeout(deps.timeoutMs ?? 15_000),
   });
   return { status: res.status, body: await res.text() };

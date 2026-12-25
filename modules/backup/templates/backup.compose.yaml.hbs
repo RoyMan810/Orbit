@@ -2,9 +2,10 @@
 # Файл .env пишет Komodo из environment стека.
 # Постоянный контейнер ничего не делает: Komodo не выкатывает стек, где все сервисы под profiles (стенд M6, S1).
 # Бэкап, проверка и восстановление запускает Orbit разовым контейнером сервиса backup-run: docker compose run --rm --entrypoint /usr/local/bin/orbit-backup backup-run <режим> <задание>
-# backup-run использует образ, собранный сервисом backup, и сам ничего не собирает: профиль run включается явным запуском сервиса
+# backup-run берёт уже скачанный при деплое образ и в реестр не ходит: разовые запуски работают без интернета. Профиль run включается явным запуском сервиса
 x-backup: &backup
-  image: orbit-backup:{{slice (file_sha256 'Dockerfile' 'orbit-backup.sh') 0 12}}
+  # образ из релиза Orbit, строка с digest в images.lock модуля (orbit_images)
+  image: {{orbit_image 'backup'}}
   init: true
   environment:
     - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
@@ -17,12 +18,6 @@ x-backup: &backup
 
 services:
   backup:
-    # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов образа.
-    pull_policy: build
-    build:
-      context: .
-      labels:
-        orbit.backup.sha256: {{file_sha256 'Dockerfile' 'orbit-backup.sh'}}
     entrypoint: ["sleep", "infinity"]
     <<: *backup
     restart: unless-stopped

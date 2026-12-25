@@ -161,6 +161,18 @@ describe('файлы ролей без мониторинга и ротация 
     expect(await collectRoleSecrets(args)).toEqual([]);
   });
 
+  it('секрет сменили в Komodo вручную: план переписывает файл роли, маска вместо значения шага не даёт', async () => {
+    for (const n of ['ADMIN_PASSWORD', 'API_TOKEN']) await k.api.createVariable({ name: `TEST_UPD_${n}`, value: `v-${n}` });
+    const args = { db, client: k.api as never, registry, topology: topo(), secretsDir: dir };
+    await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir });
+    await k.api.updateVariableValue({ name: 'TEST_UPD_ADMIN_PASSWORD', value: 'changed' });
+    const masked = { ...args, client: { listVariables: async () => ['ADMIN_PASSWORD', 'API_TOKEN'].map((n) => ({ name: `TEST_UPD_${n}`, value: '#########' })) } as never };
+    expect(await collectRoleSecrets(masked)).toEqual([]);
+    expect(await collectRoleSecrets(args)).toEqual(['main.test-upd.web.json']);
+    await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir });
+    expect(await collectRoleSecrets(args)).toEqual([]);
+  });
+
   it('токен, выпущенный в фоне: значение в файле, Variable не тронута; администратор переносит файл в Variable и снимает пометку', async () => {
     for (const n of ['ADMIN_PASSWORD', 'API_TOKEN']) await k.api.createVariable({ name: `TEST_UPD_${n}`, value: `old-${n}` });
     await syncRoleSecrets({ client: k.api as never, registry, topology: topo(), secretsDir: dir });

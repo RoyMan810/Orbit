@@ -1,7 +1,7 @@
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { parseObserved, parseRule } from '../../../modules/firewall-ufw/hooks/lib/parse.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { singleServer, twoServers } from '../../test/topology-fixtures.ts';
@@ -18,6 +18,7 @@ import { expectations, parseCheck, readChecks, runCheck } from './check.ts';
 import { desiredRules, type RuleLine } from './desired.ts';
 import { firewallProvider, hostCommand, providerScript } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
 const fixture = (n: string) => readFileSync(join(root, 'modules/firewall-ufw/test/fixtures', `${n}.txt`), 'utf8');
@@ -68,6 +69,21 @@ describe('шаг firewall.apply в плане', () => {
     expect(r.dangerous).toBe(true); // удаляется правило ssh
     expect((r.data!.remove as string[][])[0].slice(0, 4)).toEqual(['delete', 'allow', 'from', '192.168.56.1']);
   });
+  it('порт из панели открывает всем SSH или порт ноды: опасно, причина в предупреждении', () => {
+    const node: RuleLine = { port: 2222, proto: 'tcp', from: '198.51.100.8', tag: 'remnawave.node' };
+    const at = (port: RuleLine['port'], proto: RuleLine['proto'] = 'tcp') => plan({ main: info({ state: enabled, desired: [ssh, node, { port, proto, from: null, tag: 'remnawave.node' }] }) });
+    for (const port of [22, 2222, [2000, 3000]] as RuleLine['port'][]) {
+      const p = at(port);
+      expect(fwStep(p)!.dangerous).toBe(true);
+      expect(p.warnings!.join()).toContain('доступный только с части адресов');
+    }
+    for (const p of [at(443), at([20000, 50000]), at(22, 'udp')]) expect(fwStep(p)!.dangerous).toBe(false);
+    // правило «от всех» уже стоит, новое узкое на тот же порт ничего не ограничит
+    const wide = { ...enabled.rules.find((r) => r.comment === 'orbit:ssh')!, port: 2222, from: null, comment: 'orbit:remnawave.node' };
+    const late = plan({ main: info({ state: { ...enabled, rules: [...enabled.rules, wide] }, desired: [ssh, node, { port: 2222, proto: 'tcp', from: null, tag: 'remnawave.node' }] }) });
+    expect(fwStep(late)!.data!.add).toHaveLength(1);
+    expect(fwStep(late)!.dangerous).toBe(true);
+  });
   it('чужое правило: удаляется только отмеченное и существующее, опасно', () => {
     const raw = "ufw allow 8099/tcp";
     const present = state().rules.find((r) => r.port === 8099)!;
@@ -82,13 +98,26 @@ describe('шаг firewall.apply в плане', () => {
     expect(fwStep(p)).toBeUndefined();
     expect(p.warnings![0]).toContain('не удалить автоматически');
   });
-  it('rollback_armed и skip: шага нет, замечание в плане', () => {
+  it('rollback_armed: шага нет; skip при выключенном UFW: шага нет, замечание в плане', () => {
     const a = plan({ main: info({ state: state({ rollback_armed: true }) }) });
     expect(fwStep(a)).toBeUndefined();
     expect(a.warnings![0]).toContain('на сервере main взведён откат UFW');
-    const b = plan({ main: info({ skip: 'хук упал' }) });
+    const b = plan({ main: info({ skip: 'хук упал', state: parseObserved(fixture('ubuntu-24.04-inactive')) }) });
     expect(fwStep(b)).toBeUndefined();
     expect(b.warnings).toEqual(['шаг файрвола сервера main пропущен: хук упал']);
+  });
+  // новая нода на сервере с включённым UFW: в панели её ещё нет, а порт управления нужен до health (стенд M8)
+  it('skip при включённом UFW: шаг только добавляет известные правила, удаления отложены', () => {
+    const node: RuleLine = { port: 2222, proto: 'tcp', from: '10.10.0.11', tag: 'remnawave.node' };
+    const own = { ...enabled.rules[0], port: 8443, raw: 'ufw allow 8443/tcp', comment: 'orbit:remnawave.node', delete_argv: ['allow', '8443/tcp'] };
+    const foreign = { ...own, port: 9000, raw: 'ufw allow 9000/tcp', comment: null, delete_argv: ['allow', '9000/tcp'] };
+    const st = { ...enabled, rules: [...enabled.rules, own, foreign] };
+    const t = topo(true, { delete_foreign: [foreign.raw] });
+    expect(fwStep(plan({ main: info({ state: st, desired: [ssh, node] }) }, t))!.data!.remove).toHaveLength(2);
+    const p = plan({ main: info({ state: st, desired: [ssh, node], skip: 'хук упал' }) }, t);
+    expect(fwStep(p)).toMatchObject({ dangerous: false, data: { add: [{ port: 2222, comment: 'orbit:remnawave.node' }], remove: [] } });
+    expect(p.warnings!.join()).toMatch(/хук упал.*только добавить/);
+    expect(fwStep(plan({ main: info({ state: st, desired: [ssh], skip: 'хук упал' }) }, t))).toBeUndefined();
   });
   it('ошибка чтения: шага нет, предупреждение, план строится; недопустимая метка: шага нет', () => {
     const p = plan({ main: info({ state: null, error: 'нет связи' }) });
@@ -337,10 +366,10 @@ describe('GET /api/firewall', () => {
     t.firewall.per_server = { sub: { manage: true } };
     db.prepare('INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?)').run('topology', JSON.stringify(t), 'a', '');
     const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: registryDir(), adminAllow: ['198.51.100.7'] };
-    const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+    const komodo = komodoStub();
     app = await buildApp(config, db, komodo as never, () => k.api as never);
-    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-    cookie = `orbit_session=${login.cookies[0].value}`;
+    const login = await loginCookie(app);
+    cookie = login;
   });
   afterEach(() => app.close());
   const registryDir = () => registry().dir;

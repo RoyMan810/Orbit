@@ -66,10 +66,14 @@ async function write(secretsDir: string, file: string, secrets: Record<string, s
   const dir = dirOf(secretsDir);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await chmod(dir, 0o700); // mode при создании зависит от umask, а каталог мог появиться раньше
-  const path = join(dir, file);
+  await writeSecretJson(join(dir, file), secrets);
+}
+
+/** Атомарная запись JSON с правами 600. */
+export async function writeSecretJson(path: string, value: unknown): Promise<void> {
   const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(secrets), { mode: 0o600 });
-  await chmod(tmp, 0o600); // то же для файла, в том числе уцелевшего tmp
+  await writeFile(tmp, JSON.stringify(value), { mode: 0o600 });
+  await chmod(tmp, 0o600); // в том числе уцелевшего tmp
   await rename(tmp, path);
 }
 
@@ -117,9 +121,9 @@ export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>
 
 /**
  * Файлы, которые нужно (пере)записать: нет файла или набор ключей не равен ожидаемому (объявленные секреты, чьи Variables уже есть).
- * Сверка только по именам файлов и ключей, значения не читаются. variables: имена Variables Komodo.
+ * variables: имена Variables Komodo; values: их значения, где видны (секрет сменили в Komodo вручную: фон не должен жить со старым).
  */
-export async function staleRoleSecrets(d: { registry: ModuleRegistry; topology: Topology; secretsDir: string; variables: string[]; rotated?: Rotated[] }): Promise<string[]> {
+export async function staleRoleSecrets(d: { registry: ModuleRegistry; topology: Topology; secretsDir: string; variables: string[]; values?: Map<string, string>; rotated?: Rotated[] }): Promise<string[]> {
   const stale: string[] = [];
   const have = new Set(d.variables);
   const files = new Set(await readdir(dirOf(d.secretsDir)).catch(() => [] as string[]));
@@ -128,14 +132,16 @@ export async function staleRoleSecrets(d: { registry: ModuleRegistry; topology: 
   for (const r of list) {
     const text = files.has(r.file) ? await readFile(join(dirOf(d.secretsDir), r.file), 'utf8').catch(() => null) : null;
     let keys: string[] | null;
+    let changed = false;
     try {
-      const v = text === null ? null : (JSON.parse(text) as unknown);
+      const v = text === null ? null : (JSON.parse(text) as Record<string, unknown> | null);
+      changed = r.declared.some((k) => { const now = d.values?.get(variableName(r.module, k)); return now !== undefined && v?.[k] !== now; });
       keys = v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v).sort() : null;
     } catch {
       keys = null;
     }
     const expected = r.declared.filter((k) => have.has(variableName(r.module, k))).sort();
-    if (!keys || JSON.stringify(keys) !== JSON.stringify(expected) || d.rotated?.some((x) => x.server === r.server && x.module === r.module && x.role === r.role)) stale.push(r.file);
+    if (!keys || changed || JSON.stringify(keys) !== JSON.stringify(expected) || d.rotated?.some((x) => x.server === r.server && x.module === r.module && x.role === r.role)) stale.push(r.file);
   }
   for (const f of files) if ((f.endsWith('.json') && !names.has(f)) || f.endsWith('.tmp')) stale.push(f);
   return stale;
@@ -153,7 +159,9 @@ export async function replaceRoleSecret(d: { db: Db; registry: ModuleRegistry; t
 /** Файлы для шага плана: не зависит от точек мониторинга (роли с update_secrets есть и без мониторинга). Нет каталога секретов: шаг не нужен. */
 export async function collectRoleSecrets(d: { db: Db; client: Pick<StackApi, 'listVariables'>; registry: ModuleRegistry; topology: Topology; secretsDir?: string }): Promise<string[]> {
   if (!d.secretsDir) return [];
-  return staleRoleSecrets({ registry: d.registry, topology: d.topology, secretsDir: d.secretsDir, variables: (await d.client.listVariables()).map((v) => v.name), rotated: readRotated(d.db) });
+  const vars = await d.client.listVariables();
+  const values = new Map(vars.flatMap((v) => (typeof v.value === 'string' && v.value !== MASKED ? [[v.name, v.value] as const] : [])));
+  return staleRoleSecrets({ registry: d.registry, topology: d.topology, secretsDir: d.secretsDir, variables: vars.map((v) => v.name), values, rotated: readRotated(d.db) });
 }
 
 /**
@@ -161,7 +169,13 @@ export async function collectRoleSecrets(d: { db: Db; client: Pick<StackApi, 'li
  * grant: план ставит шаг grant, как будто Variable нет; deploy: ключ уже в Variable, осталось перезапустить потребителей.
  * Пометка снимается, когда деплой стеков всех потребителей Variable прошёл успешно.
  */
-export interface Regrant { variable: string; phase: 'grant' | 'deploy' }
+export interface Regrant {
+  variable: string;
+  /** revoke: потребители передеплоены на новый ключ, осталось отозвать прежний (только при rotate). */
+  phase: 'grant' | 'deploy' | 'revoke';
+  /** Перевыпуск кнопкой (CR-48): id выпуска. Прежний ключ живёт, пока потребители не проверены на новом. */
+  rotate?: string;
+}
 const REGRANT = 'roles.regrant';
 export function readRegrant(db: Db): Regrant[] {
   try {
@@ -174,4 +188,6 @@ export function readRegrant(db: Db): Regrant[] {
 /** Заменяет пометки с теми же Variable на новые (фаза grant сбрасывается и у уже стоящих). */
 export const markRegrant = (db: Db, variables: string[]) =>
   setSetting(db, REGRANT, JSON.stringify([...readRegrant(db).filter((x) => !variables.includes(x.variable)), ...variables.map((variable) => ({ variable, phase: 'grant' as const }))]));
+export const markRotate = (db: Db, variable: string, id: string) =>
+  setSetting(db, REGRANT, JSON.stringify([...readRegrant(db).filter((x) => x.variable !== variable), { variable, phase: 'grant', rotate: id }]));
 export const writeRegrant = (db: Db, list: Regrant[]) => setSetting(db, REGRANT, JSON.stringify(list));

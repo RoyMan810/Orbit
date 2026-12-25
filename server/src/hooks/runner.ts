@@ -61,7 +61,24 @@ export interface HookInput {
   /** Только хук discover остальных модулей (ADR 0008): прочитанное на сервере, detect модуля и его images.lock. */
   discover?: { inventory: Inventory; detect: DetectSpec; images: LockImage[] };
   /** Только хук grant (CR-22): возможность, права и потребитель. */
-  grant?: { capability: string; scopes: string[]; consumer: { module: string; role: string; server: string } };
+  grant?: GrantInput;
+}
+
+/** Токен поставщика: uuid и имя (значения здесь не бывает). */
+export interface TokenRef { id: string; name: string }
+
+export interface GrantInput {
+  capability: string;
+  scopes: string[];
+  consumer: { module: string; role: string; server: string };
+  /** Имя секрета потребителя из манифеста. */
+  secret?: string;
+  /** Поля ниже получают только модули с grant_rotation (CR-48). uuid прежних выпусков этого контроллера: только их можно удалять. */
+  revoke?: string[];
+  /** uuid действующего токена: если его в панели нет, а прежние есть, отзывать нельзя. */
+  keep?: string;
+  /** Перевыпуск кнопкой: issue выпустить и проверить новый, прежние не трогать; discard убрать новый; revoke убрать прежние. */
+  rotate?: { action: 'issue' | 'discard' | 'revoke'; id: string };
 }
 
 export interface HookOutput {
@@ -70,6 +87,13 @@ export interface HookOutput {
   secrets?: Record<string, string>;
   /** Только хук grant: выданное значение секрета потребителя. */
   secret?: string;
+  /** Только grant с grant_rotation: выпущенный токен; also: прежние попытки того же выпуска (их отзовут вместе с прежними). */
+  token?: TokenRef;
+  also?: TokenRef[];
+  /** install и wire: токены, выпущенные в secrets (ключ тот же). */
+  tokens?: Record<string, TokenRef>;
+  /** uuid, которых больше нет (удалены сейчас или отсутствовали). */
+  revoked?: string[];
   options?: Record<string, unknown>;
   /** Только хук firewall роли: правила, которые нельзя описать статически; drift: замечания о расхождениях. */
   firewall?: { rules: HookFirewallRule[]; drift?: string[] };
@@ -88,6 +112,17 @@ export interface HookChecks {
   /** unchecked: проверить нечем, состояние «неизвестно» (инцидент не открывается, ok не учитывается). */
   signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; unchecked?: boolean; message: string }[];
 }
+const isTokenRef = (x: unknown) => !!x && typeof x === 'object' && str((x as TokenRef).id) && str((x as TokenRef).name);
+/** Секрет уходит в Variable Komodo и .env стека: перевод строки добавил бы чужую переменную, а [[ИМЯ]] подставило бы чужой секрет. */
+const validSecret = (x: unknown) => typeof x === 'string' && /^[\x20-\x7e]*$/.test(x) && !x.includes('[[');
+/** Поля выхода grant, install и wire (CR-48): проверяются до того, как ядро начнёт их записывать. */
+const validTokens = (o: HookOutput): boolean =>
+  (o.secret === undefined || validSecret(o.secret)) &&
+  (o.secrets === undefined || (!!o.secrets && typeof o.secrets === 'object' && Object.values(o.secrets).every(validSecret))) &&
+  (o.token === undefined || isTokenRef(o.token)) &&
+  (o.also === undefined || (Array.isArray(o.also) && o.also.every(isTokenRef))) &&
+  (o.tokens === undefined || (!!o.tokens && typeof o.tokens === 'object' && Object.values(o.tokens).every(isTokenRef))) &&
+  (o.revoked === undefined || (Array.isArray(o.revoked) && o.revoked.every(str)));
 const SIGNAL_ID = /^[a-z0-9.-]+$/;
 const str = (x: unknown) => typeof x === 'string';
 const validChecks = (c: HookChecks): boolean =>
@@ -204,6 +239,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
         if (fw !== undefined && (!fw || !Array.isArray(fw.rules) || !fw.rules.every(validFwRule) || (fw.drift !== undefined && !(Array.isArray(fw.drift) && fw.drift.every((d) => typeof d === 'string'))))) {
           return reject(new HookError(`${label}: поле firewall неверной формы`));
         }
+        if (!validTokens(parsed)) return reject(new HookError(`${label}: поля токенов неверной формы`));
         if (parsed.checks !== undefined && !validChecks(parsed.checks)) return reject(new HookError(`${label}: поле checks неверной формы`));
         if (parsed.firewall_state !== undefined && !(parsed.firewall_state && typeof parsed.firewall_state === 'object' && Array.isArray(parsed.firewall_state.rules) && parsed.firewall_state.rules.every((r) => r && (r.delete_argv === null || (Array.isArray(r.delete_argv) && r.delete_argv.every((x) => typeof x === 'string')))))) {
           return reject(new HookError(`${label}: поле firewall_state неверной формы`));

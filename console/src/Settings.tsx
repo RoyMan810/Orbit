@@ -1,69 +1,84 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError, useDraft } from './api.ts';
+import { api, ApiError, saveFile, useDraft } from './api.ts';
+import { ExportSettings } from './Export.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError } from './lib.ts';
-import { Link, navigate, setKeyShown } from './nav.tsx';
+import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology, sourceRef } from './lib.ts';
+import { Link, navigate, setKeyShown, useDirty } from './nav.tsx';
+import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
 
 const t = text.settings;
 const k = text.backupKey;
 
 /** Показ приватного ключа один раз: копирование, файл, обязательное подтверждение. Общий с шагом 4 мастера. */
-export function KeyReveal({ privateKey, onDone }: { privateKey: string; onDone: () => void }) {
+export interface ShownKey { privateKey: string; publicKey: string; previous: boolean }
+
+export function KeyReveal({ privateKey, previous, onDone }: ShownKey & { onDone: () => Promise<unknown> }) {
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const done = () => { setBusy(true); void onDone().finally(() => setBusy(false)); };
   useEffect(() => { setKeyShown(true); return () => setKeyShown(false); }, []);
-  const download = () => {
-    const url = URL.createObjectURL(new Blob([`${privateKey}\n`], { type: 'text/plain' }));
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'age-key.txt';
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  const download = () => saveFile('age-key.txt', `${privateKey}\n`);
   return (
     <div>
       <p role="alert">{k.warning}</p>
+      {previous && <p role="alert">{k.replaceWarning}</p>}
       <pre>{privateKey}</pre>
       <button onClick={() => void navigator.clipboard.writeText(privateKey).then(() => setCopied(true))}>{copied ? k.copied : k.copy}</button>{' '}
       <button onClick={download}>{k.download}</button>
       <p><label><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> {k.saved}</label></p>
-      <button disabled={!saved} onClick={onDone}>{k.done}</button>
+      <p><small>{k.activate}</small></p>
+      <button disabled={!saved || busy} onClick={done}>{k.done}</button>
     </div>
   );
 }
 
 function BackupKey() {
   const [cfg, setCfg] = useState<{ age_public: string | null; age_created_at: string | null; notify_success: boolean } | null>(null);
-  const [shown, setShown] = useState<string | null>(null);
+  const [shown, setShown] = useState<ShownKey | null>(null);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const load = () => api<NonNullable<typeof cfg>>('/api/settings/backup').then(setCfg, (e: Error) => setMsg(e.message));
   useEffect(() => void load(), []);
   const create = async (replace: boolean) => {
     if (replace && !window.confirm(`${k.replaceConfirm}\n\n${k.replaceWarning}`)) return;
     setMsg(null);
+    setBusy(true);
     try {
-      setShown((await api<{ privateKey: string }>('/api/settings/backup-key', 'POST', { replace })).privateKey);
+      setShown(await api<ShownKey>('/api/settings/backup-key', 'POST', {}));
     } catch (e) {
       setMsg((e as Error).message);
     }
-    void load();
+    setBusy(false);
+  };
+  // при ошибке ключ остаётся на экране: подтверждение можно повторить
+  const confirm = async (publicKey: string) => {
+    setMsg(null);
+    try {
+      await api('/api/settings/backup-key/confirm', 'POST', { publicKey });
+      setShown(null);
+      await load();
+    } catch (e) {
+      if (e instanceof ApiError && e.body.error === 'key_mismatch') setShown(null); // ключ создали заново в другой вкладке: этот уже не подтвердить
+      setMsg((e as Error).message);
+    }
   };
   const notify = (on: boolean) => api('/api/settings/backup-notify', 'PUT', { notify_success: on }).then(load, (e: Error) => setMsg(e.message));
   return (
     <>
       <h3>{k.title}</h3>
-      {shown ? <KeyReveal privateKey={shown} onDone={() => setShown(null)} /> : cfg && (
+      {shown ? <KeyReveal {...shown} onDone={() => confirm(shown.publicKey)} /> : cfg && (
         cfg.age_public ? (
           <>
             <p>{k.publicKey}: <code>{cfg.age_public}</code>, {k.createdAt.toLowerCase()}: {cfg.age_created_at}</p>
             <p><small>{k.replaceWarning}</small></p>
-            <button onClick={() => void create(true)}>{k.replace}</button>
+            <button disabled={busy} onClick={() => void create(true)}>{k.replace}</button>
           </>
         ) : (
           <>
             <p>{k.none}</p>
-            <button onClick={() => void create(false)}>{k.create}</button>
+            <button disabled={busy} onClick={() => void create(false)}>{k.create}</button>
           </>
         )
       )}
@@ -94,6 +109,7 @@ function Telegram() {
     setTopics({ incidents: String(c.topics.incidents ?? ''), backups: String(c.topics.backups ?? ''), updates: String(c.topics.updates ?? '') });
   }, (e: Error) => setMsg({ kind: 'err', text: e.message }));
   useEffect(() => void load(), []);
+  useDirty('telegram', cfg !== null && (token !== '' || chat !== (cfg.chat_id ?? '') || topic !== String(cfg.topic_id ?? '') || TOPIC_KEYS.some((x) => topics[x] !== String(cfg.topics[x] ?? ''))));
 
   const save = async () => {
     const bad = telegramFormError(token, chat.trim(), topic, ...Object.values(topics));
@@ -134,9 +150,23 @@ function Telegram() {
   );
 }
 
+/** Адрес «мёртвого человека» в черновике; общий с шагом мастера. */
+export function DeadmanField({ topology, onChange }: { topology: Topology; onChange: (t: Topology) => void }) {
+  return (
+    <div>
+      <label>{t.deadman} <input value={topology.notifications?.deadman_url ?? ''} size={50} placeholder="https://" onChange={(e) => onChange(setDeadman(topology, e.target.value))} /></label>{' '}
+      <button onClick={() => onChange(setDeadman(topology, ''))}>{t.deadmanClear}</button>
+    </div>
+  );
+}
+
 export function Settings() {
   const d = useDraft();
+  const [keyRevision, setKeyRevision] = useState(0);
   const top = d.topology;
+  // undefined: ещё загружается; '': получить не удалось
+  const [version, setVersion] = useState<string>();
+  useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version ?? ''), () => setVersion('')), []);
   if (d.error) return <p role="alert">{d.error}</p>;
   if (!top) return <p>{text.loading}</p>;
   const m = top.monitoring ?? {};
@@ -153,6 +183,7 @@ export function Settings() {
       <h2>{text.nav.settings}</h2>
       <Telegram />
       <BackupKey />
+      <Secrets revision={keyRevision} />
       <h3>{t.monitoring}</h3>
       <p>{t.monitoringHint}</p>
       <IssueList issues={d.issues} />
@@ -171,17 +202,20 @@ export function Settings() {
         <label>{t.success} <input type="number" min={1} max={10} style={{ width: 60 }} value={m.thresholds?.success ?? ''} onChange={(e) => edit(patchMonitoring(top, { thresholds: { ...m.thresholds, success: num(e.target.value) } }))} /></label>
         <FieldIssues issues={d.issues} path="monitoring" deep />
       </div>
-      <div>
-        <label>{t.deadman} <input value={top.notifications?.deadman_url ?? ''} size={50} placeholder="https://" onChange={(e) => edit(setDeadman(top, e.target.value))} /></label>{' '}
-        <button onClick={() => edit(setDeadman(top, ''))}>{t.deadmanClear}</button>
-        <FieldIssues issues={d.issues} path="notifications" deep />
-      </div>
+      <DeadmanField topology={top} onChange={edit} />
+      <FieldIssues issues={d.issues} path="notifications" deep />
       <p>
         <button onClick={() => void d.validate(top)}>{text.validate}</button>{' '}
         <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{t.saveDraft}</button>{' '}
         <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button>{' '}
         <Link href="/plan">{t.toPlan}</Link> {d.status}
       </p>
+      <ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} />
+      {version !== undefined && <p><small>
+        {version ? `Orbit ${version}` : t.versionUnknown}{' · '}
+        <a href={sourceRef(version).code} target="_blank" rel="noreferrer">{version ? t.sourceCode : t.repository}</a>{' · '}
+        <a href={sourceRef(version).license} target="_blank" rel="noreferrer">{t.license}</a>
+      </small></p>}
     </>
   );
 }

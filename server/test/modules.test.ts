@@ -15,6 +15,7 @@ import { renderTopology } from '../src/render/render.ts';
 import { emptyTopology, storedTopology, type Topology } from '../src/topology/types.ts';
 import { validateTopology } from '../src/topology/validate.ts';
 import { expectGolden } from './golden.ts';
+import { komodoStub, loginCookie } from './auth.ts';
 
 const root = resolve(import.meta.dirname, '../..');
 const dirs = ['modules', 'examples/modules'].flatMap((d) =>
@@ -26,8 +27,8 @@ for (const m of dirs) cpSync(m.dir, join(all, m.name), { recursive: true });
 afterAll(() => rmSync(all, { recursive: true, force: true }));
 const registry = loadModules(all);
 
-/** Образы вне images.lock: acme.sh меняется только релизом Orbit (ingress-nginx); orbit-probe и orbit-backup собираются на месте. */
-const UNLOCKED = /^(ghcr\.io\/acmesh-official\/acme\.sh:|orbit-(probe|backup):)/;
+/** Образы вне images.lock: acme.sh меняется только релизом Orbit (ingress-nginx); образы Orbit (проба, бэкап) берутся из orbit_images через helper orbit_image. */
+const UNLOCKED = /^(ghcr\.io\/acmesh-official\/acme\.sh:|\{\{orbit_image )/;
 /** Все образы в тексте: значения `image:` как есть (в том числе с {{…}}) и ссылки с digest в командах. */
 const imageRefs = (text: string) =>
   [...text.matchAll(/^\s*image:[ \t]*['"]?(.*?)['"]?[ \t]*\r?$|([\w./-]+:[\w.-]+@sha256:[0-9a-f]+)/gm)].map((m) => m[1] ?? m[2]).filter((r) => !UNLOCKED.test(r));
@@ -113,15 +114,15 @@ describe('demo-page рядом с модулями проекта', () => {
 
   it('сохранение с паролем: в SQLite маркер; план не просит лишних секретов', async () => {
     const createVariable = vi.fn().mockResolvedValue({});
-    const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+    const komodo = komodoStub();
     const client = { createVariable, getVariable: vi.fn().mockRejectedValue(new KomodoError('/read', 500, 'no variable found with given name')) };
     const db = openDb(':memory:');
     const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: all, adminAllow: ['198.51.100.7'] };
     const app = await buildApp(config, db, komodo as never, () => client as never);
-    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
+    const login = await loginCookie(app);
     const payload = topology();
     payload.modules['demo-page'].config!.page_password = 'demo-PASSWORD-1';
-    const r = await app.inject({ method: 'PUT', url: '/api/draft', payload, headers: { cookie: `orbit_session=${login.cookies[0].value}` } });
+    const r = await app.inject({ method: 'PUT', url: '/api/draft', payload, headers: { cookie: login } });
     expect(r.statusCode).toBe(200);
     expect(createVariable).toHaveBeenCalledWith({ name: 'DEMO_PAGE_PAGE_PASSWORD', value: 'demo-PASSWORD-1', is_secret: true });
     const saved = storedTopology(db, 'topology')!;

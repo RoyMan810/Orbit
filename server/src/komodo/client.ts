@@ -229,6 +229,11 @@ export class KomodoClient {
     return this.call<{ key: string; secret: string }>('write', 'CreateApiKeyForServiceUser', p);
   }
 
+  // сверено с исходниками Komodo v2.3.4 (client/core/rs/src/api/write/api_key.rs)
+  deleteApiKeyForServiceUser(key: string) {
+    return this.call('write', 'DeleteApiKeyForServiceUser', { key });
+  }
+
   createVariable(p: { name: string; value: string; is_secret?: boolean }) {
     return this.call('write', 'CreateVariable', p);
   }
@@ -238,9 +243,9 @@ export class KomodoClient {
     return this.call<{ name: string; value: string; is_secret?: boolean }>('read', 'GetVariable', { name });
   }
 
-  // ListVariables: [{name, value, is_secret}], значения секретных открытым текстом: берётся только name (docs/m2/stand-results.md).
+  // ListVariables: [{name, value, is_secret}], значения секретных администратор видит открытым текстом (docs/m2/stand-results.md): читает их только сверка файлов ролей.
   listVariables() {
-    return this.call<{ name: string; is_secret?: boolean }[]>('read', 'ListVariables');
+    return this.call<{ name: string; value?: string; is_secret?: boolean }[]>('read', 'ListVariables');
   }
 
   /** TOML только для истории экспорта (ADR 0009, стенд M8 E1); порядок ресурсов повторяет targets. Variables не выгружаются. */

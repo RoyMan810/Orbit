@@ -16,27 +16,39 @@ import { Updates } from './Updates.tsx';
 import { Overview } from './Overview.tsx';
 import { text } from './text.ts';
 import { RestoreNotice } from './RestoreNotice.tsx';
-import { Setup } from './Setup.tsx';
+import { Setup, Welcome } from './Setup.tsx';
+import { Import } from './Import.tsx';
 import { Login } from './Login.tsx';
-import { Link, mayLeave, setDirty, usePath } from './nav.tsx';
+import { hasUnsaved, Link, mayLeave, setDirty, usePath } from './nav.tsx';
+import { SESSION_ENDED } from './api.ts';
 
 // Пустая оболочка: заголовок и навигация-заглушка.
 function App() {
-  // undefined = проверяем сессию, null = не вошли
+  // undefined = проверяем сессию, null = не вошли, false = сессия кончилась посреди работы
   const path = usePath();
-  const [user, setUser] = useState<string | null | undefined>(undefined);
+  const [user, setUser] = useState<string | null | false | undefined>(undefined);
+  const end = () => { if (!hasUnsaved()) setUser((u) => (u || u === false ? false : null)); };
   const check = () =>
     fetch('/api/auth/me')
       .then((r) => (r.ok ? r.json() : null))
       .then((d: { username: string } | null) => setUser(d?.username ?? null), () => setUser(null));
   useEffect(() => void check(), []);
+  // несохранённое на экране не теряем: там останется ошибка, войти можно в другой вкладке
+  useEffect(() => {
+    addEventListener(SESSION_ENDED, end);
+    return () => removeEventListener(SESSION_ENDED, end);
+  }, []);
+  // не все экраны ходят через api(): при переходе сессия проверяется отдельно; обрыв связи из системы не выкидывает
+  useEffect(() => {
+    void fetch('/api/auth/me').then((r) => { if (r.status === 401) end(); }, () => undefined);
+  }, [path]);
   const logout = () => {
     if (!mayLeave()) return;
     void fetch('/api/auth/logout', { method: 'POST' }).then(() => { setDirty(false); setUser(null); });
   };
 
   if (user === undefined) return <p>Загрузка…</p>;
-  if (user === null) return <Login onDone={() => void check()} />;
+  if (!user) return <Login expired={user === false} onDone={() => void check()} />;
   return (
     <>
       <header>
@@ -52,6 +64,8 @@ function App() {
         {/^\/incidents(\/\d+)?$/.test(path) && <Incidents key={path} />}
         {path === '/cascades' && <Cascades />}
         {path === '/settings' && <Settings />}
+        {path === '/import' && <Import />}
+        {path === '/welcome' && <Welcome />}
         {path === '/journal' && <Journal />}
         {path.startsWith('/rollback/') && <Rollback key={path} id={path.slice('/rollback/'.length)} />}
         {path === '/servers' && <Servers />}

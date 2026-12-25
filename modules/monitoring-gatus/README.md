@@ -34,7 +34,7 @@ Gatus (проверки и оповещения) и проба каскада. �
 
 ## Проба: контракт
 
-Образ: `probe/Dockerfile` (`FROM node:26-slim@digest`, `COPY --from=ghcr.io/xtls/xray-core@digest /usr/local/bin/xray`), скрипты `probe/lib.ts`, `probe/probe.ts` (Node 26 исполняет .ts напрямую, зависимостей нет). Dockerfile использует `COPY --chmod`, поэтому нужен BuildKit (его использует `docker compose build`; на стенде с Komodo 2.3.4 сборка прошла). Стек Komodo: `image: orbit-probe:<первые 12 знаков sha256>`, `pull_policy: build`, `build.context: ./probe`, метка `orbit.probe.sha256` = полный sha256 файлов `probe/Dockerfile`, `probe/lib.ts`, `probe/probe.ts` (helper `file_sha256`: содержимое файлов подряд, после каждого байт 0). Orbit сверяет метку образа на сервере с этим хешем.
+Образ `ghcr.io/royman810/orbit-probe` берётся из реестра по digest: строка `образ:тег@digest` лежит в `images.lock` (`orbit_images`), версию задаёт релиз Orbit, на экране «Обновления» и в экспорте образа нет. Собирает его `images.yml` из `probe/Dockerfile` (`FROM node:26-slim@digest`, `COPY --from=ghcr.io/xtls/xray-core@digest /usr/local/bin/xray`) и скриптов `probe/lib.ts`, `probe/probe.ts` (Node 26 исполняет .ts напрямую, зависимостей нет). Тег: первые 12 знаков sha256 этих трёх файлов, полный хеш в метке `orbit.probe.sha256`. После их изменения нужны тег `images-<N>`, новая строка в `images.lock` и golden; расхождение показывает `node .github/check-images.ts` (с `--strict` ошибка). Стек, собранный на сервере прежней версией Orbit, переходит на реестр обычным планом; каталог `probe/` остаётся на сервере, но не используется (Komodo файлы не удаляет).
 
 **Вход: переменная окружения `PROBE_TARGETS`**: JSON-массив или его base64 (для `.env` безопаснее base64). Пусто: целей нет. Элемент:
 
@@ -88,16 +88,15 @@ Gatus (проверки и оповещения) и проба каскада. �
 | --- | --- |
 | Образы Gatus, Node и Xray по digest | безопасность по умолчанию |
 | Gatus в host-сети, `web.address: 127.0.0.1` | R3; проверки идут с адреса сервера, запрос к собственному домену проходит allow-список |
-| Образ пробы собирается на сервере (`image` + `pull_policy: build` + `build`) | до публикации образов в реестре (M8); `image` + `build` без `pull_policy: build` падает на `compose pull` (B2) |
-| `build.context: ./probe` вместо `.` | в контекст не попадают `.env` и `config/`; на стенде проверен `.`, а `./probe` не проверялся |
-| Монтирование bundle `/etc/ssl/certs/ca-certificates.crt` хоста файлом (ro) в Gatus и пробу точки, `NODE_EXTRA_CA_CERTS` у пробы | подписка и приёмник Orbit с сертификатом частного УЦ. Каталог целиком не монтируется: в Ubuntu `.pem` там ссылки в `/usr/share/ca-certificates`, в контейнере они битые. Go читает этот путь первым; на стенде не проверено. Замена файла на хосте видна контейнеру после пересоздания |
+| Образ пробы `orbit-probe` публикует сам Orbit и закрепляет по digest | готового образа пробы нет |
+| Монтирование bundle `/etc/ssl/certs/ca-certificates.crt` хоста файлом (ro) в Gatus и пробу точки, `NODE_EXTRA_CA_CERTS` у пробы | подписка и приёмник Orbit с сертификатом частного УЦ. Каталог целиком не монтируется: в Ubuntu `.pem` там ссылки в `/usr/share/ca-certificates`, в контейнере они битые. Go читает этот путь первым; на стенде M5 (S4) монтирование подтверждено. Замена файла на хосте видна контейнеру после пересоздания |
 | Монтирование того же bundle в Komodo Core | вынужденное отклонение compose Komodo, записано в `installer/README.md` (alerter Komodo, K1) |
 | Gatus контроллера ставит установщик по шаблону этого модуля, Orbit берёт его под управление | CR-28 п. 8 |
 | `read_only`, `cap_drop: ALL`, `no-new-privileges`, `tmpfs /tmp` у пробы | безопасность по умолчанию; не проверено на стенде |
 
 ## Не проверено на стенде
 
-путь sqlite `/data/data.db` в образе Gatus (том `gatus-data`); сертификат частного УЦ для запросов Gatus к приёмнику Orbit.
+путь sqlite `/data/data.db` в образе Gatus (том `gatus-data`). Запросы Gatus к приёмнику Orbit с сертификатом частного УЦ проверены на стенде M5 (S4, S6) с bundle хоста; с публичным УЦ не проверялось.
 
 ## Секреты для фоновых проверок
 

@@ -38,17 +38,22 @@ const MANIFEST_ACCEPT = [
   'application/vnd.docker.distribution.manifest.v2+json',
 ].join(', ');
 
-const get = (f: Fetch, url: string, init: RequestInit = {}) =>
+export const get = (f: Fetch, url: string, init: RequestInit = {}) =>
   f(url, { ...init, headers: { 'user-agent': UA, ...init.headers }, signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((e: unknown) => {
     throw new VersionCheckError(`${new URL(url).host}: ${e instanceof Error ? e.message : String(e)}`);
   });
 
-/** Последний релиз GitHub (без prerelease и черновиков): tag_name. */
-export async function latestRelease(f: Fetch, repo: string): Promise<string> {
-  const res = await get(f, `https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
+/** Отказ GitHub по лимиту запросов. */
+export function throwIfRateLimited(res: Response): void {
   if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))) {
     throw new RateLimitError(`GitHub: лимит запросов исчерпан (${res.status})`);
   }
+}
+
+/** Последний релиз GitHub (без prerelease и черновиков): tag_name. */
+export async function latestRelease(f: Fetch, repo: string): Promise<string> {
+  const res = await get(f, `https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
+  throwIfRateLimited(res);
   if (res.status === 404) throw new VersionCheckError(`GitHub ${repo}: нет опубликованных релизов`);
   if (!res.ok) throw new VersionCheckError(`GitHub ${repo}: ответ ${res.status}`);
   const tag = ((await res.json().catch(() => ({}))) as { tag_name?: unknown }).tag_name;
@@ -62,9 +67,7 @@ export async function latestRelease(f: Fetch, repo: string): Promise<string> {
  */
 export async function latestControllerRelease(f: Fetch, repo: string, current: string): Promise<string> {
   const res = await get(f, `https://api.github.com/repos/${repo}/releases?per_page=100`, { headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
-  if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))) {
-    throw new RateLimitError(`GitHub: лимит запросов исчерпан (${res.status})`);
-  }
+  throwIfRateLimited(res);
   if (!res.ok) throw new VersionCheckError(`GitHub ${repo}: ответ ${res.status}`);
   const tags = ((await res.json().catch(() => [])) as { tag_name?: unknown; prerelease?: unknown; draft?: unknown }[])
     .filter((x) => !x.prerelease && !x.draft && typeof x.tag_name === 'string' && /^v\d+\.\d+\.\d+$/.test(x.tag_name))
@@ -84,9 +87,7 @@ export async function latestControllerRelease(f: Fetch, repo: string, current: s
  */
 export async function latestTag(f: Fetch, repo: string): Promise<string> {
   const res = await get(f, `https://api.github.com/repos/${repo}/tags?per_page=100`, { headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
-  if (res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after')))) {
-    throw new RateLimitError(`GitHub: лимит запросов исчерпан (${res.status})`);
-  }
+  throwIfRateLimited(res);
   if (!res.ok) throw new VersionCheckError(`GitHub ${repo}: ответ ${res.status}`);
   const names = ((await res.json().catch(() => [])) as { name?: unknown }[]).map((x) => x.name).filter((n): n is string => typeof n === 'string' && /^v?\d+\.\d+\.\d+$/.test(n));
   const best = names.sort(newestFirst)[0];
@@ -124,8 +125,31 @@ export async function fetchDigest(f: Fetch, image: string, tag: string): Promise
 const stripV = (t: string) => t.replace(/^v/, '');
 const semver = (t: string) => stripV(t).split('.').map(Number);
 const newestFirst = (a: string, b: string) => { const [x, y] = [semver(a), semver(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); };
-/** a старше b; теги не вида X.Y.Z сравнить нельзя: false. */
-export const isOlder = (a: string, b: string) => [a, b].every((t) => /^v?\d+\.\d+\.\d+$/.test(t)) && newestFirst(a, b) > 0;
+const SEMVER = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+/** Старшинство по SemVer 2.0 (п. 11): отрицательное, если a старше b; null, если одна из строк не версия. */
+export function compareSemver(a: string, b: string): number | null {
+  const [x, y] = [SEMVER.exec(a), SEMVER.exec(b)];
+  if (!x || !y) return null;
+  for (const i of [1, 2, 3]) if (Number(x[i]) !== Number(y[i])) return Number(x[i]) - Number(y[i]);
+  // предварительная версия старше релиза с тем же X.Y.Z
+  if (!x[4] || !y[4]) return x[4] ? -1 : y[4] ? 1 : 0;
+  const [p, q] = [x[4].split('.'), y[4].split('.')];
+  for (let i = 0; i < Math.min(p.length, q.length); i++) {
+    if (p[i] === q[i]) continue;
+    const [n, m] = [/^\d+$/.test(p[i]), /^\d+$/.test(q[i])];
+    if (n && m) return Number(p[i]) - Number(q[i]);
+    if (n !== m) return n ? -1 : 1;
+    return p[i] < q[i] ? -1 : 1;
+  }
+  return p.length - q.length;
+}
+/**
+ * Тег образа, который можно сравнивать: X.Y.Z, -dev или предварительная версия с номером отдельным полем (-rc.N). Прочие суффиксы
+ * (вариант образа 7.4.1-alpine, -rc10 без точки: по SemVer он старше -rc2) несравнимы, как раньше.
+ */
+const comparable = (t: string) => /^v?\d+\.\d+\.\d+(-(dev|(dev|alpha|beta|pre|rc)\.\d+))?$/.test(t);
+/** a старше b; прочие теги сравнить нельзя: false. */
+export const isOlder = (a: string, b: string) => comparable(a) && comparable(b) && compareSemver(a, b)! < 0;
 
 /**
  * Проверенная версия: тег есть в images.lock модуля для этого образа или совпадает со значением ключа `compat_key` источника образа

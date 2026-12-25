@@ -27,6 +27,8 @@ roles:
     update_secrets: [BOT_TOKEN]
     provides:
       - {capability: bedolaga.bot}
+    tokens:
+      REMNAWAVE_API_KEY: {title: Ключ API бота Bedolaga, what: 'Токен панели, которым бот ходит в API', used_by: стек бота (перезапуск через план)}
     requires:
       # токен панели выдаёт хук grant модуля remnawave (CR-22); права из docs/m3/research-bedolaga.md, «Права токена панели для бота»
       - capability: remnawave.api

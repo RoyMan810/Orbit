@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { ajvText } from './ajv.ts';
@@ -38,7 +39,20 @@ import { startRestoreWatcher, unitActive } from './setup/controller-restore.ts';
 import { serviceClient } from './backup/run.ts';
 import { createExport } from './export/service.ts';
 import { registerExport } from './export/routes.ts';
+import { registerSecrets } from './secrets/routes.ts';
+import { registerImport } from './import/routes.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
+
+// версия релиза живёт только в корневом package.json (в образе он лежит в /app)
+const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
+
+const SECURITY_HEADERS = {
+  // без 'unsafe-eval': формы Console проверяются интерпретатором схем (console/src/validator.ts), а не AJV
+  'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+};
 
 export async function buildApp(
   config: Config,
@@ -69,7 +83,7 @@ export async function buildApp(
   // итог обновления контроллера (скрипт на хосте пережил перезапуск Orbit): журнал, Telegram, закрытие окна
   const upgradeWatcher = startUpgradeWatcher(db, config, app.log, async () => (await (await serviceClient({ config })).getVersion()).version);
   app.addHook('onClose', async () => upgradeWatcher.stop());
-  // прерванная замена ключа бэкапов: файл и публичный ключ в настройках не должны расходиться
+  // подтверждение ключа бэкапов прервано после переименования файла: дофиксировать настройки (неподтверждённый кандидат остаётся)
   await reconcileKey(db, config.secretsDir);
   // сверка каталогов копий серверов, где бэкап прервал рестарт (фоном: Komodo может быть ещё недоступен)
   void reconcileInterrupted({ db, config, registry, log: app.log }).catch((e: unknown) => app.log.warn({ err: String(e) }, 'сверка прерванных бэкапов'));
@@ -94,6 +108,11 @@ export async function buildApp(
   app.addHook('onClose', async () => exporter.stop());
   app.addHook('onClose', async () => db.close());
 
+  // на все ответы, включая статику, SPA и отказы
+  app.addHook('onSend', async (_request, reply) => {
+    reply.headers(SECURITY_HEADERS);
+  });
+
   // защита в глубину: сырой путь с .., %2e, %2f, %5c отклоняется до любой маршрутизации и проверок
   app.addHook('onRequest', async (request, reply) => {
     if (isPathTraversal(request.raw.url ?? '')) return reply.code(400).send({ error: 'bad_path' });
@@ -104,7 +123,7 @@ export async function buildApp(
 
   await registerSetup(app, config, db, wizard, registry);
 
-  app.get('/api/health', async () => ({ status: 'ok' }));
+  app.get('/api/health', async () => ({ status: 'ok', version }));
   app.get('/api/journal', async () => listJournal(db));
   app.get<{ Params: { id: string } }>('/api/procedures/:id', async (request, reply) => {
     const row = db.prepare('SELECT * FROM procedures WHERE id = ?').get(Number(request.params.id));
@@ -113,6 +132,8 @@ export async function buildApp(
   registerNotifierRoutes(app, config, db, { fetch: wizard.fetch, client: wizard.client });
   registerBackupSettings(app, config, db);
   registerExport(app, db, exporter);
+  registerSecrets(app, { db, config, registry, log: app.log });
+  registerImport(app, { config, db, registry, makeClient, exporter });
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir });

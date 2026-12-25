@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { buildApp } from '../app.ts';
 import { applyLock } from '../apply/apply.ts';
@@ -10,6 +10,7 @@ import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import type { Candidate } from './routes.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, 'fixtures', name), 'utf8');
 const TOKEN = 'panel-token-value';
@@ -40,10 +41,10 @@ beforeEach(async () => {
   k.api.listServers.mockImplementation(async () => [...['main', 'node1'].map((n) => ({ id: `id-${n}`, name: n, info: { state: 'Ok' } })), { id: 'id-off', name: 'off', info: { state: 'NotOk' } }]);
   db = openDb(':memory:');
   secretsDir = mkdtempSync(join(tmpdir(), 'orbit-adopt-'));
-  const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+  const komodo = komodoStub();
   const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), adminAllow: ['198.51.100.7'], modulesDir: resolve(import.meta.dirname, '../../../modules'), secretsDir };
   app = await buildApp(config, db, komodo as never, () => k.api as never);
-  cookie = `orbit_session=${(await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } })).cookies[0].value}`;
+  cookie = await loginCookie(app);
 });
 afterEach(async () => { await app.close(); rmSync(secretsDir, { recursive: true, force: true }); });
 

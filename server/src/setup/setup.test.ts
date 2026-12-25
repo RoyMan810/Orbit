@@ -9,7 +9,7 @@ import { KomodoError } from '../komodo/client.ts';
 import type { KomodoDeps } from '../auth/index.ts';
 import { isValidAllowEntry, type WizardDeps } from './index.ts';
 
-const TOKEN = '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const TOKEN = `123456789:${'A'.repeat(35)}`; // из частей: secretlint принимает цельную заглушку за настоящий токен
 const PASSWORD = 'correct horse battery';
 let dir: string;
 let db: ReturnType<typeof openDb>;
@@ -377,9 +377,9 @@ describe('шаг 3 и завершение', () => {
 
     // без шага 4 (ключ бэкапов) мастер не завершается
     expect((await post('/api/setup/complete')).statusCode).toBe(409);
-    await post('/api/setup/backup-key');
+    const { publicKey } = (await post('/api/setup/backup-key')).json();
     expect((await post('/api/setup/complete')).statusCode).toBe(409);
-    expect((await post('/api/setup/backup-key/confirm')).statusCode).toBe(200);
+    expect((await post('/api/setup/backup-key/confirm', { publicKey })).statusCode).toBe(200);
     expect((await post('/api/setup/complete')).statusCode).toBe(200);
     expect(existsSync(join(dir, 'wizard-code'))).toBe(false);
     for (const [m, u] of [['GET', '/api/setup/state'], ['POST', '/api/setup/start'], ['POST', '/api/setup/admin']] as const) {
@@ -409,28 +409,28 @@ describe('шаг 3 и завершение', () => {
 });
 
 describe('шаг 4: ключ бэкапов', () => {
-  it('создаётся один раз: повтор 409 без ключа, regenerate допустим до подтверждения, confirm без ключа 409', async () => {
+  it('до подтверждения ключ не действует и его можно создать заново; чужой публичный ключ 409', async () => {
     await start();
-    expect((await post('/api/setup/backup-key/confirm')).statusCode).toBe(409);
+    const confirm = (publicKey: string) => post('/api/setup/backup-key/confirm', { publicKey });
+    expect((await confirm(`age1${'q'.repeat(58)}`)).statusCode).toBe(409);
     const first = await post('/api/setup/backup-key');
     expect(first.statusCode).toBe(200);
     const { privateKey, publicKey } = first.json();
     expect(privateKey).toMatch(/^AGE-SECRET-KEY-1/);
     expect(publicKey).toMatch(/^age1[0-9a-z]{58}$/);
-    expect(readFileSync(join(dir, 'backup-age.key'), 'utf8').trim()).toBe(privateKey);
-    if (process.platform !== 'win32') expect(statSync(join(dir, 'backup-age.key')).mode & 0o777).toBe(0o600);
-    const again = await post('/api/setup/backup-key');
-    expect(again.statusCode).toBe(409);
-    expect(again.body).not.toContain(privateKey);
+    expect(existsSync(join(dir, 'backup-service.key'))).toBe(false);
+    expect(readFileSync(join(dir, 'backup-service.key.next'), 'utf8')).not.toContain(privateKey);
     const state = (await get('/api/setup/state')).json();
     expect(state).toMatchObject({ backupKeyCreated: true, steps: { backupKey: false } });
     expect(JSON.stringify(state)).not.toContain(privateKey);
-    const next = await post('/api/setup/backup-key', { regenerate: true });
-    expect(next.statusCode).toBe(200);
-    expect(next.json().publicKey).not.toBe(publicKey);
-    expect((await post('/api/setup/backup-key/confirm')).statusCode).toBe(200);
+    const next = (await post('/api/setup/backup-key')).json();
+    expect(next.publicKey).not.toBe(publicKey);
+    expect((await confirm(publicKey)).statusCode).toBe(409);
+    expect((await confirm(next.publicKey)).statusCode).toBe(200);
+    expect((await confirm(next.publicKey)).statusCode).toBe(200);
     expect(getSettingRow('setup.step4')).toEqual({ value: '1' });
-    expect((await post('/api/setup/backup-key', { regenerate: true })).statusCode).toBe(409);
+    if (process.platform !== 'win32') expect(statSync(join(dir, 'backup-service.key')).mode & 0o777).toBe(0o600);
+    expect((await post('/api/setup/backup-key')).statusCode).toBe(409);
     expect(JSON.stringify(db.prepare('SELECT * FROM revisions').all())).not.toMatch(/AGE-SECRET-KEY/);
   });
 });

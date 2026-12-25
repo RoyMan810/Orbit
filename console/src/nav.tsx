@@ -2,12 +2,21 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { text } from './text.ts';
 
 // SPA-навигация без роутера: путь берётся из location, смена идёт через pushState.
-let dirty = false;
+const dirty = new Set<string>();
 let keyShown = false;
 
-/** Экраны с черновиком сообщают о несохранённых изменениях; их видит и navigate, и beforeunload. */
-export function setDirty(v: boolean): void {
-  dirty = v;
+/** Формы сообщают о несохранённых изменениях; их видит и navigate, и beforeunload. */
+export function setDirty(v: boolean, form = 'draft'): void {
+  if (v) dirty.add(form);
+  else dirty.delete(form);
+}
+
+/** Форма со своим сохранением (не черновик топологии). */
+export function useDirty(form: string, v: boolean): void {
+  useEffect(() => {
+    setDirty(v, form);
+    return () => setDirty(false, form);
+  }, [form, v]);
 }
 
 /** На экране новый ключ бэкапов: показывается один раз, уход без сохранения теряет доступ к будущим копиям. */
@@ -15,15 +24,18 @@ export function setKeyShown(v: boolean): void {
   keyShown = v;
 }
 
-/** Можно ли уйти с экрана: спрашивает подтверждение, если что-то потеряется (force: черновик уже сохранён). */
+/** Есть что терять: несохранённый черновик или показанный один раз ключ. */
+export const hasUnsaved = () => dirty.size > 0 || keyShown;
+
+/** Можно ли уйти с экрана: спрашивает подтверждение, если что-то потеряется (force: черновик уже сохранён, остальные формы нет). */
 export function mayLeave(force = false): boolean {
-  return (!keyShown || confirm(text.backupKey.leave)) && (force || !dirty || confirm(text.unsaved));
+  return (!keyShown || confirm(text.backupKey.leave)) && (![...dirty].some((f) => !force || f !== 'draft') || confirm(text.unsaved));
 }
 
 /** Переход без перезагрузки; при несохранённом черновике спрашивает подтверждение (force пропускает). */
 export function navigate(href: string, force = false): void {
   if (!mayLeave(force)) return;
-  dirty = false;
+  dirty.clear();
   history.pushState(null, '', href);
   dispatchEvent(new PopStateEvent('popstate'));
 }
@@ -34,7 +46,7 @@ export function usePath(): string {
   useEffect(() => {
     const on = () => setPath(location.pathname);
     const warn = (e: BeforeUnloadEvent) => {
-      if (dirty || keyShown) {
+      if (hasUnsaved()) {
         e.preventDefault();
         e.returnValue = ''; // часть браузеров требует returnValue
       }

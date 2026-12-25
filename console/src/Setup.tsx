@@ -1,5 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { KeyReveal } from './Settings.tsx';
+import { useDraft } from './api.ts';
+import { ExportSettings } from './Export.tsx';
+import { FieldIssues } from './Issues.tsx';
+import { Link } from './nav.tsx';
+import { DeadmanField, KeyReveal, type ShownKey } from './Settings.tsx';
 import { SetupRestore } from './SetupRestore.tsx';
 import { text } from './text.ts';
 
@@ -34,7 +38,8 @@ export function Setup() {
   const [saved, setSaved] = useState(false);
   const [tg, setTg] = useState({ token: '', chat_id: '', topic_id: '' });
   const [tgSent, setTgSent] = useState(false);
-  const [backupKey, setBackupKey] = useState<string | null>(null);
+  const [backupKey, setBackupKey] = useState<ShownKey | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
   const [relogin, setRelogin] = useState(false);
   const [rlCode, setRlCode] = useState('');
   const [rlTotp, setRlTotp] = useState(false);
@@ -70,6 +75,7 @@ export function Setup() {
     if (status === 200) return onOk(data);
     if (['admin_session_lost', 'outcome_unknown', 'bootstrap_missing'].includes(data.error as string)) setRelogin(true);
     if (typeof data.png === 'string') { setQr(data as { uri: string; png: string }); setTotp(''); } // неверный код: прежний QR сброшен
+    if (data.error === 'key_mismatch') setBackupKey(null); // ключ создали заново в другой вкладке: этот уже не подтвердить
     if (data.error === 'no_admin_step') setQr(null); // подключение истекло: снова имя и пароль
     setMessage(msg(data));
   }
@@ -161,12 +167,12 @@ export function Setup() {
           {!steps.backupKey && !backupKey && (
             <>
               <p>{text.backupKey.warning}</p>
-              <button onClick={() => void run('/api/setup/backup-key', state.backupKeyCreated ? { regenerate: true } : {}, (d) => { setBackupKey(d.privateKey as string); return load(); })}>
+              <button disabled={keyBusy} onClick={() => { setKeyBusy(true); void run('/api/setup/backup-key', {}, (d) => { setBackupKey(d as unknown as ShownKey); return load(); }).finally(() => setKeyBusy(false)); }}>
                 {state.backupKeyCreated ? text.backupKey.regenerate : text.backupKey.create}
               </button>
             </>
           )}
-          {!steps.backupKey && backupKey && <KeyReveal privateKey={backupKey} onDone={() => void run('/api/setup/backup-key/confirm', {}, () => { setBackupKey(null); return load(); })} />}
+          {!steps.backupKey && backupKey && <KeyReveal {...backupKey} onDone={() => run('/api/setup/backup-key/confirm', { publicKey: backupKey.publicKey }, () => { setBackupKey(null); return load(); })} />}
         </section>
       )}
 
@@ -182,8 +188,43 @@ export function Setup() {
       )}
 
       {steps.addresses && steps.admin && steps.telegram && steps.backupKey && (
-        <p><button onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/login'; })}>Завершить</button></p>
+        <>
+          <p>{text.setup.afterLogin}</p>
+          <p><button onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/welcome'; })}>Завершить</button></p>
+        </>
       )}
     </main>
+  );
+}
+
+/**
+ * Последние шаги мастера (/welcome). Они идут после входа: экспорт и черновик требуют сессию администратора,
+ * а сессия мастера её не даёт.
+ */
+export function Welcome() {
+  const d = useDraft();
+  const t = text.setup;
+  const top = d.topology;
+  return (
+    <>
+      <h2>{t.welcome}</h2>
+      <p>{t.welcomeIntro}</p>
+      {/* экспорт раньше импорта: импорту из Git нужны адрес и ключи */}
+      <ExportSettings />
+      <h3>{t.importStep}</h3>
+      <p>{t.importHint} <Link href="/import">{t.importOpen}</Link></p>
+      <h3>{t.deadmanStep}</h3>
+      <p>{t.deadmanHint}</p>
+      {d.error && <p role="alert">{d.error}</p>}
+      {!top && !d.error && <p role="status">{text.loading}</p>}
+      {top && (
+        <>
+          <DeadmanField topology={top} onChange={d.setTopology} />
+          <FieldIssues issues={d.issues} path="notifications" deep />
+          <p><button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{text.save}</button> <span role="status">{d.status}</span> <Link href="/plan">{text.topology.toPlan}</Link></p>
+        </>
+      )}
+      <p><Link href="/">{t.finish}</Link></p>
+    </>
   );
 }

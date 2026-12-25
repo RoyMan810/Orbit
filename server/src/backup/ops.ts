@@ -46,7 +46,7 @@ export function buildOp(d: OpsDeps, spec: OpSpec, urls: { key?: string; transfer
     postgres: base.job.postgres.filter((x) => inRoles(x.name)), volumes: base.job.volumes.filter(inRoles), files: base.job.files.filter(inRoles),
     compare_files: (base.job.compare_files ?? []).filter(inRoles),
   };
-  delete job.age_recipient;
+  delete job.age_recipients;
   delete job.keep;
   delete job.pre;
   const mountName = (m: string) => /:\/backup\/(?:volumes|files)\/([^:]+)/.exec(m)?.[1] ?? '';
@@ -96,7 +96,7 @@ export async function runOp(d: OpsDeps, spec: OpSpec): Promise<Outcome> {
     const built = buildOp(d, spec, urls);
     const client = await serviceClient(d);
     const expected = expectedLabel(t, d.registry, spec.server);
-    if (!expected) throw new BackupError('у стека backup нет метки образа orbit.backup.sha256');
+    if (!expected) throw new BackupError('у стека backup нет образа orbit-backup с тегом');
     let actual: string | undefined;
     try {
       const l = await client.executeTerminal(spec.server, labelCommand(built), BACKUP_TERMINAL, LABEL_TIMEOUT_MS);
@@ -104,7 +104,7 @@ export async function runOp(d: OpsDeps, spec: OpSpec): Promise<Outcome> {
     } catch (e) {
       throw new BackupError(`Сервер недоступен: ${msg(e)}`);
     }
-    if (actual !== expected) throw new BackupError(!actual ? 'стек backup не развёрнут на сервере или у образа нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для пересборки');
+    if (!actual?.startsWith(expected)) throw new BackupError(!actual ? 'стек backup не развёрнут на сервере, образ бэкапа не скачан или у него нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для обновления образа');
     try {
       return parseOutcome(await client.executeTerminal(spec.server, backupCommand(built), BACKUP_TERMINAL, OP_TIMEOUT_MS));
     } catch (e) {

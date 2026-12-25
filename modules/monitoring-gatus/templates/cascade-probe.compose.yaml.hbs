@@ -2,14 +2,8 @@
 # Файл .env пишет Komodo из environment стека.
 services:
   probe:
-    # Orbit: образ собирается на сервере (до публикации в реестре, M8); тег = 12 знаков sha256 файлов пробы.
-    # image + pull_policy: build: без них Komodo падает на compose pull (стенд M5, B2)
-    image: orbit-probe:{{slice (file_sha256 'probe/Dockerfile' 'probe/lib.ts' 'probe/probe.ts') 0 12}}
-    pull_policy: build
-    build:
-      context: ./probe
-      labels:
-        orbit.probe.sha256: {{file_sha256 'probe/Dockerfile' 'probe/lib.ts' 'probe/probe.ts'}}
+    # Orbit: образ из релиза Orbit, строка с digest в images.lock модуля (orbit_images)
+    image: {{orbit_image 'probe'}}
     container_name: orbit-probe
     restart: unless-stopped
     network_mode: host
