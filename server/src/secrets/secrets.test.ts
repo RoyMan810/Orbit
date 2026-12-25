@@ -16,13 +16,13 @@ import { hookSecretAccepted, keepPreviousHookSecret, setHookSecret } from '../in
 import { KomodoError } from '../komodo/client.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { collectMonitoring } from '../monitoring/collect.ts';
-import { markRotate, readRegrant, readRoleSecrets, recordRotation } from '../monitoring/role-secrets.ts';
+import { markRegrant, markRotate, readRegrant, readRoleSecrets, recordRotation } from '../monitoring/role-secrets.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, type Plan } from '../plan/plan.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { registerSecrets } from './routes.ts';
 import { setSetting } from '../setup/index.ts';
 import { listSecrets, rotateSecret, type SecretsDeps } from './service.ts';
-import { readHookRotation, readRotatedAt, tokenCurrent, tokenIssued, writeHookRotation } from './state.ts';
+import { readHookRotation, readRotatedAt, readTokens, tokenCurrent, tokenIssued, tokenReplaced, writeHookRotation } from './state.ts';
 
 /** Хуки remnawave выполняются в этом процессе против панели в памяти; остальные настоящим процессом. */
 const panel = vi.hoisted(() => ({ current: null as null | ReturnType<typeof import('../../../modules/remnawave/test/fake-panel.ts').fakePanel>, healthFails: false }));
@@ -262,6 +262,16 @@ describe('API-токен панели', () => {
     expect(await rotate(ID)).toMatchObject({ status: 'done', message: expect.not.stringContaining(note) });
     expect((await item(ID)).pending).toBeNull();
   });
+  it('падение во время проверки не теряет напоминание о чужом токене', async () => {
+    db.prepare("DELETE FROM settings WHERE key = 'secrets.tokens'").run();
+    panel.healthFails = true;
+    // новый записан, а вернуть прежний не вышло
+    k.api.updateVariableValue.mockImplementationOnce(k.api.updateVariableValue.getMockImplementation()!).mockRejectedValueOnce(new TypeError('fetch failed'));
+    await expect(rotate(ID)).rejects.toThrow();
+    panel.healthFails = false;
+    expect(await rotate(ID)).toMatchObject({ status: 'done' });
+    expect((await item(ID)).pending).toContain('Прежний токен выпустил не этот Orbit');
+  });
   it('выпуск без ответа называет окончание имени возможного лишнего токена', async () => {
     panel.current!.state.tokenCreateFails = true;
     await expect(rotate(ID)).rejects.toMatchObject({ message: expect.stringMatching(/на "-r[0-9a-z]+"/) });
@@ -395,6 +405,12 @@ describe('секрет потребителя через план (roles.regrant
     expect(p.steps.find((s) => s.data?.hook === 'grant')!.data).not.toHaveProperty('rotate');
     expect(p.steps.some((s) => s.data?.revoke)).toBe(false);
     expect((await listSecrets(deps(plain))).find((x) => x.id === VAR)).toMatchObject({ method: 'procedure', available: false });
+  });
+  it('обычный grant не снимает напоминание о чужом токене', async () => {
+    tokenReplaced(db, VAR, true);
+    markRegrant(db, [VAR]);
+    expect(await run(await planOf())).toBe('succeeded');
+    expect(readTokens(db)[VAR].foreign).toBe(true);
   });
   it('сбой деплоя: прежний не отзывается; повтор перезапускает и отзывает', async () => {
     k.api.deployStack.mockRejectedValueOnce(new TypeError('fetch failed'));

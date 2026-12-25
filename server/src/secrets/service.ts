@@ -23,7 +23,7 @@ import { appliedTopology, isAdopted, type Topology } from '../topology/types.ts'
 import { anyUpdating } from '../updates/module-update.ts';
 import { isUpgrading } from '../updates/controller.ts';
 import { msg } from '../util.ts';
-import { gatusHook, noteRotated, readHookRotation, readRotatedAt, readTokens, FOREIGN_TOKEN, tokenCleanup, tokenCurrent, tokenIssued, tokenLabel, tokenReplaced, tokenRevoked, type TokenRecord, unrevoked, writeHookRotation } from './state.ts';
+import { gatusHook, noteRotated, readHookRotation, readRotatedAt, readTokens, FOREIGN_TOKEN, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenLabel, tokenReplaced, tokenRevoked, type TokenRecord, unrevoked, writeHookRotation } from './state.ts';
 
 export type SecretsClient = StackApi & Pick<KomodoClient, 'listUsers' | 'createApiKeyForServiceUser' | 'deleteApiKeyForServiceUser'>;
 
@@ -395,6 +395,8 @@ async function rotateToken(d: SecretsDeps, client: SecretsClient, t: Topology, x
 
   const before = await load();
   const oldId = readTokens(d.db)[x.id]?.current;
+  // до выпуска: падение посреди проверки не должно потерять напоминание
+  if (before[x.secret] && !oldId) tokenForeignPending(d.db, x.id);
   const issued = await hook('grant', before, 'issue').catch((e: unknown) => {
     if (!(e instanceof HookUnknownError)) throw e;
     throw new SecretError(502, 'outcome_unknown', `Исход неизвестен, прежний токен действует. В панели мог остаться токен с именем на "-${rotation}": удалите его там`);
@@ -419,7 +421,7 @@ async function rotateToken(d: SecretsDeps, client: SecretsClient, t: Topology, x
     throw new SecretError(502, 'rotate_failed', `Проверка на новом токене не прошла, прежний возвращён: ${checked.message ?? ''}`);
   }
   // новый действует: с этого места напоминание о чужом прежнем токене не зависит от исхода отзыва
-  const foreign = tokenReplaced(d.db, x.id, !!old && !oldId);
+  const foreign = tokenReplaced(d.db, x.id);
   const revoked = await load().then((s) => hook('grant', s, 'revoke', tokenCleanup(d.db, x.id, 'rest'))).catch((e: unknown) => ({ status: 'fail' as const, message: msg(e) }) as HookOutput);
   if (revoked.status !== 'ok') return `Новый токен действует, прежний не отозван: ${revoked.message ?? ''}. Повторите перевыпуск`;
   tokenRevoked(d.db, x.id, revoked.revoked);
