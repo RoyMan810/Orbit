@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import { ajvText } from './ajv.ts';
@@ -41,6 +42,9 @@ import { registerExport } from './export/routes.ts';
 import { registerSecrets } from './secrets/routes.ts';
 import { registerImport } from './import/routes.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
+
+// версия релиза живёт только в корневом package.json (в образе он лежит в /app)
+const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
 export async function buildApp(
   config: Config,
@@ -106,7 +110,7 @@ export async function buildApp(
 
   await registerSetup(app, config, db, wizard, registry);
 
-  app.get('/api/health', async () => ({ status: 'ok' }));
+  app.get('/api/health', async () => ({ status: 'ok', version }));
   app.get('/api/journal', async () => listJournal(db));
   app.get<{ Params: { id: string } }>('/api/procedures/:id', async (request, reply) => {
     const row = db.prepare('SELECT * FROM procedures WHERE id = ?').get(Number(request.params.id));

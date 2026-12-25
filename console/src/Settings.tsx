@@ -141,6 +141,8 @@ export function DeadmanField({ topology, onChange }: { topology: Topology; onCha
 export function Settings() {
   const d = useDraft();
   const top = d.topology;
+  const [version, setVersion] = useState('');
+  useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version), () => undefined), []);
   if (d.error) return <p role="alert">{d.error}</p>;
   if (!top) return <p>{text.loading}</p>;
   const m = top.monitoring ?? {};
@@ -184,6 +186,7 @@ export function Settings() {
         <Link href="/plan">{t.toPlan}</Link> {d.status}
       </p>
       <ExportSettings />
+      {version && <p><small>Orbit {version}</small></p>}
     </>
   );
 }
