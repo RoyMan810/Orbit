@@ -113,9 +113,12 @@ export interface HookChecks {
   signals?: { id: string; object: string; depends?: string[]; title: string; location?: string; ok: boolean; unchecked?: boolean; message: string }[];
 }
 const isTokenRef = (x: unknown) => !!x && typeof x === 'object' && str((x as TokenRef).id) && str((x as TokenRef).name);
+/** Секрет уходит в Variable Komodo и .env стека: перевод строки добавил бы чужую переменную, а [[ИМЯ]] подставило бы чужой секрет. */
+const validSecret = (x: unknown) => typeof x === 'string' && /^[\x20-\x7e]*$/.test(x) && !x.includes('[[');
 /** Поля выхода grant, install и wire (CR-48): проверяются до того, как ядро начнёт их записывать. */
 const validTokens = (o: HookOutput): boolean =>
-  (o.secret === undefined || str(o.secret)) &&
+  (o.secret === undefined || validSecret(o.secret)) &&
+  (o.secrets === undefined || (!!o.secrets && typeof o.secrets === 'object' && Object.values(o.secrets).every(validSecret))) &&
   (o.token === undefined || isTokenRef(o.token)) &&
   (o.also === undefined || (Array.isArray(o.also) && o.also.every(isTokenRef))) &&
   (o.tokens === undefined || (!!o.tokens && typeof o.tokens === 'object' && Object.values(o.tokens).every(isTokenRef))) &&

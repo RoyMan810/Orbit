@@ -31,6 +31,12 @@ function invalid(add: FirewallAddLine[], remove: string[][], sshFrom: (string | 
   return validPort(port) ? null : `порт SSH ${port}`;
 }
 
+/** Правило «от всех», которое открывает порт, доступный другому правилу Orbit только с части адресов (SSH, порт ноды). Порты приходят из панели. */
+const range = (p: PortOrRange) => (typeof p === 'number' ? [p, p] : p);
+const opensRestricted = (add: RuleLine[], desired: RuleLine[]) => add.flatMap((a) => (a.from !== null ? [] : desired
+  .filter((d) => d.from !== null && d.proto === a.proto && range(a.port)[0] <= range(d.port)[1] && range(d.port)[0] <= range(a.port)[1])
+  .map((d) => `${portText(a.port)}/${a.proto} (${a.tag}) откроет всем порт ${portText(d.port)}, доступный только с части адресов (${d.tag})`)));
+
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 
 /** Шаг файрвола сервера с manage или предупреждение, почему шага нет. Состояние не прочитано: шага нет, предупреждение (остальной план строится). */
@@ -104,6 +110,8 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
     ...foreign.map((r) => `- ${r.raw} (чужое правило)`),
     ...docker.diff,
   ].join('\n');
+  const opened = [...new Set(opensRestricted(add, f.desired))];
+  for (const o of opened) warnings.push(`файрвол сервера ${server}: правило ${o}`);
   const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(incomingChange ? ['default deny incoming'] : []), ...(outgoingChange ? ['default allow outgoing'] : []), ...(docker.change ? ['порты Docker'] : [])];
   return {
     step: {
@@ -114,7 +122,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
       summary: `Файрвол ${server}: ${parts.join(', ')}`,
       diff,
       restarts: [],
-      dangerous: !!docker.change || enabling || incomingChange || foreign.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
+      dangerous: !!docker.change || enabling || incomingChange || foreign.length > 0 || opened.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
       data: { install: !s.installed, add: addLines, remove: removeArgv, ssh_port, ssh_from, ...(docker.change ? { docker: docker.change } : {}) },
     },
     warnings,

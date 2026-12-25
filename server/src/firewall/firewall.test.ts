@@ -68,6 +68,16 @@ describe('шаг firewall.apply в плане', () => {
     expect(r.dangerous).toBe(true); // удаляется правило ssh
     expect((r.data!.remove as string[][])[0].slice(0, 4)).toEqual(['delete', 'allow', 'from', '192.168.56.1']);
   });
+  it('порт из панели открывает всем SSH или порт ноды: опасно, причина в предупреждении', () => {
+    const node: RuleLine = { port: 2222, proto: 'tcp', from: '198.51.100.8', tag: 'remnawave.node' };
+    const at = (port: RuleLine['port'], proto: RuleLine['proto'] = 'tcp') => plan({ main: info({ state: enabled, desired: [ssh, node, { port, proto, from: null, tag: 'remnawave.node' }] }) });
+    for (const port of [22, 2222, [2000, 3000]] as RuleLine['port'][]) {
+      const p = at(port);
+      expect(fwStep(p)!.dangerous).toBe(true);
+      expect(p.warnings!.join()).toContain('доступный только с части адресов');
+    }
+    for (const p of [at(443), at([20000, 50000]), at(22, 'udp')]) expect(fwStep(p)!.dangerous).toBe(false);
+  });
   it('чужое правило: удаляется только отмеченное и существующее, опасно', () => {
     const raw = "ufw allow 8099/tcp";
     const present = state().rules.find((r) => r.port === 8099)!;

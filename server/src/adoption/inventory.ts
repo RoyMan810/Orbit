@@ -127,8 +127,9 @@ export function parseInventory(raw: string): Inventory {
     for (const c of containers) if (c.image_id === image) c.repo_digests = (JSON.parse(digests) as string[] | null) ?? [];
   }
 
-  const dirs: Record<string, ProjectDir> = {};
-  const dirOf = (d: string) => (dirs[d] ??= { files: {}, dotenv: {}, git: null, git_error: false });
+  // без прототипа: имена приходят с сервера, ключ __proto__ испортил бы Object.prototype
+  const dirs: Record<string, ProjectDir> = Object.create(null) as Record<string, ProjectDir>;
+  const dirOf = (d: string) => (dirs[d] ??= { files: Object.create(null) as ProjectDir['files'], dotenv: Object.create(null) as ProjectDir['dotenv'], git: null, git_error: false });
   for (const line of s.files) {
     const [d, file, hash] = fields(line, 3);
     dirOf(d).files[file] = hash === '-' ? null : hash;
