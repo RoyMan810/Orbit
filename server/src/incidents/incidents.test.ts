@@ -376,6 +376,16 @@ describe('приёмники', () => {
     expect((await a.inject({ method: 'POST', url: '/hooks/komodo/bad', payload: '{}' })).statusCode).toBe(404);
   });
 
+  it('секрет проверяется до чтения тела; тело больше 64 КБ отклоняется', async () => {
+    const a = await app();
+    setHookSecret(db, 'komodo', 'good');
+    setHookSecret(db, 'gatus', 'good');
+    const payload = 'x'.repeat(70_000);
+    // 404, а не 413: до тела дело не дошло
+    for (const url of ['/hooks/komodo/bad', '/hooks/gatus/p1/bad']) expect((await a.inject({ method: 'POST', url, payload })).statusCode).toBe(404);
+    for (const url of ['/hooks/komodo/good', '/hooks/gatus/p1/good']) expect((await a.inject({ method: 'POST', url, payload })).statusCode).toBe(413);
+  });
+
   it('Komodo: стек создаёт сигнал, дубль игнорируется', async () => {
     const a = await app();
     setHookSecret(db, 'komodo', 's');
