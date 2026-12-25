@@ -156,7 +156,7 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
     const l = await client.executeTerminal(server, labelCommand(built), BACKUP_TERMINAL, LABEL_TIMEOUT_MS);
     const actual = l.exitCode === 0 ? l.lines.map((x) => x.replace(ANSI, '').trim()).filter((x) => /^[0-9a-f]{64}$/.test(x)).at(-1) : undefined;
     if (!actual?.startsWith(expected)) {
-      return fail(!actual ? 'стек backup не развёрнут на сервере или у образа нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для обновления образа', false, 'orbit_refused');
+      return fail(!actual ? 'стек backup не развёрнут на сервере, образ бэкапа не скачан или у него нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для обновления образа', false, 'orbit_refused');
     }
   } catch (e) {
     d.log.warn({ server, err: msg(e) }, 'бэкап: сервер недоступен, пропуск');

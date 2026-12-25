@@ -165,6 +165,10 @@ export function backupCommand(b: BuiltBackup): string {
   return `${check && `{ ${hostCommand(check, b.onController)}; } && `}cd ${q(b.runDirectory)} && docker compose -p ${q(b.project)} --env-file .env run --rm -T ${v} --entrypoint /usr/local/bin/orbit-backup backup-run ${b.job.mode} ${payload}`;
 }
 
-/** Команда чтения метки образа сервиса backup: stdout содержит значение orbit.backup.sha256. */
+/**
+ * Метка orbit.backup.sha256 образа, на который ссылается backup-run в compose сервера: именно его возьмёт `run` (pull_policy: never).
+ * У работающего контейнера backup читать нельзя: после неудачного деплоя он остаётся на прежнем образе, а compose уже новый.
+ * Образа нет на сервере: ненулевой код выхода.
+ */
 export const labelCommand = (b: Pick<BuiltBackup, 'runDirectory' | 'project'>) =>
-  `cd ${q(b.runDirectory)} && docker inspect -f '{{index .Config.Labels "orbit.backup.sha256"}}' $(docker compose -p ${q(b.project)} --env-file .env ps -q backup)`;
+  `cd ${q(b.runDirectory)} && img=$(docker compose -p ${q(b.project)} --env-file .env --profile run config --images backup-run) && docker image inspect -f '{{index .Config.Labels "orbit.backup.sha256"}}' "$img"`;

@@ -139,7 +139,8 @@ describe('сборка задания', () => {
     expect(cmd).toContain("-v '/var/backups/orbit:/archive' --entrypoint /usr/local/bin/orbit-backup backup-run run ");
     const payload = cmd.split(' ').at(-1)!;
     expect(JSON.parse(Buffer.from(payload, 'base64').toString())).toEqual(b.job);
-    expect(labelCommand(b)).toContain('orbit.backup.sha256');
+    // метка образа из compose (backup-run под профилем run), а не работающего контейнера
+    expect(labelCommand(b)).toContain("--profile run config --images backup-run) && docker image inspect -f");
   });
 });
 
@@ -202,7 +203,7 @@ describe('выполнение и планировщик', () => {
   /** Терминал: метка, затем итог; сервер "down" недоступен. */
   const terminal = (label: string, out = ok([result()])) => vi.fn(async (server: string, command: string) => {
     if (server === 'sub') throw new Error('agent offline');
-    return command.includes('docker inspect') ? ok([label]) : out;
+    return command.includes('docker image inspect') ? ok([label]) : out;
   });
 
   beforeEach(() => {
@@ -226,6 +227,17 @@ describe('выполнение и планировщик', () => {
     expect(db.prepare("SELECT payload FROM notify_queue WHERE kind = 'backup.failed'").get()).toMatchObject({ payload: expect.stringContaining('server_unreachable') });
     expect(exec.mock.calls.every((c) => (c as unknown[])[2] === 'orbit-backup')).toBe(true); // сверка и удаление идут в orbit-backup-check
     expect(queued()).toEqual(['backup.failed']); // успех без notify_success молчит
+  });
+
+  it.each([
+    ['образа из compose нет на сервере', { lines: ['Error response from daemon: No such image'], exitCode: 1 }, /образ бэкапа не скачан/],
+    ['метка другая', ok(['b'.repeat(64)]), /не совпадает с модулем/],
+  ])('%s: отказ до запуска', async (_name, answer, error) => {
+    const exec = vi.fn(async () => answer);
+    await startBackup(deps(exec), 'main', 'manual', 'a').done;
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(procs()).toEqual([{ status: 'failed', error: expect.stringMatching(error) }]);
+    expect(db.prepare("SELECT payload FROM notify_queue WHERE kind = 'backup.failed'").get()).toMatchObject({ payload: expect.stringContaining('orbit_refused') });
   });
 
   it('планировщик перечитывает расписание из применённой топологии без перезапуска', async () => {
@@ -256,7 +268,7 @@ describe('выполнение и планировщик', () => {
   it('метка не совпала: запуск отменён с причиной, бэкап не стартовал', async () => {
     const exec = terminal('f'.repeat(64));
     await runScheduledBackups(deps(exec), new Date(2026, 11, 17, 3, 0));
-    expect(exec.mock.calls.some((c) => !(c[1] as string).includes('docker inspect') && (c[0] === 'main'))).toBe(false);
+    expect(exec.mock.calls.some((c) => !(c[1] as string).includes('docker image inspect') && (c[0] === 'main'))).toBe(false);
     expect(procs().some((p) => /не совпадает/.test(p.error ?? ''))).toBe(true);
     expect(db.prepare('SELECT COUNT(*) AS n FROM backups').get()).toEqual({ n: 0 });
   });
@@ -309,7 +321,7 @@ describe('выполнение и планировщик', () => {
     setApplied(t);
     db.prepare("INSERT INTO backups (server, scope, level, file, created_at) VALUES ('main', 'service', 'daily', 'main-svc-daily-20261216T030000Z.tar.gz.age', 'x')").run();
     const exec = vi.fn(async (_s: string, command: string) => {
-      if (command.includes('docker inspect')) return ok([label]);
+      if (command.includes('docker image inspect')) return ok([label]);
       // поля: файл, размер, mtime, время сервера; последний файл ещё пишется (моложе 120 с) и не записывается
       if (command.includes('stat -c')) return ok(['main-svc-daily-20261216T030000Z.tar.gz.age 10 1000 9000', 'main-svc-manual-20261217T030000Z.tar.gz.age 4096 1000 9000', 'main-ctl-daily-20261217T030000Z.tar.gz.age 77 1000 9000', 'main-evil.tar.gz.age 5 1000 9000', 'other-svc-daily-20261217T030000Z.tar.gz.age 1 1000 9000', 'main-svc-weekly-20261217T040000Z.tar.gz.age 50 8950 9000']);
       return ok([result()], null); // маркера кода нет
@@ -381,7 +393,7 @@ describe('выполнение и планировщик', () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const exec = vi.fn(async (_s: string, command: string) => {
-      if (command.includes('docker inspect')) return ok([label]);
+      if (command.includes('docker image inspect')) return ok([label]);
       await gate;
       return ok([result()]);
     });
@@ -430,7 +442,7 @@ describe('выполнение и планировщик', () => {
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
       const exec = vi.fn(async (_s: string, command: string) => {
-        if (command.includes('docker inspect')) return ok([label]);
+        if (command.includes('docker image inspect')) return ok([label]);
         await gate;
         return ok([result()]);
       });
