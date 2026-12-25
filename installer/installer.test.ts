@@ -16,6 +16,14 @@ describe('installer', () => {
     execFileSync('bash', ['-n', join(dir, 'install.sh')]);
   });
 
+  it('UFW включён без правила для 443: подсказка перед ссылкой на мастер, правила не меняются', () => {
+    const script = readFileSync(join(dir, 'install.sh'), 'utf8');
+    const i = script.indexOf('UFW_STATUS=$(LC_ALL=C LANGUAGE=C ufw status');
+    expect(i).toBeGreaterThan(0);
+    expect(script.indexOf('Готово. Мастер Orbit')).toBeGreaterThan(i);
+    expect(script).not.toMatch(/^\s*ufw (allow|enable|delete)/m);
+  });
+
   it('все ports: в шаблонах compose начинаются с 127.0.0.1', () => {
     for (const name of readdirSync(templates).filter((n) => n.endsWith('.compose.yaml'))) {
       const lines = read(name).split('\n');

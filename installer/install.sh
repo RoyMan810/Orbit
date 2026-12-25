@@ -399,6 +399,13 @@ touch "$ROOT/.orbit-installed"
 
 if [ "$OWN_INGRESS" = 0 ] && [ -z "$INSTALLED" ]; then print_snippet; fi
 
+# правила UFW здесь не меняются: ими управляет администратор, позже план Orbit
+UFW_STATUS=$(LC_ALL=C LANGUAGE=C ufw status 2>/dev/null || true)
+if grep -q '^Status: active' <<<"$UFW_STATUS" && ! grep -qE '^(443|443/tcp|80,443/tcp|Nginx (Full|HTTPS)|WWW (Full|Secure)) ' <<<"$UFW_STATUS"; then
+  printf '\nВнимание: UFW включён, а правила для порта 443 нет: мастер не откроется. Разрешите свой адрес:\n'
+  for a in ${ADMIN_ALLOW//,/ }; do printf '  ufw allow proto tcp from %s to any port 443\n' "$a"; done
+fi
+
 cat <<TXT
 
 Готово. Мастер Orbit (код во фрагменте URL, в access.log не попадает):
