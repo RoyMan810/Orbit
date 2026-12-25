@@ -52,7 +52,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 
 1. Считайте сервер скомпрометированным. На нём работает агент Komodo с полным доступом к этому серверу.
 2. Уберите сервер из топологии («Топология», «Убрать сервер») и примените план. Остановите агент на сервере (служба `periphery`), если он ещё на связи.
-3. Смените секреты, которые были на этом сервере: ключ нод `SECRET_KEY` и пароли баз на нём, API-токен панели и токен страницы подписки, если они там работали, ключ бота, если бот там. Порядок и последствия — в [docs/secrets.md](docs/secrets.md).
+3. Смените секреты, которые были на этом сервере: ключ нод `SECRET_KEY` и пароли баз на нём, API-токен панели и токен страницы подписки, если они там работали, ключ бота, если бот там. Порядок и последствия — в [docs/secrets.md](docs/secrets.md). Если на сервере делались бэкапы, замените ключ бэкапов («Настройки» → «Заменить ключ»): туда мог попасть служебный ключ. Он открывает копии сервисов всех серверов, но не копии контроллера.
 4. Проверьте правила UFW и журнал сервера. Новый агент подключается только новой командой из интерфейса.
 5. Если сервер был точкой наблюдения, назначьте другую точку в топологии: Orbit должен проверять сервисы с другого адреса.
 
@@ -110,6 +110,6 @@ Act quickly. Secret rotation is described in [docs/secrets.md](docs/secrets.md) 
 
 1. Treat the server as compromised. It runs a Komodo agent with full access to that server.
 2. Remove the server from the topology ("Topology", "Remove server") and apply the plan. Stop the agent on the server (the `periphery` service) if it is still connected.
-3. Rotate the secrets that were on this server: the node key `SECRET_KEY` and the database passwords on it, the panel API token and the Subscription Page token if they were used there, the bot key if the bot runs there. The order and the effects are in [docs/secrets.md](docs/secrets.md).
+3. Rotate the secrets that were on this server: the node key `SECRET_KEY` and the database passwords on it, the panel API token and the Subscription Page token if they were used there, the bot key if the bot runs there. The order and the effects are in [docs/secrets.md](docs/secrets.md). If the server made backups, replace the backup key ("Settings"): the service key may have been exposed there. It opens the service copies of all servers, but not the controller copies.
 4. Check the UFW rules and the server journal. A new agent connects only with a new command from the interface.
 5. If the server was a monitoring point, assign another monitoring point in the topology, so that Orbit checks services from another address.
