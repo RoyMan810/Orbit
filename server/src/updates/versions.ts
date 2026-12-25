@@ -143,8 +143,11 @@ export function compareSemver(a: string, b: string): number | null {
   }
   return p.length - q.length;
 }
-/** Тег образа, который можно сравнивать: X.Y.Z, в том числе предварительный. Суффикс варианта образа (7.4.1-alpine) не предварительная версия. */
-const comparable = (t: string) => /^v?\d+\.\d+\.\d+(-(dev|alpha|beta|pre|rc)(\.?\d+)*)?$/.test(t);
+/**
+ * Тег образа, который можно сравнивать: X.Y.Z, -dev или предварительная версия с номером отдельным полем (-rc.N). Прочие суффиксы
+ * (вариант образа 7.4.1-alpine, -rc10 без точки: по SemVer он старше -rc2) несравнимы, как раньше.
+ */
+const comparable = (t: string) => /^v?\d+\.\d+\.\d+(-(dev|(dev|alpha|beta|pre|rc)\.\d+))?$/.test(t);
 /** a старше b; прочие теги сравнить нельзя: false. */
 export const isOlder = (a: string, b: string) => comparable(a) && comparable(b) && compareSemver(a, b)! < 0;
 
