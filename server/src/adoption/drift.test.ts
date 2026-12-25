@@ -15,6 +15,7 @@ import { startDriftChecker } from './drift-check.ts';
 import { acceptDrift, driftOf, fillBaseline, noteEnv, noteFirewall, type DriftItem, type ServerDrift } from './drift.ts';
 import { OVERRIDE, readAdoptedEnv, readAdoptedPins, readDiscovered, writeAdoptedEnv, writeAdoptedPin, writeDiscovered } from './stacks.ts';
 import { overrideFile } from './version.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const modulesDir = resolve(import.meta.dirname, '../../../modules');
 const registry = loadModules(modulesDir);
@@ -53,9 +54,9 @@ beforeEach(async () => {
   k.api.listServers.mockImplementation(async () => [{ id: 'id-main', name: 'main', info: { state: 'Ok' } }]);
   db = openDb(':memory:');
   secretsDir = mkdtempSync(join(tmpdir(), 'orbit-drift-'));
-  const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+  const komodo = komodoStub();
   app = await buildApp({ ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), adminAllow: ['198.51.100.7'], modulesDir, secretsDir }, db, komodo as never, () => k.api as never);
-  cookie = `orbit_session=${(await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } })).cookies[0].value}`;
+  cookie = await loginCookie(app);
   apply(topo());
 });
 afterEach(async () => { await app.close(); rmSync(secretsDir, { recursive: true, force: true }); });

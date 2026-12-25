@@ -8,6 +8,7 @@ import { KomodoError } from '../komodo/client.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { singleServer } from '../../test/topology-fixtures.ts';
 import type { Topology } from '../topology/types.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const config = {
   ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
@@ -39,15 +40,11 @@ const applyNow = async (confirm = false) => {
 
 const start = async (cfg = config) => {
   k = fakeKomodo();
-  const komodo = {
-    loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
-    completeTotpLogin: vi.fn(),
-    getUser: vi.fn().mockResolvedValue({ username: 'admin' }),
-  };
+  const komodo = komodoStub();
   db = openDb(':memory:');
   app = await buildApp(cfg, db, komodo as never, () => k.api as never);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-  cookie = `orbit_session=${login.cookies[0].value}`;
+  const login = await loginCookie(app);
+  cookie = login;
 };
 beforeEach(() => start());
 afterEach(() => app.close());

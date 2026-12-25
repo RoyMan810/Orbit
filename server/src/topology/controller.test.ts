@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { buildApp } from '../app.ts';
 import { renderControllerGatus } from '../cli/render-controller-gatus.ts';
 import { renderControllerIngress } from '../cli/render-controller-ingress.ts';
@@ -13,6 +13,7 @@ import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { buildPlan, fetchKomodoState } from '../plan/plan.ts';
 import { controllerTopology, ensureControllerDraft, type ControllerOptions } from './controller.ts';
 import { validateTopology } from './validate.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const modulesDir = resolve(import.meta.dirname, '../../../modules');
 const opts: ControllerOptions = { serverName: 'orbit-ctl', orbitDomain: 'orbit.lab.internal', komodoDomain: 'komodo.lab.internal', adminAllow: ['203.0.113.5', '10.0.0.0/8'], certMode: 'acme_http01', acmeEmail: 'a@example.com', acmeServer: 'letsencrypt_test' };
@@ -112,10 +113,10 @@ describe('черновик контроллера', () => {
 
   it('GET /api/draft при первом обращении отдаёт топологию контроллера с адресами администратора', async () => {
     const config = { ...loadConfig(env), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir, adminAllow: ['198.51.100.7'] };
-    const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+    const komodo = komodoStub();
     const app = await buildApp(config, openDb(':memory:'), komodo as never, () => ({}) as never);
-    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' }, headers: { origin: 'https://orbit.lab.internal' } });
-    const r = await app.inject({ url: '/api/draft', headers: { cookie: `orbit_session=${login.cookies[0].value}` } });
+    const login = await loginCookie(app, 'admin', { origin: 'https://orbit.lab.internal' });
+    const r = await app.inject({ url: '/api/draft', headers: { cookie: login } });
     expect(r.json().issues).toEqual([]);
     expect(r.json().topology).toMatchObject({
       servers: [{ id: 'orbit-ctl', roles: ['controller', 'ingress', 'monitoring'], ingress: 'nginx' }],

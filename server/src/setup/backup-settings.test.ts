@@ -1,11 +1,12 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { getSetting } from './index.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 let dir: string;
 let db: Db;
@@ -17,10 +18,10 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'orbit-bset-'));
   db = openDb(':memory:');
   const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd(), secretsDir: dir };
-  const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+  const komodo = komodoStub();
   app = await buildApp(config, db, komodo as never);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-  cookie = `orbit_session=${login.cookies[0].value}`;
+  const login = await loginCookie(app);
+  cookie = login;
 });
 afterEach(async () => {
   await app.close();

@@ -264,7 +264,7 @@ fi
 # ---------------------------------------------------------------- каталоги и секреты
 log "Подготовка каталогов и секретов в $ROOT"
 mkdir -p "$ROOT/komodo/secrets" "$ROOT/orbit/secrets" "$ROOT/orbit/data" /etc/komodo/backups
-chmod 700 "$ROOT/komodo/secrets" "$ROOT/orbit/secrets"
+chmod 700 "$ROOT/komodo/secrets" "$ROOT/orbit/secrets" "$ROOT/orbit/data"
 
 DB_PASSWORD=$(secret "$ROOT/komodo/secrets/db-password")
 WEBHOOK_SECRET=$(secret "$ROOT/komodo/secrets/webhook-secret")

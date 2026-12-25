@@ -6,7 +6,7 @@ import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
 import { adopt, firewall, grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
-import { PanelClient, redactInbound } from '../hooks/lib/panel.ts';
+import { fetchSubscription, PanelClient, redactInbound } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
 
@@ -245,6 +245,24 @@ describe('node', () => {
     };
     expect(await client(users, 250).listUsernames('t')).toMatchObject({ complete: true, names: { length: 250 } });
     expect(await client(users, 300).listUsernames('t')).toMatchObject({ complete: false, names: { length: 250 } });
+  });
+});
+
+describe('перенаправления панели и подписки', () => {
+  const calls: (string | undefined)[] = [];
+  const deps = {
+    fetch: (async (url: string, init: RequestInit) => {
+      calls.push(init.redirect);
+      return url.endsWith('/api/auth/status') ? new Response('{}') : new Response(null, { status: 302, headers: { location: 'https://evil.test' } });
+    }) as typeof fetch,
+    sleep: async () => {},
+    now: () => new Date(),
+  };
+
+  it('не выполняются: понятная ошибка панели, код 3xx у подписки', async () => {
+    await expect(new PanelClient(['https://p'], deps).login('a', 'b')).rejects.toThrow(/HTTP 302: панель ответила перенаправлением/);
+    expect((await fetchSubscription(deps, 'https://s/x', 'ua')).status).toBe(302);
+    expect(new Set(calls)).toEqual(new Set(['manual']));
   });
 });
 

@@ -1,6 +1,6 @@
 // Приёмники событий (ТЗ 4.2) и API инцидентов для Console.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
@@ -10,6 +10,7 @@ import { adoptedStackName, appliedTopology, isAdopted, type Topology } from '../
 import { linksState } from '../monitoring/state.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
+const HOOK_BODY_LIMIT = 64 * 1024;
 const sha = (v: string) => createHash('sha256').update(v).digest();
 
 export function setHookSecret(db: Db, source: 'gatus' | 'komodo', value: string): void {
@@ -109,8 +110,15 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
       }
     }
 
-    s.post<{ Params: { point: string; secret: string }; Body: string }>('/hooks/gatus/:point/:secret', async (req, reply) => {
-      if (!hookSecretAccepted(db, 'gatus', req.params.secret)) return reply.code(404).send();
+    // секрет проверяется до чтения тела; тела Gatus это сотни байт, алерты Komodo единицы килобайт
+    const guard = (source: 'gatus' | 'komodo') => ({
+      bodyLimit: HOOK_BODY_LIMIT,
+      onRequest: async (req: FastifyRequest, reply: FastifyReply) => {
+        if (!hookSecretAccepted(db, source, (req.params as { secret: string }).secret)) return reply.code(404).send();
+      },
+    });
+
+    s.post<{ Params: { point: string; secret: string }; Body: string }>('/hooks/gatus/:point/:secret', guard('gatus'), async (req, reply) => {
       const body = typeof req.body === 'string' ? req.body : '';
       const e = parseLoose(body);
       const state = e.state === 'TRIGGERED' || e.state === 'RESOLVED' ? e.state : null;
@@ -122,8 +130,7 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
       return { ok: true };
     });
 
-    s.post<{ Params: { secret: string }; Body: string }>('/hooks/komodo/:secret', async (req, reply) => {
-      if (!hookSecretAccepted(db, 'komodo', req.params.secret)) return reply.code(404).send();
+    s.post<{ Params: { secret: string }; Body: string }>('/hooks/komodo/:secret', guard('komodo'), async (req) => {
       const body = typeof req.body === 'string' ? req.body : '';
       const a = parseLoose(body) as KomodoAlert;
       ingest('komodo', komodoDedupKey(a), body, () => recordKomodo(db, ctxFromDb(db, registry, now()), a), req.log);

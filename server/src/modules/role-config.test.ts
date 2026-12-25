@@ -10,6 +10,7 @@ import { emptyTopology, type Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { loadModules } from './registry.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const modulesDir = resolve(import.meta.dirname, '../../test/fixtures/modules-cfg');
 const reg = loadModules(modulesDir);
@@ -84,7 +85,7 @@ describe('hook_secrets: wire сохраняет секрет сразу', () => 
 
   beforeEach(async () => {
     k = fakeKomodo();
-    const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+    const komodo = komodoStub();
     db = openDb(':memory:');
     const config = {
       ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
@@ -94,8 +95,8 @@ describe('hook_secrets: wire сохраняет секрет сразу', () => 
       adminAllow: ['198.51.100.7'],
     };
     app = await buildApp(config, db, komodo as never, () => k.api as never);
-    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-    cookie = `orbit_session=${login.cookies[0].value}`;
+    const login = await loginCookie(app);
+    cookie = login;
   });
   afterEach(() => app.close());
 

@@ -10,6 +10,7 @@ import { startDeadman } from './deadman.ts';
 import { enqueue, startNotifier } from './queue.ts';
 import { failedTopics } from './topics.ts';
 import { esc, formatDuration, formatMessage } from './texts.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const TOKEN = `123456789:${'A'.repeat(35)}`; // из частей: secretlint принимает цельную заглушку за настоящий токен
 const json = (body: object, status = 200) => new Response(JSON.stringify(body), { status });
@@ -331,10 +332,10 @@ describe('API настроек', () => {
     client = { createVariable: vi.fn().mockResolvedValue({}), getVariable: vi.fn(), updateVariableValue: vi.fn() };
     db = openDb(':memory:');
     const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd(), secretsDir: dir };
-    const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), completeTotpLogin: vi.fn(), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+    const komodo = komodoStub();
     app = await buildApp(config, db, komodo as never, undefined, { fetch: fetchMock, client: () => client } as never);
-    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-    cookie = `orbit_session=${login.cookies[0].value}`;
+    const login = await loginCookie(app);
+    cookie = login;
   });
   afterEach(async () => {
     await app.close();

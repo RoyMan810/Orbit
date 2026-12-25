@@ -374,5 +374,9 @@ export async function buildImportCandidate(input: { file: Topology; draft: Topol
   }
   const gone = applied ? replacedByImport(applied, topology) : [];
   if (gone.length) warnings.push(`Относительно применённой топологии будет удалено или заменено: ${gone.join(', ')}.`);
+  // файрвол и ingress откроют Orbit и Komodo всем серверам топологии: незнакомые адреса называются до применения
+  const known = new Set((applied ?? draft).servers.map((s) => s.address));
+  const fresh = [...new Set(topology.servers.flatMap((s) => (s.address && !known.has(s.address) ? [s.address] : [])))];
+  if (fresh.length) warnings.push(`После применения доступ к Orbit и Komodo откроется новым адресам серверов: ${fresh.join(', ')}. Проверьте, что это ваши серверы.`);
   return { topology, errors, secrets, warnings: [...rollback, ...warnings], deferred, adopted, choose };
 }

@@ -1,10 +1,11 @@
 import { resolve } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { singleServer } from '../../test/topology-fixtures.ts';
 import { emptyTopology } from './types.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const config = {
   ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
@@ -20,15 +21,11 @@ let cookie = '';
 const send = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
 
 beforeEach(async () => {
-  const komodo = {
-    loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
-    completeTotpLogin: vi.fn(),
-    getUser: vi.fn().mockResolvedValue({ username: 'admin' }),
-  };
+  const komodo = komodoStub();
   db = openDb(':memory:');
   app = await buildApp(config, db, komodo as never, () => ({}) as never);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-  cookie = `orbit_session=${login.cookies[0].value}`;
+  const login = await loginCookie(app);
+  cookie = login;
 });
 
 describe('/api/draft', () => {
@@ -76,11 +73,11 @@ describe('/api/modules', () => {
   });
 
   it('роль отдаёт config_schema (форма параметров роли в консоли)', async () => {
-    const komodo = { loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }), getUser: vi.fn().mockResolvedValue({ username: 'admin' }) };
+    const komodo = komodoStub();
     const cfgApp = await buildApp({ ...config, modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules-cfg') }, openDb(':memory:'), komodo as never, () => ({}) as never);
-    const login = await cfgApp.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
+    const login = await loginCookie(cfgApp);
     const get = async (a: typeof cfgApp, c: string) => (await a.inject({ method: 'GET', url: '/api/modules', headers: { cookie: c } })).json() as { roles: { name: string; config_schema: { properties: object } | null }[] }[];
-    const list = await get(cfgApp, `orbit_session=${login.cookies[0].value}`);
+    const list = await get(cfgApp, login);
     expect(list[0].roles[0].config_schema?.properties).toHaveProperty('node_port');
     // роль без схемы даёт null
     expect((await get(app, cookie)).flatMap((m) => m.roles).find((r) => r.name === 'dummy-web')?.config_schema).toBeNull();

@@ -5,6 +5,7 @@ import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { KomodoError } from '../komodo/client.ts';
 import { singleServer } from '../../test/topology-fixtures.ts';
+import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const config = {
   ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
@@ -28,15 +29,11 @@ const get = () => app.inject({ method: 'GET', url: '/api/draft', headers: { cook
 
 beforeEach(async () => {
   client = { createVariable: vi.fn().mockResolvedValue({}), updateVariableValue: vi.fn().mockResolvedValue({}), getVariable: vi.fn().mockRejectedValue(new KomodoError('/read', 500, 'no variable found with given name')) };
-  const komodo = {
-    loginLocalUser: vi.fn().mockResolvedValue({ type: 'jwt', jwt: 'JWT' }),
-    completeTotpLogin: vi.fn(),
-    getUser: vi.fn().mockResolvedValue({ username: 'admin' }),
-  };
+  const komodo = komodoStub();
   db = openDb(':memory:');
   app = await buildApp(config, db, komodo as never, () => client as never);
-  const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'pw' } });
-  cookie = `orbit_session=${login.cookies[0].value}`;
+  const login = await loginCookie(app);
+  cookie = login;
 });
 
 describe('PUT /api/draft: секреты writeOnly', () => {
