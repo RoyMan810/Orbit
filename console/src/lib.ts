@@ -770,3 +770,48 @@ export function rotateSuccess(body: unknown, lost: string): RotateOutcome {
 
 /** Заголовок исхода перед сообщением, если сообщение само с него не начинается; в конце всегда точка. */
 export const labelled = (label: string, message: string): string => (message.startsWith(label) ? message : `${label}. ${message}`).replace(/[^.!?]$/, '$&.');
+
+// ---------------------------------------------------------------- обновление самого Orbit (ADR 0009)
+export interface OrbitState {
+  image: string | null; version: string; status: 'current' | 'update_available' | 'unknown'; checked_at: string | null; error: string | null;
+  available: null | { version: string; prerelease: boolean; signed: boolean; commit: string | null; image: string | null; modules: string[]; url: string };
+}
+export type OrbitKind = 'never' | 'failed' | 'unsigned' | 'available' | 'current';
+
+/** Что сказать о новой версии Orbit и можно ли её ставить: offer только у подписанного релиза после удачной проверки. */
+export function orbitReleaseView(o: OrbitState): { kind: OrbitKind; text: string; offer: string | null } {
+  const t = text.updates.ctl.release;
+  const a = o.available;
+  const no = (kind: OrbitKind, msg: string) => ({ kind, text: msg, offer: null });
+  if (!o.checked_at) return no('never', t.never);
+  // неподписанный релиз приходит вместе с ошибкой проверки: это отдельный случай, а не «не проверено»
+  if (a && !a.signed) return no('unsigned', t.unsigned(a.version, o.error));
+  if (o.status === 'unknown') return no('failed', t.failed(o.error, a?.version ?? null));
+  if (o.status === 'update_available' && a) return { kind: 'available', text: t.available(a.version), offer: a.version };
+  return no('current', t.current);
+}
+
+/** Образ из файла без подписи релиза ставится только с отдельным согласием. */
+export const needsUnsignedOk = (img: { signed?: boolean } | undefined): boolean => !!img && img.signed !== true;
+
+/** Можно ли строить план из выбранных Komodo и загруженного образа. */
+export function canPlanController(f: { komodo: boolean; needUnverified: boolean; unverifiedOk: boolean; image: { signed?: boolean } | undefined; unsignedOk: boolean }): boolean {
+  if (!f.komodo && !f.image) return false;
+  return (!f.needUnverified || f.unverifiedOk) && (!needsUnsignedOk(f.image) || f.unsignedOk);
+}
+
+/**
+ * Ошибка запуска обновления: ясный отказ сервера или неизвестный исход. Обрыв связи и ответ 5xx не от Orbit (без кода) не значат,
+ * что обновление не началось. 502 с кодом Orbit (komodo_unavailable, launch_failed) это отказ до запуска.
+ */
+export const updateOutcome = (status: number | undefined, code: unknown): 'refused' | 'unknown' =>
+  status !== undefined && (status < 500 || (status === 502 && typeof code === 'string')) ? 'refused' : 'unknown';
+
+export const isImageFile = (name: string): boolean => /\.(tar|tar\.gz|tgz)$/i.test(name);
+
+/** Адрес исходников этой версии (AGPL): у релиза есть тег v<версия>, у сборки -dev тега нет. */
+export const sourceRef = (version: string): { code: string; license: string } => {
+  const repo = 'https://github.com/RoyMan810/Orbit';
+  const tag = version && !version.endsWith('-dev') ? `v${version}` : null;
+  return { code: tag ? `${repo}/tree/${tag}` : repo, license: `${repo}/blob/${tag ?? 'main'}/LICENSE` };
+};
