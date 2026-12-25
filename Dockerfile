@@ -31,6 +31,8 @@ COPY server server
 COPY modules modules
 # проверенные версии контроллера (updates/controller.ts)
 COPY installer/compat.yaml installer/compat.yaml
+# compose Orbit рендерит сам образ (установщик и обновление контроллера)
+COPY installer/templates/orbit.compose.yaml installer/templates/orbit.compose.yaml
 COPY --from=build /app/console/dist console/dist
 RUN mkdir /data && chown 10001:10001 /data
 USER 10001:10001
