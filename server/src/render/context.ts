@@ -43,7 +43,7 @@ export interface RenderContext {
   /** Уровень управления принятой ролью; null: роль развернул Orbit. */
   adopted: 'observe' | 'manage' | null;
   /** Параметры модуля из topology.modules[id].config с подставленными default схемы (секретов там нет). */
-  module: { id: string; version: string; /** Каталог модуля на диске (для helper file_sha256). */ dir: string; config: Record<string, unknown> };
+  module: { id: string; version: string; /** Каталог модуля на диске (для helper orbit_image). */ dir: string; config: Record<string, unknown> };
   /** Параметры этого экземпляра роли (servers[].role_config.<роль>) с подставленными default схемы роли; без схемы {}. */
   role_config: Record<string, unknown>;
   /** Для каждой известной роли (ядра и всех модулей): на каких серверах топологии она стоит. Пусто, если не размещена: `{{#if placed_roles.[subscription-page]}}`. */

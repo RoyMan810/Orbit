@@ -1,7 +1,3 @@
 services:
   backup:
-    image: orbit-backup:{{slice (file_sha256 'templates/compose.yaml.hbs') 0 12}}
-    build:
-      context: .
-      labels:
-        orbit.backup.sha256: {{file_sha256 'templates/compose.yaml.hbs'}}
+    image: ghcr.io/royman810/orbit-backup:0123456789ab@sha256:0000000000000000000000000000000000000000000000000000000000000000

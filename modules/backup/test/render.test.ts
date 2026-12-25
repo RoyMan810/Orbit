@@ -11,14 +11,14 @@ const modDir = resolve(import.meta.dirname, '..');
 const modulesDir = resolve(modDir, '..');
 
 describe('backup: стек', () => {
-  it('golden: compose, environment, метка и тег от хеша Dockerfile и скрипта', () => {
+  it('golden: compose, environment, опубликованный образ по digest, в стеке только compose', () => {
     const root = mkdtempSync(join(tmpdir(), 'orbit-backup-'));
     cpSync(modDir, join(root, 'backup'), { recursive: true });
     const registry = loadModules(root);
     const t = { ...emptyTopology(['198.51.100.7']), servers: [{ id: 'main', address: '203.0.113.10', roles: ['backup'] }], modules: { backup: { config: {} } } };
     const st = renderRole(t, registry, 'main', 'backup')!;
     expectGolden(join(modDir, 'test/golden'), { 'compose.yaml': st.files.find((f) => f.path === 'compose.yaml')!.contents, 'environment.txt': `${st.environment}\n` });
-    expect(st.files.map((f) => f.path)).toEqual(['compose.yaml', 'Dockerfile', 'orbit-backup.sh']);
+    expect(st.files.map((f) => f.path)).toEqual(['compose.yaml']);
   });
 });
 

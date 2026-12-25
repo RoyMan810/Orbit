@@ -75,11 +75,14 @@ export async function serviceClient(d: Pick<BackupDeps, 'config' | 'makeClient'>
   return (d.makeClient ?? ((x) => new KomodoClient({ baseUrl: d.config.komodoUrl, auth: { type: 'apiKey', apiKey: x.key, apiSecret: x.secret } })))(k);
 }
 
-/** Метка orbit.backup.sha256, которую рендер модуля backup ставит в compose сервера. */
+/**
+ * Тег образа бэкапа из compose сервера: 12 знаков sha256 исходников, с них начинается метка orbit.backup.sha256 образа
+ * (и опубликованного, и собранного на сервере прежними версиями Orbit).
+ */
 export function expectedLabel(t: Topology, registry: ModuleRegistry, server: string): string | undefined {
   const st = renderRole(t, registry, server, 'backup');
   for (const f of st?.files ?? []) {
-    const m = /orbit\.backup\.sha256:\s*"?([0-9a-f]{64})/.exec(f.contents);
+    const m = /orbit-backup:([0-9a-f]{12})@/.exec(f.contents);
     if (m) return m[1];
   }
   return undefined;
@@ -145,13 +148,13 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
     if (scope === 'controller') return fail(`Отказ Orbit: ${msg(e)}`, false, 'orbit_refused');
     throw e;
   }
-  if (!expected) return fail('Отказ Orbit: у стека backup нет метки образа orbit.backup.sha256 (проверьте шаблон модуля)', false, 'orbit_refused');
+  if (!expected) return fail('Отказ Orbit: у стека backup нет образа orbit-backup с тегом (проверьте шаблон модуля)', false, 'orbit_refused');
   try {
-    // метка образа: расхождение значит, что образ собран из других файлов; пересборку делает план
+    // метка образа: расхождение значит, что на сервере другой образ; нужный скачивает применение плана
     const l = await client.executeTerminal(server, labelCommand(built), BACKUP_TERMINAL, LABEL_TIMEOUT_MS);
     const actual = l.exitCode === 0 ? l.lines.map((x) => x.replace(ANSI, '').trim()).filter((x) => /^[0-9a-f]{64}$/.test(x)).at(-1) : undefined;
-    if (actual !== expected) {
-      return fail(!actual ? 'стек backup не развёрнут на сервере или у образа нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для пересборки', false, 'orbit_refused');
+    if (!actual?.startsWith(expected)) {
+      return fail(!actual ? 'стек backup не развёрнут на сервере или у образа нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для обновления образа', false, 'orbit_refused');
     }
   } catch (e) {
     d.log.warn({ server, err: msg(e) }, 'бэкап: сервер недоступен, пропуск');

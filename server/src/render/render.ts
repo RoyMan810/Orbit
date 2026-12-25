@@ -1,8 +1,8 @@
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { shellQuote } from '../util.ts';
 import Handlebars from 'handlebars';
+import { parse } from 'yaml';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { isAdopted, type Topology } from '../topology/types.ts';
 import { buildContext, effectiveRoles, placedRoles, variableName } from './context.ts';
@@ -71,14 +71,14 @@ const hbs = Handlebars.create();
 // base64 для многострочных значений в pre_deploy: команда сворачивается в одну строку
 hbs.registerHelper('b64', (v: unknown) => Buffer.from(String(v), 'utf8').toString('base64'));
 hbs.registerHelper('sh', (v: unknown) => shellQuote(String(v)));
-// sha256 содержимого файлов модуля (пути от каталога модуля, между файлами байт 0): метка и тег образа, собираемого на сервере
-hbs.registerHelper('file_sha256', (...args: unknown[]) => {
-  const opts = args.pop() as { data: { root: { module: { dir: string } } } };
-  const h = createHash('sha256');
-  for (const rel of args) h.update(readFileSync(join(opts.data.root.module.dir, String(rel)))).update('\0');
-  return h.digest('hex');
+// образ, публикуемый Orbit (проба, бэкап): строка образ:тег@digest из orbit_images в images.lock модуля.
+// Отдельно от images: версию задаёт релиз Orbit, в обновления, ревизии и экспорт он не входит.
+hbs.registerHelper('orbit_image', (name: unknown, opts: { data: { root: { module: { dir: string } } } }) => {
+  const lock = parse(readFileSync(join(opts.data.root.module.dir, 'images.lock'), 'utf8')) as { orbit_images?: Record<string, string> };
+  const ref = lock.orbit_images?.[String(name)];
+  if (!ref) throw new Error(`в images.lock нет orbit_images.${String(name)}`);
+  return ref;
 });
-hbs.registerHelper('slice', (v: unknown, from: number, to: number) => String(v).slice(from, to));
 hbs.registerHelper('eq', (a: unknown, b: unknown) => a === b);
 
 /** null: у роли нет стека (встроенные роли и роли без stack). */

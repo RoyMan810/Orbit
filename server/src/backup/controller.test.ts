@@ -116,7 +116,7 @@ describe('запуск контроллера', () => {
   };
 
   it('API run со scope ctl: снимок есть во время команды и удалён после, обрыв = исход неизвестен', async () => {
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     let during = false;
     const exec = vi.fn(async (_s: string, c: string) => {
       if (c.includes('docker inspect')) return { lines: [label], exitCode: 0 };
@@ -140,7 +140,7 @@ describe('запуск контроллера', () => {
     expect((await a.inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main', scope: 'x' } })).statusCode).toBe(400);
   });
   it('образ km в задании берётся по фактической версии Core из GetVersion', async () => {
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     let job = '';
     const exec = vi.fn(async (_s: string, c: string) => {
       if (c.includes('backup-run')) job = Buffer.from(c.split(' ').at(-1)!, 'base64').toString();
@@ -158,7 +158,7 @@ describe('запуск контроллера', () => {
     expect(exec).not.toHaveBeenCalled();
   });
   it('успех ctl: запись scope controller', async () => {
-    const label = expectedLabel(topo(), registry, 'main')!;
+    const label = expectedLabel(topo(), registry, 'main')!.padEnd(64, '0');
     const exec = vi.fn(async (_s: string, c: string) => ({ lines: c.includes('docker inspect') ? [label] : [result], exitCode: 0 }));
     await app(exec).inject({ method: 'POST', url: '/api/backups/run', payload: { server: 'main', scope: 'ctl' } });
     await vi.waitFor(() => expect(db.prepare('SELECT scope FROM backups').all()).toEqual([{ scope: 'controller' }]));

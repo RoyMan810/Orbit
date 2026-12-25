@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { cpSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -110,30 +109,24 @@ describe('monitoring-gatus: файлы', () => {
     expect(c.services.gatus.volumes).toContain('./config:/config:ro');
     expect(c.services.gatus.environment).toContain('GATUS_CONFIG_PATH=/config');
   });
-  it('проба: image orbit-probe:<12>, pull_policy build, метка с полным sha256 файлов пробы', () => {
-    const sha = createHash('sha256');
-    for (const f of ['Dockerfile', 'lib.ts', 'probe.ts']) sha.update(readFileSync(join(modDir, 'probe', f))).update('\0');
-    const full = sha.digest('hex');
+  it('проба: опубликованный образ по digest из images.lock, без сборки и исходников в стеке', () => {
+    const ref = (parse(readFileSync(join(modDir, 'images.lock'), 'utf8')) as { orbit_images: { probe: string } }).orbit_images.probe;
+    expect(ref).toMatch(/^ghcr\.io\/royman810\/orbit-probe:[0-9a-f]{12}@sha256:[0-9a-f]{64}$/);
     for (const [sid, role] of [['mon', 'monitoring'], ['node1', 'cascade-probe']]) {
-      const probe = parse(file(stack(sid, role), 'compose.yaml')).services.probe;
-      expect(probe.image).toBe(`orbit-probe:${full.slice(0, 12)}`);
-      expect(probe.pull_policy).toBe('build');
-      expect(probe.build.labels['orbit.probe.sha256']).toBe(full);
-      expect(probe.image).not.toContain('@');
+      const st = stack(sid, role);
+      const probe = parse(file(st, 'compose.yaml')).services.probe;
+      expect(probe.image).toBe(ref);
+      expect(probe).not.toHaveProperty('build');
+      expect(probe).not.toHaveProperty('pull_policy');
+      expect(st.files.filter((f) => f.path.startsWith('probe/'))).toEqual([]);
     }
   });
   it('Dockerfile: базовые образы по digest, Xray копируется из официального образа', () => {
-    const d = file(stack(), 'probe/Dockerfile');
+    const d = readFileSync(join(modDir, 'probe/Dockerfile'), 'utf8');
     expect(d).toContain('FROM node:26-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818');
     expect(d).toContain('FROM ghcr.io/xtls/xray-core:26.11.9@sha256:9812e382e229e9ed63fd179bf1a4e3fe244c12ff3ae4fd8128745d79c87575ab AS xray');
     expect(d).toContain('COPY --from=xray /usr/local/bin/xray');
     expect(d).not.toMatch(/^FROM (?!\S+@sha256:[0-9a-f]{64}( AS \w+)?$)/m);
-  });
-  it('исходники пробы не содержат «{{»: их отдаёт Handlebars без изменений', () => {
-    for (const f of ['Dockerfile', 'lib.ts', 'probe.ts']) {
-      expect(readFileSync(join(modDir, 'probe', f), 'utf8')).not.toContain('{{');
-      expect(file(stack(), `probe/${f}`)).toBe(readFileSync(join(modDir, 'probe', f), 'utf8'));
-    }
   });
   it('секреты только через env: Variables модуля, в файлах значений нет', () => {
     const st = stack();
