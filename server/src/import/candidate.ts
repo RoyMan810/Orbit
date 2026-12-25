@@ -143,7 +143,7 @@ const same = (list: unknown, value: unknown) => Array.isArray(list) && list.some
  * Откладываются: роли с обязательными значениями из списков чужой работающей службы (профиль ноды), каскады,
  * и всё, чему нужна возможность отложенной или принятой роли. Принятые установки убираются из файла целиком.
  */
-async function defer(t: Topology, draft: Topology, applied: Topology | null, registry: ModuleRegistry, choices: Choices, options: Options) {
+async function defer(t: Topology, draft: Topology, applied: Topology | null, registry: ModuleRegistry, choices: Choices, options: Options, warnings: string[]) {
   const deferred: Deferred[] = [];
   const adopted: ImportCandidate['adopted'] = [];
   const live = applied ? placedRoles(applied, registry) : [];
@@ -171,21 +171,29 @@ async function defer(t: Topology, draft: Topology, applied: Topology | null, reg
   };
 
   const external = new Set<string>();
-  /** Серверы, где часть работающего из файла сейчас не добавляется: по ним нельзя судить о нужных правилах файрвола. */
-  const partial = new Set<string>();
+  /** Серверы, где часть работающего из файла сейчас не добавляется: по ним нельзя судить о нужных правилах файрвола. Значение: отложенные каскады. */
+  const partial = new Map<string, string[]>();
+  const hold = (server: string, link?: string) => partial.set(server, [...(partial.get(server) ?? []), ...(link ? [link] : [])]);
   for (const s of t.servers) {
     const here = draft.servers.find((x) => x.id === s.id);
+    // принятые здесь установки импорт не трогает: роль из файла уступает, принятую вернёт buildCandidate
+    for (const role of s.roles.filter((r) => here && isAdopted(here, r) && !isAdopted(s, r))) {
+      drop(s, role);
+      warnings.push(`Роль ${role} на сервере ${s.id} здесь принята мастером: из файла она не берётся, принятая установка остаётся.`);
+    }
     const taken = s.roles.filter((r) => isAdopted(s, r));
     /** Роли, которые здесь поставил Orbit: остаются, а не исчезают под видом «принять заново». */
     const ours = taken.filter((r) => wasHere(s.id, r));
     const notOurs = (roles: string[]) => roles.filter((r) => !ours.includes(r));
-    for (const a of s.adopted ?? []) if (notOurs(Object.keys(a.roles)).length) adopted.push({ server: s.id, project: a.project, roles: notOurs(Object.keys(a.roles)) });
-    for (const a of s.adopted_static ?? []) if (notOurs([a.role]).length) adopted.push({ server: s.id, roles: [a.role] });
+    // уже стоящее здесь (принято заново или поставлено Orbit) принимать не нужно
+    const absent = (roles: string[]) => roles.filter((r) => !here?.roles.includes(r));
+    for (const a of s.adopted ?? []) if (absent(Object.keys(a.roles)).length) adopted.push({ server: s.id, project: a.project, roles: absent(Object.keys(a.roles)) });
+    for (const a of s.adopted_static ?? []) if (absent([a.role]).length) adopted.push({ server: s.id, roles: [a.role] });
     for (const role of notOurs(taken)) {
       drop(s, role);
       lose(role);
       // уже принята заново на этом контроллере: её вернёт buildCandidate
-      if (!here?.roles.includes(role)) partial.add(s.id);
+      if (!here?.roles.includes(role)) hold(s.id);
     }
     for (const role of ours) {
       deferred.push({ server: s.id, role, reason: 'в файле установка принята, а здесь роль поставил Orbit: остаётся нынешняя', kept: true });
@@ -202,13 +210,24 @@ async function defer(t: Topology, draft: Topology, applied: Topology | null, reg
     delete s.adopted_static;
     if (s.ingress === EXTERNAL_INGRESS) {
       delete s.ingress;
-      if (ours.length && here?.ingress && here.ingress !== EXTERNAL_INGRESS && here.roles.includes('ingress')) {
+      if (here?.ingress && here.ingress !== EXTERNAL_INGRESS && here.roles.includes('ingress')) {
         s.ingress = here.ingress;
         if (!s.roles.includes('ingress')) s.roles.push('ingress');
         const id = `ingress-${here.ingress}`;
         if (draft.modules[id]) t.modules[id] ??= structuredClone(draft.modules[id]);
       } else if (here?.ingress !== EXTERNAL_INGRESS) external.add(s.id);
       // чужой ingress уже принят здесь: его вернёт buildCandidate
+    }
+    // свой сертификат оставленного сайта переезжает вместе с его доменом
+    const id = `ingress-${s.ingress}`;
+    const certs = draft.modules[id]?.config?.custom_certs as Record<string, unknown> | undefined;
+    const config = t.modules[id]?.config;
+    if (!certs || config?.cert_mode !== 'custom') continue;
+    for (const role of ours) {
+      for (const e of [registry.roleOwner(role)?.role.expose ?? []].flat()) {
+        const domain = e.domain_key ? t.domains[e.domain_key] : undefined;
+        if (domain && certs[domain]) config.custom_certs = { ...(config.custom_certs as object), [domain]: structuredClone(certs[domain]) };
+      }
     }
   }
   for (const s of t.servers.filter((x) => external.has(x.id))) {
@@ -282,7 +301,8 @@ async function defer(t: Topology, draft: Topology, applied: Topology | null, reg
   }
   for (const x of deferred.filter((d) => !d.kept)) {
     const link = x.link ? t.links.find((l) => l.id === x.link) : undefined;
-    for (const id of link ? [link.from, link.to] : x.server ? [x.server] : []) partial.add(id);
+    if (link) for (const id of [link.from, link.to]) hold(id, link.id);
+    else if (x.server) hold(x.server);
   }
   t.links = links;
   return { deferred, adopted, partial };
@@ -292,14 +312,15 @@ async function defer(t: Topology, draft: Topology, applied: Topology | null, reg
  * UFW на сервере с неполным составом ролей удалил бы порты того, что там уже работает (правила с меткой orbit:).
  * Если сейчас сервер не под manage, управление не включается; следующий проход с полным составом вернёт его из файла.
  */
-function holdFirewall(t: Topology, draft: Topology, partial: Set<string>, warnings: string[]) {
-  for (const id of partial) {
+function holdFirewall(t: Topology, draft: Topology, partial: Map<string, string[]>, warnings: string[]) {
+  for (const [id, links] of partial) {
     const fw = t.firewall.per_server?.[id];
     if (!fw?.manage || draft.firewall.per_server?.[id]?.manage) continue;
     delete fw.manage;
     delete fw.close_published;
     delete fw.delete_foreign;
-    warnings.push(`Файрвол сервера ${id} пока не берётся под управление: часть его ролей отложена или ещё не принята, UFW закрыл бы их порты. Управление вернётся после «Продолжить импорт».`);
+    const what = links.length ? `отложен каскад ${links.join(', ')} или часть ролей` : 'часть его ролей отложена или ещё не принята';
+    warnings.push(`Файрвол сервера ${id} пока не берётся под управление: ${what}, UFW закрыл бы их порты. Управление вернётся после «Продолжить импорт»; если завершить импорт раньше, включите его на экране «Файрвол».`);
   }
 }
 
@@ -338,7 +359,7 @@ export async function buildImportCandidate(input: { file: Topology; draft: Topol
     return { topology: draft, errors: [{ rule: 'R6', severity: 'error', path: 'servers', message: error, hint: 'Переименуйте этот сервер в файле или установите контроллер с другим именем сервера.' }], secrets: [], warnings, deferred: [], adopted: [], choose: {} };
   }
   const choose = mergeController(t, draft, registry, choices, warnings);
-  const { deferred, adopted, partial } = await defer(t, draft, applied, registry, choices, options);
+  const { deferred, adopted, partial } = await defer(t, draft, applied, registry, choices, options, warnings);
   holdFirewall(t, draft, partial, warnings);
   if (!draft.notifications?.deadman_url) warnings.push('Адрес внешнего сервиса «мёртвого человека» не переносится: если он был, задайте его в «Настройках».');
   const versions = { modules: {}, adopted: {} };
