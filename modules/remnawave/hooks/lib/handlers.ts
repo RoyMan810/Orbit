@@ -244,6 +244,7 @@ export const wire: Handler = async (input, deps) => {
     const squads = (await c.listSquads(token)).filter((s) => s.name === MONITOR_SQUAD).map((s) => s.uuid);
     if (user) {
       // сквад часто создают позже пользователя; прочие сквады, выбранные администратором, остаются
+      if (squads.length && !user.activeInternalSquads) return { status: 'degraded', message: `Панель не вернула сквады пользователя ${MONITOR_USER}: добавьте его в сквад "${MONITOR_SQUAD}" в панели` };
       const have = (user.activeInternalSquads ?? []).map((s) => s.uuid);
       const missing = squads.filter((s) => !have.includes(s));
       if (!missing.length) return ok(`Пользователь ${MONITOR_USER} уже есть`);

@@ -3,3 +3,10 @@ export const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** Кавычки для shell: значение остаётся одним словом, что бы в нём ни было. Единственная копия: команды выполняются на серверах от root. */
 export const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+
+/** Скачать образ, если его ещё нет: 5 попыток. Пустая строка раз в минуту: молчащий ответ терминала fetch обрывает через 300 с. */
+export const pullLines = (image: string) => [
+  '( while sleep 60 </dev/null >/dev/null 2>&1; do echo; done ) & H=$!',
+  `RC=0; if ! docker image inspect ${shellQuote(image)} >/dev/null 2>&1; then RC=1; for n in 1 2 3 4 5; do docker pull -q ${shellQuote(image)} && { RC=0; break; }; sleep $((n * 5)); done; fi`,
+  'kill $H; [ $RC = 0 ] || exit 1',
+];

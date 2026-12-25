@@ -31,7 +31,7 @@ import { anyUpdating, DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.
 import { isFloating } from './pins.ts';
 import { compareSemver, fetchDigest, isOlder } from './versions.ts';
 import { keysFingerprint, ORBIT_VERSION, readRelease, signedSums, UnsignedRelease, verifySums, type ReleaseDeps } from './orbit-release.ts';
-import { msg, shellQuote as q } from '../util.ts';
+import { msg, pullLines, shellQuote as q } from '../util.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
 export const HOST_UPGRADE_DIR = '/opt/orbit/orbit/data/upgrade';
@@ -389,12 +389,7 @@ async function prepareImage(d: ControllerDeps, ref: string, expected: string | n
   const image = q(ref);
   const script = [
     `[ -f ${HOST_ORBIT_COMPOSE} ] || { echo "нет файла ${HOST_ORBIT_COMPOSE}"; exit 1; }`,
-    ...(pull ? [
-      // пустая строка раз в минуту: молчащий ответ терминала fetch обрывает через 300 с
-      '( while sleep 60 </dev/null >/dev/null 2>&1; do echo; done ) & H=$!',
-      `RC=0; if ! docker image inspect ${image} >/dev/null 2>&1; then RC=1; for n in 1 2 3 4 5; do docker pull -q ${image} && { RC=0; break; }; sleep $((n * 5)); done; fi`,
-      'kill $H; [ $RC = 0 ] || exit 1',
-    ] : []),
+    ...(pull ? pullLines(ref) : []),
     `ID=$(docker image inspect -f '{{.Id}}' ${image}) || exit 1; echo "ORBIT_IMAGE_ID=$ID"`,
     ...(expected ? [`[ "$ID" = ${q(expected)} ] || exit 0`] : []),
     'T=$(mktemp -d) || exit 1',

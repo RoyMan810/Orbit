@@ -25,7 +25,7 @@ import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import { effectiveVersions } from '../updates/pins.ts';
 import { maskDeadman } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
-import { msg, shellQuote as q } from '../util.ts';
+import { msg, pullLines, shellQuote as q } from '../util.ts';
 
 export type ApplyEvent =
   | { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string }
@@ -76,6 +76,9 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
     req.end();
   });
 }
+
+/** Скачивание образа нового ingress перед сменой: медленный канал и 5 попыток. */
+const PULL_TIMEOUT_MS = 30 * 60_000;
 
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
 const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions', 'backup.token']);
@@ -332,7 +335,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         }
         // без образа нового ingress сайты лежали бы всё время скачивания, а при недоступном реестре до отката
         for (const image of (data.images ?? []) as string[]) {
-          const got = await client.executeTerminal(s.server, `docker image inspect ${q(image)} >/dev/null 2>&1 || docker pull -q ${q(image)}`);
+          const got = await client.executeTerminal(s.server, `bash -c ${q(pullLines(image).join('\n'))}`, undefined, PULL_TIMEOUT_MS);
           if (got.exitCode !== 0) throw new PlanError(`Образ нового ingress не скачан (ничего не изменено): ${got.lines.slice(-3).join(' ')}`);
         }
         // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
