@@ -119,6 +119,8 @@ export interface RoleSpec {
   link_options?: boolean;
   /** Секреты, которые хук checks получает в фоне из файла секретов контроллера. */
   checks_secrets?: string[];
+  /** CR-48: названия токенов роли (из stack.secrets, hook_secrets или requires[].secret) для экрана «Секреты». Секреты из hook_secrets перевыпускаются сразу. */
+  tokens?: Record<string, { title: string; what: string; used_by?: string }>;
   /** Секреты, которые хуки обновления получают в фоне из файла секретов контроллера (CR-30); подмножество secrets и hook_secrets. */
   update_secrets?: string[];
   /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
@@ -181,6 +183,8 @@ export interface ModuleManifest {
   checks?: string;
   detect?: DetectSpec;
   hooks?: Partial<Record<HookName, string>>;
+  /** CR-48: хук grant модуля понимает перевыпуск (grant.rotate, revoke) и возвращает uuid токенов. Без этого кнопки нет. */
+  grant_rotation?: boolean;
   /** Таймаут хука модуля, секунды (по умолчанию в runHook 60). */
   hooks_timeout_s?: number;
   monitoring?: { hook_secret?: string; probe_targets?: string[]; web_role?: string; web_port_key?: string };

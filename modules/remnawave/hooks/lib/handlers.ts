@@ -94,8 +94,9 @@ export const install: Handler = async (input, deps) => {
     const cfg = need(input).module.config;
     if (!have.ADMIN_PASSWORD) return fail('Нет пароля администратора панели: токен страницы выпускается от его имени');
     const jwt = await adminJwt(c, String(cfg.admin_username), have.ADMIN_PASSWORD);
-    const tok = await c.createToken(jwt, { name: `orbit-subpage-${deps.now().toISOString().slice(0, 10)}`, scopes: SUB_TOKEN_SCOPES, expiresInDays: Number(cfg.token_days) });
-    return ok(`Токен страницы выпущен, действует до ${daysUntil(deps, Number(cfg.token_days))}`, { secrets: { SUB_API_TOKEN: tok } });
+    const name = `orbit-subpage-${deps.now().toISOString().slice(0, 10)}`;
+    const tok = await c.createToken(jwt, { name, scopes: SUB_TOKEN_SCOPES, expiresInDays: Number(cfg.token_days) });
+    return ok(`Токен страницы выпущен, действует до ${daysUntil(deps, Number(cfg.token_days))}`, { secrets: { SUB_API_TOKEN: tok.token }, tokens: { SUB_API_TOKEN: { id: tok.uuid, name } } });
   }
   return ok();
 };
@@ -112,26 +113,23 @@ export function grantTokenName(module: string, role: string): string {
   return `${full.slice(0, TOKEN_NAME_MAX - 7)}-${tail}`;
 }
 
-/** Перевыпуск кнопкой (CR-48). issue: выпустить и проверить новый, прежние не трогать; discard: убрать новый; revoke: убрать прежние. */
-export interface Rotation { action: 'issue' | 'discard' | 'revoke'; id: string }
-
-/** Семейство токенов потребителя: по имени отличаются свои выпуски от чужих токенов панели. */
-function tokenKind(g: NonNullable<HookInput['grant']>, id: string): { name: string; scopes: string[]; mine: (name: string) => boolean } {
+/** Имя и права нового токена; legacy: имя, под которым его выпускали до учёта uuid (только чтобы назвать администратору). */
+function tokenKind(g: NonNullable<HookInput['grant']>, id: string | undefined, now: Date): { name: string; scopes: string[]; legacy: (name: string) => boolean } {
   const { module, role } = g.consumer;
-  // 'api': токен самого Orbit (формат имени из wire)
-  if (module === 'remnawave' && role === 'api') return { name: `orbit-${id}`, scopes: ORBIT_TOKEN_SCOPES, mine: (n) => /^orbit-(\d{4}(-\d\d){5}|r[0-9a-z]+)$/.test(n) };
-  if (module === 'remnawave' && role === 'subscription-page') return { name: `orbit-subpage-${id}`, scopes: SUB_TOKEN_SCOPES, mine: (n) => /^orbit-subpage-(\d{4}-\d\d-\d\d|r[0-9a-z]+)$/.test(n) };
+  // собственные токены модуля: Orbit (имя из wire) и страница подписки (имя из install)
+  if (module === 'remnawave' && g.secret === 'API_TOKEN') return { name: `orbit-${id ?? now.toISOString().slice(0, 19).replace(/[:T]/g, '-')}`, scopes: ORBIT_TOKEN_SCOPES, legacy: (n) => /^orbit-\d{4}(-\d\d){5}$/.test(n) };
+  if (module === 'remnawave' && g.secret === 'SUB_API_TOKEN') return { name: `orbit-subpage-${id ?? now.toISOString().slice(0, 10)}`, scopes: SUB_TOKEN_SCOPES, legacy: (n) => /^orbit-subpage-\d{4}-\d\d-\d\d$/.test(n) };
   const base = grantTokenName(module, role);
-  // место под id выпуска; у длинного имени хвост-хеш, чтобы семейства разных потребителей не совпали
+  // место под id выпуска; у длинного имени хвост-хеш, чтобы имена разных потребителей не совпали
   const prefix = base.length <= TOKEN_NAME_MAX - 10 ? `${base}-` : `${base.slice(0, 13)}-${createHash('sha256').update(base).digest('hex').slice(0, 6)}-`;
-  return { name: `${prefix}${id}`, scopes: g.scopes, mine: (n) => n === base || (n.startsWith(prefix) && /^r[0-9a-z]+$/.test(n.slice(prefix.length))) };
+  return { name: id ? `${prefix}${id}` : base, scopes: g.scopes, legacy: (n) => n === base };
 }
 
 export const grant: Handler = async (input, deps) => {
   const g = input.grant;
   if (!g) return fail('В входе хука нет данных grant');
-  const rotate = (g as { rotate?: Rotation }).rotate;
-  const kind = tokenKind(g, rotate?.id ?? '');
+  const rotate = g.rotate;
+  const kind = tokenKind(g, rotate?.id, deps.now());
   if (!kind.scopes.length) return fail(`Потребитель ${g.consumer.module}/${g.consumer.role} не объявил права (requires[].scopes): токен без явных scopes получил бы полный доступ`);
   if (!input.secrets.ADMIN_PASSWORD) return fail('Нет пароля администратора панели: токен выпускается от его имени');
   const cfg = need(input).module.config;
@@ -139,44 +137,52 @@ export const grant: Handler = async (input, deps) => {
   await c.waitReady(READY_MS);
   const jwt = await adminJwt(c, String(cfg.admin_username), input.secrets.ADMIN_PASSWORD);
   const days = Number(cfg.token_days);
-  if (rotate) {
-    const all = await c.listTokens(jwt);
-    const fresh = all.filter((t) => t.name === kind.name);
-    const drop = async (list: typeof all) => { for (const t of list) await c.deleteToken(jwt, t.uuid); };
-    if (rotate.action === 'discard') {
-      await drop(fresh);
-      return ok('Новый токен удалён');
-    }
-    if (rotate.action === 'revoke') {
-      // без нового токена в панели отзывать нечего: иначе потребитель остался бы без доступа
-      if (!fresh.length) return fail(`Токена "${kind.name}" в панели нет, прежние не отозваны`);
-      const old = all.filter((t) => t.name !== kind.name && kind.mine(t.name));
-      await drop(old);
-      return ok(`Прежние токены отозваны: ${old.length}`);
-    }
-    // повтор после обрыва: значение прошлого выпуска с тем же id потеряно или заменяется
-    await drop(fresh);
-    const issued = await c.createToken(jwt, { name: kind.name, scopes: kind.scopes, expiresInDays: days });
-    let valid = false;
-    try {
-      valid = await c.tokenValid(issued);
-    } catch {
-      // проверить нечем: новый убирается ниже, прежний остаётся
-    }
-    if (!valid) {
-      await drop((await c.listTokens(jwt)).filter((t) => t.name === kind.name));
-      return fail('Новый токен не прошёл проверку и удалён, прежний действует');
-    }
-    return { status: 'ok', message: `Новый токен выпущен, действует до ${daysUntil(deps, days)}; прежний пока действует`, secret: issued };
+  const all = await c.listTokens(jwt);
+
+  /** Удаляются только uuid, выпущенные этим контроллером: токены другого контроллера и ручные не трогаются. Отсутствующий уже отозван. */
+  const revoke = async () => {
+    const ids = g.revoke ?? [];
+    const found = all.filter((t) => ids.includes(t.uuid));
+    for (const t of found) await c.deleteToken(jwt, t.uuid);
+    const manual = all.filter((t) => t.uuid !== g.keep && !ids.includes(t.uuid) && (g.manual?.includes(t.name) || (!!g.legacy && kind.legacy(t.name)))).map((t) => t.name);
+    const note = `${found.length ? `, отозваны прежние: ${found.length}` : ''}${manual.length ? `; удалите в панели вручную прежние токены (их uuid Orbit не знает): ${manual.join(', ')}` : ''}`;
+    return { revoked: ids, manual, note };
+  };
+
+  if (rotate?.action === 'discard') {
+    for (const t of all.filter((x) => g.revoke?.includes(x.uuid))) await c.deleteToken(jwt, t.uuid);
+    return ok('Новый токен удалён', { revoked: g.revoke ?? [] });
+  }
+  if (rotate?.action === 'revoke') {
+    // без действующего токена в панели отзывать нечего: иначе потребитель остался бы без доступа
+    if (g.keep && !all.some((t) => t.uuid === g.keep) && all.some((t) => g.revoke?.includes(t.uuid))) return fail('Действующего токена в панели нет, прежние не отозваны');
+    const r = await revoke();
+    return ok(`Отзыв выполнен${r.note}`, { revoked: r.revoked, manual: r.manual });
   }
 
-  const name = grantTokenName(g.consumer.module, g.consumer.role);
-  // повтор grant (потеря Variable, смена scopes) не оставляет лишний токен; прежние удаляются после выпуска нового, иначе сбой выпуска оставил бы потребителя без доступа
+  const issued = await c.createToken(jwt, { name: kind.name, scopes: kind.scopes, expiresInDays: days });
+  const token = { id: issued.uuid, name: kind.name };
+  const until = `действует до ${daysUntil(deps, days)}`;
+  if (rotate) {
+    let valid = false;
+    try {
+      valid = await c.tokenValid(issued.token);
+    } catch {
+      // проверить нечем: новый убирается, прежний остаётся
+    }
+    if (!valid) {
+      await c.deleteToken(jwt, issued.uuid);
+      return fail('Новый токен не прошёл проверку и удалён, прежний действует');
+    }
+    // выпуски того же перевыпуска, ответ о которых потерян: значения нет, отзовутся вместе с прежними
+    const also = all.filter((t) => t.name === kind.name).map((t) => ({ id: t.uuid, name: t.name }));
+    return { status: 'ok', message: `Новый токен выпущен, ${until}; прежний пока действует`, secret: issued.token, token, also };
+  }
+
+  // обычный grant (потеря Variable, восстановление панели): прежние свои удаляются после выпуска нового
   // TODO(не проверено на стенде): панель принимает второй токен с тем же именем
-  const old = (await c.listTokens(jwt)).filter((t) => kind.mine(t.name));
-  const token = await c.createToken(jwt, { name, scopes: g.scopes, expiresInDays: days });
-  for (const t of old) await c.deleteToken(jwt, t.uuid);
-  return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}, действует до ${daysUntil(deps, days)}`, secret: token };
+  const r = await revoke();
+  return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}, ${until}${r.note}`, secret: issued.token, token, revoked: r.revoked, manual: r.manual };
 };
 
 // ---- wire
@@ -197,8 +203,9 @@ export const wire: Handler = async (input, deps) => {
     const cfg = ctx.module.config;
     const jwt = await adminJwt(c, String(cfg.admin_username), have.ADMIN_PASSWORD);
     const days = Number(cfg.token_days);
-    const token = await c.createToken(jwt, { name: `orbit-${deps.now().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`, scopes: ORBIT_TOKEN_SCOPES, expiresInDays: days });
-    return ok(`Токен Orbit выпущен, действует до ${daysUntil(deps, days)}`, { secrets: { API_TOKEN: token } });
+    const name = `orbit-${deps.now().toISOString().slice(0, 19).replace(/[:T]/g, '-')}`;
+    const token = await c.createToken(jwt, { name, scopes: ORBIT_TOKEN_SCOPES, expiresInDays: days });
+    return ok(`Токен Orbit выпущен, действует до ${daysUntil(deps, days)}`, { secrets: { API_TOKEN: token.token }, tokens: { API_TOKEN: { id: token.uuid, name } } });
   }
 
   const token = have.API_TOKEN;

@@ -61,7 +61,28 @@ export interface HookInput {
   /** Только хук discover остальных модулей (ADR 0008): прочитанное на сервере, detect модуля и его images.lock. */
   discover?: { inventory: Inventory; detect: DetectSpec; images: LockImage[] };
   /** Только хук grant (CR-22): возможность, права и потребитель. */
-  grant?: { capability: string; scopes: string[]; consumer: { module: string; role: string; server: string } };
+  grant?: GrantInput;
+}
+
+/** Токен поставщика: uuid и имя (значения здесь не бывает). */
+export interface TokenRef { id: string; name: string }
+
+export interface GrantInput {
+  capability: string;
+  scopes: string[];
+  consumer: { module: string; role: string; server: string };
+  /** Имя секрета потребителя из манифеста. */
+  secret?: string;
+  /** Поля ниже получают только модули с grant_rotation (CR-48). uuid прежних выпусков этого контроллера: только их можно удалять. */
+  revoke?: string[];
+  /** uuid действующего токена: если его в панели нет, а прежние есть, отзывать нельзя. */
+  keep?: string;
+  /** Прежний токен выпущен до учёта uuid: по имени не удалять, только назвать в manual. */
+  legacy?: boolean;
+  /** Ранее названные для ручного удаления имена: вернуть в manual те, что ещё есть. */
+  manual?: string[];
+  /** Перевыпуск кнопкой: issue выпустить и проверить новый, прежние не трогать; discard убрать новый; revoke убрать прежние. */
+  rotate?: { action: 'issue' | 'discard' | 'revoke'; id: string };
 }
 
 export interface HookOutput {
@@ -70,6 +91,15 @@ export interface HookOutput {
   secrets?: Record<string, string>;
   /** Только хук grant: выданное значение секрета потребителя. */
   secret?: string;
+  /** Только grant с grant_rotation: выпущенный токен; also: прежние попытки того же выпуска (их отзовут вместе с прежними). */
+  token?: TokenRef;
+  also?: TokenRef[];
+  /** install и wire: токены, выпущенные в secrets (ключ тот же). */
+  tokens?: Record<string, TokenRef>;
+  /** uuid, которых больше нет (удалены сейчас или отсутствовали). */
+  revoked?: string[];
+  /** Имена токенов, которые администратор должен удалить сам. */
+  manual?: string[];
   options?: Record<string, unknown>;
   /** Только хук firewall роли: правила, которые нельзя описать статически; drift: замечания о расхождениях. */
   firewall?: { rules: HookFirewallRule[]; drift?: string[] };
