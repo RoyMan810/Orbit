@@ -456,7 +456,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     return { ok: true };
   });
 
-  // Шаг 4: ключ бэкапов. Приватный ключ возвращается только этим ответом; повтор без regenerate даёт 409.
+  // Шаг 4: ключ бэкапов. Приватный главный ключ возвращается только этим ответом; повтор без regenerate даёт 409.
   // regenerate разрешён, пока шаг не подтверждён: иначе потеря ответа (обновили страницу) зашла бы в тупик.
   app.post<{ Body: { regenerate?: boolean } }>(
     '/api/setup/backup-key',

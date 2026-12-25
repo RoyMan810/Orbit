@@ -2,12 +2,12 @@ import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Decrypter, Encrypter } from 'age-encryption';
+import { Decrypter, Encrypter, identityToRecipient } from 'age-encryption';
 import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { createAndStoreKey, createKey, KEY_FILE, readIdentities, readPrivateKey, reconcileKey, RECIPIENT_RE } from './key.ts';
+import { createAndStoreKey, createKey, hasKey, KEY_FILE, readIdentities, readPrivateKey, reconcileKey, RECIPIENT_RE } from './key.ts';
 
 let dir: string;
 let db: Db;
@@ -30,37 +30,55 @@ describe('ключ бэкапов', () => {
     expect(await d.decrypt(await e.encrypt('x'), 'text')).toBe('x');
   });
 
-  it('файл 600, приватный ключ читается, в SQLite только публичный', async () => {
+  it('в файле 600 только служебный ключ; главный нигде не остаётся, в SQLite только публичные части', async () => {
     expect(await readPrivateKey(dir)).toBeNull();
     const k = await createAndStoreKey(db, dir);
     if (process.platform !== 'win32') expect(statSync(join(dir, KEY_FILE)).mode & 0o777).toBe(0o600);
     expect(existsSync(join(dir, `${KEY_FILE}.tmp`))).toBe(false);
-    expect(await readPrivateKey(dir)).toBe(k.privateKey);
+    const service = (await readPrivateKey(dir))!;
+    expect(service).not.toBe(k.privateKey);
     expect(getSetting(db, 'backup.age_public')).toBe(k.publicKey);
+    expect(getSetting(db, 'backup.age_service_public')).toBe(await identityToRecipient(service));
     expect(getSetting(db, 'backup.age_created_at')).toBeTruthy();
-    expect(JSON.stringify(db.prepare('SELECT * FROM settings').all())).not.toContain(k.privateKey);
+    expect(readdirSync(dir)).toEqual([KEY_FILE]);
+    expect(readFileSync(join(dir, KEY_FILE), 'utf8')).not.toContain(k.privateKey);
+    expect(JSON.stringify(db.prepare('SELECT * FROM settings').all())).not.toMatch(/AGE-SECRET-KEY/);
   });
 });
 
 describe('замена ключа', () => {
   const olds = () => readdirSync(dir).filter((f) => f.startsWith(`${KEY_FILE}.20`));
+  it('единственный ключ до CR-55 не считается ключом и не попадает в прежние служебные', async () => {
+    const legacy = await createKey();
+    writeFileSync(join(dir, KEY_FILE), `${legacy.privateKey}\n`);
+    setSetting(db, 'backup.age_public', legacy.publicKey);
+    expect(hasKey(db)).toBe(false);
+    await createAndStoreKey(db, dir);
+    expect(olds()).toEqual([]);
+    expect(await readIdentities(dir)).not.toContain(legacy.privateKey);
+  });
+
   it('прежний приватный ключ остаётся как backup-age.key.<UTC> (600), текущий новый', async () => {
     const a = await createAndStoreKey(db, dir, () => new Date('2026-12-17T10:15:00Z'));
+    const first = (await readPrivateKey(dir))!;
     const b = await createAndStoreKey(db, dir, () => new Date('2026-12-17T10:16:00Z'));
+    const second = (await readPrivateKey(dir))!;
     expect(olds()).toEqual([`${KEY_FILE}.20261217T101600Z`]);
-    expect(readFileSync(join(dir, olds()[0]), 'utf8').trim()).toBe(a.privateKey);
+    expect(readFileSync(join(dir, olds()[0]), 'utf8').trim()).toBe(first);
     if (process.platform !== 'win32') expect(statSync(join(dir, olds()[0])).mode & 0o777).toBe(0o600);
-    expect(await readPrivateKey(dir)).toBe(b.privateKey);
-    expect(await readIdentities(dir)).toBe(`${b.privateKey}\n${a.privateKey}`); // старые копии расшифруются прежним ключом
+    expect(second).not.toBe(first);
+    expect(await readIdentities(dir)).toBe(`${second}\n${first}`); // старые копии расшифруются прежним служебным ключом
+    expect(a.publicKey).not.toBe(b.publicKey);
     expect(getSetting(db, 'backup.age_public')).toBe(b.publicKey);
     expect(getSetting(db, 'backup.age_pending')).toBe('');
   });
 
   it('сбой записи файла: файл и настройка прежние, pending сброшен', async () => {
     const a = await createAndStoreKey(db, dir);
+    const service = await readPrivateKey(dir);
     mkdirSync(join(dir, `${KEY_FILE}.tmp`)); // writeFile в каталог падает
     await expect(createAndStoreKey(db, dir)).rejects.toThrow();
-    expect(await readPrivateKey(dir)).toBe(a.privateKey);
+    expect(await readPrivateKey(dir)).toBe(service);
     expect(getSetting(db, 'backup.age_public')).toBe(a.publicKey);
     expect(getSetting(db, 'backup.age_pending')).toBe('');
   });
@@ -68,13 +86,17 @@ describe('замена ключа', () => {
   it('обрыв после записи файла: reconcileKey фиксирует настройку; если файл прежний, pending отбрасывается', async () => {
     const a = await createAndStoreKey(db, dir);
     const n = await createKey();
-    setSetting(db, 'backup.age_pending', JSON.stringify({ public: n.publicKey, at: '2026-01-01T00:00:00.000Z' }));
+    const m = await createKey();
+    const service = getSetting(db, 'backup.age_service_public');
+    setSetting(db, 'backup.age_pending', JSON.stringify({ public: m.publicKey, service: n.publicKey, at: '2026-01-01T00:00:00.000Z' }));
     await reconcileKey(db, dir); // файл ещё прежний
     expect(getSetting(db, 'backup.age_public')).toBe(a.publicKey);
-    setSetting(db, 'backup.age_pending', JSON.stringify({ public: n.publicKey, at: '2026-01-01T00:00:00.000Z' }));
+    expect(getSetting(db, 'backup.age_service_public')).toBe(service);
+    setSetting(db, 'backup.age_pending', JSON.stringify({ public: m.publicKey, service: n.publicKey, at: '2026-01-01T00:00:00.000Z' }));
     writeFileSync(join(dir, KEY_FILE), `${n.privateKey}\n`);
     await reconcileKey(db, dir);
-    expect(getSetting(db, 'backup.age_public')).toBe(n.publicKey);
+    expect(getSetting(db, 'backup.age_public')).toBe(m.publicKey);
+    expect(getSetting(db, 'backup.age_service_public')).toBe(n.publicKey);
     expect(getSetting(db, 'backup.age_created_at')).toBe('2026-01-01T00:00:00.000Z');
     expect(getSetting(db, 'backup.age_pending')).toBe('');
   });
@@ -108,6 +130,6 @@ describe('API мастера: ключ не попадает в логи', () =>
     vi.restoreAllMocks();
     expect(written.length).toBeGreaterThan(0); // перехват действительно видит записи лога
     expect(written.join('')).not.toContain(privateKey);
-    expect(readFileSync(join(dir, KEY_FILE), 'utf8')).toContain(privateKey);
+    for (const f of readdirSync(dir)) expect(readFileSync(join(dir, f), 'utf8')).not.toContain(privateKey);
   });
 });

@@ -417,7 +417,9 @@ describe('шаг 4: ключ бэкапов', () => {
     const { privateKey, publicKey } = first.json();
     expect(privateKey).toMatch(/^AGE-SECRET-KEY-1/);
     expect(publicKey).toMatch(/^age1[0-9a-z]{58}$/);
-    expect(readFileSync(join(dir, 'backup-age.key'), 'utf8').trim()).toBe(privateKey);
+    // в файле служебный ключ, не показанный главный
+    expect(readFileSync(join(dir, 'backup-age.key'), 'utf8').trim()).toMatch(/^AGE-SECRET-KEY-1/);
+    expect(readFileSync(join(dir, 'backup-age.key'), 'utf8')).not.toContain(privateKey);
     if (process.platform !== 'win32') expect(statSync(join(dir, 'backup-age.key')).mode & 0o777).toBe(0o600);
     const again = await post('/api/setup/backup-key');
     expect(again.statusCode).toBe(409);

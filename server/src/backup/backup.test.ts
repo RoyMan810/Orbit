@@ -7,10 +7,12 @@ import { openDb, type Db } from '../db/index.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { autoRoles, effectiveRoles } from '../render/context.ts';
 import { renderRole } from '../render/render.ts';
-import { setSetting } from '../setup/index.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 import { validateTopology } from '../topology/validate.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { formatMessage } from '../notifier/texts.ts';
+import { Decrypter, Encrypter } from 'age-encryption';
+import { createAndStoreKey, hasKey, readPrivateKey } from './key.ts';
 import { failedTopics } from '../notifier/topics.ts';
 import { twoServers, singleServer } from '../../test/topology-fixtures.ts';
 import { DEFAULT_SCHEDULE, nextRun, parseCron } from './cron.ts';
@@ -23,6 +25,7 @@ import { runScheduledBackups, startBackupScheduler } from './scheduler.ts';
 
 const fixtures = resolve(import.meta.dirname, '../../test/fixtures');
 const KEY = `age1${'q'.repeat(58)}`;
+const SERVICE = `age1${'p'.repeat(58)}`;
 const ok = (lines: string[], exitCode: number | null = 0) => ({ lines, exitCode });
 const result = (o: object = {}) => JSON.stringify({ ok: true, mode: 'run', file: 'main-svc-manual-20261217T030000Z.tar.gz.age', bytes: 1234, sha256: 'a'.repeat(64), seconds: 5, telegram: { status: 'sent', parts: 1 }, ...o });
 
@@ -51,6 +54,7 @@ beforeEach(() => {
   db = openDb(':memory:');
   registry = loadModules(join(fixtures, 'backup-modules'));
   setSetting(db, 'backup.age_public', KEY);
+  setSetting(db, 'backup.age_service_public', SERVICE);
   setSetting(db, 'telegram.chat_id', '-1001');
   setSetting(db, 'telegram.topic_id', '7');
 });
@@ -92,7 +96,7 @@ describe('сборка задания', () => {
     t.backups = { retention: { daily: 5 }, local_dir: '/srv/bk' };
     const b = buildJob(db, t, registry, 'main', 'daily');
     expect(b.job).toMatchObject({
-      server: 'main', scope: 'svc', level: 'daily', keep: 5, age_recipient: KEY, volumes: ['test-bpanel.bpanel.bpanel_data'],
+      server: 'main', scope: 'svc', level: 'daily', keep: 5, age_recipients: [KEY, SERVICE], volumes: ['test-bpanel.bpanel.bpanel_data'],
       files: ['test-bpanel.bpanel.data_conf.json'], compare_files: ['test-bpanel.bpanel.env'],
       telegram: { enabled: true, chat_id: '-1001', thread_id: 7 },
     });
@@ -109,6 +113,28 @@ describe('сборка задания', () => {
   });
   it('нет ключа: понятная причина', () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
+    expect(() => buildJob(db, topo(), registry, 'main', 'daily')).toThrow(/нет ключа бэкапов/);
+  });
+  it('CR-55: копия сервисов открывается главным и служебным ключом, копия контроллера только главным', async () => {
+    const main = (await createAndStoreKey(db, dir)).privateKey;
+    const service = (await readPrivateKey(dir))!;
+    const opens = async (recipients: string[], identity: string) => {
+      const e = new Encrypter();
+      for (const r of recipients) e.addRecipient(r);
+      const d = new Decrypter();
+      d.addIdentity(identity);
+      return d.decrypt(await e.encrypt('x'), 'text').then((v) => v === 'x', () => false);
+    };
+    const svc = buildJob(db, topo(), registry, 'main', 'daily').job.age_recipients!;
+    const ctl = buildJob(db, topo(), registry, 'main', 'daily', { scope: 'controller', kmImage: 'km' }).job.age_recipients!;
+    expect(svc).toHaveLength(2);
+    expect(ctl).toEqual([getSetting(db, 'backup.age_public')]);
+    expect([await opens(svc, main), await opens(svc, service)]).toEqual([true, true]);
+    expect([await opens(ctl, main), await opens(ctl, service)]).toEqual([true, false]);
+  });
+  it('единственный ключ до CR-55: ключа нет, бэкап не запускается', async () => {
+    db.prepare("DELETE FROM settings WHERE key = 'backup.age_service_public'").run();
+    expect(hasKey(db)).toBe(false);
     expect(() => buildJob(db, topo(), registry, 'main', 'daily')).toThrow(/нет ключа бэкапов/);
   });
   it('сервер без роли backup отвергается; telegram выключен без chat_id или флага', () => {

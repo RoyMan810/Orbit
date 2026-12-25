@@ -48,7 +48,7 @@ describe('API настроек бэкапов', () => {
 
     const second = (await call('POST', '/api/settings/backup-key', { replace: true })).json();
     expect(second.publicKey).not.toBe(first.publicKey);
-    expect(readFileSync(join(dir, 'backup-age.key'), 'utf8').trim()).toBe(second.privateKey);
+    expect(readFileSync(join(dir, 'backup-age.key'), 'utf8')).not.toContain(second.privateKey);
     const journal = JSON.stringify(db.prepare('SELECT * FROM revisions').all());
     expect(journal).toContain('заменён ключ');
     expect(journal).toContain(second.publicKey);

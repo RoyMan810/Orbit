@@ -8,12 +8,13 @@ import { getSetting, setSetting } from './index.ts';
 
 export function registerBackupSettings(app: FastifyInstance, config: Pick<Config, 'secretsDir'>, db: Db) {
   app.get('/api/settings/backup', async () => ({
-    age_public: getSetting(db, 'backup.age_public'),
-    age_created_at: getSetting(db, 'backup.age_created_at'),
+    // без обоих ключей (в том числе с единственным ключом до CR-55) ключа нет: интерфейс предлагает создать
+    age_public: hasKey(db) ? getSetting(db, 'backup.age_public') : null,
+    age_created_at: hasKey(db) ? getSetting(db, 'backup.age_created_at') : null,
     notify_success: getSetting(db, 'backup.notify_success') === '1',
   }));
 
-  // Приватный ключ возвращается только этим ответом. Замена существующего ключа требует replace: true (подтверждение в интерфейсе).
+  // Приватный главный ключ возвращается только этим ответом. Замена существующего ключа требует replace: true (подтверждение в интерфейсе).
   app.post<{ Body: { replace?: boolean } }>(
     '/api/settings/backup-key',
     { schema: { body: { type: 'object', additionalProperties: false, properties: { replace: { type: 'boolean' } } } } },

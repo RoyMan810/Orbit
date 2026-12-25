@@ -41,7 +41,7 @@ beforeEach(() => {
 
 function run(job: object, env: Record<string, string> = {}, codes: string[] = []) {
   writeFileSync(join(dir, 'curl.codes'), codes.map((c) => `${c}\n`).join(''));
-  const full = { version: 1, mode: 'run', server: 'main', level: 'daily', keep: 2, age_recipient: `age1${'q'.repeat(58)}`, postgres: [{ name: 'a.b', container: 'db1', database: 'd', user: 'u' }], volumes: [], files: [], ...job };
+  const full = { version: 1, mode: 'run', server: 'main', level: 'daily', keep: 2, age_recipients: [`age1${'q'.repeat(58)}`], postgres: [{ name: 'a.b', container: 'db1', database: 'd', user: 'u' }], volumes: [], files: [], ...job };
   const r = spawnSync('sh', [script, 'run', Buffer.from(JSON.stringify(full)).toString('base64')], {
     encoding: 'utf8',
     env: { ...process.env, PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH}`, ORBIT_ARCHIVE_DIR: archive, ORBIT_BACKUP_DIR: bdir, STUB_DIR: dir, TELEGRAM_BOT_TOKEN: '123456:SECRET-TOKEN', ...env },
@@ -63,6 +63,14 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(readdirSync(archive).sort()).toEqual(['main-svc-daily-20200103T000000Z.tar.gz.age', result.file, 'main-svc-weekly-20200101T000000Z.tar.gz.age'].sort());
     expect(readFileSync(join(bdir, 'dumps/a.b.dump'), 'utf8')).toBe('dump-db1\n');
     expect(JSON.parse(readFileSync(join(bdir, 'manifest.json'), 'utf8')).telegram).toBeUndefined();
+  });
+
+  it('age_recipients: склейка через запятую в AGE_PUBLIC_KEYS; неверный ключ: копии нет', () => {
+    const [a, b] = [`age1${'q'.repeat(58)}`, `age1${'p'.repeat(58)}`];
+    writeFileSync(join(dir, 'bin/backup'), '#!/bin/sh\necho "$AGE_PUBLIC_KEYS" > "$STUB_DIR/keys"\necho x > "$ORBIT_ARCHIVE_DIR/$BACKUP_FILENAME.age"\n');
+    expect(run({ age_recipients: [a, b], telegram: { enabled: false } }).result.ok).toBe(true);
+    expect(readFileSync(join(dir, 'keys'), 'utf8').trim()).toBe(`${a},${b}`);
+    for (const bad of [[], [`${a},${b}`], [a, b, a], a]) expect(run({ age_recipients: bad }).result).toMatchObject({ ok: false, error: 'не заданы или неверны age_recipients' });
   });
 
   it('pre (контроллер): вывод в pre.log, счётчики km в manifest, scope ctl в имени файла', () => {

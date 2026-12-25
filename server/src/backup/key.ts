@@ -1,7 +1,7 @@
 // Ключ шифрования бэкапов (ADR 0007, CR-29 п. 1): X25519 через typage (npm age-encryption, версия закреплена).
-// Прежние ключи при замене остаются рядом как backup-age.key.<UTC>.
-// Приватный ключ показывается администратору один раз; копия лежит в secrets/backup-age.key (600) для проверки и восстановления.
-// Ключ не пишется в SQLite, журнал и логи: в settings только публичная часть.
+// Ключей два (CR-55, ТЗ 14.1). Главный показывается администратору один раз, его закрытая часть в Orbit не сохраняется.
+// Служебный лежит в secrets/backup-age.key (600) для проверки и восстановления; прежние служебные остаются как backup-age.key.<UTC>.
+// Копии сервисов шифруются на оба, копия контроллера только на главный. В SQLite, журнал и логи идут только публичные части.
 import { constants } from 'node:fs';
 import { chmod, copyFile, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ export const RECIPIENT_RE = /^age1[0-9a-z]{58}$/;
 export const SECRET_RE = /^AGE-SECRET-KEY-1[0-9A-Z]{58}$/;
 
 export interface BackupKey {
-  /** AGE-SECRET-KEY-1...: только для показа и файла секретов. */
+  /** AGE-SECRET-KEY-1...: главный только для показа, служебный только для файла секретов. */
   privateKey: string;
   /** age1...: идёт в AGE_PUBLIC_KEYS заданий. */
   publicKey: string;
@@ -34,6 +34,7 @@ export async function createKey(): Promise<BackupKey> {
 }
 
 const PENDING = 'backup.age_pending';
+const SERVICE_PUBLIC = 'backup.age_service_public';
 const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
 
 /** Приватный ключ из файла (любого имени в secretsDir) или null. */
@@ -43,59 +44,69 @@ async function readKeyFile(path: string): Promise<string | null> {
 }
 
 /**
- * Дозавершает прерванную замену ключа: в настройке pending лежит новый публичный ключ, а файл мог быть записан или нет.
- * Файл совпал с pending: фиксация (публичный ключ и время в settings); не совпал: pending отбрасывается, прежняя пара цела.
+ * Дозавершает прерванную замену ключей: в настройке pending лежат новые публичные части, а файл служебного ключа мог быть записан или нет.
+ * Файл совпал с pending.service: фиксация (обе публичные части и время в settings); не совпал: pending отбрасывается, прежние ключи целы.
  */
 export async function reconcileKey(db: Db, secretsDir: string): Promise<void> {
   const raw = getSetting(db, PENDING);
   if (!raw) return;
-  const p = JSON.parse(raw) as { public: string; at: string };
+  const p = JSON.parse(raw) as { public: string; service: string; at: string };
   const priv = await readKeyFile(join(secretsDir, KEY_FILE));
-  if (priv && (await identityToRecipient(priv)) === p.public) {
+  if (priv && (await identityToRecipient(priv)) === p.service) {
     setSetting(db, 'backup.age_public', p.public);
+    setSetting(db, SERVICE_PUBLIC, p.service);
     setSetting(db, 'backup.age_created_at', p.at);
   }
   setSetting(db, PENDING, '');
 }
 
 /**
- * Создаёт ключ и сохраняет его так, чтобы сбой не разводил файл и настройку: сначала pending (публичный ключ и время),
- * затем файл (прежний уходит в backup-age.key.<UTC>, 600, чтобы Orbit мог восстановить старые копии: readIdentities), затем фиксация.
- * Прерывание между шагами разбирает reconcileKey. Возвращает ключ для единственного показа.
+ * Создаёт главный и служебный ключи так, чтобы сбой не разводил файл и настройки: сначала pending (публичные части и время),
+ * затем файл служебного (прежний служебный уходит в backup-age.key.<UTC>, 600, чтобы читались старые копии: readIdentities), затем фиксация.
+ * Прерывание между шагами разбирает reconcileKey. Возвращает главный ключ для единственного показа: он никуда не записывается.
  */
 export async function createAndStoreKey(db: Db, secretsDir: string, now: () => Date = () => new Date()): Promise<BackupKey> {
   await reconcileKey(db, secretsDir);
-  const key = await createKey();
+  const main = await createKey();
+  const service = await createKey();
   const file = join(secretsDir, KEY_FILE);
   const tmp = `${file}.tmp`;
   const at = now().toISOString();
-  setSetting(db, PENDING, JSON.stringify({ public: key.publicKey, at }));
+  setSetting(db, PENDING, JSON.stringify({ public: main.publicKey, service: service.publicKey, at }));
   try {
-    await writeFile(tmp, `${key.privateKey}\n`, { mode: 0o600 });
+    await writeFile(tmp, `${service.privateKey}\n`, { mode: 0o600 });
     await chmod(tmp, 0o600); // mode в writeFile не действует на уже существующий tmp
-    if (await readKeyFile(file)) {
+    // единственный ключ до CR-55 открывал и копии контроллера: в прежние служебные (уходят на серверы) он не попадает
+    if (getSetting(db, SERVICE_PUBLIC) && (await readKeyFile(file))) {
       const old = `${file}.${stamp(now())}`;
       await copyFile(file, old, constants.COPYFILE_EXCL);
       await chmod(old, 0o600);
     }
     await rename(tmp, file); // атомарно: файл либо целый, либо прежний
   } catch (e) {
-    setSetting(db, PENDING, ''); // файл прежний, настройка прежняя
+    setSetting(db, PENDING, ''); // файл прежний, настройки прежние
     await rm(tmp, { force: true }).catch(() => undefined);
     throw e;
   }
   await reconcileKey(db, secretsDir);
-  return key;
+  return main;
 }
 
-export const hasKey = (db: Db) => !!getSetting(db, 'backup.age_public');
+/** Публичные части обоих ключей; null, если известны не обе (в том числе единственный ключ до CR-55). */
+export function publicKeys(db: Db): { main: string; service: string } | null {
+  const main = getSetting(db, 'backup.age_public');
+  const service = getSetting(db, SERVICE_PUBLIC);
+  return main && service ? { main, service } : null;
+}
 
-/** Приватный ключ для проверки и восстановления; null, если файла нет или он не ключ. */
+export const hasKey = (db: Db) => !!publicKeys(db);
+
+/** Служебный приватный ключ для проверки и восстановления; null, если файла нет или он не ключ. */
 export async function readPrivateKey(secretsDir: string): Promise<string | null> {
   return readKeyFile(join(secretsDir, KEY_FILE));
 }
 
-/** Текущий ключ и прежние (backup-age.key.<UTC>), по одному в строке: age подбирает подходящий сам. null, если текущего нет. */
+/** Текущий служебный ключ и прежние служебные (backup-age.key.<UTC>), по одному в строке: age подбирает подходящий сам. null, если текущего нет. */
 export async function readIdentities(secretsDir: string): Promise<string | null> {
   const current = await readPrivateKey(secretsDir);
   if (!current) return null;

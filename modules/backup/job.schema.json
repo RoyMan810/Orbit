@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "orbit-backup-job",
   "title": "Задание и итог контейнера бэкапа Orbit (ADR 0007)",
-  "description": "Задание передаётся последним аргументом `orbit-backup <mode> <base64 JSON>`. Тома и файлы подключает Orbit ключами `-v` команды `docker compose run`: том `<volume>` в `/backup/volumes/<name>:ro`, файл хоста `<path>` в `/backup/files/<name>:ro` (для restore без `:ro`), каталог `local_dir` в `/archive`. Приватный ключ age (verify, restore) контейнер забирает curl по одноразовой ссылке key_url в /dev/shm; в stdin и команду ключ не передаётся. Последняя строка stdout контейнера: JSON по `#/definitions/result`.",
+  "description": "Задание передаётся последним аргументом `orbit-backup <mode> <base64 JSON>`. Тома и файлы подключает Orbit ключами `-v` команды `docker compose run`: том `<volume>` в `/backup/volumes/<name>:ro`, файл хоста `<path>` в `/backup/files/<name>:ro` (для restore без `:ro`), каталог `local_dir` в `/archive`. Служебный приватный ключ age (verify, restore) контейнер забирает curl по одноразовой ссылке key_url в /dev/shm; в stdin и команду ключ не передаётся. Последняя строка stdout контейнера: JSON по `#/definitions/result`.",
   "definitions": {
     "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$", "description": "Имя элемента в архиве: <модуль>.<роль>[.<что>]" },
     "postgres": {
@@ -30,8 +30,8 @@
         "scope": { "enum": ["svc", "ctl"], "default": "svc", "description": "run: svc = данные сервисов сервера, ctl = контроллер; входит в имя файла, чтобы ротации не пересекались" },
         "level": { "enum": ["daily", "weekly", "monthly", "pre_update", "pre_restore", "manual"] },
         "keep": { "type": "integer", "minimum": 1, "description": "run: сколько копий этого уровня хранить в /archive (ротация по префиксу <server>-<scope>-<level>-); последняя удачная не удаляется" },
-        "age_recipient": { "type": "string", "pattern": "^age1[0-9a-z]{58}$", "description": "run: публичный ключ X25519" },
-        "key_url": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/api/backup/key/[A-Za-z0-9_-]{43,}$", "description": "verify, restore: одноразовая ссылка на приватный ключ age (живёт до 10 минут, одно использование)" },
+        "age_recipients": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "type": "string", "pattern": "^age1[0-9a-z]{58}$" }, "description": "run: публичные ключи X25519; svc: главный и служебный, ctl: только главный" },
+        "key_url": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/api/backup/key/[A-Za-z0-9_-]{43,}$", "description": "verify, restore: одноразовая ссылка на служебный приватный ключ age (живёт до 10 минут, одно использование)" },
         "transfer_url": { "type": "string", "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]+)?/api/backup/(upload|transfer)/[A-Za-z0-9_-]{43,}$", "description": "put: ссылка загрузки (upload), get: ссылка скачивания (transfer); одноразовые" },
         "file": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*-(svc|ctl)-[a-z_]+-[0-9]{8}T[0-9]{6}Z\\.tar\\.gz\\.age$", "description": "run: копия, которую ротация не удаляет (из неё сейчас восстановят); verify, restore, put, get: имя копии в /archive: <server>-<scope>-<level>-<UTC>.tar.gz.age" },
         "postgres": { "type": "array", "items": { "$ref": "#/definitions/postgres" } },

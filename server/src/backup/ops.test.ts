@@ -12,7 +12,7 @@ import { formatMessage } from '../notifier/texts.ts';
 import { setSetting } from '../setup/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { backupCommand } from './job.ts';
-import { createAndStoreKey, KEY_FILE } from './key.ts';
+import { createAndStoreKey, KEY_FILE, readPrivateKey } from './key.ts';
 import { buildOp, runOp } from './ops.ts';
 import { planRestore, registerRestore, startRestore, type RestoreDeps } from './restore.ts';
 import { expectedLabel, isBusy } from './run.ts';
@@ -126,7 +126,8 @@ describe('маршруты ключа, загрузки и скачивания'
     const r = await a.inject({ url: `/api/backup/key/${t}` });
     expect(r.statusCode).toBe(200);
     expect(r.headers['cache-control']).toBe('no-store');
-    expect(r.body.trim()).toBe(privateKey);
+    expect(r.body.trim()).toBe(await readPrivateKey(dir)); // только служебный
+    expect(r.body).not.toContain(privateKey);
     expect((await a.inject({ url: `/api/backup/key/${t}` })).statusCode).toBe(404);
     expect((await a.inject({ url: '/api/backup/key/' + 'x'.repeat(43) })).statusCode).toBe(404);
     const exp = issueToken({ kind: 'key' }, Date.now() - TOKEN_TTL_MS - 1000);

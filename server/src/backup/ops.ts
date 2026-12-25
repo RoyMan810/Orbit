@@ -46,7 +46,7 @@ export function buildOp(d: OpsDeps, spec: OpSpec, urls: { key?: string; transfer
     postgres: base.job.postgres.filter((x) => inRoles(x.name)), volumes: base.job.volumes.filter(inRoles), files: base.job.files.filter(inRoles),
     compare_files: (base.job.compare_files ?? []).filter(inRoles),
   };
-  delete job.age_recipient;
+  delete job.age_recipients;
   delete job.keep;
   delete job.pre;
   const mountName = (m: string) => /:\/backup\/(?:volumes|files)\/([^:]+)/.exec(m)?.[1] ?? '';

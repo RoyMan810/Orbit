@@ -27,6 +27,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'orbit-adopt-bk-'));
   db = openDb(':memory:');
   setSetting(db, 'backup.age_public', `age1${'q'.repeat(58)}`);
+  setSetting(db, 'backup.age_service_public', `age1${'p'.repeat(58)}`);
 });
 
 const panel: AdoptedProject = {

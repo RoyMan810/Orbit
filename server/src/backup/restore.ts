@@ -14,7 +14,7 @@ import { markRegrant } from '../monitoring/role-secrets.ts';
 import { closeWindow, dockerHealth, insertWindow } from '../updates/module-update.ts';
 import { readFile } from 'node:fs/promises';
 import { BackupError, FILE_PATTERN } from './job.ts';
-import { readPrivateKey } from './key.ts';
+import { hasKey, readPrivateKey } from './key.ts';
 import { buildOp, runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology, isBusy, startBackup, tryLock } from './run.ts';
 import { isAdopted } from '../topology/types.ts';
@@ -82,7 +82,7 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   if (copy.scope !== 'service' || !FILE_PATTERN.test(copy.file)) throw new RestoreRefusal('controller_scope', 'Копия контроллера восстанавливается через мастер, а не здесь.');
   const t = appliedTopology(d.db);
   if (!t) throw new RestoreRefusal('not_applied', 'Топология ещё не применена.');
-  if (!(await readPrivateKey(d.config.secretsDir))) throw new RestoreRefusal('no_key', 'Нет приватного ключа бэкапов в секретах Orbit: восстановление невозможно.');
+  if (!hasKey(d.db) || !(await readPrivateKey(d.config.secretsDir))) throw new RestoreRefusal('no_key', 'Нет приватного ключа бэкапов в секретах Orbit: восстановление невозможно.');
   const target = targetIn ?? copy.server;
   if (!target) throw new RestoreRefusal('target_required', 'Для файла, загруженного в интерфейс, нужно указать сервер.');
   if (!backupServers(d).includes(target)) throw new RestoreRefusal('no_backup_role', `На сервере "${target}" нет роли backup.`);
