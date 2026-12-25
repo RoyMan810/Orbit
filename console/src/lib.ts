@@ -641,8 +641,64 @@ export function importBody(source: ImportSource, input: { topology?: string; set
 /** Текст ошибки импорта с подсказкой, что делать, по коду ответа. */
 export function withHint(message: string, code: unknown): string {
   const hints: Record<string, string> = text.import.hints;
-  return typeof code === 'string' && Object.hasOwn(hints, code) ? `${message} ${hints[code]}` : message;
+  return typeof code === 'string' && Object.hasOwn(hints, code) ? `${/[.!?]$/.test(message) ? message : `${message}.`} ${hints[code]}` : message;
 }
+
+export const when = (iso: string): string => new Date(iso).toLocaleString('ru-RU');
+
+/** Черновик уже заменён этим экраном: предупреждение о потере его правок больше не к месту. */
+export const dropLostEdits = (warnings: string[]): string[] => warnings.filter((w) => !w.includes('правки будут потеряны'));
+
+/** Выбор на экране меняется только после удачного ответа: иначе остаётся прежний. */
+export function afterPick(saved: Choices, pick: Choices, ok: boolean): Choices {
+  return ok ? { ...saved, ...pick, roles: { ...saved.roles, ...pick.roles }, service_users: { ...saved.service_users, ...pick.service_users } } : saved;
+}
+
+/** Что можно выбрать или сменить: отложенное и уже выбранное, иначе ошибочный выбор не исправить. */
+export function choiceTargets(deferred: Deferred[], choices: Choices, modules: ModuleInfo[]) {
+  const roleKeys = new Set([...deferred.flatMap((d) => (d.server && d.role ? [`${d.server}/${d.role}`] : [])), ...Object.keys(choices.roles ?? {})]);
+  const links = new Set([...deferred.flatMap((d) => (d.link ? [d.link] : [])), ...Object.keys(choices.service_users ?? {})]);
+  return {
+    roles: roleChoices([...roleKeys].map((key) => ({ server: key.slice(0, key.indexOf('/')), role: key.slice(key.indexOf('/') + 1), reason: '', kept: false })), modules)
+      .map((r) => ({ ...r, saved: choices.roles?.[`${r.server}/${r.role}`] })),
+    links: [...links].map((link) => ({ link, saved: choices.service_users?.[link] })),
+  };
+}
+
+type Values = Record<string, string | number | boolean>;
+/** Значения роли для отправки; null: заполнено не всё или ничего не изменилось. */
+export function roleValues(fields: string[], saved: Values | undefined, picked: Values): Values | null {
+  const next = { ...saved, ...picked };
+  return fields.every((f) => f in next) && fields.some((f) => next[f] !== saved?.[f]) ? next : null;
+}
+
+/** stale: последний пересчёт не удался, на экране прежний кандидат. */
+export function candidateLock(s: { calculating: boolean; stale: boolean; saving: boolean }) {
+  const choose = s.calculating || s.saving;
+  return { choose, place: choose || s.stale };
+}
+
+/** Текст, когда применять нечего; null: есть что применять. */
+export function settingsNothing(d: SettingsDiff): string | null {
+  if (d.changes.length || d.windows.length || d.versions.some((v) => v.apply)) return null;
+  return d.versions.length || d.windows_skipped.length ? text.import.nothingHere : text.import.nothing;
+}
+
+/** Отправка идёт в фоне: пока ревизии не ушли, состояние перечитывается. */
+export const exportPolls = (v: ExportView | null): boolean => v?.status === 'pending';
+
+/** После отказа действия состояние на сервере могло измениться: перечитываем, сам отказ не теряется. */
+export async function reloadOnError<T>(action: () => Promise<T>, reload: () => Promise<unknown>): Promise<T> {
+  try {
+    return await action();
+  } catch (e) {
+    await reload().catch(() => undefined);
+    throw e;
+  }
+}
+
+/** Предупреждения без тех, что уже сказаны строкой состояния или текстом ошибки. */
+export const extraWarnings = (v: ExportView) => v.warnings.filter((w) => w.code !== v.status && !(w.code === 'failed' && v.error));
 
 /**
  * «Как в файле» не сработает: свои сертификаты доменов контроллера из файла не берутся, и сервер ответит ошибкой.

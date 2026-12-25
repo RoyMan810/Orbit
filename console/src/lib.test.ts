@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, afterPick, candidateLock, choiceTargets, exportPolls, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff } from './lib.ts';
+import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
 
@@ -397,7 +398,7 @@ describe('экспорт и импорт', () => {
     expect(typeof importBody('export', { exported: '[]' })).toBe('string');
   });
   it('подсказка добавляется только к известным кодам', () => {
-    expect(withHint('м', 'busy')).toBe('м Дождитесь конца и повторите.');
+    expect(withHint('м', 'busy')).toBe('м. Дождитесь конца и повторите.');
     expect(withHint('м', 'toString')).toBe('м');
     expect(withHint('м', undefined)).toBe('м');
   });
@@ -416,4 +417,58 @@ describe('экспорт и импорт', () => {
     const d = (role?: string, server?: string) => ({ role, server, reason: '', kept: false });
     expect(roleChoices([d('node', 'de1'), d('x', 'de1'), d()], modules)).toEqual([{ server: 'de1', role: 'node', module: 'm', fields: ['profile'] }]);
   });
+});
+
+describe('замечания ревью экспорта и импорта', () => {
+  const modules = [{ id: 'm', version: '1', config_schema: null, roles: [{ name: 'node', optional: false, config_schema: { required: ['profile'] } }] }] as ModuleInfo[];
+  const deferred = [{ server: 'de1', role: 'node', link: undefined, reason: '', kept: false }, { link: 'a-b', reason: '', kept: false }];
+
+  it('сделанный выбор остаётся на экране и после того, как роль и каскад перестали быть отложенными', () => {
+    const saved = { roles: { 'de1/node': { profile: 'p1' } }, service_users: { 'a-b': 'u' } };
+    const want = { roles: [{ server: 'de1', role: 'node', module: 'm', fields: ['profile'], saved: { profile: 'p1' } }], links: [{ link: 'a-b', saved: 'u' }] };
+    expect(choiceTargets([], saved, modules)).toEqual(want);
+    expect(choiceTargets(deferred, saved, modules)).toEqual(want);
+    expect(choiceTargets(deferred, {}, modules).links).toEqual([{ link: 'a-b', saved: undefined }]);
+  });
+  it('выбор роли отправляется, только когда заполнены все поля и что-то изменилось', () => {
+    expect(roleValues(['a', 'b'], undefined, { a: 1 })).toBeNull();
+    expect(roleValues(['a', 'b'], undefined, { a: 1, b: 2 })).toEqual({ a: 1, b: 2 });
+    expect(roleValues(['a'], { a: 1 }, {})).toBeNull();
+    expect(roleValues(['a'], { a: 1 }, { a: 2 })).toEqual({ a: 2 });
+  });
+  it('после сбоя остаётся прежний выбор', () => {
+    expect(afterPick({ cert_mode: 'current' }, { cert_mode: 'file' }, false)).toEqual({ cert_mode: 'current' });
+    expect(afterPick({ cert_mode: 'current', service_users: { l: 'a' } }, { cert_mode: 'file', service_users: { k: 'b' } }, true)).toMatchObject({ cert_mode: 'file', service_users: { l: 'a', k: 'b' } });
+  });
+  it('«настройки совпадают» только когда различий нет совсем', () => {
+    const d = { changes: [], versions: [], windows: [], windows_skipped: [] } as unknown as SettingsDiff;
+    expect(settingsNothing(d)).toBe(text.import.nothing);
+    expect(settingsNothing({ ...d, versions: [{ apply: false }] } as unknown as SettingsDiff)).toBe(text.import.nothingHere);
+    expect(settingsNothing({ ...d, windows_skipped: [{ title: 'w', reason: 'r' }] })).toBe(text.import.nothingHere);
+    expect(settingsNothing({ ...d, versions: [{ apply: true }] } as unknown as SettingsDiff)).toBeNull();
+  });
+  it('старый кандидат не уходит в черновик, во время сохранения выбор заблокирован', () => {
+    const idle = { calculating: false, stale: false, saving: false };
+    expect(candidateLock(idle)).toEqual({ choose: false, place: false });
+    expect(candidateLock({ ...idle, calculating: true })).toEqual({ choose: true, place: true });
+    expect(candidateLock({ ...idle, stale: true })).toEqual({ choose: false, place: true });
+    expect(candidateLock({ ...idle, saving: true })).toEqual({ choose: true, place: true });
+  });
+  it('состояние экспорта перечитывается, пока pending, и после ошибки действия', async () => {
+    expect(exportPolls({ status: 'pending' } as ExportView)).toBe(true);
+    expect(exportPolls({ status: 'ok' } as ExportView)).toBe(false);
+    expect(exportPolls(null)).toBe(false);
+    let reloads = 0;
+    const reload = async () => { reloads++; throw new Error('нет связи'); };
+    await expect(reloadOnError(async () => 'ok', reload)).resolves.toBe('ok');
+    expect(reloads).toBe(0);
+    await expect(reloadOnError(async () => { throw new Error('отказ'); }, reload)).rejects.toThrow('отказ');
+    expect(reloads).toBe(1);
+  });
+  it('предупреждения не повторяют состояние и текст ошибки', () => {
+    const w = (code: string) => ({ code, message: code });
+    const v = { status: 'occupied', error: 'e', warnings: [w('occupied'), w('failed'), w('komodo_toml')] } as ExportView;
+    expect(extraWarnings(v).map((x) => x.code)).toEqual(['komodo_toml']);
+  });
+  it('перед подсказкой ставится точка', () => expect(withHint('Komodo не ответил', 'komodo_unavailable')).toBe('Komodo не ответил. Повторите позже.'));
 });
