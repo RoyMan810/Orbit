@@ -202,8 +202,9 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
    * K10: Core ждёт сообщения агента около 10 с, а занятый сервер молчит дольше; операция при этом идёт и заканчивается.
    * compose up, down и restart повторять безопасно: ждём и просим снова. После тайм-аута отказ повтора ничего не говорит о первом
    * запуске (Komodo мог ответить «занято»), поэтому исход неизвестен: иначе откат вернул бы старые файлы под работающим новым стеком.
+   * definite: смена ingress. Сайты лежат, поэтому определённый отказ последнего повтора остаётся отказом и ведёт к возврату прежнего.
    */
-  const retryLate = async (op: () => ReturnType<StackApi['deployStack']>, onRetry?: () => void): Promise<void> => {
+  const retryLate = async (op: () => ReturnType<StackApi['deployStack']>, onRetry?: () => void, definite = false): Promise<void> => {
     let late = false;
     for (let n = 0; ; n++) {
       try {
@@ -211,7 +212,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         return;
       } catch (e) {
         late ||= e instanceof UpdateFailedError && e.timedOut;
-        if (!late) throw e;
+        if (!late || (definite && n === LATE_RETRIES && !isUnknownOutcome(e))) throw e;
         if (n === LATE_RETRIES) throw new Error(`сервер не отвечал Komodo вовремя, повторов: ${n}, исход неизвестен. ${msg(e)}`, { cause: e });
         onRetry?.();
         await new Promise((r) => setTimeout(r, 20 * (d.poll?.intervalMs ?? 1000)));
@@ -225,7 +226,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       try {
         await retryLate(() => client.destroyStack(stack));
       } catch (e) {
-        if (deployedNew.has(stack)) throw e;
+        // исход неизвестен: новый ingress мог остаться на 80/443, «возвращён» было бы неправдой
+        if (deployedNew.has(stack) || isUnknownOutcome(e)) throw e;
       }
       await client.updateStack(stack, switched.get(stack) as never);
       await retryLate(() => client.deployStack(stack));
@@ -364,17 +366,14 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         }
         // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
         switched.set(s.stack, (await client.getStack(s.stack)).config);
-        await retryLate(() => client.destroyStack(s.stack), onRetry);
+        await retryLate(() => client.destroyStack(s.stack), onRetry, true);
         await client.updateStack(s.stack, data.config as never);
         return;
       }
       case 'stack.deploy':
         // перезапуск до деплоя: деплой обновляет deployed_contents, и после обрыва между ними план перезапуск бы потерял
         if (data.restart) await retryLate(() => client.restartStack(s.stack, data.restart as string[]), onRetry);
-        await retryLate(() => client.deployStack(s.stack), onRetry).catch((e: Error) => {
-          // смена ingress: сайты лежат, поэтому определённый отказ повтора ведёт к возврату прежнего, а не к «исход неизвестен»
-          throw switched.has(s.stack) && e.cause && !isUnknownOutcome(e.cause) ? e.cause : e;
-        });
+        await retryLate(() => client.deployStack(s.stack), onRetry, switched.has(s.stack));
         db.prepare('DELETE FROM pending_redeploy WHERE stack = ?').run(s.stack); // передеплой после смены Variables выполнен
         if (switched.has(s.stack)) {
           deployedNew.add(s.stack);

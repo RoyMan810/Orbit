@@ -136,6 +136,31 @@ describe('смена типа ingress', () => {
     expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
   });
 
+  it('K10: повторы остановки старого ingress получили определённый отказ: возвращается прежний', async () => {
+    const { k, run, oldConfig } = await setup();
+    k.api.destroyStack.mockRejectedValueOnce(late());
+    for (let i = 0; i < 3; i++) k.api.destroyStack.mockRejectedValueOnce(new UpdateFailedError({ success: false } as never));
+    expect(await run()).toBe('failed');
+    expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
+    expect(k.calls.at(-1)).toBe('deployStack:main-ingress');
+  });
+
+  it('деплой нового ingress принят, но его состояние не прочитано: unknown, прежний не возвращается', async () => {
+    const { k, run } = await setup();
+    k.api.deployStack.mockRejectedValueOnce(new Error('Update принят, состояние не прочитано', { cause: new KomodoError('/read', 500, 'x') }));
+    expect(await run()).toBe('unknown');
+    expect(k.api.destroyStack).toHaveBeenCalledTimes(1);
+  });
+
+  it('K10: при откате остановка нового ingress не подтверждена: unknown', async () => {
+    const { k, run } = await setup();
+    const destroy = k.api.destroyStack.getMockImplementation()!;
+    k.api.destroyStack.mockImplementationOnce(destroy);
+    for (let i = 0; i < 4; i++) k.api.destroyStack.mockRejectedValueOnce(late());
+    k.api.deployStack.mockRejectedValueOnce(new UpdateFailedError({ success: false } as never));
+    expect(await run()).toBe('unknown');
+  });
+
   it('сбой посреди отката: unknown', async () => {
     const { k, probe, run } = await setup();
     probe.mockResolvedValue(false);
