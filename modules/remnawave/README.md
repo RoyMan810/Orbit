@@ -78,7 +78,7 @@
 | checks / panel | CR-28 п. 5, 6; только чтение API панели, вызывается один раз на панель (другие роли: пустой результат). `probe_targets`: по связи подписка monitor `https://<домен подписки>/<префикс>/<shortUuid>/json`, адрес сервера `from`, `expected_exit_ip`. Сигналы: `panel.api`; `node.<сервер>` (подключена ли нода; отключена администратором: ok с пометкой); `c3.<связь>.monitor` и `c3.<связь>.service-user` (ACTIVE, срок `expireAt`, лимит трафика); `c3.<связь>.credentials` (vlessUuid служебного пользователя равен id в vless outbound профиля ноды-входа, плоская форма и `vnext`; для hysteria2 равен `streamSettings.hysteriaSettings.auth` в hysteria outbound: панель кладёт vlessUuid в auth inbound, проверено на стенде M5 по подписке `/json` служебного пользователя; без `service_user` не выдаётся). Панель недоступна или токен отклонён: один сигнал `panel.api` fail, целей пробы нет |
 | options / panel | дополнительно `service_user`: имена пользователей панели для поля `links[].service_user` |
 
-Не реализовано: `upgrade_pre`, `upgrade_post` (M3 и позже).
+Не реализовано: хуки `upgrade_pre`, `upgrade_post` в манифесте нет. Обновление панели, ноды и страницы выполняет ядро обычной процедурой (копия, выкатка, health, откат), см. ТЗ, раздел 13.
 
 ## Мониторинг
 
