@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, useAction } from './api.ts';
-import { canPlanController, fmtBytes, isImageFile, needsUnsignedOk, orbitReleaseView, pct, updateOutcome, when, type OrbitState } from './lib.ts';
+import { canPlanController, fmtBytes, isImageFile, needsUnsignedOk, orbitReleaseView, pct, updateOutcome, watchStep, when, type OrbitState, type UpdateWatch } from './lib.ts';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 
@@ -23,15 +23,21 @@ function Upload({ onDone }: { onDone: () => void }) {
   const [progress, setProgress] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const xhr = useRef<XMLHttpRequest | null>(null);
+  const [sent, setSent] = useState(false);
   const send = (f: File) => {
     if (!isImageFile(f.name)) { setMsg(t.badExtension); return; }
     setMsg(null);
     setProgress(0);
+    setSent(false);
+    let transferred = false;
     const x = new XMLHttpRequest();
     xhr.current = x;
     x.open('POST', '/api/updates/controller/orbit-image');
     x.setRequestHeader('Content-Type', 'application/octet-stream');
     x.upload.onprogress = (e) => setProgress(pct(e.loaded, e.total));
+    x.upload.onload = () => { transferred = true; setSent(true); };
+    // связь пропала или ожидание прервано после передачи: образ мог загрузиться
+    const lost = (msg: string) => { setProgress(null); setMsg(transferred ? t.uploadUnknown : msg); if (transferred) onDone(); };
     x.onload = () => {
       setProgress(null);
       if (x.status === 201) { setMsg(t.uploaded); onDone(); return; }
@@ -39,14 +45,14 @@ function Upload({ onDone }: { onDone: () => void }) {
       try { m = (JSON.parse(x.responseText) as { message?: string }).message ?? m; } catch { /* тело не JSON */ }
       setMsg(m);
     };
-    x.onerror = () => { setProgress(null); setMsg(text.error); };
-    x.onabort = () => { setProgress(null); setMsg(text.backups.uploadCancelled); };
+    x.onerror = () => lost(text.error);
+    x.onabort = () => lost(text.backups.uploadCancelled);
     x.send(f);
   };
   return (
     <p>
       <label>{t.upload} <input type="file" accept=".tar,.tar.gz,.tgz,.gz" disabled={progress !== null} onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f); e.target.value = ''; }} /></label>{' '}
-      {progress !== null && <><progress max={100} value={progress} /> {t.uploading(progress)} <button onClick={() => xhr.current?.abort()}>{text.updates.cancel}</button></>}
+      {progress !== null && <><progress max={100} value={sent ? undefined : progress} /> <span role={sent ? 'status' : undefined}>{sent ? t.processing : t.uploading(progress)}</span> <button onClick={() => xhr.current?.abort()}>{sent ? t.stopWaiting : text.updates.cancel}</button></>}
       {msg && <span role="status"> {msg}</span>}
     </p>
   );
@@ -84,50 +90,57 @@ export function ControllerUpdates({ revision }: { revision: number }) {
   const [unsignedOk, setUnsignedOk] = useState(false);
   // план вместе с запросом, по которому он построен: подтверждается ровно то, что показано
   const [planned, setPlanned] = useState<{ plan: CtlPlan; req: object } | null>(null);
-  const [waiting, setWaiting] = useState<'plan' | 'run' | null>(null);
+  const [waiting, setWaiting] = useState<'release' | 'plan' | 'run' | null>(null);
   const planBox = useRef<HTMLDivElement>(null);
-  const [watching, setWatching] = useState<number | null>(null);
+  const [watching, setWatching] = useState<UpdateWatch | null>(null);
+  const [relogin, setRelogin] = useState(false);
   const [lost, setLost] = useState(false);
   const [serversProc, setServersProc] = useState<number | null>(null);
   const load = useCallback(() => api<CtlState>('/api/updates/controller').then((r) => {
     setS(r); setLost(false);
     // идущее обновление (после перезагрузки страницы или потерянного ответа) тоже опрашивается
-    if (r.running && r.procedure_id !== null) setWatching(r.procedure_id);
+    if (r.running) setWatching((w) => w ?? { procedureId: r.procedure_id, after: r.last?.procedure_id ?? 0 });
   }, (e: Error) => setErr(e.message)), []);
   useEffect(() => void load(), [load, revision]);
   // кнопка, открывшая план, исчезает: фокус переходит на план
   useEffect(() => planBox.current?.focus(), [planned]);
 
-  // ход обновления: опрос состояния; обрыв связи = Orbit перезапускается, опрос продолжается
+  // ход обновления: опрос состояния; обрыв связи = Orbit перезапускается, опрос продолжается; 401 = перезапустился, нужен вход
   useEffect(() => {
     if (watching === null) return;
     let stop = false;
+    let watch = watching;
+    let timer: ReturnType<typeof setTimeout>;
     const tick = async () => {
-      try {
-        const r = await api<CtlState>('/api/updates/controller');
-        if (stop) return;
-        setS(r); setLost(false);
-        // >=: итог мог записать уже следующую процедуру; меньший номер значит, что наша ещё не записана
-        if (!r.running && r.last && r.last.procedure_id >= watching) { setWatching(null); return; }
-      } catch {
-        if (!stop) setLost(true);
-      }
-      setTimeout(() => void tick(), 3000);
+      const res = await api<CtlState>('/api/updates/controller').then((state) => ({ state }), (e: Error) => ({ status: e instanceof ApiError ? e.status : undefined }));
+      if (stop) return;
+      if ('state' in res) setS(res.state);
+      const step = watchStep(watch, res);
+      if (step.next === 'done') { setWatching(null); setLost(false); return; }
+      if (step.next === 'relogin') { setRelogin(true); return; }
+      watch = step.watch;
+      setLost(step.lost);
+      timer = setTimeout(() => void tick(), 3000);
     };
-    const first = setTimeout(() => void tick(), 3000);
-    return () => { stop = true; clearTimeout(first); };
+    timer = setTimeout(() => void tick(), 3000);
+    return () => { stop = true; clearTimeout(timer); };
   }, [watching]);
 
-  const show = async (req: object) => {
+  /** true, если план получен. */
+  const show = async (req: object): Promise<boolean> => {
     setErr(null);
-    setWaiting('plan');
+    setWaiting('orbit_release' in req ? 'release' : 'plan');
+    let ok = false;
     try {
       setPlanned({ plan: (await api<{ plan: CtlPlan }>('/api/updates/controller', 'POST', req)).plan, req });
+      ok = true;
     } catch (e) {
       setPlanned(null);
-      setErr((e as Error).message);
+      const refused = updateOutcome(e instanceof ApiError ? e.status : undefined, e instanceof ApiError ? e.body.error : undefined) === 'refused';
+      setErr(refused ? (e as Error).message : t.planLost);
     }
     setWaiting(null);
+    return ok;
   };
   const run = async () => {
     if (!planned) return;
@@ -137,10 +150,10 @@ export function ControllerUpdates({ revision }: { revision: number }) {
     try {
       const r = await api<{ procedure_id: number }>('/api/updates/controller', 'POST', { ...req, confirm: true, hash: plan.hash, confirm_dangerous: true });
       setPlanned(null);
-      setWatching(r.procedure_id);
+      setWatching({ procedureId: r.procedure_id, after: 0 });
     } catch (e) {
       const body = e instanceof ApiError ? e.body : null;
-      if (body?.error === 'plan_stale') { await show(req); setErr(t.stale); }
+      if (body?.error === 'plan_stale') { if (await show(req)) setErr(t.stale); }
       else if (updateOutcome(e instanceof ApiError ? e.status : undefined, body?.error) === 'refused') setErr((e as Error).message);
       else { setPlanned(null); await load(); setErr(t.outcomeUnknown); }
     }
@@ -203,7 +216,7 @@ export function ControllerUpdates({ revision }: { revision: number }) {
         ))}</ul>
       )}
       <Upload onDone={() => void load()} />
-      {waiting && <p role="status">{waiting === 'plan' ? t.preparing : t.starting}</p>}
+      {waiting && <p role="status">{waiting === 'release' ? t.preparingRelease : waiting === 'plan' ? t.preparing : t.starting}</p>}
       {!busy && !planned && (
         <p>
           {k.status === 'update_available' && k.available && !k.compatible && <strong role="alert" style={{ color: '#b00020' }}>{t.incompatible(k.available)}</strong>}
@@ -244,7 +257,8 @@ export function ControllerUpdates({ revision }: { revision: number }) {
           </div>
         </div>
       )}
-      {busy && <p role="status">{lost ? t.restarting : t.running}{s.procedure_id !== null && <> (#{s.procedure_id})</>}</p>}
+      {busy && relogin && <p role="alert">{t.relogin} <button onClick={() => window.location.reload()}>{t.reload}</button></p>}
+      {busy && !relogin && <p role="status">{lost ? t.restarting : t.running}{s.procedure_id !== null && <> (#{s.procedure_id})</>}</p>}
       {s.last && (
         <div>
           <h4>{t.last}</h4>

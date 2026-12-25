@@ -815,3 +815,18 @@ export const sourceRef = (version: string): { code: string; license: string } =>
   const tag = version && !version.endsWith('-dev') ? `v${version}` : null;
   return { code: tag ? `${repo}/tree/${tag}` : repo, license: `${repo}/blob/${tag ?? 'main'}/LICENSE` };
 };
+
+/** Слежение за обновлением: номер процедуры неизвестен, пока делается копия контроллера; after это номер прошлого итога на тот момент. */
+export interface UpdateWatch { procedureId: number | null; after: number }
+export interface WatchState { running: boolean; procedure_id: number | null; last: { procedure_id: number } | null }
+export type WatchStep = { next: 'wait'; watch: UpdateWatch; lost: boolean } | { next: 'done' } | { next: 'relogin' };
+
+/** Один ответ опроса. 401: Orbit уже отвечает, но сессия пропала при перезапуске; прочие ошибки: связи нет, ждём. */
+export function watchStep(watch: UpdateWatch, res: { state: WatchState } | { status: number | undefined }): WatchStep {
+  if (!('state' in res)) return res.status === 401 ? { next: 'relogin' } : { next: 'wait', watch, lost: true };
+  const { running, procedure_id, last } = res.state;
+  const id = watch.procedureId ?? procedure_id;
+  // >=: итог мог записать уже следующую процедуру; меньший номер значит, что наша ещё не записана
+  if (!running && last && (id !== null ? last.procedure_id >= id : last.procedure_id > watch.after)) return { next: 'done' };
+  return { next: 'wait', watch: { ...watch, procedureId: id }, lost: false };
+}

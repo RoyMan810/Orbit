@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, type OrbitState } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -549,5 +549,25 @@ describe('обновление Orbit', () => {
   it('ссылка на исходники этой версии', () => {
     expect(sourceRef('1.0.0').code).toBe('https://github.com/RoyMan810/Orbit/tree/v1.0.0');
     expect(sourceRef('1.0.0-dev').code).toBe('https://github.com/RoyMan810/Orbit');
+  });
+});
+
+describe('опрос хода обновления', () => {
+  const w = { procedureId: null, after: 3 };
+  const st = (running: boolean, procedure_id: number | null, last: number | null) => ({ state: { running, procedure_id, last: last === null ? null : { procedure_id: last } } });
+  it('401: войти заново; обрыв и 502: ждать', () => {
+    expect(watchStep(w, { status: 401 })).toEqual({ next: 'relogin' });
+    for (const status of [undefined, 502]) expect(watchStep(w, { status })).toEqual({ next: 'wait', watch: w, lost: true });
+  });
+  it('копия ещё делается: номера нет, затем он появляется', () => {
+    expect(watchStep(w, st(true, null, 3))).toEqual({ next: 'wait', watch: w, lost: false });
+    expect(watchStep(w, st(true, 7, 3))).toEqual({ next: 'wait', watch: { procedureId: 7, after: 3 }, lost: false });
+  });
+  it('итог: новый last без номера или не меньше своего номера', () => {
+    expect(watchStep(w, st(false, null, 4))).toEqual({ next: 'done' });
+    expect(watchStep(w, st(false, null, 3)).next).toBe('wait');
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, 6)).next).toBe('wait');
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, 7))).toEqual({ next: 'done' });
+    expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, null)).next).toBe('wait');
   });
 });
