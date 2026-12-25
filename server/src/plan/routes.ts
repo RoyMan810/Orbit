@@ -41,6 +41,27 @@ export interface PlanOptions {
 /** Хук options отдаёт списки во всю панель (имена пользователей): предел выше общего 1 МБ (аудит п. 2). */
 const OPTIONS_MAX_OUTPUT = 16_000_000;
 
+type ModuleManifest = NonNullable<ReturnType<ModuleRegistry['get']>>;
+
+/** CR-18: хук options со списком допустимых значений; контекст роли берётся из переданной топологии. Его же зовёт импорт (CR-44). */
+export async function runOptionsHook(d: { db: Db; registry: ModuleRegistry; makeClient: ClientFactory; opts: PlanOptions }, topology: Topology | null, manifest: ModuleManifest, rel: string, role: string, server: string, jwt: string) {
+  const { db, registry, makeClient, opts } = d;
+  // роли ещё может не быть в топологии (форма открыта до размещения): тогда контекст любой уже размещённой роли модуля
+  // (адреса и домены в нём те же; панель для options ноды ищется по ним)
+  let context = null;
+  const attempts = topology ? [[server, role], ...placedRoles(topology, registry).filter((p) => p.moduleId === manifest.id).map((p) => [p.server.id, p.name])] : [];
+  for (const [s, r] of attempts) {
+    try {
+      context = buildContext(topology!, registry, s, r);
+      break;
+    } catch {
+      // эта роль не размещена или без стека: пробуем следующую
+    }
+  }
+  const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role, undefined, opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined) : {};
+  return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, { maxOutputBytes: OPTIONS_MAX_OUTPUT, ...hookRunOptions(manifest, opts.hook) });
+}
+
 export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: PlanOptions = {}) {
   const runs = new Map<number, Run>();
 
@@ -215,24 +236,8 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     raw.on('close', () => run.listeners.delete(listener));
   });
 
-  // CR-18: хук options со списком допустимых значений; контекст роли берётся из черновика
-  async function callOptions(manifest: NonNullable<ReturnType<typeof registry.get>>, rel: string, role: string, server: string, jwt: string) {
-    const topology = readTopology('topology');
-    // роли ещё может не быть в топологии (форма открыта до размещения): тогда контекст любой уже размещённой роли модуля
-    // (адреса и домены в нём те же; панель для options ноды ищется по ним)
-    let context = null;
-    const attempts = topology ? [[server, role], ...placedRoles(topology, registry).filter((p) => p.moduleId === manifest.id).map((p) => [p.server.id, p.name])] : [];
-    for (const [s, r] of attempts) {
-      try {
-        context = buildContext(topology!, registry, s, r);
-        break;
-      } catch {
-        // эта роль не размещена или без стека: пробуем следующую
-      }
-    }
-    const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role, undefined, opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined) : {};
-    return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, { maxOutputBytes: OPTIONS_MAX_OUTPUT, ...hookRunOptions(manifest, opts.hook) });
-  }
+  const callOptions = (manifest: ModuleManifest, rel: string, role: string, server: string, jwt: string) =>
+    runOptionsHook({ db, registry, makeClient, opts }, readTopology('topology'), manifest, rel, role, server, jwt);
 
   /**
    * CR-18: «перед применением значение проверяется снова». Отказ только для значения, выбранного после прошлого применения;
