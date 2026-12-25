@@ -2,6 +2,13 @@
 
 Релиз готовит CI по тегу `v<версия>`, а подписывает и публикует его владелец. Пока черновик не опубликован, пользователи его не видят.
 
+## Один раз до первого релиза
+
+В настройках репозитория (Settings):
+
+1. **Неизменяемые релизы.** Включить «Enable release immutability». После публикации файлы релиза нельзя заменить или удалить, тег нельзя передвинуть, имя тега нельзя занять повторно. Действует только на релизы, опубликованные после включения.
+2. **Защита тегов `v*`.** В боковой панели, «Code, planning, and automation»: Rulesets → Rulesets → New ruleset → New tag ruleset. Статус Active, в «Target tags» через «Add a target» задать шаблон `v*`, в «Tag protections» включить «Restrict updates» и «Restrict deletions», нажать Create. Без этого тег черновика, по которому CI уже собрал файлы, можно передвинуть или удалить.
+
 ## Порядок выпуска
 
 Все команды выполняются в Git Bash в папке репозитория. Нужен `gh` со входом владельца (`gh auth status`). Ниже версия `1.0.0-rc.1` как пример.
@@ -23,44 +30,43 @@ git push origin v1.0.0-rc.1
 
 ### 2. Что сверить в черновике
 
-Releases → черновик `Orbit <версия>`.
+Описание и файлы черновика может изменить тот, кто получил доступ к репозиторию, в том числе заменить `get.sh` или архив вместе с `SHA256SUMS`. Поэтому сверять надо с итогами запуска CI, а **запуск открывать самому из вкладки Actions, а не по ссылке из описания черновика**.
 
-- Коммит в описании совпадает с тем, на который ставили тег (`git rev-parse v1.0.0-rc.1^{commit}`).
-- Ссылка «Запуск CI» ведёт на успешный запуск `release` этого репозитория, все три задачи зелёные.
-- Образ с digest в описании тот же, что в итогах запуска CI.
-- Файлов пять: `get.sh`, `orbit-installer-<версия>.tar.gz`, `orbit-image-<версия>.tar.gz`, `release.json`, `SHA256SUMS`. Подписи ещё нет.
+1. Actions → release → запуск для тега `v1.0.0-rc.1`: все задачи зелёные.
+2. В итогах запуска (Summary) есть коммит, SHA-256 файла `SHA256SUMS` и образ с digest. Коммит должен совпадать с выводом `git rev-parse "v1.0.0-rc.1^{commit}"` и быть тем, что вы выпускали.
+3. Releases → черновик `Orbit <версия>`: файлов пять (`get.sh`, `orbit-installer-<версия>.tar.gz`, `orbit-image-<версия>.tar.gz`, `release.json`, `SHA256SUMS`), подписи ещё нет.
 
 ### 3. Один раз: сделать пакет публичным
 
 После первого выпуска пакет `orbit` в ghcr.io приватный, и установка без входа не скачает образ. Профиль → Packages → `orbit` → Package settings → Danger Zone → Change visibility → Public. Сделать приватным снова нельзя. Выполнить до публикации релиза.
 
-### 4. Подписать
+### 4. Скачать и сверить
 
 ```bash
-mkdir -p ~/orbit-release/v1.0.0-rc.1 && cd ~/orbit-release/v1.0.0-rc.1
-gh release download v1.0.0-rc.1 -R RoyMan810/Orbit --clobber
-sha256sum -c SHA256SUMS
-/usr/bin/openssl pkeyutl -sign -rawin -inkey ~/orbit-keys/release.pem -in SHA256SUMS -out SHA256SUMS.sig
+mkdir -p ~/orbit-release/v1.0.0-rc.1 && cd ~/orbit-release/v1.0.0-rc.1 &&
+gh release download v1.0.0-rc.1 -R RoyMan810/Orbit --clobber &&
+sha256sum SHA256SUMS
 ```
 
-Все строки `sha256sum` должны заканчиваться на `OK`. `openssl` спросит пароль ключа. Именно `/usr/bin/openssl`: это OpenSSL из Git for Windows.
+**Напечатанное значение должно совпасть с SHA-256 из итогов запуска CI (шаг 2). Если не совпало, не подписывать и не публиковать.**
 
-Проверить подпись открытым ключом из репозитория (путь к репозиторию подставить свой):
+### 5. Подписать, приложить и опубликовать
 
-```bash
-/usr/bin/openssl pkeyutl -verify -pubin -inkey <репозиторий>/installer/keys/release.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
-```
-
-Ожидаемый ответ: `Signature Verified Successfully`.
-
-### 5. Приложить и опубликовать
+Одна связанная команда: при сбое любого шага следующие не выполняются. Путь к репозиторию подставить свой.
 
 ```bash
-gh release upload v1.0.0-rc.1 SHA256SUMS.sig -R RoyMan810/Orbit
+sha256sum -c SHA256SUMS &&
+/usr/bin/openssl pkeyutl -sign -rawin -inkey ~/orbit-keys/release.pem -in SHA256SUMS -out SHA256SUMS.sig &&
+/usr/bin/openssl pkeyutl -verify -pubin -inkey <репозиторий>/installer/keys/release.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig &&
+gh release upload v1.0.0-rc.1 SHA256SUMS.sig -R RoyMan810/Orbit --clobber &&
 gh release edit v1.0.0-rc.1 -R RoyMan810/Orbit --draft=false
 ```
 
-Проверить на чистом сервере. Обычный релиз:
+Все строки `sha256sum` должны заканчиваться на `OK`, проверка подписи отвечает `Signature Verified Successfully`. `openssl` спросит пароль ключа. Именно `/usr/bin/openssl`: это OpenSSL из Git for Windows.
+
+### 6. Проверить на чистом сервере
+
+Обычный релиз:
 
 ```bash
 curl -fsSL https://github.com/RoyMan810/Orbit/releases/latest/download/get.sh | sudo bash
@@ -76,11 +82,11 @@ curl -fsSL https://github.com/RoyMan810/Orbit/releases/download/v1.0.0-rc.1/get.
 
 | Что случилось | Что делать |
 |---|---|
-| Упала задача CI из-за сети или реестра | Re-run failed jobs. Образ не перезаписывается, черновик пересобирается с тем же digest. Подпись после пересборки нужно сделать заново |
-| Ошибка в коде, релиз ещё черновик и образ не опубликован | Исправить через PR, удалить черновик и тег (`git push origin :v1.0.0-rc.1`), лучше взять следующий номер |
+| Упала задача CI из-за сети или реестра | Re-run failed jobs. Файлы сборки между задачами живут 1 день: позже нужен Re-run all jobs. Образ не перезаписывается, черновик пересобирается с тем же digest. Подпись и сверку после пересборки нужно сделать заново |
+| Ошибка в коде, релиз ещё черновик и образ не опубликован | Исправить через PR, удалить черновик и взять следующий номер. Тег защищён и остаётся |
 | Ошибка найдена, а образ с этим номером уже опубликован | Только новый номер: образ не перезаписывается, CI откажет |
 | Ошибка в опубликованном релизе | Только новый релиз. Номер тега повторно не используется |
-| Подпись не проверяется | Не публиковать. Скачать `SHA256SUMS` заново и подписать ещё раз |
+| Подпись не проверяется | Ничего не опубликовано: цепочка команд остановилась. Повторить шаги 4 и 5 |
 
 ## Установка без реестра
 

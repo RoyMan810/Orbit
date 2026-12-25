@@ -18,9 +18,14 @@ permissions:
 
 concurrency: release
 
+# bash с pipefail: сбой слева от | не должен выглядеть успехом
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  # сторонний код из npm работает только здесь, без права записи
-  build:
+  # сторонний код из npm на раннере работает только здесь, без права записи
+  check:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ref.outputs.version }}
@@ -46,9 +51,18 @@ jobs:
       - run: npm run build
       - run: npm audit --audit-level=high
       - run: node .github/check-images.ts --strict
+
+  # отдельная задача: образ и файлы релиза не собираются в каталоге, где работал сторонний код npm
+  build:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Сборка образа
         env:
-          VERSION: ${{ steps.ref.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
         run: |
           # provenance выключен: нужен digest самого образа linux/amd64, а не индекса с аттестациями
           docker buildx build --platform linux/amd64 --provenance=false --load -t orbit:release \
@@ -61,9 +75,10 @@ jobs:
           name: built
           path: built.tar.gz
           retention-days: 1
+          overwrite: true # повтор всех задач того же запуска
 
   image:
-    needs: build
+    needs: [check, build]
     runs-on: ubuntu-latest
     permissions:
       packages: write
@@ -79,9 +94,8 @@ jobs:
         run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
       - name: Публикация образа
         id: push
-        shell: bash # с pipefail: сбой inspect перед jq не должен выглядеть как чужая метка
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
           FIRST_PUBLISH: ${{ inputs.first_publish }}
         run: |
           repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/orbit"
@@ -121,9 +135,10 @@ jobs:
           name: image
           path: orbit-image-*.tar.gz
           retention-days: 1
+          overwrite: true # повтор всех задач того же запуска
 
   draft:
-    needs: [build, image]
+    needs: [check, image]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -143,10 +158,9 @@ jobs:
           IMAGE: ${{ needs.image.outputs.ref }}
         run: node .github/release.ts build out "$GITHUB_SHA" "$IMAGE"
       - name: Черновик релиза
-        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.check.outputs.version }}
           IMAGE: ${{ needs.image.outputs.ref }}
         run: |
           tag="$GITHUB_REF_NAME"
@@ -161,3 +175,5 @@ jobs:
           [[ "$VERSION" != *-* ]] || prerelease=(--prerelease)
           printf 'Коммит: %s\nЗапуск CI: %s/%s/actions/runs/%s\nОбраз: `%s`\n' "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$IMAGE" > notes.md
           gh release create "$tag" --draft --verify-tag "${prerelease[@]}" --title "Orbit $VERSION" --notes-file notes.md out/*
+          # эти значения владелец сверяет до подписи: описание и файлы черновика можно подменить, итоги запуска нет
+          printf -- '- коммит: `%s`\n- SHA-256 файла SHA256SUMS: `%s`\n' "$GITHUB_SHA" "$(sha256sum out/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"

@@ -44,7 +44,7 @@ export function build(root: string, out: string, commit: string, image: string):
     cpSync(join(root, 'installer/templates'), join(stage, 'templates'), { recursive: true });
     writeFileSync(join(stage, 'orbit-image.ref'), `${image}\n`);
     // в stdout: GNU tar принял бы «C:» в имени файла за удалённый хост (тесты на Windows)
-    writeFileSync(join(out, archive), execFileSync('tar', ['-czf', '-', '-C', stage, 'install.sh', 'templates', 'orbit-image.ref']));
+    writeFileSync(join(out, archive), execFileSync('tar', ['-czf', '-', '--owner=0', '--group=0', '--numeric-owner', '-C', stage, 'install.sh', 'templates', 'orbit-image.ref']));
   } finally {
     rmSync(stage, { recursive: true, force: true });
   }
