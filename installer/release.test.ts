@@ -44,7 +44,7 @@ function release() {
   const keys = { release: keyPair(), backup: keyPair() };
   cpSync(join(ROOT, 'package.json'), join(src, 'package.json'));
   cpSync(join(ROOT, 'installer/get.sh'), join(src, 'installer/get.sh'));
-  put(join(src, 'installer/install.sh'), 'printf "%s\\n" "$@" >"$STUB/args"; cat "$(dirname "$0")/orbit-image.ref" >"$STUB/ref"\n');
+  put(join(src, 'installer/install.sh'), 'printf "%s\\n" "$@" >"$STUB/args"; cat >"$STUB/stdin"; cat "$(dirname "$0")/orbit-image.ref" >"$STUB/ref"\n');
   put(join(src, 'installer/templates/x'), 'x');
   put(join(src, 'installer/keys/release.pub.pem'), keys.release.pub);
   put(join(src, 'installer/keys/backup.pub.pem'), keys.backup.pub);
@@ -93,8 +93,10 @@ describe.skipIf(!hasTools)('get.sh', { timeout: 60_000 }, () => {
     mkdirSync(join(dir, 'tmp'));
   });
   // как в документации: скрипт приходит на stdin, параметры после bash -s --
-  const get = (env: Record<string, string> = {}) =>
-    run(['-s', '--', '--orbit-domain', 'o.example.com', '--admin-allow', '203.0.113.5'], { TMPDIR: posix(join(dir, 'tmp')), ...env }, readFileSync(join(r.out, 'get.sh'), 'utf8'));
+  // /dev/tty уведён в файл каталога теста: так проверяются оба случая на любой ОС
+  const script = () => readFileSync(join(r.out, 'get.sh'), 'utf8').replaceAll('/dev/tty', `${posix(dir)}/tty`);
+  const get = (env: Record<string, string> = {}, text = script()) =>
+    run(['-s', '--', '--orbit-domain', 'o.example.com', '--admin-allow', '203.0.113.5', '--tls-cert', '/root/my cert.pem'], { TMPDIR: posix(join(dir, 'tmp')), ...env }, text);
   const refused = (x: ReturnType<typeof get>, message: RegExp) => {
     expect(x.status, x.stderr).not.toBe(0);
     expect(x.stderr).toMatch(message);
@@ -106,13 +108,38 @@ describe.skipIf(!hasTools)('get.sh', { timeout: 60_000 }, () => {
     sign(r.keys[name].privateKey, r.out);
     const x = get();
     expect(x.status, x.stderr).toBe(0);
-    expect(readFileSync(join(dir, 'args'), 'utf8')).toBe('--orbit-domain\no.example.com\n--admin-allow\n203.0.113.5\n');
+    expect(readFileSync(join(dir, 'args'), 'utf8')).toBe('--orbit-domain\no.example.com\n--admin-allow\n203.0.113.5\n--tls-cert\n/root/my cert.pem\n');
     expect(readFileSync(join(dir, 'ref'), 'utf8')).toBe(`${IMAGE}\n`);
     expect(readdirSync(join(dir, 'tmp'))).toEqual([]);
     // свой тег, не latest; обрывы повторяет сам curl
     expect(log()).toContain(`https://github.com/RoyMan810/Orbit/releases/download/v${version(ROOT)}/SHA256SUMS`);
     expect(log()).toContain('--retry 5 --retry-delay 5 --retry-all-errors');
     expect(log()).not.toContain('latest');
+  });
+
+  it('без терминала install.sh не читает остаток скрипта, с терминалом читает ответы из него', () => {
+    sign(r.keys.release.privateKey, r.out);
+    expect(get().status).toBe(0);
+    expect(readFileSync(join(dir, 'stdin'), 'utf8')).toBe('');
+    writeFileSync(join(dir, 'tty'), 'ответ\n');
+    expect(get().status).toBe(0);
+    expect(readFileSync(join(dir, 'stdin'), 'utf8')).toBe('ответ\n');
+  });
+
+  it('get.sh, оборванный на вызове main, ничего не запускает', () => {
+    sign(r.keys.release.privateKey, r.out);
+    const full = script();
+    const x = get({}, full.slice(0, full.lastIndexOf('main') + 'main'.length));
+    expect(x.status).not.toBe(0);
+    expect(existsSync(join(dir, 'args'))).toBe(false);
+    expect(log()).toBe('');
+  });
+
+  it('подписанные суммы другой версии без строки архива', () => {
+    const sums = join(r.out, 'SHA256SUMS');
+    writeFileSync(sums, readFileSync(sums, 'utf8').replace(`orbit-installer-${version(ROOT)}.tar.gz`, 'orbit-installer-0.9.0.tar.gz'));
+    sign(r.keys.release.privateKey, r.out);
+    refused(get(), /не совпала с подписанной/);
   });
 
   it('релиз не подписан', () => refused(get(), /не подписан/));

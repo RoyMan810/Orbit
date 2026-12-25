@@ -106,7 +106,7 @@ install_docker() {
   # shellcheck disable=SC2086
   [ -z "$conflicting" ] || apt-get remove -y $conflicting
   install -m 0755 -d /etc/apt/keyrings
-  curl -fsSL "https://download.docker.com/linux/$id/gpg" -o /etc/apt/keyrings/docker.asc
+  retry curl -fsSL "https://download.docker.com/linux/$id/gpg" -o /etc/apt/keyrings/docker.asc || die "не удалось скачать ключ репозитория Docker с download.docker.com. Проверьте доступ и повторите установщик: повтор безопасен"
   chmod a+r /etc/apt/keyrings/docker.asc
   cat > /etc/apt/sources.list.d/docker.sources <<DOCKER
 Types: deb
@@ -116,8 +116,12 @@ Components: stable
 Architectures: $(dpkg --print-architecture)
 Signed-By: /etc/apt/keyrings/docker.asc
 DOCKER
-  apt-get update
-  apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  # update вместе с install: при сбое сети apt-get update завершается успешно, и повтор одной установки не помог бы
+  retry apt_docker || die "не удалось установить Docker из download.docker.com. Проверьте доступ и повторите установщик: повтор безопасен"
+}
+
+apt_docker() {
+  apt-get update && apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 }
 
 ensure_openssl() {
