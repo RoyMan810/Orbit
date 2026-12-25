@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import type { Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { msg } from '../util.ts';
+import { enqueue } from '../notifier/queue.ts';
 import { compareSemver, get, throwIfRateLimited, VersionCheckError } from './versions.ts';
 
 const ROOT = resolve(import.meta.dirname, '../../..');
@@ -16,6 +17,7 @@ const KEY_NAMES = ['release', 'backup'];
 const MAX_FILE = 1_000_000;
 const ATTEMPTS = 4;
 const SETTING = 'controller.orbit_release';
+const NOTIFIED = 'controller.orbit_release_notified';
 /** Образ по digest; реестр может быть с портом. Значение попадает в команды shell и в compose. */
 const IMAGE = /^[a-z0-9.-]+(:\d+)?(\/[a-z0-9._-]+)*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$/;
 
@@ -32,7 +34,7 @@ export interface OrbitRelease {
   /** Страница релиза с описанием. */
   url: string;
 }
-export interface ReleaseState { checked_at: string | null; error: string | null; available: OrbitRelease | null }
+export interface ReleaseState { checked_at: string | null; error: string | null; available: OrbitRelease | null; keys?: string }
 
 export interface ReleaseDeps {
   db: Db;
@@ -55,31 +57,47 @@ function source(): { list: string; files: string; page: string } {
   return { list: `${base}/releases`, files: `${base}/download`, page: `${base}/download` };
 }
 
-const trustedKeys = (d: ReleaseDeps) => d.releaseKeys ?? KEY_NAMES.map((n) => readFileSync(join(ROOT, 'installer/keys', `${n}.pub.pem`), 'utf8'));
+const trustedKeys = (releaseKeys?: string[]) => releaseKeys ?? KEY_NAMES.map((n) => readFileSync(join(ROOT, 'installer/keys', `${n}.pub.pem`), 'utf8'));
+/** Отпечаток набора доверенных ключей: сохранённое «подписано» действительно только для того набора, с которым проверялось. */
+export const keysFingerprint = (releaseKeys?: string[]) => createHash('sha256').update(trustedKeys(releaseKeys).map((k) => k.trim()).sort().join('\n')).digest('hex');
 
 /** Подпись Ed25519 от всего файла SHA256SUMS; при успехе возвращает суммы по именам файлов. */
 export function verifySums(d: ReleaseDeps, sums: Buffer, signature: Buffer): Map<string, string> {
-  if (!trustedKeys(d).some((k) => verify(null, sums, createPublicKey(k), signature))) throw new UnsignedRelease('подпись SHA256SUMS неверна: она сделана не ключами этого Orbit или файл изменён');
+  if (!trustedKeys(d.releaseKeys).some((k) => verify(null, sums, createPublicKey(k), signature))) throw new UnsignedRelease('подпись SHA256SUMS неверна: она сделана не ключами этого Orbit или файл изменён');
   return new Map([...sums.toString('utf8').matchAll(/^([0-9a-f]{64}) {2}(\S+)$/gm)].map((m) => [m[2], m[1]]));
 }
 
-/** Файл релиза; обрывы CDN и ответы 5xx повторяются. */
+/** Ошибка скачивания, которую повтор не исправит. */
+class NoRetry extends VersionCheckError {}
+
+/** Тело с пределом размера по ходу чтения, а не после него. */
+async function readLimited(res: Response, what: string): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_FILE) throw new NoRetry(`${what} неожиданно большой`);
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/**
+ * Файл релиза; обрывы CDN и ответы 5xx повторяются. «Не подписан» это только 404 на SHA256SUMS или подпись: прочие отказы
+ * (403, 451, 5xx, обрыв) значат «не проверено», прежний результат остаётся.
+ */
 async function download(d: ReleaseDeps, version: string, name: string): Promise<Buffer> {
   const url = `${source().files}/v${version}/${name}`;
   for (let n = 1; ; n++) {
     let why: string;
     try {
       const res = await get(d.fetch ?? fetch, url);
-      if (res.status === 404) throw new UnsignedRelease(`в релизе ${version} нет файла ${name}: релиз не подписан или собран не полностью`);
-      if (res.ok) {
-        const body = Buffer.from(await res.arrayBuffer());
-        if (body.length > MAX_FILE) throw new UnsignedRelease(`файл ${name} релиза ${version} неожиданно большой`);
-        return body;
-      }
-      if (res.status < 500 && res.status !== 429) throw new UnsignedRelease(`файл ${name} релиза ${version}: ответ ${res.status}`);
+      if (res.status === 404 && name.startsWith('SHA256SUMS')) throw new UnsignedRelease(`в релизе ${version} нет файла ${name}: релиз не подписан или собран не полностью`);
+      if (res.ok) return await readLimited(res, `файл ${name} релиза ${version}`);
+      if (res.status < 500 && res.status !== 429) throw new NoRetry(`файл ${name} релиза ${version}: ответ ${res.status}`);
       why = `ответ ${res.status}`;
     } catch (e) {
-      if (e instanceof UnsignedRelease) throw e;
+      if (e instanceof UnsignedRelease || e instanceof NoRetry) throw e;
       why = msg(e);
     }
     if (n >= ATTEMPTS) throw new VersionCheckError(`файл ${name} релиза ${version} не скачан: ${why}`);
@@ -109,9 +127,9 @@ async function signedRelease(d: ReleaseDeps, version: string): Promise<Pick<Orbi
 }
 
 /** Последняя проверка; релиз, который не новее работающей версии (после обновления), не показывается. */
-export function readRelease(db: Db, current = ORBIT_VERSION): ReleaseState {
+export function readRelease(db: Db, current = ORBIT_VERSION, releaseKeys?: string[]): ReleaseState {
   const s = JSON.parse(getSetting(db, SETTING) ?? 'null') as ReleaseState | null;
-  if (!s) return { checked_at: null, error: null, available: null };
+  if (!s || s.keys !== keysFingerprint(releaseKeys)) return { checked_at: null, error: null, available: null };
   return { ...s, available: s.available && compareSemver(s.available.version, current)! > 0 ? s.available : null };
 }
 
@@ -121,7 +139,8 @@ export function readRelease(db: Db, current = ORBIT_VERSION): ReleaseState {
  */
 export async function checkOrbitRelease(d: ReleaseDeps): Promise<boolean> {
   const current = d.version ?? ORBIT_VERSION;
-  const state: ReleaseState = { checked_at: (d.now ?? (() => new Date()))().toISOString(), error: null, available: readRelease(d.db, current).available };
+  const previous = () => readRelease(d.db, current, d.releaseKeys).available;
+  const state: ReleaseState = { checked_at: (d.now ?? (() => new Date()))().toISOString(), error: null, available: previous(), keys: keysFingerprint(d.releaseKeys) };
   try {
     const { list, page } = source();
     const res = await get(d.fetch ?? fetch, list, { headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' } });
@@ -144,7 +163,7 @@ export async function checkOrbitRelease(d: ReleaseDeps): Promise<boolean> {
         state.available = { ...shown, signed: true, ...(await signedRelease(d, newest.version)) };
       } catch (e) {
         if (e instanceof UnsignedRelease) state.available = { ...shown, signed: false, commit: null, image: null, modules: [] };
-        else state.available = readRelease(d.db, current).available;
+        else state.available = previous();
         throw e;
       }
     }
@@ -153,5 +172,11 @@ export async function checkOrbitRelease(d: ReleaseDeps): Promise<boolean> {
     d.log.warn({ err: state.error }, 'версия Orbit: проверка не удалась');
   }
   setSetting(d.db, SETTING, JSON.stringify(state));
+  // то же событие и порядок, что у Komodo и модулей: раз на версию, только для релиза с верной подписью (ТЗ 12.2)
+  const found = state.available;
+  if (!state.error && found?.signed && getSetting(d.db, NOTIFIED) !== found.version) {
+    enqueue(d.db, 'update.available', { module: 'orbit', current, tag: found.version, prerelease: found.prerelease });
+    setSetting(d.db, NOTIFIED, found.version);
+  }
   return !!state.error;
 }

@@ -194,7 +194,13 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
       ], ['бэкап', b.server]);
     }
     case 'update.available': {
-      const b = payload as { module: string; image: string; current: string; tag: string; verified?: boolean };
+      const b = payload as { module: string; image: string; current: string; tag: string; verified?: boolean; prerelease?: boolean };
+      // сам Orbit: подпись релиза уже проверена, образ и «проверена с Orbit» не показываются
+      if (b.module === 'orbit') {
+        return card('НОВАЯ ВЕРСИЯ', '⬆️', 'Orbit', [
+          code('Сейчас', b.current), ['Доступна', `<b>${clip(b.tag)}</b>${b.prerelease ? ' (предварительная)' : ''}`], updates,
+        ], [], ['обновление', b.module]);
+      }
       return card('НОВАЯ ВЕРСИЯ', '⬆️', names[b.module] ?? b.module, [
         code('Сейчас', b.current), ['Доступна', `<b>${clip(b.tag)}</b>`], code('Образ', b.image),
         field('Проверка', b.verified ? '✅ проверена с Orbit' : '⚠️ не проверена с Orbit, нужно явное подтверждение'), updates,
