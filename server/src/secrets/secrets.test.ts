@@ -341,6 +341,8 @@ describe('API-токен панели', () => {
     expect(list.find((x) => x.id === 'REMNAWAVE_APP_SECRET')).toMatchObject({ method: 'procedure' });
     expect(list.find((x) => x.id === 'KOMODO_JWT_SECRET')).toMatchObject({ method: 'procedure' });
     expect(list.filter((x) => x.method === 'button').map((x) => x.id)).toEqual(expect.arrayContaining([ID, 'REMNAWAVE_SUB_API_TOKEN', 'komodo-service-key', 'ORBIT_HOOK_KOMODO', 'export-git-key']));
+    expect(Object.fromEntries(list.map((x) => [x.id, x.apply]))).toMatchObject({ [ID]: 'now', REMNAWAVE_SUB_API_TOKEN: 'plan', 'komodo-service-key': 'now', ORBIT_HOOK_KOMODO: 'now' });
+    expect(list.filter((x) => x.method === 'procedure' || x.id === 'export-git-key').every((x) => !('apply' in x))).toBe(true);
     const app = Fastify();
     app.addHook('onRequest', async (r) => void (r.session = { username: 'admin', jwt: 'jwt', checkedAt: 0 }));
     registerSecrets(app, deps());
