@@ -360,7 +360,8 @@ else
     --out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" || die "не удалось отрендерить Gatus контроллера"
   # скачивание отдельно от запуска: при сбое ни один контейнер стека не создаётся
   log "Скачивание образов Gatus и пробы"
-  (cd "$GATUS" && docker compose -p orbit-gatus pull) || die "gatus: не удалось скачать образы из ghcr.io; стек не запускался, проверьте доступ к ghcr.io и повторите установщик"
+  # --policy missing: образы, уже лежащие локально, не запрашиваются, и сбой реестра им не мешает
+  (cd "$GATUS" && docker compose -p orbit-gatus pull --policy missing) || die "gatus: не удалось скачать образы Gatus и пробы; стек Gatus не запускался, Orbit уже запущен. Проверьте доступ к ghcr.io и повторите установщик: он продолжит установку"
   log "Запуск Gatus и пробы"
   (cd "$GATUS" && docker compose -p orbit-gatus up -d) || die "gatus: не удалось запустить стек"
   touch "$GATUS/.orbit-installed"
