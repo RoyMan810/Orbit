@@ -9,7 +9,7 @@ const t = text.export;
 const fp = (k: HostKey) => `${k.type} ${k.fingerprint}`;
 
 /** Раздел «Экспорт в Git» (CR-43): в «Настройках» и на шаге мастера. */
-export function ExportSettings() {
+export function ExportSettings({ onKeyChange }: { onKeyChange?: () => void }) {
   const [view, setView] = useState<ExportView | null>(null);
   const [address, setAddress] = useState('');
   const [branch, setBranch] = useState('');
@@ -46,6 +46,7 @@ export function ExportSettings() {
   const createKey = (replace: boolean) => (!replace || window.confirm(t.keyReplaceConfirm)) && act(async () => {
     setCopied(null);
     await api('/api/export/key', 'POST', { replace });
+    onKeyChange?.();
     await reload();
   });
   const fetchHost = () => act(async () => {
@@ -85,7 +86,7 @@ export function ExportSettings() {
   const pending = view?.host_key_pending;
   const bad = view && !['ok', 'pending', 'waiting_apply', 'off'].includes(view.status);
   return (
-    <section>
+    <section id="export-git" tabIndex={-1}>
       <h3>{t.title}</h3>
       <p>{t.intro}</p>
       {message && <p role={message.error ? 'alert' : 'status'}>{message.text}</p>}

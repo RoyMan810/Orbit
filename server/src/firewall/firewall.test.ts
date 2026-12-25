@@ -82,13 +82,26 @@ describe('шаг firewall.apply в плане', () => {
     expect(fwStep(p)).toBeUndefined();
     expect(p.warnings![0]).toContain('не удалить автоматически');
   });
-  it('rollback_armed и skip: шага нет, замечание в плане', () => {
+  it('rollback_armed: шага нет; skip при выключенном UFW: шага нет, замечание в плане', () => {
     const a = plan({ main: info({ state: state({ rollback_armed: true }) }) });
     expect(fwStep(a)).toBeUndefined();
     expect(a.warnings![0]).toContain('на сервере main взведён откат UFW');
-    const b = plan({ main: info({ skip: 'хук упал' }) });
+    const b = plan({ main: info({ skip: 'хук упал', state: parseObserved(fixture('ubuntu-24.04-inactive')) }) });
     expect(fwStep(b)).toBeUndefined();
     expect(b.warnings).toEqual(['шаг файрвола сервера main пропущен: хук упал']);
+  });
+  // новая нода на сервере с включённым UFW: в панели её ещё нет, а порт управления нужен до health (стенд M8)
+  it('skip при включённом UFW: шаг только добавляет известные правила, удаления отложены', () => {
+    const node: RuleLine = { port: 2222, proto: 'tcp', from: '10.10.0.11', tag: 'remnawave.node' };
+    const own = { ...enabled.rules[0], port: 8443, raw: 'ufw allow 8443/tcp', comment: 'orbit:remnawave.node', delete_argv: ['allow', '8443/tcp'] };
+    const foreign = { ...own, port: 9000, raw: 'ufw allow 9000/tcp', comment: null, delete_argv: ['allow', '9000/tcp'] };
+    const st = { ...enabled, rules: [...enabled.rules, own, foreign] };
+    const t = topo(true, { delete_foreign: [foreign.raw] });
+    expect(fwStep(plan({ main: info({ state: st, desired: [ssh, node] }) }, t))!.data!.remove).toHaveLength(2);
+    const p = plan({ main: info({ state: st, desired: [ssh, node], skip: 'хук упал' }) }, t);
+    expect(fwStep(p)).toMatchObject({ dangerous: false, data: { add: [{ port: 2222, comment: 'orbit:remnawave.node' }], remove: [] } });
+    expect(p.warnings!.join()).toMatch(/хук упал.*только добавить/);
+    expect(fwStep(plan({ main: info({ state: st, desired: [ssh], skip: 'хук упал' }) }, t))).toBeUndefined();
   });
   it('ошибка чтения: шага нет, предупреждение, план строится; недопустимая метка: шага нет', () => {
     const p = plan({ main: info({ state: null, error: 'нет связи' }) });

@@ -4,6 +4,7 @@ import { ExportSettings } from './Export.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology } from './lib.ts';
 import { Link, navigate, setKeyShown } from './nav.tsx';
+import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
 
 const t = text.settings;
@@ -140,6 +141,7 @@ export function DeadmanField({ topology, onChange }: { topology: Topology; onCha
 
 export function Settings() {
   const d = useDraft();
+  const [keyRevision, setKeyRevision] = useState(0);
   const top = d.topology;
   const [version, setVersion] = useState('');
   useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version), () => undefined), []);
@@ -159,6 +161,7 @@ export function Settings() {
       <h2>{text.nav.settings}</h2>
       <Telegram />
       <BackupKey />
+      <Secrets revision={keyRevision} />
       <h3>{t.monitoring}</h3>
       <p>{t.monitoringHint}</p>
       <IssueList issues={d.issues} />
@@ -185,7 +188,7 @@ export function Settings() {
         <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button>{' '}
         <Link href="/plan">{t.toPlan}</Link> {d.status}
       </p>
-      <ExportSettings />
+      <ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} />
       {version && <p><small>Orbit {version}</small></p>}
     </>
   );

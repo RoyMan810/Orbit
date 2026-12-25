@@ -235,8 +235,8 @@ export async function listSecrets(d: SecretsDeps): Promise<SecretItem[]> {
     rotated_at: exported?.created_at ?? null,
   });
 
-  const procedure = (id: string, title: string, used_by: string): SecretItem =>
-    ({ id, title, what: title, used_by, method: 'procedure', rotated_at: at[id] ?? null, available: false, reason: 'Процедура описана в docs/secrets.md', pending: null });
+  const procedure = (id: string, title: string, what: string, used_by: string): SecretItem =>
+    ({ id, title, what, used_by, method: 'procedure', rotated_at: at[id] ?? null, available: false, reason: 'Процедура описана в docs/secrets.md', pending: null });
   const buttons = new Set(out.map((x) => x.id));
   const roles = new Map<string, Set<string>>();
   for (const p of placedOf(d, t)) {
@@ -245,8 +245,8 @@ export async function listSecrets(d: SecretsDeps): Promise<SecretItem[]> {
       if (!buttons.has(id)) roles.set(id, (roles.get(id) ?? new Set()).add(`${p.server.id}-${p.name}`));
     }
   }
-  for (const [id, used] of roles) out.push(procedure(id, `Секрет ${id}`, [...used].join(', ')));
-  for (const [id, title, used] of CONTROLLER_PROCEDURES) out.push(procedure(id, title, used));
+  for (const [id, used] of roles) out.push(procedure(id, id, 'Секрет модуля', [...used].join(', ')));
+  for (const [id, title, used] of CONTROLLER_PROCEDURES) out.push(procedure(id, title, 'Секрет контроллера', used));
   return out;
 }
 

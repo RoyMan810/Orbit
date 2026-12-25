@@ -37,9 +37,12 @@ const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, 
 export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep: Set<string> = new Set()): { step?: Step; warnings: string[]; refused?: string } {
   // один недоступный сервер не должен останавливать план остальных; правила сервера при этом не меняются
   if (f.error || !f.state) return { warnings: [`файрвол сервера ${server} не прочитан, шаг пропущен: ${f.error ?? 'нет данных'}`] };
-  if (f.skip) return { warnings: [`шаг файрвола сервера ${server} пропущен: ${f.skip}`] };
   const s = f.state;
-  const warnings: string[] = [];
+  // хук роли не ok, правила неполны: включать UFW или удалять по ним нельзя, а добавить известные безопасно (иначе порт новой ноды
+  // закрыт для панели, и её health не проходит никогда)
+  const partial = !!f.skip;
+  if (partial && !(s.enabled && s.defaults?.incoming === 'deny')) return { warnings: [`шаг файрвола сервера ${server} пропущен: ${f.skip}`] };
+  const warnings: string[] = partial ? [`файрвол сервера ${server}: ${f.skip}. Известны не все правила: план может только добавить их, ничего не удаляя; после применения постройте план ещё раз`] : [];
   // ТЗ 11, CR-52: с FORWARD DROP от UFW контейнеры теряют выход в сеть (стенд M8, E6)
   // Docker дописывает суффикс (nftables+firewalld)
   if (s.docker?.backend?.startsWith('nftables')) return { warnings, refused: `Docker на сервере ${server} работает с бэкендом nftables: при включённом UFW контейнеры теряют выход в сеть. Уберите "firewall-backend": "nftables" из /etc/docker/daemon.json, перезагрузите сервер и постройте план заново, либо выключите управление файрволом этого сервера` };
@@ -50,20 +53,21 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
   // правило без разобранной формы удаления автоматически не удаляется
   const deletable = <T extends { raw: string; delete_argv?: string[] | null }>(list: T[]) =>
     list.filter((r) => r.delete_argv?.length || (warnings.push(`правило "${r.raw}" на сервере ${server} не удалить автоматически`), false));
-  const remove = deletable(diffed.remove.filter((r) => !v6Off(s, r.from)));
+  const remove = partial ? [] : deletable(diffed.remove.filter((r) => !v6Off(s, r.from)));
   const wantForeign = new Set(t.firewall.per_server?.[server]?.delete_foreign ?? []);
   // отмеченные чужие правила, которых на сервере уже нет, игнорируются; совпавшее с нужным ufw лишь перепишет меткой Orbit, удаление закрыло бы порт
   const wanted = new Set(f.desired.map(ruleKey));
-  const foreign = deletable(s.rules.filter((r) => !r.comment?.startsWith(ORBIT_PREFIX) && wantForeign.has(r.raw) && !wanted.has(ruleKey(r))));
+  const foreign = partial ? [] : deletable(s.rules.filter((r) => !r.comment?.startsWith(ORBIT_PREFIX) && wantForeign.has(r.raw) && !wanted.has(ruleKey(r))));
   const enabling = !s.installed || !s.enabled;
   // apply.sh ставит default deny incoming и allow outgoing: расхождение само по себе требует шага
   const incomingChange = !enabling && s.defaults?.incoming !== 'deny';
   const outgoingChange = !!s.defaults && s.defaults.outgoing !== 'allow';
   const defaultsChange = incomingChange || outgoingChange;
-  const docker = dockerPlan(closeList(t, server), s, server);
+  const close = partial ? [] : closeList(t, server);
+  const docker = partial ? { warnings: [], diff: [] } : dockerPlan(close, s, server);
   warnings.push(...docker.warnings);
   // порт Docker идёт мимо UFW: правило Orbit для панели, мониторинга или всех его не откроет
-  for (const c of closeList(t, server)) {
+  for (const c of close) {
     if (!s.docker?.published.some((p) => p.port === c.port && p.proto === c.proto)) continue;
     const allowed = c.allow_from.map(ruleSource);
     const lost = f.desired.filter((r) => r.proto === c.proto && (typeof r.port === 'number' ? r.port === c.port : r.port[0] <= c.port && c.port <= r.port[1]))
