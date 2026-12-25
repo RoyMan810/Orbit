@@ -17,7 +17,7 @@ import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
 import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
-import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, KomodoError, UpdateFailedError, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
@@ -77,6 +77,8 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
   });
 }
 
+/** Повторов деплоя, если агент не ответил Core вовремя (K10). */
+const DEPLOY_RETRIES = 3;
 /** Скачивание образа нового ingress перед сменой: медленный канал и 5 попыток. */
 const PULL_TIMEOUT_MS = 30 * 60_000;
 
@@ -196,6 +198,25 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   // стеки, у которых новый ingress уже деплоился (до этого DestroyStack нового проекта может не пройти: compose-файла ещё нет)
   const deployedNew = new Set<string>();
 
+  /**
+   * K10: Core ждёт сообщения агента около 10 с, а занятый первым запуском сервер молчит дольше; операция при этом идёт и заканчивается.
+   * compose up повторять безопасно: ждём и деплоим снова. Прочие отказы сразу наверх, кроме отказов повтора: прежний запуск мог ещё идти.
+   */
+  const deploy = async (stack: string, onRetry?: () => void): Promise<void> => {
+    let late = false;
+    for (let n = 0; ; n++) {
+      try {
+        await client.waitUpdate(await client.deployStack(stack), d.poll);
+        return;
+      } catch (e) {
+        late ||= e instanceof UpdateFailedError && e.timedOut;
+        if (!late || n === DEPLOY_RETRIES) throw e;
+        onRetry?.();
+        await new Promise((r) => setTimeout(r, 20 * (d.poll?.intervalMs ?? 1000)));
+      }
+    }
+  };
+
   /** Откат смены ingress: destroy нового, прежняя конфигурация, deploy прежнего. Сбой посреди отката: обычный Error = unknown. */
   const restoreIngress = async (stack: string, reason: string): Promise<void> => {
     try {
@@ -205,7 +226,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         if (deployedNew.has(stack)) throw e;
       }
       await client.updateStack(stack, switched.get(stack) as never);
-      await client.waitUpdate(await client.deployStack(stack), d.poll);
+      await deploy(stack);
     } catch (e) {
       throw new Error(`${reason}, откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
     }
@@ -347,7 +368,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       case 'stack.deploy':
         // перезапуск до деплоя: деплой обновляет deployed_contents, и после обрыва между ними план перезапуск бы потерял
         if (data.restart) await wait(await client.restartStack(s.stack, data.restart as string[]));
-        await wait(await client.deployStack(s.stack));
+        await deploy(s.stack, () => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message: 'Сервер занят и не ответил Komodo вовремя, повторяю запуск' }));
         db.prepare('DELETE FROM pending_redeploy WHERE stack = ?').run(s.stack); // передеплой после смены Variables выполнен
         if (switched.has(s.stack)) {
           deployedNew.add(s.stack);

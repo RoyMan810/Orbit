@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { openDb } from '../db/index.ts';
-import { KomodoError } from '../komodo/client.ts';
+import { KomodoError, UpdateFailedError } from '../komodo/client.ts';
 import type { Plan, Step } from '../plan/plan.ts';
 import { reloadCommand, runApply, type ApplyEvent } from './apply.ts';
 
@@ -158,5 +158,30 @@ describe('недоступный сервер и applied', () => {
     const r = await runApply({ db, client: k.api as never, registry: fixtureRegistry(), topology: singleServer(), applied: null, plan, replan: async () => plan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 }, recordApplied: false });
     expect(r).toBe('succeeded');
     expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeUndefined();
+  });
+});
+
+describe('K10: агент не ответил Core вовремя', () => {
+  const step: Step = { id: 'x:stack.deploy', server: 'main', stack: 'x', kind: 'stack.deploy', summary: 'deploy', restarts: [], dangerous: false };
+  const late = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Timed out waiting for message.' }] } as never);
+  it('деплой повторяется и завершается успехом', async () => {
+    const { k, run } = setup([step], {});
+    k.api.deployStack.mockRejectedValueOnce(late());
+    const events: ApplyEvent[] = [];
+    expect(await run(undefined, (e) => events.push(e))).toBe('succeeded');
+    expect(k.api.deployStack).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(events)).toContain('повторяю запуск');
+  });
+  it('агент молчит и после повторов: исход неизвестен', async () => {
+    const { k, run } = setup([step], {});
+    k.api.deployStack.mockRejectedValue(late());
+    expect(await run()).toBe('unknown');
+    expect(k.api.deployStack).toHaveBeenCalledTimes(4);
+  });
+  it('обычный отказ не повторяется', async () => {
+    const { k, run } = setup([step], {});
+    k.api.deployStack.mockRejectedValue(new UpdateFailedError({ success: false } as never));
+    expect(await run()).toBe('failed');
+    expect(k.api.deployStack).toHaveBeenCalledTimes(1);
   });
 });
