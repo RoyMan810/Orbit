@@ -20,7 +20,7 @@ services:
       - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
   probe:
     # Orbit: образ из релиза Orbit, строка с digest в images.lock модуля (orbit_images)
-    image: ghcr.io/royman810/orbit-probe:f2db9b637be6@sha256:f3d115e630429091fafbcf8b34ff208ccbe21967cefeaab008557c870f5fdad3
+    image: ghcr.io/royman810/orbit-probe:f27d89f66168@sha256:dbdd721eca9a6aeb6b54391cd699eb5dccd8de5b1a462b3cf098b6b86dfecce7
     container_name: orbit-gatus-probe
     restart: unless-stopped
     network_mode: host

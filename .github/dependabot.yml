@@ -9,6 +9,13 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # 0.4.0 создаёт ключи другого формата, образ бэкапа их не принимает
+      - dependency-name: age-encryption
+        versions: ['>=0.4.0']
+      # TypeScript 7: проверка типов и сборка образа падают, вернуться после 1.0
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major']
   - package-ecosystem: github-actions
     directory: /
     schedule:

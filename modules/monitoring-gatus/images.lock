@@ -2,6 +2,6 @@
 # Шаблоны содержат те же строки образ:тег@digest; соответствие проверяет server/test/modules.test.ts.
 images:
   - {image: ghcr.io/twin/gatus, tag: stable, digest: "sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415", role: monitoring}
-# Опубликован тегом images-1 из probe/. Тег = 12 знаков sha256 исходников (.github/check-images.ts)
+# Опубликован тегом images-2 из probe/. Тег = 12 знаков sha256 исходников (.github/check-images.ts)
 orbit_images:
-  probe: ghcr.io/royman810/orbit-probe:f2db9b637be6@sha256:f3d115e630429091fafbcf8b34ff208ccbe21967cefeaab008557c870f5fdad3
+  probe: ghcr.io/royman810/orbit-probe:f27d89f66168@sha256:dbdd721eca9a6aeb6b54391cd699eb5dccd8de5b1a462b3cf098b6b86dfecce7
