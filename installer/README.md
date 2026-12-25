@@ -5,13 +5,20 @@
 ## Использование
 
 ```bash
-sudo ./installer/install.sh \
-  --orbit-domain orbit.example.com --komodo-domain komodo.example.com \
-  --admin-allow 203.0.113.5,198.51.100.0/24 \
-  --acme-email admin@example.com --orbit-image <образ>
+curl -fsSL https://github.com/RoyMan810/Orbit/releases/latest/download/get.sh | sudo bash
 ```
 
-Запуск из клона репозитория (каталог `templates/` должен лежать рядом). Публикация образа и запуск «одной командой» из сети: M8.
+Параметры передаются так: `... | sudo bash -s -- --orbit-domain orbit.example.com --komodo-domain komodo.example.com --admin-allow 203.0.113.5,198.51.100.0/24 --acme-email admin@example.com`. Без терминала (cloud-init, автоматизация) все параметры обязательны. Предварительная версия (`rc`) ставится по адресу своего тега: `.../releases/download/v<версия>/get.sh`.
+
+`get.sh` скачивает файлы своей версии, проверяет подпись `SHA256SUMS` (рабочим или запасным ключом) и сумму архива установщика, только потом распаковывает его во временный каталог и запускает `install.sh`. **При первой установке подпись не защищает от подмены самого `get.sh`:** кто может подменить скрипт, тот подменит и ключ внутри него. Здесь защищают только HTTPS и GitHub. Подпись полезна там, где ключ получен раньше: при обновлении из Orbit и при ручной проверке файлов.
+
+Из клона репозитория (каталог `templates/` должен лежать рядом) образ нужно указать явно:
+
+```bash
+sudo ./installer/install.sh --orbit-image <образ>   # или --orbit-image-file <tar>
+```
+
+Выпуск релиза: [docs/release.md](../docs/release.md).
 
 | Параметр | Значение |
 | --- | --- |
@@ -21,8 +28,8 @@ sudo ./installer/install.sh \
 | `--acme-staging` | выпуск на staging Let's Encrypt (`acme_server: letsencrypt_test`, проверка на VPS; сертификат не доверенный) |
 | `--tls-cert`, `--tls-key` | свой сертификат (fullchain PEM) и ключ вместо ACME; должен покрывать оба домена; копируется в `ingress/certs/<домен>/` каждого домена |
 | `--tls-ca` | необязательно: корень PEM непубличного УЦ; монтируется в Orbit, `NODE_EXTRA_CA_CERTS=/ca/ca.pem`, чтобы Orbit доверял Komodo |
-| `--orbit-image` | образ Orbit (по умолчанию плейсхолдер, TODO(M8): публикация в реестре) |
-| `--orbit-image-file` | tar из `docker save`: после установки Docker выполняется `docker load -i`; образ берётся из `--orbit-image` или из вывода `docker load`. Для стенда, пока образ не опубликован |
+| `--orbit-image` | образ Orbit; по умолчанию образ этого релиза по digest (`orbit-image.ref` из архива), в клоне репозитория обязателен |
+| `--orbit-image-file` | tar из `docker save`: после установки Docker выполняется `docker load -i`; образ берётся из `--orbit-image` или из вывода `docker load`. Для установки без реестра (`orbit-image-<версия>.tar.gz` из релиза) и для стенда |
 
 Недостающие параметры спрашиваются в терминале. В конце печатается `https://<orbit-domain>/setup#code=<код>`: код во фрагменте не попадает в access.log nginx. TODO(мастер, console/src/Setup*): читать код из `location.hash` и сразу убирать его из адресной строки (`history.replaceState`).
 
@@ -35,7 +42,9 @@ sudo ./installer/install.sh \
 - `gatus/`: стек модуля monitoring-gatus (проект `orbit-gatus`, `run_directory` модуля `/opt/orbit/gatus`, роль `monitoring`): `compose.yaml` (Gatus и проба точки), `config/00-core.yaml` (каталог конфигурации Gatus монтируется целиком), `.env` (600: секрет приёмника событий `ORBIT_HOOK_GATUS` и пустые цели пробы). Файлы рендерит образ Orbit (`docker run --rm --user 0:0 -e ORBIT_HOOK_GATUS <образ> node server/src/cli/render-controller-gatus.ts`), секрет приёмника создаётся в `orbit/secrets/hook-gatus` (600). Variable `MONITORING_GATUS_HOOK_GATUS` установщик не создаёт: секрет есть только в `.env` стека и в `secrets/hook-gatus`. Первый план Orbit генерирует свой секрет приёмника (шаг «секреты мониторинга»), записывает Variable и хеш в хранилище Orbit и передеплоивает стек Gatus контроллера, чтобы контейнер получил новый секрет; значение из `secrets/hook-gatus` после этого не используется. Файл `orbit/secrets/hook-gatus` после первого применённого плана Orbit больше не нужен (источник секрета теперь Variable в Komodo и хеш в Orbit); установщик его не удаляет, администратор может убрать его сам. Так же, как ingress, стек после первого входа Orbit берёт под управление (черновик контроллера получает роль `monitoring`); повторный запуск установщика при метке `gatus/.orbit-installed` файлы не рендерит. Образ пробы скачивается из ghcr.io по digest (`docker compose pull` до запуска стека). При сбое стек не запускается: проверьте доступ к ghcr.io и повторите установщик.
 - `ingress/`: стек модуля ingress-nginx (проект `orbit-ingress`, `run_directory` модуля `/opt/orbit/ingress`): `compose.yaml`, `conf/`, `certs/<домен>/{fullchain,privkey}.pem`, `certs.sh`, `acme/`, `webroot/`. Файлы рендерит образ Orbit (`docker run --rm --user 0:0 <образ> node server/src/cli/render-controller-ingress.ts`, те же шаблоны и тот же `renderTopology`, что у Orbit), поэтому после первого входа Orbit берёт стек под управление (ТЗ 4.1): создаёт черновик топологии контроллера (сервер, роли `controller` и `ingress`, `ingress: nginx`, домены, `admin_allow_from` из мастера), а план покажет `stack.create` и запись тех же файлов без пересоздания контейнеров. Переопределение `ORBIT_INSTALL_ROOT` годится только для проверок: Orbit ждёт стек в `/opt/orbit/ingress`.
 
-Последовательность: проверки и параметры, Docker, загрузка образа Orbit, каталоги и секреты, конфиги Komodo, Orbit и Gatus, запуск Komodo, рендер ingress образом Orbit, копирование своего сертификата, `sh ./certs.sh prepare` (самоподписанная пара на 1 день для доменов без сертификата), `docker compose -p orbit-ingress up -d`, `sh ./certs.sh reload` (`nginx -t`, перезагрузка и при ACME выпуск настоящего сертификата), запуск Orbit, рендер и запуск Gatus с пробой (скачивание образов). Скрипт `certs.sh` тот же, что потом использует Orbit. После `reload` вызывается строгий `sh ./certs.sh issue` (в `reload` сбой выпуска лишь предупреждение), чтобы установщик сообщил об ошибке ACME.
+**Обрывы скачивания.** Образ Orbit и образы compose (Komodo, ingress, Gatus) скачиваются до 5 раз с растущей паузой; уже скачанное повторно не запрашивается. `compose.yaml` службы Orbit рендерит сам образ (`node server/src/cli/render-controller-orbit.ts`), тем же CLI его пересобирает обновление (`--from <действующий файл> --image <образ>`).
+
+Последовательность: проверки и параметры, Docker, загрузка или скачивание образа Orbit, каталоги и секреты, конфиги Komodo, Orbit и Gatus, запуск Komodo, рендер ingress образом Orbit, копирование своего сертификата, `sh ./certs.sh prepare` (самоподписанная пара на 1 день для доменов без сертификата), `docker compose -p orbit-ingress up -d`, `sh ./certs.sh reload` (`nginx -t`, перезагрузка и при ACME выпуск настоящего сертификата), запуск Orbit, рендер и запуск Gatus с пробой (скачивание образов). Скрипт `certs.sh` тот же, что потом использует Orbit. После `reload` вызывается строгий `sh ./certs.sh issue` (в `reload` сбой выпуска лишь предупреждение), чтобы установщик сообщил об ошибке ACME.
 
 **Повторный запуск.** После успешной установки ingress установщик пишет метку `ingress/.orbit-installed`. Если метка есть, ingress считается принадлежащим Orbit (он добавляет сайты панели и др.): файлы не рендерятся заново (иначе сайты пропали бы), выполняется только `docker compose -p orbit-ingress up -d`. Первый запуск, прерванный до метки, повторяется целиком. После полной установки пишется метка `/opt/orbit/.orbit-installed` (у старых установок её заменяет `gatus/.orbit-installed`). Если она есть, установщик не перерендеривает ни `komodo/ferretdb.compose.yaml`, ни `komodo/compose.env`, ни `orbit/compose.yaml` и не применяет параметры командной строки (в том числе `--orbit-image`): этими файлами уже управляет Orbit, перерендер вернул бы старые образы. Выполняется только `up -d`; если ingress сменён на Caddy, nginx не запускается. Чтобы переустановить с нуля, удалите метки.
 

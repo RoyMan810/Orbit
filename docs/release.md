@@ -1,6 +1,97 @@
 # Выпуск Orbit
 
-Порядок выпуска допишет работа 14 (ADR 0009), здесь пока только ключи.
+Релиз готовит CI по тегу `v<версия>`, а подписывает и публикует его владелец. Пока черновик не опубликован, пользователи его не видят.
+
+## Порядок выпуска
+
+Все команды выполняются в Git Bash в папке репозитория. Нужен `gh` со входом владельца (`gh auth status`). Ниже версия `1.0.0-rc.1` как пример.
+
+### 1. Версия и тег
+
+1. В ветке изменить версию в корневом `package.json`, выполнить `npm install --package-lock-only`, провести изменения в main через PR.
+2. Поставить тег на слитый коммит:
+
+```bash
+git switch main && git pull
+git tag v1.0.0-rc.1
+git push origin v1.0.0-rc.1
+```
+
+Запустится workflow `release`: проверки, образ `ghcr.io/royman810/orbit:<версия>` и черновик релиза. Версия с дефисом (`-rc.1`) получает пометку «предварительный».
+
+**Самый первый выпуск.** Если задача `image` упала с отказом ghcr.io: Actions → release → Run workflow, выбрать тег и включить `first_publish`.
+
+### 2. Что сверить в черновике
+
+Releases → черновик `Orbit <версия>`.
+
+- Коммит в описании совпадает с тем, на который ставили тег (`git rev-parse v1.0.0-rc.1^{commit}`).
+- Ссылка «Запуск CI» ведёт на успешный запуск `release` этого репозитория, все три задачи зелёные.
+- Образ с digest в описании тот же, что в итогах запуска CI.
+- Файлов пять: `get.sh`, `orbit-installer-<версия>.tar.gz`, `orbit-image-<версия>.tar.gz`, `release.json`, `SHA256SUMS`. Подписи ещё нет.
+
+### 3. Один раз: сделать пакет публичным
+
+После первого выпуска пакет `orbit` в ghcr.io приватный, и установка без входа не скачает образ. Профиль → Packages → `orbit` → Package settings → Danger Zone → Change visibility → Public. Сделать приватным снова нельзя. Выполнить до публикации релиза.
+
+### 4. Подписать
+
+```bash
+mkdir -p ~/orbit-release/v1.0.0-rc.1 && cd ~/orbit-release/v1.0.0-rc.1
+gh release download v1.0.0-rc.1 -R RoyMan810/Orbit --clobber
+sha256sum -c SHA256SUMS
+/usr/bin/openssl pkeyutl -sign -rawin -inkey ~/orbit-keys/release.pem -in SHA256SUMS -out SHA256SUMS.sig
+```
+
+Все строки `sha256sum` должны заканчиваться на `OK`. `openssl` спросит пароль ключа. Именно `/usr/bin/openssl`: это OpenSSL из Git for Windows.
+
+Проверить подпись открытым ключом из репозитория (путь к репозиторию подставить свой):
+
+```bash
+/usr/bin/openssl pkeyutl -verify -pubin -inkey <репозиторий>/installer/keys/release.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+```
+
+Ожидаемый ответ: `Signature Verified Successfully`.
+
+### 5. Приложить и опубликовать
+
+```bash
+gh release upload v1.0.0-rc.1 SHA256SUMS.sig -R RoyMan810/Orbit
+gh release edit v1.0.0-rc.1 -R RoyMan810/Orbit --draft=false
+```
+
+Проверить на чистом сервере. Обычный релиз:
+
+```bash
+curl -fsSL https://github.com/RoyMan810/Orbit/releases/latest/download/get.sh | sudo bash
+```
+
+Предварительный (`latest` такие не отдаёт):
+
+```bash
+curl -fsSL https://github.com/RoyMan810/Orbit/releases/download/v1.0.0-rc.1/get.sh | sudo bash
+```
+
+## Если что-то пошло не так
+
+| Что случилось | Что делать |
+|---|---|
+| Упала задача CI из-за сети или реестра | Re-run failed jobs. Образ не перезаписывается, черновик пересобирается с тем же digest. Подпись после пересборки нужно сделать заново |
+| Ошибка в коде, релиз ещё черновик и образ не опубликован | Исправить через PR, удалить черновик и тег (`git push origin :v1.0.0-rc.1`), лучше взять следующий номер |
+| Ошибка найдена, а образ с этим номером уже опубликован | Только новый номер: образ не перезаписывается, CI откажет |
+| Ошибка в опубликованном релизе | Только новый релиз. Номер тега повторно не используется |
+| Подпись не проверяется | Не публиковать. Скачать `SHA256SUMS` заново и подписать ещё раз |
+
+## Установка без реестра
+
+Скачать `orbit-image-<версия>.tar.gz`, `orbit-installer-<версия>.tar.gz`, `SHA256SUMS` и `SHA256SUMS.sig`, проверить подпись и суммы (команды выше, `sha256sum -c --ignore-missing SHA256SUMS`), распаковать установщик и запустить:
+
+```bash
+mkdir installer && tar -xzf orbit-installer-<версия>.tar.gz -C installer
+sudo bash installer/install.sh --orbit-image-file orbit-image-<версия>.tar.gz
+```
+
+Остальные образы (Komodo, nginx, Gatus) всё равно скачиваются из реестров.
 
 ## Ключи подписи
 
