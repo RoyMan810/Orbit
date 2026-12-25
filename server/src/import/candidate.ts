@@ -124,6 +124,17 @@ function mergeController(t: Topology, current: Topology, registry: ModuleRegistr
   return differ && !choices.cert_mode ? { cert_mode: { file: String(mode(theirs)), current: String(mode(mine)) } } : {};
 }
 
+/** Домены интерфейсов контроллера без своего сертификата при cert_mode custom. */
+function uncertified(t: Topology, registry: ModuleRegistry): string[] {
+  const srv = controllerOf(t);
+  const config = srv ? t.modules[`ingress-${srv.ingress}`]?.config : undefined;
+  if (config?.cert_mode !== 'custom') return [];
+  const certs = (config.custom_certs ?? {}) as Record<string, unknown>;
+  const domains = srv!.roles.flatMap((role) => [(BUILTIN_ROLES[role] ?? registry.roleOwner(role)?.role)?.expose ?? []].flat()
+    .flatMap((e) => (e.domain_key && (BUILTIN_ROLES[role] || e.admin_only) ? [t.domains[e.domain_key]] : [])));
+  return [...new Set(domains.filter((d) => d && !certs[d]))];
+}
+
 const needs = (registry: ModuleRegistry, moduleId: string, role: RoleSpec) => [...(role.requires ?? []), ...(registry.get(moduleId)?.requires ?? [])].map((r) => r.capability);
 const gives = (registry: ModuleRegistry, moduleId: string, role: RoleSpec) => [...(role.provides ?? []), ...(registry.get(moduleId)?.provides ?? [])].map((c) => c.capability);
 const same = (list: unknown, value: unknown) => Array.isArray(list) && list.some((x) => isDeepStrictEqual(x && typeof x === 'object' ? (x as { const?: unknown }).const : x, value));
@@ -160,19 +171,44 @@ async function defer(t: Topology, draft: Topology, applied: Topology | null, reg
   };
 
   const external = new Set<string>();
+  /** Серверы, где часть работающего из файла сейчас не добавляется: по ним нельзя судить о нужных правилах файрвола. */
+  const partial = new Set<string>();
   for (const s of t.servers) {
-    for (const a of s.adopted ?? []) adopted.push({ server: s.id, project: a.project, roles: Object.keys(a.roles) });
-    for (const a of s.adopted_static ?? []) adopted.push({ server: s.id, roles: [a.role] });
-    for (const role of s.roles.filter((r) => isAdopted(s, r))) {
+    const here = draft.servers.find((x) => x.id === s.id);
+    const taken = s.roles.filter((r) => isAdopted(s, r));
+    /** Роли, которые здесь поставил Orbit: остаются, а не исчезают под видом «принять заново». */
+    const ours = taken.filter((r) => wasHere(s.id, r));
+    const notOurs = (roles: string[]) => roles.filter((r) => !ours.includes(r));
+    for (const a of s.adopted ?? []) if (notOurs(Object.keys(a.roles)).length) adopted.push({ server: s.id, project: a.project, roles: notOurs(Object.keys(a.roles)) });
+    for (const a of s.adopted_static ?? []) if (notOurs([a.role]).length) adopted.push({ server: s.id, roles: [a.role] });
+    for (const role of notOurs(taken)) {
       drop(s, role);
       lose(role);
+      // уже принята заново на этом контроллере: её вернёт buildCandidate
+      if (!here?.roles.includes(role)) partial.add(s.id);
+    }
+    for (const role of ours) {
+      deferred.push({ server: s.id, role, reason: 'в файле установка принята, а здесь роль поставил Orbit: остаётся нынешняя', kept: true });
+      const cfg = here!.role_config?.[role];
+      if (cfg) (s.role_config ??= {})[role] = structuredClone(cfg);
+      else delete s.role_config?.[role];
+      const owner = registry.roleOwner(role);
+      if (owner && draft.modules[owner.module.id]) t.modules[owner.module.id] = structuredClone(draft.modules[owner.module.id]);
+      for (const e of [owner?.role.expose ?? []].flat()) {
+        if (e.domain_key && draft.domains[e.domain_key] !== undefined) t.domains[e.domain_key] = draft.domains[e.domain_key];
+      }
     }
     delete s.adopted;
     delete s.adopted_static;
     if (s.ingress === EXTERNAL_INGRESS) {
       delete s.ingress;
-      // установку уже приняли заново на этом контроллере: чужой ingress вернёт buildCandidate
-      if (draft.servers.find((x) => x.id === s.id)?.ingress !== EXTERNAL_INGRESS) external.add(s.id);
+      if (ours.length && here?.ingress && here.ingress !== EXTERNAL_INGRESS && here.roles.includes('ingress')) {
+        s.ingress = here.ingress;
+        if (!s.roles.includes('ingress')) s.roles.push('ingress');
+        const id = `ingress-${here.ingress}`;
+        if (draft.modules[id]) t.modules[id] ??= structuredClone(draft.modules[id]);
+      } else if (here?.ingress !== EXTERNAL_INGRESS) external.add(s.id);
+      // чужой ingress уже принят здесь: его вернёт buildCandidate
     }
   }
   for (const s of t.servers.filter((x) => external.has(x.id))) {
@@ -183,6 +219,7 @@ async function defer(t: Topology, draft: Topology, applied: Topology | null, reg
 
   for (const s of t.servers) {
     for (const role of [...s.roles]) {
+      if (deferred.some((d) => d.server === s.id && d.role === role)) continue;
       const owner = registry.roleOwner(role);
       const required = (owner && (registry.roleConfigSchema(owner.module.id, role)?.required as string[] | undefined)) ?? [];
       if (!owner?.module.hooks?.options || !required.length || !needs(registry, owner.module.id, owner.role).length) continue;
@@ -243,22 +280,78 @@ async function defer(t: Topology, draft: Topology, applied: Topology | null, reg
       if (cur) links.push(structuredClone(cur));
     }
   }
+  for (const x of deferred.filter((d) => !d.kept)) {
+    const link = x.link ? t.links.find((l) => l.id === x.link) : undefined;
+    for (const id of link ? [link.from, link.to] : x.server ? [x.server] : []) partial.add(id);
+  }
   t.links = links;
-  return { deferred, adopted };
+  return { deferred, adopted, partial };
+}
+
+/**
+ * UFW на сервере с неполным составом ролей удалил бы порты того, что там уже работает (правила с меткой orbit:).
+ * Если сейчас сервер не под manage, управление не включается; следующий проход с полным составом вернёт его из файла.
+ */
+function holdFirewall(t: Topology, draft: Topology, partial: Set<string>, warnings: string[]) {
+  for (const id of partial) {
+    const fw = t.firewall.per_server?.[id];
+    if (!fw?.manage || draft.firewall.per_server?.[id]?.manage) continue;
+    delete fw.manage;
+    delete fw.close_published;
+    delete fw.delete_foreign;
+    warnings.push(`Файрвол сервера ${id} пока не берётся под управление: часть его ролей отложена или ещё не принята, UFW закрыл бы их порты. Управление вернётся после «Продолжить импорт».`);
+  }
+}
+
+/** 11: импорт это файл целиком, поэтому правки, применённые после него, называются до замены черновика. */
+function replacedByImport(applied: Topology, next: Topology): string[] {
+  const out: string[] = [];
+  for (const s of applied.servers) {
+    const n = next.servers.find((x) => x.id === s.id);
+    if (!n) out.push(`сервер ${s.id}`);
+    else {
+      for (const r of s.roles.filter((x) => !n.roles.includes(x))) out.push(`роль ${r} на ${s.id}`);
+      const rest = (x: TopologyServer) => ({ ...x, roles: [] });
+      if (!isDeepStrictEqual(rest(s), rest(n))) out.push(`параметры сервера ${s.id}`);
+    }
+  }
+  for (const l of applied.links) if (!isDeepStrictEqual(l, next.links.find((x) => x.id === l.id))) out.push(`каскад ${l.id}`);
+  for (const key of ['domains', 'modules', 'firewall', 'backups', 'maintenance', 'monitoring', 'notifications'] as const) {
+    const after = (next[key] ?? {}) as Record<string, unknown>;
+    for (const [k, v] of Object.entries((applied[key] ?? {}) as Record<string, unknown>)) if (!isDeepStrictEqual(v, after[k])) out.push(`${key}.${k}`);
+  }
+  return out;
 }
 
 export async function buildImportCandidate(input: { file: Topology; draft: Topology; applied: Topology | null; registry: ModuleRegistry; variables: string[]; choices: Choices; options: Options }): Promise<ImportCandidate> {
   const { draft, applied, registry, choices } = input;
+  // списки берутся из одной панели: хук зовётся один раз на модуль и роль, а не на каждый сервер
+  const cache = new Map<string, ReturnType<Options>>();
+  const options: Options = (moduleId, role, server) => {
+    const key = `${moduleId}/${role}`;
+    if (!cache.has(key)) cache.set(key, input.options(moduleId, role, server));
+    return cache.get(key)!;
+  };
   const warnings: string[] = [];
   const { t, error } = renameController(input.file, draft);
   if (error) {
     return { topology: draft, errors: [{ rule: 'R6', severity: 'error', path: 'servers', message: error, hint: 'Переименуйте этот сервер в файле или установите контроллер с другим именем сервера.' }], secrets: [], warnings, deferred: [], adopted: [], choose: {} };
   }
   const choose = mergeController(t, draft, registry, choices, warnings);
-  const { deferred, adopted } = await defer(t, draft, applied, registry, choices, input.options);
+  const { deferred, adopted, partial } = await defer(t, draft, applied, registry, choices, options);
+  holdFirewall(t, draft, partial, warnings);
   if (!draft.notifications?.deadman_url) warnings.push('Адрес внешнего сервиса «мёртвого человека» не переносится: если он был, задайте его в «Настройках».');
   const versions = { modules: {}, adopted: {} };
-  const { topology, errors, secrets, warnings: rollback } = buildCandidate({ target: t, draft, applied, versions, current: versions, registry, variables: input.variables });
+  const { topology, errors, secrets, warnings: rollback } = buildCandidate({ target: t, draft, applied, versions, current: versions, registry, variables: input.variables, askNested: true });
   if (choose.cert_mode) errors.push({ rule: 'schema', severity: 'error', path: 'choose.cert_mode', message: 'Способ выпуска сертификатов в файле и на этом контроллере разный.', hint: 'Выберите, какой оставить.' });
+  const current = controllerOf(draft);
+  const wasCustom = !!current && draft.modules[`ingress-${current.ingress}`]?.config?.cert_mode === 'custom';
+  const lacking = choices.cert_mode === 'file' && !wasCustom ? uncertified(topology, registry) : [];
+  if (lacking.length) {
+    const id = `ingress-${controllerOf(topology)!.ingress}`;
+    errors.push({ rule: 'schema', severity: 'error', path: `modules.${id}.config.custom_certs`, message: `При своих сертификатах у доменов ${lacking.join(', ')} их нет: вход в Orbit и Komodo пропадёт.`, hint: `Выберите нынешний способ (cert_mode: current). Свои сертификаты этих доменов вводятся в форме модуля ${id} (custom_certs) после импорта, вместе со сменой способа.` });
+  }
+  const gone = applied ? replacedByImport(applied, topology) : [];
+  if (gone.length) warnings.push(`Относительно применённой топологии будет удалено или заменено: ${gone.join(', ')}.`);
   return { topology, errors, secrets, warnings: [...rollback, ...warnings], deferred, adopted, choose };
 }

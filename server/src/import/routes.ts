@@ -5,8 +5,8 @@
 // POST   /api/import/candidate {cert_mode?: file|current, roles?: {"сервер/роль": {поле: значение}}, service_users?: {связь: имя}}
 //        показать и «Продолжить импорт» -> {topology, errors, secrets, warnings, deferred, adopted, choose}; выбор запоминается.
 //        В черновик кандидат кладёт консоль через PUT /api/draft, вписав значения secrets (как при откате).
-// GET    /api/import/settings  -> {changes, versions, windows, shown, hash}; 409 no_settings
-// POST   /api/import/settings  {hash, confirm: true, confirm_unverified?} -> различия после применения; 409 plan_stale|unverified
+// GET    /api/import/settings  -> {changes, versions, windows, windows_skipped, shown, hash}; 409 no_settings
+// POST   /api/import/settings  {hash, confirm: true, confirm_unverified?} -> различия после применения; 409 plan_stale|unverified|busy
 // POST   /api/import/done      «Импорт завершён»: отправка в Git возобновляется -> состояние
 // DELETE /api/import           отменить; черновик и применённые настройки не трогает, репозиторий с чужой конфигурацией снова «занят»
 // Без импорта все, кроме GET /api/import и POST /api/import, отвечают 409 no_import. Пока импорт идёт, отправка в Git на hold.
@@ -15,15 +15,18 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { GitError } from '../export/git.ts';
 import type { ExportService } from '../export/service.ts';
+import { applyLock } from '../apply/apply.ts';
+import { HookError, HookUnknownError } from '../hooks/runner.ts';
 import { KomodoError } from '../komodo/client.ts';
+import { isUpgrading } from '../updates/controller.ts';
+import { anyUpdating } from '../updates/module-update.ts';
 import { addRevision } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { runOptionsHook } from '../plan/routes.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { controllerOptions, ensureControllerDraft } from '../topology/controller.ts';
+import { controllerOptions, controllerTopology, ensureControllerDraft } from '../topology/controller.ts';
 import { appliedTopology, emptyTopology, storedTopology, type Topology } from '../topology/types.ts';
-import { msg } from '../util.ts';
 import { buildImportCandidate, controllerRename, type Choices, type Options } from './candidate.ts';
 import { applySettings, settingsDiff } from './settings.ts';
 import { ImportError, MAX_FILE_BYTES, parseSettingsFile, parseTopologyFile } from './source.ts';
@@ -108,7 +111,7 @@ export function registerImport(app: FastifyInstance, d: ImportDeps) {
         source: files.source,
         started_at: new Date().toISOString(),
         topology: parseTopologyFile(files.topology, registry),
-        settings: files.settings === null ? null : parseSettingsFile(files.settings, registry),
+        settings: files.settings === null ? null : parseSettingsFile(files.settings),
         choices: {},
       };
       write(state);
@@ -146,7 +149,9 @@ export function registerImport(app: FastifyInstance, d: ImportDeps) {
           const out = await runOptionsHook({ db, registry, makeClient: d.makeClient, opts: { secretsDir: config.secretsDir } }, applied, manifest, manifest.hooks!.options!, role, server, jwt);
           return { options: out.options ?? {}, problem: out.status === 'ok' ? null : (out.message ?? 'хук options отказал') };
         } catch (e) {
-          return { options: {}, problem: msg(e) };
+          // тело ответа Komodo не пересказываем
+          const problem = e instanceof HookError || e instanceof HookUnknownError ? e.message : e instanceof KomodoError ? `Komodo ответил HTTP ${e.status}` : 'хук options не выполнен';
+          return { options: {}, problem };
         }
       };
       write({ ...state, choices });
@@ -159,7 +164,8 @@ export function registerImport(app: FastifyInstance, d: ImportDeps) {
     const { settings, topology } = active();
     if (!settings) throw new ImportError('no_settings', 'В импорте нет settings.yaml.', 409);
     const current = draft();
-    return { db, registry, file: settings, current: x.settings(), modules: { ...topology.modules, ...current.modules }, rename: controllerRename(topology, current) };
+    const controller = controllerOptions(config, current.firewall.admin_allow_from);
+    return { db, registry, file: settings, current: x.settings(), modules: { ...topology.modules, ...current.modules }, rename: controllerRename(topology, current), topologies: { file: topology, draft: current }, controller: controller && controllerTopology(controller) };
   };
 
   app.get('/api/import/settings', async (_request, reply) => run(reply, () => settingsDiff(settingsInput())));
@@ -168,6 +174,7 @@ export function registerImport(app: FastifyInstance, d: ImportDeps) {
     '/api/import/settings',
     { schema: { body: { type: 'object', additionalProperties: false, required: ['hash', 'confirm'], properties: { hash: { type: 'string' }, confirm: { const: true }, confirm_unverified: { type: 'boolean' } } } } },
     async (request, reply) => run(reply, () => {
+      if (applyLock.running || anyUpdating() || isUpgrading(db)) throw new ImportError('busy', 'Идёт применение или обновление: настройки импорта применяются после него.', 409);
       const input = settingsInput();
       const diff = settingsDiff(input);
       if (diff.hash !== request.body.hash) throw new ImportError('plan_stale', 'Настройки изменились, посмотрите различия заново.', 409);

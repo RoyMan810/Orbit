@@ -1,6 +1,6 @@
 // Разбор файлов импорта (CR-44, ADR 0009). Всё входящее недоверенное: YAML без тегов и alias, схема, R1-R8.
 // Секреты из файлов не сохраняются: в writeOnly-полях остаётся только метка «был задан».
-import { isAlias, isNode, parseDocument, visit } from 'yaml';
+import { isAlias, isNode, isScalar, parseDocument, visit } from 'yaml';
 import { createAjv } from '../ajv.ts';
 import type { ExportSettings } from '../export/build.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -8,7 +8,6 @@ import { TOPIC_KEYS } from '../notifier/topics.ts';
 import { getAt, secretFields, setAt } from '../topology/secrets.ts';
 import type { Issue, Topology } from '../topology/types.ts';
 import { validateTopology } from '../topology/validate.ts';
-import { readLock } from '../updates/pins.ts';
 
 export const MAX_FILE_BYTES = 512 * 1024;
 
@@ -29,13 +28,22 @@ export function parseYaml(text: string, name: string): unknown {
   if (Buffer.byteLength(text) > MAX_FILE_BYTES) throw new ImportError('too_large', `Файл ${name} больше ${MAX_FILE_BYTES / 1024} КБ.`);
   const bad = (why: string) => new ImportError('bad_yaml', `Файл ${name}: ${why}.`);
   try {
-    const doc = parseDocument(text, { schema: 'core', resolveKnownTags: false, prettyErrors: false });
+    const doc = parseDocument(text, { schema: 'core', resolveKnownTags: false, prettyErrors: false, uniqueKeys: false });
     const problem = doc.errors[0] ?? doc.warnings[0];
     if (problem) throw bad(`это не YAML (${problem.code}, позиция ${problem.pos[0]})`);
     visit(doc, (_key, node) => {
       if (isAlias(node)) throw bad('ссылки (alias) не допускаются');
       if (isNode(node) && node.tag) throw bad('теги YAML не допускаются');
     });
+    // своя проверка повторов: встроенная квадратичная и на файле у предела останавливает Orbit на минуту
+    visit(doc, { Map: (_key, map) => {
+      const seen = new Set<string>();
+      for (const { key } of map.items) {
+        if (!isScalar(key)) throw bad('ключ должен быть строкой');
+        if (seen.has(String(key.value))) throw bad('ключ повторяется');
+        seen.add(String(key.value));
+      }
+    } });
     return doc.toJS({ maxAliasCount: 0 });
   } catch (e) {
     if (e instanceof ImportError) throw e;
@@ -91,25 +99,20 @@ const settingsShape = createAjv().compile({
     notifications: { type: 'object', additionalProperties: false, properties: { backup_success: { type: 'boolean' } } },
     windows: { type: 'array', maxItems: 200, items: { type: 'object', additionalProperties: false, required: ['title', 'starts_at', 'duration_minutes', 'repeat', 'scope'], properties: {
       title: str, starts_at: { type: 'string', pattern: '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$' }, duration_minutes: { type: 'integer', minimum: 1, maximum: 10080 },
-      repeat: { enum: ['none', 'daily', 'weekly'] }, scope: { type: 'array', maxItems: 200, items: str },
+      repeat: { enum: ['none', 'daily', 'weekly'] }, scope: { type: 'array', maxItems: 200, items: { ...str, minLength: 1 } },
     } } },
     admin_allow: { type: 'array', maxItems: 200, items: str },
     age_public: { type: ['string', 'null'], maxLength: 200 },
   },
 });
 
-export function parseSettingsFile(text: string, registry: ModuleRegistry): ExportSettings {
+export function parseSettingsFile(text: string): ExportSettings {
   const s = parseYaml(text, 'settings.yaml') as ExportSettings;
   if (!settingsShape(s)) {
     const e = settingsShape.errors![0];
     throw new ImportError('bad_settings', `Файл settings.yaml не прошёл проверку: поле ${e.instancePath || '(корень)'}.`);
   }
-  for (const [module, images] of Object.entries(s.versions.modules)) {
-    if (!registry.get(module)) throw new ImportError('bad_settings', `settings.yaml: модуля "${module}" нет среди установленных.`);
-    const lock = readLock(registry, module);
-    for (const image of Object.keys(images as object)) {
-      if (!lock.some((i) => i.image === image)) throw new ImportError('bad_settings', `settings.yaml: образа "${image}" нет в images.lock модуля ${module}.`);
-    }
-  }
+  if (s.windows.some((w: ExportSettings['windows'][number]) => Number.isNaN(Date.parse(w.starts_at)))) throw new ImportError('bad_settings', 'Файл settings.yaml не прошёл проверку: неверная дата окна.');
+  // незнакомые модули и образы не отклоняют импорт: различия показывают их и не применяют
   return s;
 }

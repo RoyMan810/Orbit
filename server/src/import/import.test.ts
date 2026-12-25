@@ -5,13 +5,16 @@ import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Config } from '../config.ts';
+import { applyLock } from '../apply/apply.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { settingsYaml, topologyYaml, type ExportSettings } from '../export/build.ts';
 import { registerExport } from '../export/routes.ts';
 import { createExport, type ExportService } from '../export/service.ts';
 import { loadModules } from '../modules/registry.ts';
+import { variableName } from '../render/context.ts';
 import { getSetting } from '../setup/index.ts';
 import { controllerTopology } from '../topology/controller.ts';
+import { secretName } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
 import { effectiveVersions, readLock, readPins } from '../updates/pins.ts';
 import { buildImportCandidate, type Choices, type Options } from './candidate.ts';
@@ -47,6 +50,13 @@ const candidate = (file: Topology, draft: Topology, applied: Topology | null = n
   buildImportCandidate({ file, draft, applied, registry, variables: [], choices, options: panelOptions });
 
 describe('разбор файлов', () => {
+  it('повтор ключа отклоняется, а файл у предела разбирается быстро', () => {
+    expect(() => parseYaml('a: 1\n"a": 2\n', 'f.yaml')).toThrow(/повторяется/);
+    const big = Array.from({ length: 40_000 }, (_, i) => `k${i}: 1`).join('\n');
+    const started = Date.now();
+    parseYaml(big, 'f.yaml');
+    expect(Date.now() - started).toBeLessThan(10_000);
+  }, 30_000);
   it('YAML с alias, тегами и лишним размером отклоняется, текст файла в ошибке не повторяется', () => {
     for (const bad of ['a: &x [1]\nb: *x\n', 'a: !!binary c2VjcmV0\n', 'a: !own secretvalue\n', `a: ${'x'.repeat(600_000)}`, 'a: [secretvalue\n']) {
       expect(() => parseYaml(bad, 'f.yaml')).toThrow(/Файл f\.yaml/);
@@ -139,19 +149,78 @@ describe('кандидат импорта', () => {
     expect(asked.choose.cert_mode).toEqual({ file: 'custom', current: 'acme_http01' });
     expect(asked.errors.map((e) => e.path)).toContain('choose.cert_mode');
     const taken = await candidate(file, fresh(), null, { cert_mode: 'file' });
-    expect(taken.errors).toEqual([]);
+    // домены Orbit и Komodo остались бы без сертификата: это ошибка с их именами
+    expect(taken.errors.map((e) => e.message).join()).toContain('orbit.new.example.com, komodo.new.example.com');
+    // Variable с таким именем может принадлежать другому домену: вложенный секрет импорта всё равно вводится
+    const name = variableName('ingress-nginx', secretName(['custom_certs', 'panel.example.com', 'key']));
+    const withVariable = await buildImportCandidate({ file, draft: fresh(), applied: null, registry, variables: [name], choices: { cert_mode: 'file' }, options: panelOptions });
+    expect(withVariable.secrets.map((s) => s.name)).toEqual([name]);
     expect(taken.secrets.map((s) => s.path)).toEqual([['custom_certs', 'panel.example.com', 'key']]);
     expect((await candidate(file, fresh(), null, { cert_mode: 'current' })).topology.modules['ingress-nginx'].config!.cert_mode).toBe('acme_http01');
   });
 });
 
 type Diff = ReturnType<typeof settingsDiff>;
+describe('кандидат импорта на сервере с частичным составом', () => {
+  const managed = () => {
+    const t = old();
+    t.firewall.per_server = { entry: { manage: true, ssh: { port: 2222 } }, exit: { manage: true } };
+    return t;
+  };
+
+  it('отложенные роли не берут файрвол под управление, продолжение возвращает его', async () => {
+    const first = await candidate(managed(), fresh());
+    expect(first.topology.firewall.per_server!.entry.manage).toBeUndefined();
+    expect(first.topology.firewall.per_server!.exit.manage).toBeUndefined();
+    expect(first.warnings.join()).toContain('Файрвол сервера entry');
+    const roles = { 'entry/node': { config_profile: NEW }, 'exit/node': { config_profile: NEW } };
+    const second = await candidate(managed(), first.topology, first.topology, { roles });
+    expect(second.topology.firewall.per_server).toMatchObject({ entry: { manage: true }, exit: { manage: true } });
+  });
+
+  it('сервер с ещё не принятой панелью не берётся под управление', async () => {
+    const file = old();
+    file.links = [];
+    file.servers = [{ id: 'old', roles: ['controller', 'ingress'], ingress: 'nginx' }, { id: 'p', address: '203.0.113.30', roles: ['panel'], adopted: [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { panel: { containers: ['remnawave'] } } }] }];
+    file.firewall.per_server = { p: { manage: true } };
+    file.monitoring = { points: [] };
+    expect((await candidate(file, fresh())).topology.firewall.per_server!.p.manage).toBeUndefined();
+  });
+
+  it('принятая в файле, но поставленная здесь Orbit роль остаётся', async () => {
+    const draft = (await candidate(old(), fresh())).topology;
+    const file = old();
+    file.servers[0].adopted = [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { panel: { containers: ['remnawave'] } } }];
+    const c = await candidate(file, draft, draft);
+    expect(c.topology.servers[0].roles).toContain('panel');
+    expect(c.deferred.find((x) => x.role === 'panel')!.kept).toBe(true);
+    expect(c.adopted).toEqual([]);
+  });
+
+  it('то, что применённое потеряет от файла, перечисляется', async () => {
+    const applied = (await candidate(old(), fresh())).topology;
+    applied.servers.push({ id: 'extra', roles: [] });
+    applied.backups = { schedule: '0 3 * * *' };
+    const text = (await candidate(old(), applied, applied)).warnings.join();
+    expect(text).toContain('сервер extra');
+    expect(text).toContain('backups.schedule');
+  });
+
+  it('список значений берётся у панели один раз, а не на каждый сервер', async () => {
+    const applied = (await candidate(old(), fresh())).topology;
+    let calls = 0;
+    await buildImportCandidate({ file: old(), draft: applied, applied, registry, variables: [], choices: {}, options: (...a) => { calls++; return panelOptions(...a); } });
+    expect(calls).toBe(1);
+  });
+});
+
 const has = (cmd: string) => !spawnSync(cmd, ['--version']).error;
 
 describe('API импорта', () => {
   let dir: string;
   let db: Db;
   let x: ExportService;
+  let deps: { config: Config };
   let send: (method: 'GET' | 'POST' | 'DELETE', url: string, payload?: object) => Promise<{ statusCode: number; json: <T = Record<string, unknown>>() => T }>;
   const nginx = readLock(registry, 'ingress-nginx')[0];
   const settings = (over: Partial<ExportSettings> = {}): ExportSettings => ({
@@ -173,6 +242,7 @@ describe('API импорта', () => {
     const config = { secretsDir: join(dir, 'secrets'), dataDir: join(dir, 'data'), adminAllow: ['198.51.100.7'] } as unknown as Config;
     x = createExport({ db, config, registry, log: { warn: () => undefined }, fetch: (async () => new Response('', { status: 401 })) as typeof fetch, remote: () => ({ url: join(dir, 'remote.git').replaceAll('\\', '/'), protocol: 'file' }) });
     x.stop();
+    deps = { config };
     const app = Fastify();
     app.addHook('onRequest', async (r) => { r.session = { username: 'admin', jwt: '' } as never; });
     registerImport(app, { config, db, registry, exporter: x, makeClient: () => ({ listVariables: async () => [] }) as never });
@@ -223,11 +293,62 @@ describe('API импорта', () => {
     expect(effectiveVersions(db, registry).modules['ingress-nginx'].nginx.tag).toBe(nginx.tag);
   });
 
-  it('образ не из images.lock отклоняется целиком', async () => {
-    const bad = settings({ versions: { modules: { 'ingress-nginx': { evil: { tag: '1', digest: `sha256:${'a'.repeat(64)}` } } }, adopted: {} } });
-    expect((await send('POST', '/api/import', { ...files(), settings: settingsYaml(bad) })).json().error).toBe('bad_settings');
-    expect((await send('GET', '/api/import')).json()).toEqual({ active: false });
-    expect(x.state().hold).toBeUndefined();
+  const start = (s: ExportSettings) => send('POST', '/api/import', { ...files(), settings: settingsYaml(s) });
+  const diffNow = async () => (await send('GET', '/api/import/settings')).json<Diff>();
+  const version = { tag: '1', digest: `sha256:${'a'.repeat(64)}` };
+
+  it('незнакомые модуль и образ импорт не отклоняют: показываются и не применяются', async () => {
+    expect((await start(settings({ versions: { modules: { 'ingress-nginx': { evil: version }, gone: { x: version } }, adopted: {} } }))).statusCode).toBe(200);
+    const diff = await diffNow();
+    expect(diff.versions.map((v) => [v.image, v.apply])).toEqual([['x', false], ['evil', false]]);
+    await send('POST', '/api/import/settings', { hash: diff.hash, confirm: true });
+    expect(readPins(db)).toEqual([]);
+  });
+
+  it('стеки установщика и оборванного первого применения: версии только показываются', async () => {
+    await send('POST', '/api/import', files());
+    deps.config.controller = { serverName: 'main', komodoDomain: '', certMode: 'acme_http01' } as never;
+    deps.config.orbitDomain = 'orbit.new.example.com';
+    deps.config.komodoPublicUrl = 'https://komodo.new.example.com';
+    expect((await diffNow()).versions).toMatchObject([{ apply: false }]);
+    deps.config.controller = undefined as never;
+    expect((await diffNow()).versions).toMatchObject([{ apply: true }]);
+    db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('orbit_stacks', ?, 'admin', '')").run(JSON.stringify(['main-ingress']));
+    expect((await diffNow()).versions).toMatchObject([{ apply: false }]);
+  });
+
+  it('во время применения настройки не пишутся; сбой записи не оставляет половину', async () => {
+    await send('POST', '/api/import', files());
+    const { hash } = await diffNow();
+    const apply = () => send('POST', '/api/import/settings', { hash, confirm: true, confirm_unverified: true });
+    applyLock.running = true;
+    try {
+      expect((await apply()).json().error).toBe('busy');
+    } finally {
+      applyLock.running = false;
+    }
+    db.exec('DROP TABLE revisions');
+    expect((await apply()).statusCode).toBe(500);
+    expect([getSetting(db, 'telegram.chat_id'), readPins(db)]).toEqual([null, []]);
+  });
+
+  it('окна: неверная дата отклоняется, на отсутствующие объекты не добавляется', async () => {
+    const window = settings().windows[0];
+    expect((await start(settings({ windows: [{ ...window, starts_at: '2026-99-99T01:00:00Z' }] }))).json().error).toBe('bad_settings');
+    expect((await start(settings({ windows: [{ ...window, scope: [''] }] }))).json().error).toBe('bad_settings');
+    await start(settings({ windows: [{ ...window, scope: ['server:ghost'] }] }));
+    const diff = await diffNow();
+    expect(diff.windows).toEqual([]);
+    expect(diff.windows_skipped[0].reason).toContain('server:ghost');
+  });
+
+  it('отключение экспорта во время импорта не снимает hold', async () => {
+    await send('POST', '/api/import', files());
+    await send('DELETE', '/api/export');
+    expect(x.state().hold).toBe(true);
+    await send('POST', '/api/import/done');
+    await send('DELETE', '/api/export');
+    expect(x.state().hold).toBe(false);
   });
 
   it.skipIf(!has('git'))('из Git читаются два файла, символическая ссылка отклоняется, «Импорт завершён» экспорта закрывает импорт', async () => {
