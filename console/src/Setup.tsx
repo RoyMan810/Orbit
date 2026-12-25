@@ -75,6 +75,7 @@ export function Setup() {
     if (status === 200) return onOk(data);
     if (['admin_session_lost', 'outcome_unknown', 'bootstrap_missing'].includes(data.error as string)) setRelogin(true);
     if (typeof data.png === 'string') { setQr(data as { uri: string; png: string }); setTotp(''); } // неверный код: прежний QR сброшен
+    if (data.error === 'key_mismatch') setBackupKey(null); // ключ создали заново в другой вкладке: этот уже не подтвердить
     if (data.error === 'no_admin_step') setQr(null); // подключение истекло: снова имя и пароль
     setMessage(msg(data));
   }

@@ -9,6 +9,7 @@ import { chmod, copyFile, readdir, readFile, rename, rm, writeFile } from 'node:
 import { join } from 'node:path';
 import { Decrypter, Encrypter, generateIdentity, identityToRecipient } from 'age-encryption';
 import type { Db } from '../db/index.ts';
+import { addRevision } from '../journal.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 
 export const KEY_FILE = 'backup-service.key';
@@ -88,7 +89,12 @@ async function finishRename(db: Db, secretsDir: string): Promise<void> {
 }
 
 /** При старте. Неподтверждённого кандидата не трогает: он ждёт подтверждения. */
-export const reconcileKey = (db: Db, secretsDir: string): Promise<void> => locked(() => finishRename(db, secretsDir));
+export const reconcileKey = (db: Db, secretsDir: string): Promise<void> => locked(async () => {
+  const before = getSetting(db, 'backup.age_public');
+  await finishRename(db, secretsDir);
+  const to = getSetting(db, 'backup.age_public');
+  if (to !== before) addRevision(db, 'orbit', 'Ключ шифрования бэкапов: прерванное подтверждение завершено при запуске', { age_public: { from: before, to } });
+});
 
 /**
  * Создаёт кандидата: закрытая часть служебного в .next, публичные части и время в pending. Действующая пара не меняется,

@@ -131,6 +131,7 @@ describe('замена ключа', () => {
     expect(getSetting(db, 'backup.age_public')).toBe(key.publicKey);
     expect(getSetting(db, 'backup.age_service_public')).toBe(service);
     expect(getSetting(db, 'backup.age_pending')).toBe('');
+    expect(JSON.stringify(db.prepare('SELECT * FROM revisions').all())).toContain(key.publicKey);
     await app.close();
   });
 
@@ -147,7 +148,7 @@ describe('замена ключа', () => {
 });
 
 describe('API мастера: ключ не попадает в логи', () => {
-  it('показ один раз, повтор 409, ключа нет в записях лога, журнале и settings', async () => {
+  it('показ один раз, ключа нет в записях лога, журнале и settings', async () => {
     const written: string[] = [];
     // pino пишет в stdout через fs.write/fs.writeSync: перехватываем оба
     for (const name of ['write', 'writeSync'] as const) {

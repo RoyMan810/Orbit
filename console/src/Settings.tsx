@@ -60,6 +60,7 @@ function BackupKey() {
       setShown(null);
       await load();
     } catch (e) {
+      if (e instanceof ApiError && e.body.error === 'key_mismatch') setShown(null); // ключ создали заново в другой вкладке: этот уже не подтвердить
       setMsg((e as Error).message);
     }
   };
