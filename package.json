@@ -13,11 +13,13 @@
     "dev:console": "npm run dev -w console",
     "start": "node server/src/main.ts",
     "lint": "eslint . && secretlint \"**/*\"",
+    "e2e": "playwright test",
     "test": "vitest run --passWithNoTests --exclude \".claude/**\" --fsModuleCache=false --testTimeout=20000",
     "typecheck": "tsc -p . && tsc -p console"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "1.66.1",
     "@types/node": "^26.6.12",
     "eslint": "^10.17.0",
     "secretlint": "^15.1.0",
