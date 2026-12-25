@@ -18,16 +18,7 @@
 
 ## Открытые
 
-## CR-55. Отдельный ключ для копий сервисов (14.1, 14.2) · предложено 25.12.2026
-
-- Сейчас: все копии зашифрованы одним ключом. На время ежемесячной проверки и восстановления этот ключ получает сервер, на котором идёт работа.
-- Проблема: тем же ключом закрыта копия контроллера, она уходит в тот же чат Telegram, а токен бота есть на каждом сервере с бэкапом. Взломав один сервер панели или бота и дождавшись проверки, злоумышленник расшифрует копию контроллера и получит доступ ко всем серверам. ТЗ 17 принимает обратный риск (взлом контроллера равен доступу ко всем серверам), но не этот.
-- Предлагается: ключей два.
-  - **Главный** администратор сохраняет сам, как сейчас. Он открывает все копии и никогда не передаётся на управляемые серверы.
-  - **Служебный** Orbit создаёт сам, он лежит в каталоге секретов и входит в копию контроллера. Копии сервисов шифруются на оба ключа, на сервер для проверки и восстановления передаётся только служебный. Копия контроллера шифруется только на главный.
-- Для администратора ничего не меняется: он хранит один ключ. При замене главного ключа меняется и служебный, прежние остаются для старых копий.
-- Остаётся: взломанный сервер с бэкапом может прочитать копии других сервисов (панели или бота), но не контроллера.
-- Основание: проверка безопасности (работа 20), два независимых ревью; Bot API: `forwardMessage` возвращает `file_id`, `getFile` отдаёт файлы до 20 МБ.
+Нет.
 
 ## Внесённые в ТЗ
 
@@ -74,5 +65,6 @@
 | CR-52 | Docker с бэкендом nftables не поддерживается | 1.23 (24.12.2026) |
 | CR-53 | Мастер без Telegram, страница подписки без нод, `title` в манифесте, вид сообщений | 1.24 (24.12.2026) |
 | CR-54 | Экспорт в Git, импорт и «мёртвый человек» сразу после первого входа, а не в мастере | 1.25 (25.12.2026) |
+| CR-55 | Два ключа бэкапов: главный у администратора, служебный у Orbit; копия контроллера только под главным | 1.26 (25.12.2026) |
 
-Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-37: `git show 3d07701:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. CR-38: ADR 0006, раздел «Уточнения по CR-38». CR-39: `git show 2df5538:docs/spec-change-requests.md`. CR-40: ADR 0008, раздел «Уточнения по работе 7». CR-41: `git show d10dc25:docs/spec-change-requests.md`. CR-42…CR-51: `git show ff3098c:docs/spec-change-requests.md`; CR-52: `git show c792499:docs/spec-change-requests.md`; CR-53: `git show 0bb5b50:docs/spec-change-requests.md`. CR-54: ADR 0009, раздел «Уточнения по CR-54». Следующий номер: CR-55.
+Полный текст CR-1…CR-14 с обоснованиями: `git show b52234c~1:docs/spec-change-requests.md`; CR-15…CR-17: `git show ceeda1a:docs/spec-change-requests.md`; CR-18, CR-19: `git show b0d92f0:docs/spec-change-requests.md`; CR-20, CR-21: `git show 1de2c57:docs/spec-change-requests.md`; CR-55: `git show 7ba2125:docs/spec-change-requests.md`; доказательства в docs/m0/report.md и docs/m0/stand-results.md. CR-22…CR-24: `git show 396955f:docs/spec-change-requests.md`. CR-25, CR-26: `git show 5411290:docs/spec-change-requests.md`. CR-27: ADR 0005, раздел «Изменения после ревью PR #10». CR-28: ADR 0006 и `git show 175f9ac:docs/spec-change-requests.md`. CR-29: ADR 0007 и `git show 994cd0b:docs/spec-change-requests.md`. CR-30: `git show fcea150:docs/spec-change-requests.md`. CR-31: `git show 4607aef:docs/spec-change-requests.md`. CR-32: `git show aaf2eea:docs/spec-change-requests.md`. CR-37: `git show 3d07701:docs/spec-change-requests.md`. CR-35: `git show 9e53979:docs/spec-change-requests.md`. CR-33: `git show 1c29024:docs/spec-change-requests.md`. CR-38: ADR 0006, раздел «Уточнения по CR-38». CR-39: `git show 2df5538:docs/spec-change-requests.md`. CR-40: ADR 0008, раздел «Уточнения по работе 7». CR-41: `git show d10dc25:docs/spec-change-requests.md`. CR-42…CR-51: `git show ff3098c:docs/spec-change-requests.md`; CR-52: `git show c792499:docs/spec-change-requests.md`; CR-53: `git show 0bb5b50:docs/spec-change-requests.md`. CR-54: ADR 0009, раздел «Уточнения по CR-54». Следующий номер: CR-55.
