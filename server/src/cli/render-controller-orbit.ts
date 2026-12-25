@@ -87,7 +87,7 @@ function fromExisting(file: string, image: string, template: string, warn: (line
   ];
   if (unknown.length) throw new Error(`в ${file} есть то, чего нет в шаблоне и что пропало бы: ${unknown.join(', ')}. Уберите это из файла и повторите`);
 
-  differences(old, next).forEach(warn);
+  for (const line of differences(old, next)) warn(line);
   // значение без кавычек пишется как было, остальное как JSON (допустимый YAML в одну строку)
   const written = (k: string) => {
     const node = source.getIn(['services', 'orbit', 'environment', k], true);

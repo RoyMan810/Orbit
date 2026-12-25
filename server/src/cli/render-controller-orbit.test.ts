@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,6 +54,16 @@ describe('render-controller-orbit', () => {
     ]);
   });
 
+  it('команда печатает в stderr ровно по строке на отличие', () => {
+    const file = join(mkdtempSync(join(dir, 'cli-')), 'compose.yaml');
+    writeFileSync(file, install().replace('restart: unless-stopped', 'restart: always').replace('ORBIT_PORT: "8080"', 'ORBIT_PORT: "9090"'));
+    const r = spawnSync(process.execPath, [join(import.meta.dirname, 'render-controller-orbit.ts'), '--from', file, '--image', NEW], { encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(r.stderr.trim().split('\n').sort()).toEqual([
+      'services.orbit.environment.ORBIT_PORT: "9090" → "8080"',
+      'services.orbit.restart: "always" → "unless-stopped"',
+    ]);
+  });
   it('числа без кавычек в добавленных переменных не искажаются', () => {
     const lines = '      A: 12345678901234567890\n      B: 0777\n      C: 1.10\n      D:\n';
     const out = from(install().replace('    environment:\n', () => `    environment:\n${lines}`), NEW);

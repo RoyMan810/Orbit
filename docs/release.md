@@ -19,8 +19,8 @@
 2. Поставить тег на слитый коммит:
 
 ```bash
-git switch main && git pull
-git tag v1.0.0-rc.1
+git switch main && git pull --ff-only &&
+git tag v1.0.0-rc.1 &&
 git push origin v1.0.0-rc.1
 ```
 
@@ -42,7 +42,10 @@ git push origin v1.0.0-rc.1
 
 ### 4. Скачать и сверить
 
+Из папки репозитория (первая строка её запоминает для шага 5):
+
 ```bash
+REPO=$(pwd)
 mkdir -p ~/orbit-release/v1.0.0-rc.1 && cd ~/orbit-release/v1.0.0-rc.1 &&
 gh release download v1.0.0-rc.1 -R RoyMan810/Orbit --clobber &&
 sha256sum SHA256SUMS
@@ -52,12 +55,12 @@ sha256sum SHA256SUMS
 
 ### 5. Подписать, приложить и опубликовать
 
-Одна связанная команда: при сбое любого шага следующие не выполняются. Путь к репозиторию подставить свой.
+В том же окне терминала. Одна связанная команда: при сбое любого шага следующие не выполняются. В новом окне сначала повторить шаг 4: он снова задаёт `REPO` и открывает папку релиза.
 
 ```bash
 sha256sum -c SHA256SUMS &&
 /usr/bin/openssl pkeyutl -sign -rawin -inkey ~/orbit-keys/release.pem -in SHA256SUMS -out SHA256SUMS.sig &&
-/usr/bin/openssl pkeyutl -verify -pubin -inkey <репозиторий>/installer/keys/release.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig &&
+/usr/bin/openssl pkeyutl -verify -pubin -inkey "$REPO/installer/keys/release.pub.pem" -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig &&
 gh release upload v1.0.0-rc.1 SHA256SUMS.sig -R RoyMan810/Orbit --clobber &&
 gh release edit v1.0.0-rc.1 -R RoyMan810/Orbit --draft=false
 ```
@@ -127,6 +130,8 @@ done
 
 ### Замена
 
-- **Потерян рабочий ключ:** подписать следующий релиз запасным и положить в него новую пару открытых ключей.
+- **Потерян рабочий ключ.** За два релиза:
+  1. Создать новый рабочий ключ и заменить в `installer/keys/` **только** `release.pub.pem`. `backup.pub.pem` не трогать: этот релиз подписан запасным ключом, и без него `get.sh` отвергнет собственную подпись. В шаге 5 взять `backup.pem` и `backup.pub.pem` вместо `release.pem` и `release.pub.pem`.
+  2. Следующий релиз подписать новым рабочим ключом. Если запасной тоже нужно сменить, заменить `backup.pub.pem` в нём.
 - **Рабочий ключ утёк:** то же самое, и сразу. До обновления контроллер ещё доверяет старому ключу, поэтому в описании релиза предупредить, чтобы обновились.
 - **Потеряны оба:** обновить Orbit с подписью нельзя. Новый релиз ставится файлом с опасным подтверждением.
