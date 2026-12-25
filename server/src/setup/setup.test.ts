@@ -9,7 +9,7 @@ import { KomodoError } from '../komodo/client.ts';
 import type { KomodoDeps } from '../auth/index.ts';
 import { isValidAllowEntry, type WizardDeps } from './index.ts';
 
-const TOKEN = '123456789:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+const TOKEN = `123456789:${'A'.repeat(35)}`; // из частей: secretlint принимает цельную заглушку за настоящий токен
 const PASSWORD = 'correct horse battery';
 let dir: string;
 let db: ReturnType<typeof openDb>;
