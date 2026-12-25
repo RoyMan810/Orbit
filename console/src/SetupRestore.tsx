@@ -104,10 +104,10 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
           <p><button onClick={onBack}>Назад к выбору</button></p>
           {!plan && (
             <section>
-              <p>Нужен файл копии контроллера <code>&lt;сервер&gt;-ctl-&lt;уровень&gt;-&lt;UTC&gt;.tar.gz.age</code> и приватный ключ age (<code>AGE-SECRET-KEY-1…</code>), которым копия зашифрована.</p>
+              <p>Нужен файл копии контроллера <code>&lt;сервер&gt;-ctl-&lt;уровень&gt;-&lt;UTC&gt;.tar.gz.age</code> и главный ключ шифрования (<code>AGE-SECRET-KEY-1…</code>), действовавший, когда делалась копия.</p>
               <p><small>Копия пришла в Telegram частями? Скачайте все части и склейте на своём компьютере: <code>cat файл.part.000 файл.part.001 … &gt; файл.tar.gz.age</code> (части названы <code>…part.000</code>, <code>.001</code> и т. д., порядок по номеру). Проверьте sha256 из подписи последней части.</small></p>
               <p><input type="file" accept=".age" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setUploaded(null); }} /></p>
-              <p><input type="password" placeholder="Приватный ключ age" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} size={70} /></p>
+              <p><input type="password" placeholder="Главный ключ шифрования" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} size={70} /></p>
               <p><small>Ключ используется только для расшифровки сейчас: он не записывается на диск и не показывается повторно.</small></p>
               <p><button disabled={!file || !key.trim() || busy} onClick={() => void check()}>{busy ? 'Загрузка и проверка…' : 'Загрузить и проверить'}</button></p>
             </section>
