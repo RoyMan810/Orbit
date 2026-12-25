@@ -10,7 +10,7 @@ const version = (v: Candidate['versions'][number]['current'], none: string) => (
 const masked = () => typeof CSS !== 'undefined' && CSS.supports('-webkit-text-security', 'disc');
 
 /** Что получится и что ввести; onSave бросает ошибку, если черновик не сохранён. */
-export function CandidateView({ data, onSave }: { data: Candidate; onSave: (topology: Topology) => Promise<void> }) {
+export function CandidateView({ data, onSave }: { data: Omit<Candidate, 'versions'> & Partial<Pick<Candidate, 'versions'>>; onSave: (topology: Topology) => Promise<void> }) {
   const [issues, setIssues] = useState<Issue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -43,7 +43,8 @@ export function CandidateView({ data, onSave }: { data: Candidate; onSave: (topo
           <IssueList issues={data.errors} />
         </>
       )}
-      {data.versions.length > 0 && (
+      {/* различия версий есть только у отката: у импорта версии идут с настройками */}
+      {data.versions && data.versions.length > 0 && (
         <>
           <h3>{t.versions}</h3>
           <p>{t.versionsHint} <Link href="/updates">{text.nav.updates}</Link></p>
