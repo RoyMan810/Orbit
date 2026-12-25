@@ -26,8 +26,11 @@ export function buildSetupCommand(p: { version: string; coreAddress: string; nam
   const raw = `https://raw.githubusercontent.com/moghtech/komodo/v${p.version}`;
   // путь config/periphery.config.toml и флаги setup-periphery.py проверены 13.12.2026 (docs/m1/stand-results.md)
   // Docker по официальной инструкции Remnawave (get.docker.com), если его ещё нет (CR-20): стеки модулей без него не запустятся
+  // Агент прежнего контроллера помнит ключ его Core (keys/core.pub), а скрипт готовый файл настроек не меняет: сервер не подключился бы
+  // (стенд M8, A16). Прежние файлы остаются рядом (.orbit-old), нумерованные копии не затирают друг друга
+  const reset = 'for f in /etc/komodo/periphery.config.toml /etc/komodo/keys/core.pub; do [ ! -e $f ] || mv --backup=numbered $f $f.orbit-old || exit 1; done';
   return (
-    `{ command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh; } && ` +
+    `{ command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh; } && (${reset}) && ` +
     `curl -fsSL ${raw}/scripts/setup-periphery.py | python3 - --version v${p.version}` +
     ` --config-url ${raw}/config/periphery.config.toml --core-address ${p.coreAddress}` +
     ` --connect-as ${p.name} --onboarding-key ${p.privateKey} && systemctl enable periphery`

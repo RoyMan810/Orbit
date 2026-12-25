@@ -75,7 +75,7 @@ export function Servers() {
       {formError && <p role="alert">{formError}</p>}
       {added && (
         <>
-          <p><strong>Команда содержит ключ подключения: не публикуйте её.</strong> Действует до {new Date(added.expiresAt).toLocaleTimeString()}. Выполните на новом сервере от root.</p>
+          <p><strong>Команда содержит ключ подключения: не публикуйте её.</strong> Действует до {new Date(added.expiresAt).toLocaleTimeString()}. Выполните на новом сервере от root. Если на нём уже есть агент другого Komodo, команда переключит его на этот контроллер, прежние настройки останутся в файлах <code>/etc/komodo/*.orbit-old</code>.</p>
           <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{added.command}</pre>
           <button onClick={() => void navigator.clipboard.writeText(added.command)}>Копировать</button>
         </>
