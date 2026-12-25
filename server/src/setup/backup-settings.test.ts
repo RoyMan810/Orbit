@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
-import { getSetting } from './index.ts';
 import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 let dir: string;
@@ -33,23 +32,29 @@ describe('API настроек бэкапов', () => {
     expect((await app.inject({ url: '/api/settings/backup' })).statusCode).toBe(401);
   });
 
-  it('ключа нет: создать; повтор без replace 409; замена с replace, в журнале только публичные ключи', async () => {
-    expect((await call('GET', '/api/settings/backup')).json()).toEqual({ age_public: null, age_created_at: null, notify_success: false });
+  it('создание не включает ключ до подтверждения; замена тоже, в журнале только публичные ключи', async () => {
+    const view = async () => (await call('GET', '/api/settings/backup')).json();
+    const confirm = (publicKey: string) => call('POST', '/api/settings/backup-key/confirm', { publicKey });
+    expect(await view()).toEqual({ age_public: null, age_created_at: null, notify_success: false });
     const first = (await call('POST', '/api/settings/backup-key', {})).json();
     expect(first.privateKey).toMatch(/^AGE-SECRET-KEY-1/);
-    const view = (await call('GET', '/api/settings/backup')).json();
-    expect(view.age_public).toBe(first.publicKey);
-    expect(JSON.stringify(view)).not.toContain(first.privateKey);
+    expect(first.previous).toBe(false);
+    expect((await view()).age_public).toBeNull();
+    expect((await confirm(`age1${'q'.repeat(58)}`)).statusCode).toBe(409);
+    expect((await confirm(first.publicKey)).statusCode).toBe(200);
+    expect((await confirm(first.publicKey)).statusCode).toBe(200); // потерянный ответ и повтор
+    expect((await view()).age_public).toBe(first.publicKey);
+    expect(JSON.stringify(await view())).not.toContain(first.privateKey);
 
-    const dup = await call('POST', '/api/settings/backup-key', {});
-    expect(dup.statusCode).toBe(409);
-    expect(dup.body).not.toContain(first.privateKey);
-    expect(getSetting(db, 'backup.age_public')).toBe(first.publicKey);
-
-    const second = (await call('POST', '/api/settings/backup-key', { replace: true })).json();
-    expect(second.publicKey).not.toBe(first.publicKey);
-    expect(readFileSync(join(dir, 'backup-age.key'), 'utf8')).not.toContain(second.privateKey);
+    const second = (await call('POST', '/api/settings/backup-key', {})).json();
+    expect(second.previous).toBe(true);
+    expect((await view()).age_public).toBe(first.publicKey);
+    expect((await confirm(second.publicKey)).statusCode).toBe(200);
+    expect((await view()).age_public).toBe(second.publicKey);
+    expect((await confirm(first.publicKey)).statusCode).toBe(409);
+    expect(readFileSync(join(dir, 'backup-service.key'), 'utf8')).not.toContain(second.privateKey);
     const journal = JSON.stringify(db.prepare('SELECT * FROM revisions').all());
+    expect(db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE '%ключ шифрования%'").get()).toEqual({ n: 2 });
     expect(journal).toContain('заменён ключ');
     expect(journal).toContain(second.publicKey);
     expect(journal + JSON.stringify(db.prepare('SELECT * FROM settings').all())).not.toMatch(/AGE-SECRET-KEY/);

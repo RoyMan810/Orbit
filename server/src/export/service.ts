@@ -1,6 +1,7 @@
 // Отправка экспорта в Git (CR-43, ADR 0009): настройки, состояние, фоновый цикл. Очереди нет: сравнивается номер
 // последней ревизии с отправленным, поэтому накопившиеся ревизии уходят одним коммитом.
 import { existsSync, rmSync } from 'node:fs';
+import { publicKeys } from '../backup/key.ts';
 import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.ts';
@@ -103,7 +104,7 @@ export function createExport(d: ExportDeps) {
       notifications: { backup_success: getSetting(db, 'backup.notify_success') === '1' },
       windows: windows.map((w) => ({ ...w, scope: JSON.parse(w.scope) as string[] })),
       admin_allow: allow ? (JSON.parse(allow) as string[]) : config.adminAllow,
-      age_public: getSetting(db, 'backup.age_public') || null,
+      age_public: publicKeys(db)?.main ?? null,
     };
   }
 

@@ -152,7 +152,8 @@ mask_secrets() {
 do_run() {
   server=$(jget .server); level=$(jget .level); scope=$(jget '.scope // "svc"'); keep=$(jget '.keep // 7')
   # каждый ключ проверяется до склейки: запятая внутри значения добавила бы чужого получателя
-  printf %s "$job" | jq -e '.age_recipients | type == "array" and length >= 1 and length <= 2 and all(.[]; type == "string" and test("^age1[0-9a-z]{58}$"))' >/dev/null 2>&1 || die "не заданы или неверны age_recipients"
+  nkeys=2; [ "$scope" = ctl ] && nkeys=1 # копия контроллера только под главный ключ
+  printf %s "$job" | jq -e --argjson n "$nkeys" '.age_recipients | type == "array" and length == $n and all(.[]; type == "string" and test("^age1[0-9a-z]{58}$"))' >/dev/null 2>&1 || die "не заданы или неверны age_recipients"
   rcp=$(jget '.age_recipients | join(",")')
   rm -rf $BDIR/dumps $BDIR/km $BDIR/pre.log $BDIR/manifest.json; mkdir -p $BDIR/dumps
   : >$BDIR/pre.log

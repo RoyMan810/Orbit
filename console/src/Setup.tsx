@@ -3,7 +3,7 @@ import { useDraft } from './api.ts';
 import { ExportSettings } from './Export.tsx';
 import { FieldIssues } from './Issues.tsx';
 import { Link } from './nav.tsx';
-import { DeadmanField, KeyReveal } from './Settings.tsx';
+import { DeadmanField, KeyReveal, type ShownKey } from './Settings.tsx';
 import { SetupRestore } from './SetupRestore.tsx';
 import { text } from './text.ts';
 
@@ -38,7 +38,8 @@ export function Setup() {
   const [saved, setSaved] = useState(false);
   const [tg, setTg] = useState({ token: '', chat_id: '', topic_id: '' });
   const [tgSent, setTgSent] = useState(false);
-  const [backupKey, setBackupKey] = useState<string | null>(null);
+  const [backupKey, setBackupKey] = useState<ShownKey | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
   const [relogin, setRelogin] = useState(false);
   const [rlCode, setRlCode] = useState('');
   const [rlTotp, setRlTotp] = useState(false);
@@ -165,12 +166,12 @@ export function Setup() {
           {!steps.backupKey && !backupKey && (
             <>
               <p>{text.backupKey.warning}</p>
-              <button onClick={() => void run('/api/setup/backup-key', state.backupKeyCreated ? { regenerate: true } : {}, (d) => { setBackupKey(d.privateKey as string); return load(); })}>
+              <button disabled={keyBusy} onClick={() => { setKeyBusy(true); void run('/api/setup/backup-key', {}, (d) => { setBackupKey(d as unknown as ShownKey); return load(); }).finally(() => setKeyBusy(false)); }}>
                 {state.backupKeyCreated ? text.backupKey.regenerate : text.backupKey.create}
               </button>
             </>
           )}
-          {!steps.backupKey && backupKey && <KeyReveal privateKey={backupKey} onDone={() => void run('/api/setup/backup-key/confirm', {}, () => { setBackupKey(null); return load(); })} />}
+          {!steps.backupKey && backupKey && <KeyReveal {...backupKey} onDone={() => run('/api/setup/backup-key/confirm', { publicKey: backupKey.publicKey }, () => { setBackupKey(null); return load(); })} />}
         </section>
       )}
 

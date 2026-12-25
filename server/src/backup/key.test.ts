@@ -1,4 +1,4 @@
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,7 +7,11 @@ import { buildApp } from '../app.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { createAndStoreKey, createKey, hasKey, KEY_FILE, readIdentities, readPrivateKey, reconcileKey, RECIPIENT_RE } from './key.ts';
+import { registerTransfer } from './transfer.ts';
+import { issueToken } from './tokens.ts';
+import { confirmKey, createCandidate, createKey, hasKey, KEY_FILE, readIdentities, readPrivateKey, reconcileKey, RECIPIENT_RE } from './key.ts';
+import { createAndConfirm } from '../../test/backup-key.ts';
+import Fastify from 'fastify';
 
 let dir: string;
 let db: Db;
@@ -32,7 +36,7 @@ describe('ключ бэкапов', () => {
 
   it('в файле 600 только служебный ключ; главный нигде не остаётся, в SQLite только публичные части', async () => {
     expect(await readPrivateKey(dir)).toBeNull();
-    const k = await createAndStoreKey(db, dir);
+    const k = await createAndConfirm(db, dir);
     if (process.platform !== 'win32') expect(statSync(join(dir, KEY_FILE)).mode & 0o777).toBe(0o600);
     expect(existsSync(join(dir, `${KEY_FILE}.tmp`))).toBe(false);
     const service = (await readPrivateKey(dir))!;
@@ -48,20 +52,31 @@ describe('ключ бэкапов', () => {
 
 describe('замена ключа', () => {
   const olds = () => readdirSync(dir).filter((f) => f.startsWith(`${KEY_FILE}.20`));
-  it('единственный ключ до CR-55 не считается ключом и не попадает в прежние служебные', async () => {
+  it('файлы backup-age.key* не трогаются и на серверы не отдаются', async () => {
     const legacy = await createKey();
-    writeFileSync(join(dir, KEY_FILE), `${legacy.privateKey}\n`);
+    const older = await createKey();
+    const files = { 'backup-age.key': `${legacy.privateKey}\n`, 'backup-age.key.20261201T000000Z': `${older.privateKey}\n` };
+    for (const [f, body] of Object.entries(files)) writeFileSync(join(dir, f), body);
     setSetting(db, 'backup.age_public', legacy.publicKey);
     expect(hasKey(db)).toBe(false);
-    await createAndStoreKey(db, dir);
-    expect(olds()).toEqual([]);
-    expect(await readIdentities(dir)).not.toContain(legacy.privateKey);
+    await createAndConfirm(db, dir);
+    await createAndConfirm(db, dir);
+    for (const [f, body] of Object.entries(files)) expect(readFileSync(join(dir, f), 'utf8')).toBe(body);
+    const a = Fastify();
+    registerTransfer(a, { db, config: { secretsDir: dir } } as never);
+    const served = (await a.inject({ url: `/api/backup/key/${issueToken({ kind: 'key', server: 'main' })}` })).body;
+    await a.close();
+    for (const k of [legacy, older]) {
+      expect(await readIdentities(dir)).not.toContain(k.privateKey);
+      expect(served).not.toContain(k.privateKey);
+    }
+    expect(served).toContain((await readPrivateKey(dir))!);
   });
 
-  it('прежний приватный ключ остаётся как backup-age.key.<UTC> (600), текущий новый', async () => {
-    const a = await createAndStoreKey(db, dir, () => new Date('2026-12-17T10:15:00Z'));
+  it('прежний приватный ключ остаётся как backup-service.key.<UTC> (600), текущий новый', async () => {
+    const a = await createAndConfirm(db, dir, () => new Date('2026-12-17T10:15:00Z'));
     const first = (await readPrivateKey(dir))!;
-    const b = await createAndStoreKey(db, dir, () => new Date('2026-12-17T10:16:00Z'));
+    const b = await createAndConfirm(db, dir, () => new Date('2026-12-17T10:16:00Z'));
     const second = (await readPrivateKey(dir))!;
     expect(olds()).toEqual([`${KEY_FILE}.20261217T101600Z`]);
     expect(readFileSync(join(dir, olds()[0]), 'utf8').trim()).toBe(first);
@@ -73,32 +88,61 @@ describe('замена ключа', () => {
     expect(getSetting(db, 'backup.age_pending')).toBe('');
   });
 
-  it('сбой записи файла: файл и настройка прежние, pending сброшен', async () => {
-    const a = await createAndStoreKey(db, dir);
-    const service = await readPrivateKey(dir);
-    mkdirSync(join(dir, `${KEY_FILE}.tmp`)); // writeFile в каталог падает
-    await expect(createAndStoreKey(db, dir)).rejects.toThrow();
-    expect(await readPrivateKey(dir)).toBe(service);
-    expect(getSetting(db, 'backup.age_public')).toBe(a.publicKey);
+  const active = async () => [getSetting(db, 'backup.age_public'), getSetting(db, 'backup.age_service_public'), await readPrivateKey(dir)];
+
+  it('сбой записи файла: действующая пара цела, нового кандидата нет', async () => {
+    await createAndConfirm(db, dir);
+    const before = await active();
+    mkdirSync(join(dir, `${KEY_FILE}.next.tmp`)); // writeFile в каталог падает
+    await expect(createCandidate(db, dir)).rejects.toThrow();
+    expect(await active()).toEqual(before);
     expect(getSetting(db, 'backup.age_pending')).toBe('');
   });
 
-  it('обрыв после записи файла: reconcileKey фиксирует настройку; если файл прежний, pending отбрасывается', async () => {
-    const a = await createAndStoreKey(db, dir);
-    const n = await createKey();
-    const m = await createKey();
-    const service = getSetting(db, 'backup.age_service_public');
-    setSetting(db, 'backup.age_pending', JSON.stringify({ public: m.publicKey, service: n.publicKey, at: '2026-01-01T00:00:00.000Z' }));
-    await reconcileKey(db, dir); // файл ещё прежний
-    expect(getSetting(db, 'backup.age_public')).toBe(a.publicKey);
+  it('неподтверждённый кандидат ничего не меняет, переживает перезапуск и подтверждается', async () => {
+    await createAndConfirm(db, dir);
+    const before = await active();
+    const key = await createCandidate(db, dir);
+    await reconcileKey(db, dir); // перезапуск
+    expect(await active()).toEqual(before);
+    expect(await readIdentities(dir)).toBe(before[2]); // .next в прежние ключи не попадает
+    expect(await confirmKey(db, dir, (await createKey()).publicKey)).toBe('mismatch');
+    expect(await active()).toEqual(before);
+    expect(await confirmKey(db, dir, key.publicKey)).toEqual({ replaced: true, before: before[0] });
+    expect(await confirmKey(db, dir, key.publicKey)).toBe('already');
+    expect(getSetting(db, 'backup.age_public')).toBe(key.publicKey);
+  });
+
+  it('файл кандидата не соответствует pending: отказ, действующая пара цела', async () => {
+    await createAndConfirm(db, dir);
+    const before = await active();
+    const key = await createCandidate(db, dir);
+    writeFileSync(join(dir, `${KEY_FILE}.next`), `${(await createKey()).privateKey}\n`);
+    expect(await confirmKey(db, dir, key.publicKey)).toBe('mismatch');
+    expect(await active()).toEqual(before);
+  });
+
+  it('падение после переименования файла: настройки дофиксирует запуск приложения', async () => {
+    await createAndConfirm(db, dir);
+    const key = await createCandidate(db, dir);
+    const service = JSON.parse(getSetting(db, 'backup.age_pending')!).service as string;
+    renameSync(join(dir, `${KEY_FILE}.next`), join(dir, KEY_FILE));
+    const app = await buildApp({ ...loadConfig({ KOMODO_URL: 'https://komodo.test', ORBIT_LOG_LEVEL: 'silent' }), dataDir: ':memory:', consoleDir: process.cwd(), secretsDir: dir }, db, { getUser: vi.fn() } as never);
+    expect(getSetting(db, 'backup.age_public')).toBe(key.publicKey);
     expect(getSetting(db, 'backup.age_service_public')).toBe(service);
-    setSetting(db, 'backup.age_pending', JSON.stringify({ public: m.publicKey, service: n.publicKey, at: '2026-01-01T00:00:00.000Z' }));
-    writeFileSync(join(dir, KEY_FILE), `${n.privateKey}\n`);
-    await reconcileKey(db, dir);
-    expect(getSetting(db, 'backup.age_public')).toBe(m.publicKey);
-    expect(getSetting(db, 'backup.age_service_public')).toBe(n.publicKey);
-    expect(getSetting(db, 'backup.age_created_at')).toBe('2026-01-01T00:00:00.000Z');
     expect(getSetting(db, 'backup.age_pending')).toBe('');
+    await app.close();
+  });
+
+  it('параллельные создания и подтверждения: действует только подтверждённый ключ, файл и настройки согласованы', async () => {
+    const first = await createCandidate(db, dir);
+    const [second, confirmedFirst, third] = await Promise.all([createCandidate(db, dir), confirmKey(db, dir, first.publicKey), createCandidate(db, dir)]);
+    expect(confirmedFirst).toBe('mismatch'); // кандидата заменили раньше подтверждения
+    expect(hasKey(db)).toBe(false);
+    const results = await Promise.all([confirmKey(db, dir, second.publicKey), confirmKey(db, dir, third.publicKey), createCandidate(db, dir), confirmKey(db, dir, third.publicKey)]);
+    expect([results[0], results[3]]).toEqual(['mismatch', 'already']);
+    expect(getSetting(db, 'backup.age_public')).toBe(third.publicKey);
+    expect(await identityToRecipient((await readPrivateKey(dir))!)).toBe(getSetting(db, 'backup.age_service_public'));
   });
 });
 
@@ -117,14 +161,14 @@ describe('API мастера: ключ не попадает в логи', () =>
     const s = await app.inject({ method: 'POST', url: '/api/setup/start', payload: { code: 'CODE' }, remoteAddress: '127.0.0.1', headers: h });
     expect(s.statusCode).toBe(200);
     const cookies = { orbit_setup: s.cookies[0].value };
-    const post = (url: string) => app.inject({ method: 'POST', url, payload: {}, cookies, remoteAddress: '127.0.0.1', headers: h });
+    const post = (url: string, payload = {}) => app.inject({ method: 'POST', url, payload, cookies, remoteAddress: '127.0.0.1', headers: h });
     const first = await post('/api/setup/backup-key');
     expect(first.statusCode).toBe(200);
     const { privateKey } = first.json();
     expect(privateKey).toMatch(/^AGE-SECRET-KEY-1/);
-    const again = await post('/api/setup/backup-key');
-    expect(again.statusCode).toBe(409);
-    expect(again.body).not.toContain(privateKey);
+    const confirmed = await post('/api/setup/backup-key/confirm', { publicKey: first.json().publicKey });
+    expect(confirmed.statusCode).toBe(200);
+    expect(confirmed.body).not.toContain(privateKey);
     expect(JSON.stringify([db.prepare('SELECT * FROM revisions').all()])).not.toContain(privateKey);
     await app.close();
     vi.restoreAllMocks();

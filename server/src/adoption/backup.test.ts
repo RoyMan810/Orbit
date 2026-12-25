@@ -1,5 +1,6 @@
 // Бэкап, восстановление и мониторинг по данным принятой установки (ADR 0008, работа 4), на настоящих манифестах модулей.
 import { spawnSync } from 'node:child_process';
+import { createAndConfirm } from '../../test/backup-key.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -7,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // setup раньше backup/job: иначе цикл job -> setup -> restore -> job
 import { setSetting } from '../setup/index.ts';
 import { backupCommand, buildJob, BackupError } from '../backup/job.ts';
-import { createAndStoreKey } from '../backup/key.ts';
 import { buildOp, type OpsDeps } from '../backup/ops.ts';
 import { planRestore } from '../backup/restore.ts';
 import { backupWarnings } from '../backup/verify.ts';
@@ -99,7 +99,7 @@ describe('бэкап принятых ролей', () => {
 
 describe('восстановление принятых ролей', () => {
   it('«Наблюдение»: отказ; «Управление»: план; перенос на другой сервер: отказ', async () => {
-    await createAndStoreKey(db, dir);
+    await createAndConfirm(db, dir);
     const d = { db, registry, config: { secretsDir: dir } } as unknown as OpsDeps;
     const file = 'main-svc-daily-20261217T030000Z.tar.gz.age';
     const id = Number(db.prepare("INSERT INTO backups (server, scope, level, file, bytes, sha256, created_at, dir, roles) VALUES ('main', 'service', 'daily', ?, 1, 'a', '2026-12-17T03:00:00.000Z', '/var/backups/orbit', ?)").run(file, JSON.stringify(['remnawave.panel'])).lastInsertRowid);

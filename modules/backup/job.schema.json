@@ -23,6 +23,11 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["version", "mode", "server", "level", "postgres", "volumes", "files"],
+      "allOf": [{
+        "if": { "required": ["scope"], "properties": { "scope": { "const": "ctl" } } },
+        "then": { "properties": { "age_recipients": { "type": "array", "maxItems": 1 } } },
+        "else": { "properties": { "age_recipients": { "type": "array", "minItems": 2 } } }
+      }],
       "properties": {
         "version": { "const": 1 },
         "mode": { "enum": ["run", "verify", "restore", "put", "get"], "description": "put: отправить копию из /archive на контроллер (PUT на transfer_url); get: забрать копию с контроллера в /archive" },

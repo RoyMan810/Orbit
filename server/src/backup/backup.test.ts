@@ -1,4 +1,5 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createAndConfirm } from '../../test/backup-key.ts';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Fastify from 'fastify';
@@ -12,7 +13,7 @@ import { validateTopology } from '../topology/validate.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { formatMessage } from '../notifier/texts.ts';
 import { Decrypter, Encrypter } from 'age-encryption';
-import { createAndStoreKey, hasKey, readPrivateKey } from './key.ts';
+import { hasKey, readPrivateKey } from './key.ts';
 import { failedTopics } from '../notifier/topics.ts';
 import { twoServers, singleServer } from '../../test/topology-fixtures.ts';
 import { DEFAULT_SCHEDULE, nextRun, parseCron } from './cron.ts';
@@ -116,7 +117,7 @@ describe('сборка задания', () => {
     expect(() => buildJob(db, topo(), registry, 'main', 'daily')).toThrow(/нет ключа бэкапов/);
   });
   it('CR-55: копия сервисов открывается главным и служебным ключом, копия контроллера только главным', async () => {
-    const main = (await createAndStoreKey(db, dir)).privateKey;
+    const main = (await createAndConfirm(db, dir)).privateKey;
     const service = (await readPrivateKey(dir))!;
     const opens = async (recipients: string[], identity: string) => {
       const e = new Encrypter();
@@ -131,6 +132,9 @@ describe('сборка задания', () => {
     expect(ctl).toEqual([getSetting(db, 'backup.age_public')]);
     expect([await opens(svc, main), await opens(svc, service)]).toEqual([true, true]);
     expect([await opens(ctl, main), await opens(ctl, service)]).toEqual([true, false]);
+    const job = buildJob(db, topo(), registry, 'main', 'daily').job;
+    expect(validateJob({ ...job, age_recipients: ctl })).toBe(false);
+    expect(validateJob({ ...job, scope: 'ctl' })).toBe(false);
   });
   it('единственный ключ до CR-55: ключа нет, бэкап не запускается', async () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_service_public'").run();

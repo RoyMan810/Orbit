@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createAndConfirm } from '../../test/backup-key.ts';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -12,7 +13,7 @@ import { formatMessage } from '../notifier/texts.ts';
 import { setSetting } from '../setup/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { backupCommand } from './job.ts';
-import { createAndStoreKey, KEY_FILE, readPrivateKey } from './key.ts';
+import { KEY_FILE, readPrivateKey } from './key.ts';
 import { buildOp, runOp } from './ops.ts';
 import { planRestore, registerRestore, startRestore, type RestoreDeps } from './restore.ts';
 import { expectedLabel, isBusy } from './run.ts';
@@ -82,7 +83,7 @@ beforeEach(async () => {
   registry = loadModules(join(fixtures, 'backup-modules'));
   setApplied(topo());
   setSetting(db, 'telegram.chat_id', '-1001');
-  privateKey = (await createAndStoreKey(db, dir)).privateKey;
+  privateKey = (await createAndConfirm(db, dir)).privateKey;
   calls.length = 0;
   rms.length = 0;
   resetTokens();
