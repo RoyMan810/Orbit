@@ -768,5 +768,5 @@ export function rotateSuccess(body: unknown, lost: string): RotateOutcome {
   return kind && typeof r?.message === 'string' ? { kind, text: r.message } : { kind: 'unknown', text: lost };
 }
 
-/** Заголовок исхода перед сообщением, если сообщение само с него не начинается. */
-export const labelled = (label: string, message: string): string => (message.startsWith(label) ? message : `${label}. ${message}`);
+/** Заголовок исхода перед сообщением, если сообщение само с него не начинается; в конце всегда точка. */
+export const labelled = (label: string, message: string): string => (message.startsWith(label) ? message : `${label}. ${message}`).replace(/[^.!?]$/, '$&.');

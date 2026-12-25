@@ -48,7 +48,7 @@ export function Secrets({ revision }: { revision: number }) {
         <p role={result.kind === 'done' || result.kind === 'planned' ? 'status' : 'alert'} style={{ color: COLORS[result.kind] }}>
           <strong>{result.title}.</strong> {labelled(t.result[result.kind], result.text)}
           {result.kind === 'unknown' && <> <button onClick={() => void load()}>{t.refresh}</button></>}
-          {result.kind === 'planned' && <> {t.plannedHint} <Link href="/plan">{t.toPlan}</Link></>}
+          {result.kind === 'planned' && <> <Link href="/plan">{t.toPlan}</Link></>}
         </p>
       )}
       {!items && !loadError && <p>{text.loading}</p>}
