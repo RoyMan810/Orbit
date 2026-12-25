@@ -371,6 +371,15 @@ describe('API импорта', () => {
     expect((await diffNow()).versions).toMatchObject([{ apply: false }]);
   });
 
+  it('импорт не начинается посреди применения или перевыпуска секрета', async () => {
+    applyLock.running = true;
+    try {
+      expect((await send('POST', '/api/import', files())).json()).toMatchObject({ error: 'busy' });
+    } finally {
+      applyLock.running = false;
+    }
+    expect((await send('GET', '/api/import')).json()).toEqual({ active: false });
+  });
   it('во время применения настройки не пишутся; сбой записи не оставляет половину', async () => {
     await send('POST', '/api/import', files());
     const { hash } = await diffNow();

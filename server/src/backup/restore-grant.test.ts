@@ -8,6 +8,7 @@ import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { formatMessage } from '../notifier/texts.ts';
 import { readRegrant, readRotated } from '../monitoring/role-secrets.ts';
+import { readTokens, tokenCurrent, tokenIssued, tokenRevoked, unrevoked } from '../secrets/state.ts';
 import { defaultHealth, type RestoreDeps } from './restore.ts';
 
 let db: Db;
@@ -60,6 +61,23 @@ describe('пометка перевыпуска ключей потребите�
     expect(await defaultHealth(d, 'main', ['test-panel.test-panel'])).toMatchObject({ ok: true, regrant: [expect.stringContaining('test-consumer')] });
     expect(commands).toHaveLength(2);
     expect(commands[0]).toMatch(/ 'my-panel' 'my-db'$/);
+  });
+
+  it('CR-48: свой токен модуля тоже перевыпускается, отозванные до копии снова числятся неотозванными', async () => {
+    const registry = fixtureRegistry();
+    const role = registry.get('test-panel')!.roles['test-panel'];
+    role.requires = [{ capability: 'test.api' }];
+    role.stack!.secrets!.push('OWN_TOKEN');
+    role.tokens = { OWN_TOKEN: { title: 't', what: 'w' } };
+    const VAR = 'TEST_PANEL_OWN_TOKEN';
+    tokenIssued(db, VAR, { id: 'u1', name: 'old' });
+    tokenCurrent(db, VAR, 'u1');
+    tokenIssued(db, VAR, { id: 'u2', name: 'new' });
+    tokenCurrent(db, VAR, 'u2');
+    tokenRevoked(db, VAR, ['u1']);
+    await defaultHealth(deps(registry), 'main', ['test-panel.test-panel']);
+    expect(readRegrant(db).map((x) => x.variable).sort()).toEqual(['TEST_CONSUMER_API_TOKEN', VAR]);
+    expect(unrevoked(readTokens(db)[VAR])).toEqual(['u1']);
   });
 
   it('потребителей нет: пометок нет', async () => {

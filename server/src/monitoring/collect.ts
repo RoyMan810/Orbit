@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { loadRoleSecrets } from '../apply/apply.ts';
 import type { Db } from '../db/index.ts';
+import { hasPreviousHookSecrets } from '../incidents/routes.ts';
 import { hookRulesOf } from '../firewall/observe.ts';
 import { hookRunOptions, runHook, type HookFirewallRule, type RunOptions } from '../hooks/runner.ts';
 import { KomodoError, type AlerterConfig, type StackApi } from '../komodo/client.ts';
@@ -15,6 +16,7 @@ import type { Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
 import { buildCatalog, monitoringPoints, type Catalog } from './gatus.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
+import { readHookRotation } from '../secrets/state.ts';
 import { msg } from '../util.ts';
 
 export const KOMODO_HOOK_VARIABLE = 'ORBIT_HOOK_KOMODO';
@@ -30,7 +32,7 @@ export interface MonitoringInfo {
   server: string;
   secrets: {
     /** Секреты приёмников: create = Variable нет, её создаёт Orbit; иначе значение уже есть и в hook_secrets пишется только хеш. */
-    hooks: { source: 'gatus' | 'komodo'; variable: string; create: boolean }[];
+    hooks: { source: 'gatus' | 'komodo'; variable: string; create: boolean; rotate?: boolean }[];
     /** Variables с целями пробы, которые нужно записать. */
     targets: string[];
     /** Что изменится, без значений. */
@@ -139,7 +141,12 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   for (const [source, variable] of [['gatus', variableName(moduleId, mon.hook_secret)], ['komodo', KOMODO_HOOK_VARIABLE]] as const) {
     const value = await valueOf(variable);
     const row = db.prepare('SELECT sha256 FROM hook_secrets WHERE source = ?').get(source) as { sha256: string } | undefined;
-    if (value === null) {
+    const rotating = source === 'gatus' ? readHookRotation(db) : null;
+    if (rotating === 'create') {
+      hooks.push({ source, variable, create: true, rotate: true });
+      stacksOf(mon.hook_secret).forEach((x) => redeploy.add(x));
+      notes.push(`сменить секрет приёмника ${source} (Variable ${variable})`);
+    } else if (value === null) {
       hooks.push({ source, variable, create: true });
       // новый секрет приёмника Gatus: стеки точек (в том числе Gatus контроллера) перечитывают env только при пересоздании
       if (source === 'gatus') stacksOf(mon.hook_secret).forEach((x) => redeploy.add(x));
@@ -148,6 +155,10 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
       // Variable есть, а хеша нет (например, потеряна БД Orbit): значение уже работает в стеках, Orbit принимает его, а не заменяет
       hooks.push({ source, variable, create: false });
       notes.push(`принять существующий секрет приёмника ${source} (Variable ${variable}), хеш в хранилище Orbit`);
+    } else if (source === 'komodo' ? hasPreviousHookSecrets(db, source) : rotating === 'deploy' && !stacksOf(mon.hook_secret).some((x) => redeploy.has(x))) {
+      // получатели уже на новом, а прежний хеш ещё принимается: шаг нужен, чтобы применение его убрало
+      hooks.push({ source, variable, create: false });
+      notes.push(`убрать прежний секрет приёмника ${source}`);
     }
   }
 

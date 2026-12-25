@@ -47,7 +47,7 @@ export const defaultWizardDeps: WizardDeps = {
 };
 
 const BOOTSTRAP_USER = 'orbit-bootstrap';
-const SERVICE_USER = 'orbit-service';
+export const SERVICE_USER = 'orbit-service';
 const SERVICE_GROUP = 'orbit-service';
 const SESSION_TTL_MS = 60 * 60_000;
 const MAX_FAILS = 5;
@@ -300,7 +300,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         if (!(await readKey())) {
           step = 'ключ служебного пользователя';
           // Пользователь уже был, а файла нет: прошлый ключ мог быть выпущен (исход неизвестен), поэтому новый ключ с уникальным именем.
-          // TODO: API удаления ключа служебного пользователя не подтверждён, лишние ключи 'orbit*' удаляются вручную в Komodo.
+          // Такой осиротевший ключ Orbit не знает по id: удаляется вручную в Komodo (перевыпуск кнопкой: secrets/service.ts).
           const name = existing ? `orbit-${randomBytes(4).toString('hex')}` : 'orbit';
           const k = await c.createApiKeyForServiceUser({ user_id: svc._id.$oid, name, expires: 0 });
           const tmp = `${keyFile}.tmp`;

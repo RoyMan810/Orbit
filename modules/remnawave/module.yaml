@@ -7,6 +7,8 @@ images: images.lock
 compatibility: compat.yaml
 roles:
   panel:
+    tokens:
+      API_TOKEN: {title: API-токен панели Remnawave, what: 'Токен, которым Orbit ходит в API панели', used_by: 'хуки Orbit (ноды, страница подписки, проверки)'}
     title: Панель Remnawave
     description: Панель Remnawave (backend, PostgreSQL, Valkey) по docs.rw; порты только на 127.0.0.1
     restart_dangerous: true
@@ -67,6 +69,8 @@ roles:
       files:
         - {template: templates/node.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   subscription-page:
+    tokens:
+      SUB_API_TOKEN: {title: Токен Subscription Page, what: Токен панели страницы подписки, used_by: стек страницы подписки (перезапуск через план)}
     title: Страница подписки Remnawave
     description: Subscription Page (необязательно); без неё подписки раздаёт сама панель
     optional: true
@@ -88,6 +92,8 @@ roles:
         - {template: templates/subscription-page.compose.yaml.hbs, path: docker-compose.yml, compose: true}
 # wire панели ждёт её старта до 45 с и делает запросы; connected ноды ждёт до 45 с
 hooks_timeout_s: 300
+# CR-48: хук grant умеет перевыпуск токенов и отзывает их только по uuid
+grant_rotation: true
 # Признаки принятия существующей установки (ADR 0008): по образу или метке, не по каталогу и имени проекта
 detect:
   public_env: [__RW_METADATA_VERSION, POSTGRES_USER, POSTGRES_DB, NODE_PORT]

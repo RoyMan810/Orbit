@@ -248,6 +248,17 @@
           }
         },
         "checks_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хуку checks в фоне: только они попадают в файл секретов контроллера (CR-28 п. 1)" },
+        "tokens": {
+          "type": "object",
+          "description": "CR-48: токены роли для экрана «Секреты»: ключ это имя из stack.secrets, hook_secrets или requires[].secret. Секрет из hook_secrets перевыпускается сразу (grant, затем health), остальные через план",
+          "propertyNames": { "pattern": "^[A-Z][A-Z0-9_]*$" },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["title", "what"],
+            "properties": { "title": { "type": "string", "minLength": 1 }, "what": { "type": "string", "minLength": 1, "description": "Что это" }, "used_by": { "type": "string", "minLength": 1, "description": "Кто использует" } }
+          }
+        },
         "update_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хукам wire, health, upgrade_pre и upgrade_post при обновлении в фоне: кладутся в файл секретов контроллера вместе с checks_secrets (CR-30)" },
         "link_options": { "type": "boolean", "description": "Хук options этой роли отдаёт options.service_user (имена пользователей для links[].service_user, экран Каскады)" },
         "avoid_monitoring_point": { "type": "boolean", "description": "R8: сервер с этой ролью не стоит делать точкой наблюдения (предупреждение)" },
@@ -353,6 +364,7 @@
         "web_port_key": { "type": "string", "description": "Ключ порта веба Gatus (по умолчанию 8081)" }
       }
     },
+    "grant_rotation": { "type": "boolean", "description": "CR-48: хук grant понимает grant.rotate и grant.revoke и возвращает uuid выпущенных токенов" },
     "hooks_timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Таймаут одного запуска хука модуля, секунды (по умолчанию 60)" },
     "images": { "$ref": "#/definitions/relPath", "description": "Файл образов, закреплённых по digest" },
     "compatibility": { "$ref": "#/definitions/relPath", "description": "Проверенные версии зависимостей" },

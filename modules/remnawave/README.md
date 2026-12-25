@@ -64,7 +64,7 @@
 |---|---|
 | install / panel | выдаёт недостающие `APP_SECRET`, `METRICS_PASS`, `WEBHOOK_SECRET_HEADER`, `POSTGRES_PASSWORD`, `ADMIN_PASSWORD`; существующие не трогает |
 | wire / panel | ждёт панель (до 45 с); если токен Orbit действителен, ничего не делает; иначе `POST /api/auth/register` (пока нет администраторов) или `POST /api/auth/login`, затем `POST /api/tokens` с явными `scopes` и `expiresInDays` (`token_days`) |
-| grant / panel | CR-22: выдаёт токен потребителю возможности `remnawave.api`: вход администратора по `ADMIN_PASSWORD`, `POST /api/tokens` с `scopes` из `requires[].scopes` потребителя (пустой список: fail) и `expiresInDays` (`token_days`); имя `orbit-<модуль>-<роль>`, при длине больше 30 знаков обрезается с хешем-хвостом (лимит панели). Значение возвращается ядру в `secret` и сохраняется в Variable потребителя |
+| grant / panel | CR-22: выдаёт токен потребителю возможности `remnawave.api`: вход администратора по `ADMIN_PASSWORD`, `POST /api/tokens` с `scopes` из `requires[].scopes` потребителя (пустой список: fail) и `expiresInDays` (`token_days`); имя `orbit-<модуль>-<роль>`, при длине больше 30 знаков обрезается с хешем-хвостом (лимит панели). Перевыпуск (CR-48, `grant_rotation`): к имени всегда добавляется id выпуска; прежние удаляются только по uuid из `grant.revoke`. Значение возвращается ядру в `secret` и сохраняется в Variable потребителя |
 | health / panel | панель отвечает, токен действителен (`GET /api/system/metadata`) |
 | install / node | `GET /api/keygen` → `SECRET_KEY` (если ещё нет) |
 | wire / node | поиск ноды по имени, затем по адресу; нет: `POST /api/nodes` с `port`, профилем и inbound профиля; есть: `PATCH /api/nodes` только изменённых полей |
