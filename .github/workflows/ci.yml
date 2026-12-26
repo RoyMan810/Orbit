@@ -3,13 +3,13 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
 
 permissions:
   contents: read
 
 jobs:
-  # имя задачи не менять: на нём держится защита main
+  # имя задачи не менять: на нём держится защита main и dev
   check:
     runs-on: ubuntu-latest
     steps:

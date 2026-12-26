@@ -153,7 +153,7 @@ npm run dev:console  # development console (in a second terminal)
 npm start            # start the server
 ```
 
-Work is done in branches; changes reach main only through a pull request. Secrets go only into `.env` and into Komodo secrets.
+Development happens in the `dev` branch; only finished releases are merged into `main`, through a pull request. Secrets go only into `.env` and into Komodo secrets.
 
 Modules (Remnawave, Bedolaga, ingress, monitoring, backup, firewall) are added without changes to the core. For module authors: [docs/modules.md](docs/modules.md) (in Russian).
 
