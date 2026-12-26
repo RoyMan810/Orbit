@@ -85,16 +85,17 @@ describe('ingress-nginx', () => {
     expect(s).toMatch(/server_name panel\.example\.com;[\s\S]*?client_max_body_size 50m;[\s\S]*?\n}/);
     expect(s.match(/client_max_body_size 50m/g)).toHaveLength(1);
   });
-  it('пустой admin_allow_from: сайты контроллера закрыты (deny all), а не открыты', () => {
+  it('пустой admin_allow_from: Orbit открыт всем, Komodo закрыт (golden)', () => {
     const t = t1();
     t.firewall.admin_allow_from = [];
     t.servers.forEach((s) => delete s.address); // адреса серверов тоже входят в allow
     const blocks = site(t).split('\nserver {').slice(1);
-    for (const d of ['komodo.example.com', 'orbit.example.com']) {
-      const b = blocks.find((x) => x.includes(`server_name ${d};`))!;
-      expect(b).toContain('deny all;');
-      expect(b.replace(/location \/hooks\/ \{[\s\S]*?\n {4}\}/, '').replace(/allow (127\.0\.0\.1|::1|all);/g, '')).not.toMatch(/allow /);
-    }
+    const of = (d: string) => blocks.find((x) => x.includes(`server_name ${d};`))!;
+    expect(of('orbit.example.com')).not.toContain('deny all;');
+    expect(of('orbit.example.com')).toContain('access_log /var/log/nginx/access.log orbit_masked_');
+    expect(of('komodo.example.com')).toContain('deny all;');
+    expect(of('komodo.example.com').replace(/allow (127\.0\.0\.1|::1|all);/g, '')).not.toMatch(/allow /);
+    expectGolden(join(modDir, 'test/golden/open'), { 'sites.conf': site(t) });
   });
   it('open_paths: /hooks/ без allow/deny, путь маскируется в журнале; allow = админ + IP серверов без дублей', () => {
     const t = withNginx(topologyFixtures.t2());

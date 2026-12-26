@@ -8,11 +8,10 @@ import { SetupRestore } from './SetupRestore.tsx';
 import { text } from './text.ts';
 
 interface State {
-  steps: { addresses: boolean; admin: boolean; telegram: boolean; backupKey: boolean };
+  steps: { admin: boolean; telegram: boolean; backupKey: boolean };
   backupKeyCreated: boolean;
   orbitDomain: string;
   komodoHost: string;
-  adminAllow: string[];
   adminUsername: string | null;
 }
 type Json = Record<string, unknown>;
@@ -24,12 +23,11 @@ async function api(path: string, payload?: object): Promise<{ status: number; da
 }
 const msg = (d: Json) => (typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : 'Ошибка');
 
-// Мастер первого запуска: адреса, администратор с 2FA, Telegram.
+// Мастер первого запуска: администратор с 2FA, Telegram, ключ бэкапов.
 export function Setup() {
   const [state, setState] = useState<State | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [allow, setAllow] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [qr, setQr] = useState<{ uri: string; png: string } | null>(null);
@@ -53,7 +51,6 @@ export function Setup() {
     if (status !== 200) return setFatal('Нет доступа к мастеру. Откройте адрес с кодом из вывода установщика.');
     const s = data as unknown as State;
     setState(s);
-    setAllow((a) => a || s.adminAllow.join(', '));
   }
   useEffect(() => {
     // код в #fragment: не уходит на сервер и не попадает в access.log nginx
@@ -83,7 +80,7 @@ export function Setup() {
   if (fatal) return <p role="alert">{fatal}</p>;
   if (!state) return message ? <p role="alert">{message}</p> : <p>{text.loading}</p>;
   const { steps } = state;
-  const started = steps.addresses || steps.admin || steps.telegram || steps.backupKey;
+  const started = steps.admin || steps.telegram || steps.backupKey;
   if (!started && mode === null) {
     return (
       <main>
@@ -102,50 +99,40 @@ export function Setup() {
       <h1>Первый запуск Orbit</h1>
       {message && <p role="alert">{message}</p>}
 
-      <section>
-        <h2>1. Домены и адреса администратора {steps.addresses && '(готово)'}</h2>
-        <p>Домен Orbit: <b>{state.orbitDomain}</b>, домен Komodo: <b>{state.komodoHost}</b>. Сверьте с нужными.</p>
-        <form onSubmit={submit(() => run('/api/setup/addresses', { allow: allow.split(/[,\s]+/).filter(Boolean) }, load))}>
-          <p><input value={allow} onChange={(e) => setAllow(e.target.value)} size={50} placeholder="IP или CIDR через запятую" /></p>
-          <p><small>Адреса войдут в черновик топологии и начнут действовать в nginx после применения первого плана; до него действует значение, заданное при установке.</small></p>
-          <button type="submit">Сохранить адреса</button>
-        </form>
-      </section>
+      <p>Домен Orbit: <b>{state.orbitDomain}</b>, домен Komodo: <b>{state.komodoHost}</b>. Сверьте с нужными.</p>
 
-      {steps.addresses && (
-        <section>
-          <h2>2. Администратор с 2FA {steps.admin && '(готово)'}</h2>
-          {steps.admin && !codes && <p>Администратор: {state.adminUsername}</p>}
-          {!steps.admin && !qr && (
-            <form onSubmit={submit(() => run('/api/setup/admin', { username, password }, (d) => setQr(d as { uri: string; png: string })))}>
-              <p><input placeholder="Имя" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} /></p>
-              <p><input type="password" placeholder="Пароль (не короче 12 символов)" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
-              <button type="submit">Создать администратора</button>
-            </form>
-          )}
-          {!steps.admin && qr && (
-            <form onSubmit={submit(() => run('/api/setup/admin/totp', { code: totp }, (d) => { setCodes(d.recoveryCodes as string[]); setQr(null); return load(); }))}>
-              <p>Отсканируйте QR в приложении-аутентификаторе и введите код.</p>
-              <img alt="QR TOTP" src={`data:image/png;base64,${qr.png}`} />
-              <p><small>{qr.uri}</small></p>
-              <p><input placeholder="Код из приложения" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={(e) => setTotp(e.target.value)} /></p>
-              <button type="submit">Подтвердить</button>
-            </form>
-          )}
-          {codes && (
-            <div>
-              <p>Коды восстановления. Они показываются один раз, сохраните их.</p>
-              <pre>{codes.join('\n')}</pre>
-              <label><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> Я сохранил коды</label>
-              <p><button disabled={!saved} onClick={() => setCodes(null)}>Продолжить</button></p>
-            </div>
-          )}
-        </section>
-      )}
+      <section>
+        <h2>1. Администратор с 2FA {steps.admin && '(готово)'}</h2>
+        {steps.admin && !codes && <p>Администратор: {state.adminUsername}</p>}
+        {!steps.admin && !qr && (
+          <form onSubmit={submit(() => run('/api/setup/admin', { username, password }, (d) => setQr(d as { uri: string; png: string })))}>
+            <p><input placeholder="Имя" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} /></p>
+            <p><input type="password" placeholder="Пароль (не короче 12 символов)" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
+            <button type="submit">Создать администратора</button>
+          </form>
+        )}
+        {!steps.admin && qr && (
+          <form onSubmit={submit(() => run('/api/setup/admin/totp', { code: totp }, (d) => { setCodes(d.recoveryCodes as string[]); setQr(null); return load(); }))}>
+            <p>Отсканируйте QR в приложении-аутентификаторе и введите код.</p>
+            <img alt="QR TOTP" src={`data:image/png;base64,${qr.png}`} />
+            <p><small>{qr.uri}</small></p>
+            <p><input placeholder="Код из приложения" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={(e) => setTotp(e.target.value)} /></p>
+            <button type="submit">Подтвердить</button>
+          </form>
+        )}
+        {codes && (
+          <div>
+            <p>Коды восстановления. Они показываются один раз, сохраните их.</p>
+            <pre>{codes.join('\n')}</pre>
+            <label><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> Я сохранил коды</label>
+            <p><button disabled={!saved} onClick={() => setCodes(null)}>Продолжить</button></p>
+          </div>
+        )}
+      </section>
 
       {steps.admin && !codes && (
         <section>
-          <h2>3. Telegram {steps.telegram && '(готово)'}</h2>
+          <h2>2. Telegram {steps.telegram && '(готово)'}</h2>
           {!steps.telegram && (
             <>
               <form onSubmit={submit(() => run('/api/setup/telegram/test', { token: tg.token, chat_id: tg.chat_id, ...(tg.topic_id ? { topic_id: Number(tg.topic_id) } : {}), lang: 'ru' }, () => setTgSent(true)))}>
@@ -163,7 +150,7 @@ export function Setup() {
 
       {steps.telegram && !codes && (
         <section>
-          <h2>4. {text.backupKey.title} {steps.backupKey && '(готово)'}</h2>
+          <h2>3. {text.backupKey.title} {steps.backupKey && '(готово)'}</h2>
           {!steps.backupKey && !backupKey && (
             <>
               <p>{text.backupKey.warning}</p>
@@ -187,7 +174,7 @@ export function Setup() {
         </section>
       )}
 
-      {steps.addresses && steps.admin && steps.telegram && steps.backupKey && (
+      {steps.admin && steps.telegram && steps.backupKey && (
         <>
           <p>{text.setup.afterLogin}</p>
           <p><button onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/welcome'; })}>Завершить</button></p>

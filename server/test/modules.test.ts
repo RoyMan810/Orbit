@@ -117,7 +117,7 @@ describe('demo-page рядом с модулями проекта', () => {
     const komodo = komodoStub();
     const client = { createVariable, getVariable: vi.fn().mockRejectedValue(new KomodoError('/read', 500, 'no variable found with given name')) };
     const db = openDb(':memory:');
-    const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: all, adminAllow: ['198.51.100.7'] };
+    const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: all };
     const app = await buildApp(config, db, komodo as never, () => client as never);
     const login = await loginCookie(app);
     const payload = topology();

@@ -363,9 +363,10 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
   }
 
-  // сайты контроллера открыты только с адресов администратора; пустой список закрыл бы их для всех, а в шаблоне без этой проверки открыл бы
-  if (t.servers.some((s) => s.roles.includes('controller')) && t.firewall.admin_allow_from.length === 0) {
-    add('R6', 'firewall.admin_allow_from', 'Список адресов администратора пуст, а сайты Orbit и Komodo доступны только с них.', 'Укажите хотя бы один адрес или подсеть администратора.');
+  // сайты admin_only без списка открыты только серверам топологии: администратор их не увидит
+  if (t.firewall.admin_allow_from.length === 0) {
+    const closed = new Set(placed.flatMap((p) => asList<ExposeSpec>(p.role.expose).flatMap((e) => (e.admin_only && e.domain_key && t.domains[e.domain_key] ? [e.domain_key] : []))));
+    for (const k of closed) issues.push({ rule: 'R6', severity: 'warning', path: `domains.${k}`, message: `Сайт домена "${k}" открыт только адресам администратора, а их список пуст: вам он не откроется.`, hint: 'Укажите свой адрес в списке адресов администратора на экране «Топология» или уберите домен.' });
   }
 
   // схема проверяет подсеть IPv6 грубо (abcd/64 проходит), а значение уходит в правила ufw и allow nginx
@@ -405,7 +406,10 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
       return;
     }
     if (sshSources(t, s.id).length === 0) {
-      add('R6', `${path}.ssh.allow_from`, `Для сервера "${s.id}" не заданы адреса, с которых разрешён SSH: после включения файрвола доступ по SSH пропадёт.`, 'Укажите адреса администратора (firewall.admin_allow_from) или адреса SSH сервера.');
+      add('R6', `${path}.ssh.allow_from`, `Для сервера "${s.id}" не заданы адреса, с которых разрешён SSH: после включения файрвола доступ по SSH пропадёт.`, 'Выберите на экране «Файрвол», откуда разрешён SSH: с указанных адресов или с любого адреса.');
+    }
+    if (sshSources(t, s.id).some((a) => /\/0+$/.test(a))) {
+      issues.push({ rule: 'R6', severity: 'warning', path: `${path}.ssh.allow_from`, message: `SSH сервера "${s.id}" открыт с любого адреса.`, hint: 'Вход по SSH должен быть только по ключу. Если у вас постоянный адрес, укажите его.' });
     }
     // правилам этого сервера нужны адреса других серверов (role:, managed, server:) как IP; link-exit берёт обязательный expected_exit_ip связи
     const placedHere = placed.filter((p) => p.server === s.id);

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setCloseAllow, setFwPerServer, toggleForeign, type FirewallServer, type Topology } from './lib.ts';
+import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setCloseAllow, setFwPerServer, setSshAllow, sshChoice, toggleForeign, type FirewallServer, type Topology } from './lib.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 import { Lines } from './Topology.tsx';
@@ -18,12 +18,24 @@ function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit
   const manage = per.manage ?? false;
   const marked = per.delete_foreign ?? [];
   const base = `firewall.per_server.${s.id}`;
+  const ssh = sshChoice(top, s.id);
   return (
     <fieldset>
       <legend>{s.id}{s.address && ` (${s.address})`}</legend>
       <label><input type="checkbox" checked={manage} onChange={(e) => edit(setFwPerServer(top, s.id, { manage: e.target.checked }))} /> {t.manage}</label>
       {manage && s.observed?.enabled !== true && <p style={warn}>{t.manageWarn}</p>}
       <FieldIssues issues={issues} path={base} deep />
+      {manage && (
+        <fieldset>
+          <legend>{t.sshTitle}</legend>
+          <label><input type="radio" name={`ssh-${s.id}`} checked={ssh.mode === 'list'} onChange={() => edit(setSshAllow(top, s.id, ssh.mode === 'any' ? [] : ssh.list))} /> {t.sshList}</label>{' '}
+          <label><input type="radio" name={`ssh-${s.id}`} checked={ssh.mode === 'any'} onChange={() => edit(setSshAllow(top, s.id, ['0.0.0.0/0']))} /> {t.sshAny}</label>
+          {ssh.mode === 'list' && <div><label>{t.sshAddresses}<br /><Lines value={ssh.list} onChange={(v) => edit(setSshAllow(top, s.id, v))} /></label></div>}
+          {ssh.mode === 'any' && <p style={warn}>{t.sshAnyWarn}</p>}
+          {ssh.inherited && <p>{t.sshInherited(ssh.list.join(', '))}</p>}
+          {ssh.mode === null && <p style={warn}>{t.sshNone}</p>}
+        </fieldset>
+      )}
       {s.observed_error && <p role="alert" style={red}>{t.readError}: {s.observed_error}</p>}
       {o && (
         <p>

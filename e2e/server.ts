@@ -18,7 +18,6 @@ const config = {
   secretsDir,
   dataDir: secretsDir,
   modulesDir: resolve(import.meta.dirname, '../server/test/fixtures/modules'),
-  adminAllow: ['198.51.100.7'],
   logLevel: 'warn',
 };
 

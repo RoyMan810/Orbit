@@ -83,7 +83,7 @@ const str = { type: 'string', maxLength: 500 } as const;
 const version = { type: 'object', additionalProperties: false, required: ['tag', 'digest'], properties: { tag: { type: 'string', pattern: '^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$' }, digest: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' } } };
 const topicId = { type: ['integer', 'null'], minimum: 1 };
 const settingsShape = createAjv().compile({
-  type: 'object', additionalProperties: false, required: ['version', 'versions', 'telegram', 'notifications', 'windows', 'admin_allow'],
+  type: 'object', additionalProperties: false, required: ['version', 'versions', 'telegram', 'notifications', 'windows'],
   properties: {
     version: { const: 1 },
     versions: { type: 'object', additionalProperties: false, required: ['modules'], properties: {
@@ -101,7 +101,6 @@ const settingsShape = createAjv().compile({
       title: str, starts_at: { type: 'string', pattern: '^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$' }, duration_minutes: { type: 'integer', minimum: 1, maximum: 10080 },
       repeat: { enum: ['none', 'daily', 'weekly'] }, scope: { type: 'array', maxItems: 200, items: { ...str, minLength: 1 } },
     } } },
-    admin_allow: { type: 'array', maxItems: 200, items: str },
     age_public: { type: ['string', 'null'], maxLength: 200 },
   },
 });

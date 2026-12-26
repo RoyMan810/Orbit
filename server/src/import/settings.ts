@@ -74,7 +74,7 @@ export function settingsDiff(input: SettingsInput) {
   const windows = fresh.filter((w) => w.scope.every((x) => known.has(x)));
   const windows_skipped = fresh.filter((w) => !windows.includes(w)).map((w) => ({ title: w.title, reason: `нет объектов: ${w.scope.filter((x) => !known.has(x)).join(', ')}` }));
 
-  const diff = { changes, versions, windows, windows_skipped, shown: { admin_allow: file.admin_allow, age_public: file.age_public ?? null } };
+  const diff = { changes, versions, windows, windows_skipped, shown: { admin_allow: topologies.file.firewall.admin_allow_from, age_public: file.age_public ?? null } };
   return { ...diff, hash: createHash('sha256').update(JSON.stringify(diff)).digest('hex') };
 }
 

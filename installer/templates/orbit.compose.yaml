@@ -22,7 +22,6 @@ services:
       # адрес Komodo для агентов и интерфейса
       KOMODO_PUBLIC_URL: https://@@KOMODO_DOMAIN@@
       ORBIT_DOMAIN: @@ORBIT_DOMAIN@@
-      ORBIT_ADMIN_ALLOW: "@@ADMIN_ALLOW@@"
       ORBIT_SECRETS_DIR: /secrets
       # Сведения об ingress установщика: по ним Orbit строит черновик топологии контроллера (пусто: ingress установщиком не ставился)
       ORBIT_CONTROLLER_SERVER: "@@SERVER_NAME@@"

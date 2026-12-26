@@ -365,7 +365,7 @@ describe('GET /api/firewall', () => {
     t.servers[0].roles.push('monitoring');
     t.firewall.per_server = { sub: { manage: true } };
     db.prepare('INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?)').run('topology', JSON.stringify(t), 'a', '');
-    const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: registryDir(), adminAllow: ['198.51.100.7'] };
+    const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: registryDir() };
     const komodo = komodoStub();
     app = await buildApp(config, db, komodo as never, () => k.api as never);
     const login = await loginCookie(app);

@@ -261,8 +261,8 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
       for (const e of asList(p.role.expose)) {
         const domain = e.domain_key ? domains[e.domain_key] : undefined;
         if (!e.domain_key || !domain) continue;
-        // интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
-        const restricted = p.moduleId === null || !!e.admin_only;
+        // Orbit защищён паролем и 2FA: без списка открыт всем (адрес администратора может меняться); Komodo и admin_only закрыты всегда
+        const restricted = !!e.admin_only || (p.moduleId === null && (e.domain_key !== 'controller' || topology.firewall.admin_allow_from.length > 0));
         const allow = restricted ? controllerAllow(topology) : null;
         const routes = (e.routes ?? []).flatMap((r) => {
           const te = asList(registry.get(p.moduleId!)?.roles[r.role]?.expose)[0];

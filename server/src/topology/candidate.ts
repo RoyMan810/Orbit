@@ -7,7 +7,7 @@ import { BUILTIN_ROLES } from './builtin.ts';
 import type { RevisionVersions } from '../updates/pins.ts';
 import { getAt, isMarker, secretFields, secretName, setAt } from './secrets.ts';
 import { EXTERNAL_INGRESS, isAdopted, type Issue, type ServerFirewall, type Topology, type TopologyServer } from './types.ts';
-import { sshPort, validateTopology } from './validate.ts';
+import { sshPort, validateTopology, sshSources } from './validate.ts';
 
 export interface CandidateInput {
   target: Topology;
@@ -117,6 +117,12 @@ export function buildCandidate(input: CandidateInput): Candidate {
 
   // модули и домены принятых ролей
   const warnings: string[] = [];
+  // доступ по SSH берётся нынешний; если его нет, файрвол не включаем, чтобы выбор сделал администратор
+  for (const [id, fw] of Object.entries(out.firewall.per_server ?? {})) {
+    if (!fw.manage || sshSources(out, id).length) continue;
+    delete fw.manage;
+    warnings.push(`Управление файрволом сервера "${id}" не включено: выберите на экране «Файрвол», откуда разрешён SSH.`);
+  }
   /** Модули, чей раздел остаётся нынешним, и почему. */
   const keep = new Map<string, string>();
   for (const s of draft.servers) {

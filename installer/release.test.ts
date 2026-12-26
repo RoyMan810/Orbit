@@ -96,7 +96,7 @@ describe.skipIf(!hasTools)('get.sh', { timeout: 60_000 }, () => {
   // /dev/tty уведён в файл каталога теста: так проверяются оба случая на любой ОС
   const script = () => readFileSync(join(r.out, 'get.sh'), 'utf8').replaceAll('/dev/tty', `${posix(dir)}/tty`);
   const get = (env: Record<string, string> = {}, text = script()) =>
-    run(['-s', '--', '--orbit-domain', 'o.example.com', '--admin-allow', '203.0.113.5', '--tls-cert', '/root/my cert.pem'], { TMPDIR: posix(join(dir, 'tmp')), ...env }, text);
+    run(['-s', '--', '--orbit-domain', 'o.example.com', '--komodo-domain', 'k.example.com', '--tls-cert', '/root/my cert.pem'], { TMPDIR: posix(join(dir, 'tmp')), ...env }, text);
   const refused = (x: ReturnType<typeof get>, message: RegExp) => {
     expect(x.status, x.stderr).not.toBe(0);
     expect(x.stderr).toMatch(message);
@@ -108,7 +108,7 @@ describe.skipIf(!hasTools)('get.sh', { timeout: 60_000 }, () => {
     sign(r.keys[name].privateKey, r.out);
     const x = get();
     expect(x.status, x.stderr).toBe(0);
-    expect(readFileSync(join(dir, 'args'), 'utf8')).toBe('--orbit-domain\no.example.com\n--admin-allow\n203.0.113.5\n--tls-cert\n/root/my cert.pem\n');
+    expect(readFileSync(join(dir, 'args'), 'utf8')).toBe('--orbit-domain\no.example.com\n--komodo-domain\nk.example.com\n--tls-cert\n/root/my cert.pem\n');
     expect(readFileSync(join(dir, 'ref'), 'utf8')).toBe(`${IMAGE}\n`);
     expect(readdirSync(join(dir, 'tmp'))).toEqual([]);
     // свой тег, не latest; обрывы повторяет сам curl
@@ -204,7 +204,7 @@ describe.skipIf(!hasTools)('install.sh: образы и compose Orbit', { timeou
     for (const name of ['ss', 'chown', 'apt-get']) stub(name, 'exit 0');
   });
   const install = (args: string[] = [], env: Record<string, string> = {}) =>
-    run([posix(join(dir, 'i/install.sh')), '--orbit-domain', 'o.example.com', '--komodo-domain', 'k.example.com', '--admin-allow', '203.0.113.5', '--tls-cert', posix(join(dir, 'cert.pem')), '--tls-key', posix(join(dir, 'cert.pem')), ...args],
+    run([posix(join(dir, 'i/install.sh')), '--orbit-domain', 'o.example.com', '--komodo-domain', 'k.example.com', '--tls-cert', posix(join(dir, 'cert.pem')), '--tls-key', posix(join(dir, 'cert.pem')), ...args],
       { ORBIT_INSTALL_ROOT: posix(join(dir, 'opt')), STUB_REPO: posix(ROOT), ...env });
   const release = () => put(join(dir, 'i/orbit-image.ref'), `${IMAGE}\n`);
   const compose = () => readFileSync(join(dir, 'opt/orbit/compose.yaml'), 'utf8');

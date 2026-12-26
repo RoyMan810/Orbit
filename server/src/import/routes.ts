@@ -59,11 +59,9 @@ export function registerImport(app: FastifyInstance, d: ImportDeps) {
     return s ? { active: true, source: s.source, started_at: s.started_at, has_settings: !!s.settings, choices: s.choices } : { active: false };
   };
   const draft = (): Topology => {
-    const saved = getSetting(db, 'admin.allow');
-    const allow = saved ? (JSON.parse(saved) as string[]) : config.adminAllow;
     // на чистом контроллере черновика ещё нет, а кандидату нужен сервер контроллера
-    ensureControllerDraft(db, controllerOptions(config, allow));
-    return storedTopology(db, 'topology') ?? emptyTopology(allow);
+    ensureControllerDraft(db, controllerOptions(config));
+    return storedTopology(db, 'topology') ?? emptyTopology();
   };
 
   /** Ответ на ожидаемые ошибки; маршруты идут по одному под замком экспорта. */

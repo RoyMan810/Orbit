@@ -291,7 +291,6 @@ describe('API импорта', () => {
     telegram: { chat_id: '-100', topic_id: 7, topics: {} },
     notifications: { backup_success: true },
     windows: [{ title: 'ночь', starts_at: '2026-12-24T01:00:00.000Z', duration_minutes: 30, repeat: 'daily', scope: ['server:old'] }],
-    admin_allow: ['192.0.2.1'],
     age_public: null,
     ...over,
   });
@@ -302,7 +301,7 @@ describe('API импорта', () => {
     mkdirSync(join(dir, 'secrets'));
     db = openDb(':memory:');
     db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('topology', ?, 'admin', '')").run(JSON.stringify(fresh()));
-    const config = { secretsDir: join(dir, 'secrets'), dataDir: join(dir, 'data'), adminAllow: ['198.51.100.7'] } as unknown as Config;
+    const config = { secretsDir: join(dir, 'secrets'), dataDir: join(dir, 'data') } as unknown as Config;
     x = createExport({ db, config, registry, log: { warn: () => undefined }, fetch: (async () => new Response('', { status: 401 })) as typeof fetch, remote: () => ({ url: join(dir, 'remote.git').replaceAll('\\', '/'), protocol: 'file' }) });
     x.stop();
     deps = { config };

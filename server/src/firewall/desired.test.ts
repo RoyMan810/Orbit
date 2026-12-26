@@ -196,3 +196,13 @@ describe('skip_without_address (роль monitoring без адреса у ctl)'
     expect(res.warnings).toEqual([]);
   });
 });
+
+describe('SSH с любого адреса', () => {
+  it('0.0.0.0/0 даёт одно правило any, повторная сверка с ufw пуста', () => {
+    const t = manage(singleServer(), 'main');
+    t.firewall.per_server!.main.ssh = { allow_from: ['0.0.0.0/0'] };
+    const { rules } = desiredRules(t, fixtureRegistry()).main;
+    expect(rules).toEqual([line(22, null, 'ssh')]);
+    expect(diffRules(rules, [{ port: 22, proto: 'tcp', from: null, comment: 'orbit:ssh', v6: false, raw: 'x', delete_argv: null }])).toEqual({ add: [], remove: [] });
+  });
+});

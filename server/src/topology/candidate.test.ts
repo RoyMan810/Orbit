@@ -122,3 +122,16 @@ describe('кандидат отката', () => {
     expect(marker(run(with_(1), with_(), { registry: reg, variables: [lost.secrets[0].name] }))).toEqual({ $secret: 'set', rev: 1 });
   });
 });
+
+describe('файрвол без выбранного источника SSH', () => {
+  it('управление не переносится, в предупреждении назван сервер', () => {
+    const old = twoServers();
+    old.firewall = { admin_allow_from: ['192.0.2.1'], per_server: { main: { manage: true } } };
+    const draft = singleServer();
+    draft.firewall = { admin_allow_from: [] };
+    const c = run(old, draft);
+    expect(c.topology.firewall.per_server!.main.manage).toBeUndefined();
+    expect(c.warnings.join()).toContain('"main" не включено');
+    expect(c.errors).toEqual([]);
+  });
+});

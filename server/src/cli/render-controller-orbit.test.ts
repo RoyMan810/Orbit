@@ -11,7 +11,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const OLD = 'ghcr.io/royman810/orbit:1.0.0@sha256:' + 'a'.repeat(64);
 const NEW = 'ghcr.io/royman810/orbit:1.1.0@sha256:' + 'b'.repeat(64);
-const install = (...more: string[]) => renderControllerOrbit(['--image', OLD, '--orbit-domain', 'o.example.com', '--komodo-domain', 'k.example.com', '--admin-allow', '203.0.113.5,2001:db8::/64', '--server-name', 'ctl', '--cert-mode', 'acme_http01', '--acme-email', 'a@example.com', '--acme-server', 'letsencrypt', ...more]);
+const install = (...more: string[]) => renderControllerOrbit(['--image', OLD, '--orbit-domain', 'o.example.com', '--komodo-domain', 'k.example.com', '--server-name', 'ctl', '--cert-mode', 'acme_http01', '--acme-email', 'a@example.com', '--acme-server', 'letsencrypt', ...more]);
 let warnings: string[] = [];
 const from = (yaml: string, image = OLD) => {
   const file = join(dir, 'compose.yaml');
@@ -92,5 +92,17 @@ describe('render-controller-orbit', () => {
 
   it('с --from лишние параметры не принимаются', () => {
     expect(() => renderControllerOrbit(['--from', 'x', '--image', NEW, '--ca'])).toThrow(/--ca/);
+  });
+});
+
+describe('прежняя переменная адресов администратора', () => {
+  it('не переносится в новый compose и не ломает обновление', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-compose-'));
+    const file = join(dir, 'compose.yaml');
+    writeFileSync(file, install().replace('      ORBIT_SECRETS_DIR', '      ORBIT_ADMIN_ALLOW: "203.0.113.5"\n      ORBIT_SECRETS_DIR'));
+    const warns: string[] = [];
+    const out = renderControllerOrbit(['--from', file, '--image', OLD], undefined, (l) => warns.push(l));
+    expect(out).not.toContain('ADMIN_ALLOW');
+    expect(warns.join()).toContain('ORBIT_ADMIN_ALLOW');
   });
 });

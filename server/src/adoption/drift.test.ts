@@ -55,7 +55,7 @@ beforeEach(async () => {
   db = openDb(':memory:');
   secretsDir = mkdtempSync(join(tmpdir(), 'orbit-drift-'));
   const komodo = komodoStub();
-  app = await buildApp({ ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), adminAllow: ['198.51.100.7'], modulesDir, secretsDir }, db, komodo as never, () => k.api as never);
+  app = await buildApp({ ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir, secretsDir }, db, komodo as never, () => k.api as never);
   cookie = await loginCookie(app);
   apply(topo());
 });
