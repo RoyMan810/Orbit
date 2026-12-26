@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Манифест модуля Orbit (module.yaml), ТЗ 7, ADR 0003",
+  "title": "Манифест модуля Orbit (module.yaml)",
   "type": "object",
   "additionalProperties": false,
   "required": ["id", "version", "roles"],
@@ -32,7 +32,7 @@
         "kind": { "enum": ["http", "webhook", "ws"], "description": "Тип публикуемого порта; по нему ingress строит конфигурацию прокси" },
         "domain_key": { "type": "string", "minLength": 1, "description": "Ключ домена в topology.domains" },
         "open_paths": { "type": "array", "items": { "type": "string", "pattern": "^/[A-Za-z0-9._~/-]*/$" }, "description": "Пути без allow/deny; остаток пути в журнале доступа маскируется" },
-        "admin_only": { "type": "boolean", "description": "Сайт закрыт allow-списком администратора и серверов топологии (ТЗ 17), как интерфейсы контроллера" },
+        "admin_only": { "type": "boolean", "description": "Сайт закрыт allow-списком администратора и серверов топологии, как интерфейсы контроллера" },
         "routes": {
           "type": "array",
           "description": "Маршруты по путям на домене этой роли: путь → другая роль того же модуля (например, /api/ → бот)",
@@ -59,8 +59,8 @@
         "properties": {
           "capability": { "$ref": "#/definitions/capability" },
           "min": { "type": ["string", "number"], "description": "Минимальная версия" },
-          "secret": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "CR-22: имя секрета потребителя (UPPER_SNAKE); значение выдаёт хук grant поставщика возможности" },
-          "scopes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "CR-22: права, нужные потребителю; ядро их не толкует, передаёт хуку grant" }
+          "secret": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$", "description": "Имя секрета потребителя (UPPER_SNAKE); значение выдаёт хук grant поставщика возможности" },
+          "scopes": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Права, нужные потребителю; ядро их не толкует, передаёт хуку grant" }
         }
       }
     },
@@ -123,7 +123,7 @@
           "type": "object",
           "additionalProperties": false,
           "required": ["run_directory", "project_name", "files"],
-          "description": "Стек Komodo в режиме «файлы на сервере» (ADR 0003)",
+          "description": "Стек Komodo в режиме «файлы на сервере»",
           "properties": {
             "run_directory": { "type": "string", "pattern": "^/", "description": "Абсолютный каталог на сервере, как в официальной инструкции" },
             "project_name": { "type": "string", "minLength": 1, "description": "Имя проекта compose" },
@@ -204,26 +204,26 @@
         },
         "requires": { "$ref": "#/definitions/requires", "description": "Возможности, нужные роли (а не всему модулю)" },
         "provides": { "$ref": "#/definitions/provides", "description": "Возможности, которые даёт роль" },
-        "optional": { "type": "boolean", "description": "Необязательная роль (ТЗ 7)" },
+        "optional": { "type": "boolean", "description": "Необязательная роль" },
         "network_mode": { "type": "string", "description": "Например host" },
         "restart_dangerous": { "type": "boolean", "description": "Перезапуск роли требует отдельного подтверждения" },
-        "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "CR-25: статические правила файрвола роли" },
-        "placement": { "enum": ["link-from", "has-backup"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; has-backup (ADR 0007): на серверы, где у роли есть backup, и на контроллер; вручную не назначается" },
+        "firewall": { "type": "array", "items": { "$ref": "#/definitions/firewallDecl" }, "description": "Статические правила файрвола роли" },
+        "placement": { "enum": ["link-from", "has-backup"], "description": "link-from: ядро ставит роль на серверы, стоящие from связи links[], если модуль включён; has-backup: на серверы, где у роли есть backup, и на контроллер; вручную не назначается" },
         "data": {
           "type": "object",
           "additionalProperties": false,
           "required": ["volumes", "secrets"],
-          "description": "Тома с данными и секреты, привязанные к ним (ADR 0009): если том есть, а секрета нет, план отклоняется",
+          "description": "Тома с данными и секреты, привязанные к ним: если том есть, а секрета нет, план отклоняется",
           "properties": {
             "volumes": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$" }, "description": "Полные имена томов Docker, как их создаёт Docker Compose (<проект>_<том>, если у тома нет name)" },
             "secrets": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты из stack.secrets роли, без которых данные не прочитать" }
           }
         },
-        "migrates_on_start": { "type": "boolean", "description": "Роль мигрирует БД при старте: откат образа без восстановления БД невозможен (ADR 0007)" },
+        "migrates_on_start": { "type": "boolean", "description": "Роль мигрирует БД при старте: откат образа без восстановления БД невозможен" },
         "backup": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Что бэкапить у роли (ADR 0007; контракт задания modules/backup/job.schema.json)",
+          "description": "Что бэкапить у роли (контракт задания modules/backup/job.schema.json)",
           "properties": {
             "postgres": {
               "type": "array",
@@ -247,10 +247,10 @@
             "stop": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Контейнеры приложения, которые останавливаются на время восстановления" }
           }
         },
-        "checks_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хуку checks в фоне: только они попадают в файл секретов контроллера (CR-28 п. 1)" },
+        "checks_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хуку checks в фоне: только они попадают в файл секретов контроллера" },
         "tokens": {
           "type": "object",
-          "description": "CR-48: токены роли для экрана «Секреты»: ключ это имя из stack.secrets, hook_secrets или requires[].secret. Секрет из hook_secrets перевыпускается сразу (grant, затем health), остальные через план",
+          "description": "Токены роли для экрана «Секреты»: ключ это имя из stack.secrets, hook_secrets или requires[].secret. Секрет из hook_secrets перевыпускается сразу (grant, затем health), остальные через план",
           "propertyNames": { "pattern": "^[A-Z][A-Z0-9_]*$" },
           "additionalProperties": {
             "type": "object",
@@ -259,7 +259,7 @@
             "properties": { "title": { "type": "string", "minLength": 1 }, "what": { "type": "string", "minLength": 1, "description": "Что это" }, "used_by": { "type": "string", "minLength": 1, "description": "Кто использует" } }
           }
         },
-        "update_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хукам wire, health, upgrade_pre и upgrade_post при обновлении в фоне: кладутся в файл секретов контроллера вместе с checks_secrets (CR-30)" },
+        "update_secrets": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }, "description": "Секреты роли (из secrets или hook_secrets), нужные хукам wire, health, upgrade_pre и upgrade_post при обновлении в фоне: кладутся в файл секретов контроллера вместе с checks_secrets" },
         "link_options": { "type": "boolean", "description": "Хук options этой роли отдаёт options.service_user (имена пользователей для links[].service_user, экран Каскады)" },
         "avoid_monitoring_point": { "type": "boolean", "description": "R8: сервер с этой ролью не стоит делать точкой наблюдения (предупреждение)" },
         "checks": { "$ref": "#/definitions/relPath", "description": "Шаблон Handlebars проверок мониторинга роли" },
@@ -288,7 +288,7 @@
       "type": "object",
       "additionalProperties": false,
       "required": ["roles"],
-      "description": "Признаки для принятия существующей установки (ADR 0008)",
+      "description": "Признаки для принятия существующей установки",
       "properties": {
         "public_env": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" }, "description": "Несекретные переменные: только их значения env читаются на сервере" },
         "secret": {
@@ -339,10 +339,10 @@
       "additionalProperties": false,
       "description": "Исполняемые файлы модуля с JSON на входе и выходе",
       "properties": {
-        "firewall": { "$ref": "#/definitions/relPath", "description": "CR-25: правила файрвола роли, которые нельзя описать статически (выход: firewall.rules)" },
+        "firewall": { "$ref": "#/definitions/relPath", "description": "Правила файрвола роли, которые нельзя описать статически (выход: firewall.rules)" },
         "install": { "$ref": "#/definitions/relPath" },
         "wire": { "$ref": "#/definitions/relPath" },
-        "grant": { "$ref": "#/definitions/relPath", "description": "CR-22: выдаёт токен потребителю возможности (вход grant: capability, scopes, consumer)" },
+        "grant": { "$ref": "#/definitions/relPath", "description": "Выдаёт токен потребителю возможности (вход grant: capability, scopes, consumer)" },
         "health": { "$ref": "#/definitions/relPath" },
         "discover": { "$ref": "#/definitions/relPath" },
         "adopt": { "$ref": "#/definitions/relPath" },
@@ -350,7 +350,7 @@
         "upgrade_post": { "$ref": "#/definitions/relPath" },
         "remove": { "$ref": "#/definitions/relPath" },
         "checks": { "$ref": "#/definitions/relPath", "description": "Только читает: цели пробы и сигналы проверок (выход: checks)" },
-        "options": { "$ref": "#/definitions/relPath", "description": "CR-18: только читает, возвращает допустимые значения полей config_schema" }
+        "options": { "$ref": "#/definitions/relPath", "description": "Только читает, возвращает допустимые значения полей config_schema" }
       }
     },
     "monitoring": {
@@ -364,7 +364,7 @@
         "web_port_key": { "type": "string", "description": "Ключ порта веба Gatus (по умолчанию 8081)" }
       }
     },
-    "grant_rotation": { "type": "boolean", "description": "CR-48: хук grant понимает grant.rotate и grant.revoke и возвращает uuid выпущенных токенов" },
+    "grant_rotation": { "type": "boolean", "description": "Хук grant понимает grant.rotate и grant.revoke и возвращает uuid выпущенных токенов" },
     "hooks_timeout_s": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "Таймаут одного запуска хука модуля, секунды (по умолчанию 60)" },
     "images": { "$ref": "#/definitions/relPath", "description": "Файл образов, закреплённых по digest" },
     "compatibility": { "$ref": "#/definitions/relPath", "description": "Проверенные версии зависимостей" },

@@ -365,7 +365,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
 
   // сайты контроллера открыты только с адресов администратора; пустой список закрыл бы их для всех, а в шаблоне без этой проверки открыл бы
   if (t.servers.some((s) => s.roles.includes('controller')) && t.firewall.admin_allow_from.length === 0) {
-    add('R6', 'firewall.admin_allow_from', 'Список адресов администратора пуст, а сайты Orbit и Komodo доступны только с них.', 'Укажите хотя бы один адрес или подсеть администратора (ТЗ 17).');
+    add('R6', 'firewall.admin_allow_from', 'Список адресов администратора пуст, а сайты Orbit и Komodo доступны только с них.', 'Укажите хотя бы один адрес или подсеть администратора.');
   }
 
   // схема проверяет подсеть IPv6 грубо (abcd/64 проходит), а значение уходит в правила ufw и allow nginx
@@ -490,7 +490,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     const si = t.servers.findIndex((s) => s.id === id);
     const bad = si >= 0 && bySi[si].find((p) => p.role.avoid_monitoring_point);
     if (si >= 0 && t.links.length && !t.servers[si].address) warn(`servers[${si}].address`, `У точки наблюдения "${id}" не задан адрес: проверки каскадов C1 и C2 с неё не идут.`, 'Укажите адрес этого сервера на экране «Топология».');
-    if (bad) warn(`monitoring.points[${i}]`, `Точка наблюдения "${id}" стоит на сервере с ролью ${bad.name}: сбой сервера отключит и наблюдение.`, 'Вынесите точку на отдельный сервер, а на случай недоступности всех точек задайте внешний сервис «мёртвого человека» (notifications.deadman_url, ТЗ 6 R8).');
+    if (bad) warn(`monitoring.points[${i}]`, `Точка наблюдения "${id}" стоит на сервере с ролью ${bad.name}: сбой сервера отключит и наблюдение.`, 'Вынесите точку на отдельный сервер, а на случай недоступности всех точек задайте внешний сервис «мёртвого человека» (notifications.deadman_url).');
   });
 
   // ---- R7: каскады
