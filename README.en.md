@@ -110,7 +110,7 @@ Make changes in the interface, not in files on the servers. A terminal is needed
 
 ## Updates
 
-- **Orbit.** Once a day Orbit checks GitHub releases and shows "update available". The update starts only with the button in the "Updates" section. Before the update Orbit makes a copy of the controller; without the copy the update does not start. Orbit installs only a release with a valid signature.
+- **Orbit.** Once a day Orbit checks GitHub releases and shows "update available". The update starts only with the button in the "Updates" section. Before the update Orbit makes a copy of the controller; without the copy the update does not start, so first turn on the "Бэкапы" (Backups) module and apply the plan. Orbit installs only a release with a valid signature.
 - **Komodo.** The Komodo version is changed in the same section. Orbit updates Komodo only to a version that it has checked in `installer/compat.yaml`.
 - **Panel, node, bot, cabinet.** These are updated with a button or by the schedule of automatic updates, which is off by default. Before each update a copy is made; after it a health check runs; on failure the update is rolled back. The `latest` tag is allowed only with an explicit flag.
 - **Server agents (Periphery).** The agent on each server is updated with a separate button, one server at a time.
@@ -154,7 +154,7 @@ npm run dev:console  # development console (in a second terminal)
 npm start            # start the server
 ```
 
-Work is done in branches; changes reach main only through a pull request. Secrets go only into `.env` (an example is in `.env.example`) and into Komodo secrets.
+Work is done in branches; changes reach main only through a pull request. Secrets go only into `.env` and into Komodo secrets.
 
 Modules (Remnawave, Bedolaga, ingress, monitoring, backup, firewall) are added without changes to the core. For module authors: [docs/modules.md](docs/modules.md) (in Russian).
 
@@ -166,7 +166,7 @@ console/       Orbit Console (React, RJSF forms)
 modules/       remnawave, bedolaga, ingress-nginx, ingress-caddy, monitoring-gatus, firewall-ufw, backup
 installer/     controller installation
 examples/      example module (not included in the release image)
-docs/          technical specification, progress, ADRs, stage reports, stand
+docs/          limitations, secrets, module author guide, release procedure
 ```
 
 ## Documents
@@ -176,8 +176,6 @@ Most documents are in Russian.
 - [Limitations](docs/limitations.md) and [secrets: rotation](docs/secrets.md)
 - [Controller installer](installer/README.md)
 - [Modules](modules/README.md) and [module author guide](docs/modules.md)
-- [Technical specification](docs/specification.md) and [change requests](docs/spec-change-requests.md)
-- [Progress](docs/progress.md), [ADRs](docs/adr/) and stage reports in `docs/m*/`
 - [Security](SECURITY.md) and [changelog](CHANGELOG.md)
 
 ## Not included in version 1.0
