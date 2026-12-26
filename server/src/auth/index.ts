@@ -1,9 +1,12 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import fastifyCookie from '@fastify/cookie';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { KomodoError, type KomodoUser } from '../komodo/client.ts';
 import * as komodoAuth from '../komodo/auth.ts';
 import { getUser } from '../komodo/client.ts';
+import type { Db } from '../db/index.ts';
+import { canonAddr } from '../firewall/desired.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 
 /** Вызовы Komodo, подменяемые в тестах. */
 export interface KomodoDeps {
@@ -20,6 +23,7 @@ export const defaultKomodo: KomodoDeps = {
 const TOTP_TTL_MS = 180_000; // cookie Komodo в сессии не дольше 180 с
 const MAX_FAILS = 5;
 const FAIL_WINDOW_MS = 15 * 60_000;
+const DEVICE_TTL_S = 180 * 86_400;
 // Кэш проверки через GET /user: иначе каждый запрос консоли ходил бы в Komodo.
 const CHECK_TTL_MS = 30_000;
 
@@ -44,7 +48,7 @@ const PUBLIC_ROUTES = new Set(['/api/health', '/api/auth/login', '/api/auth/totp
 /** Одноразовые ссылки бэкапов: без сессии, но только по действующему токену из пути (server/src/backup/tokens.ts). */
 const TOKEN_ROUTES = new Set(['/api/backup/key/:token', '/api/backup/upload/:token', '/api/backup/transfer/:token', '/api/backup/download/:token']);
 const SETUP_ROUTES = new Set([
-  '/api/setup/start', '/api/setup/state', '/api/setup/addresses', '/api/setup/admin', '/api/setup/admin/totp',
+  '/api/setup/start', '/api/setup/state', '/api/setup/admin', '/api/setup/admin/totp',
   '/api/setup/relogin', '/api/setup/telegram/test', '/api/setup/telegram/confirm', '/api/setup/telegram/skip', '/api/setup/backup-key', '/api/setup/backup-key/confirm', '/api/setup/complete',
   '/api/setup/restore/upload', '/api/setup/restore/inspect', '/api/setup/restore/apply', '/api/setup/restore/status',
 ]);
@@ -64,7 +68,7 @@ export interface AuthHandle {
   onLogin: ((jwt: string) => void)[];
 }
 
-export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps, orbitDomain = ''): Promise<AuthHandle> {
+export async function registerAuth(app: FastifyInstance, komodoUrl: string, komodo: KomodoDeps, orbitDomain: string, db: Db): Promise<AuthHandle> {
   const handle: AuthHandle = { anyJwt: () => [...sessions.values()].sort((a, b) => b.checkedAt - a.checkedAt)[0]?.jwt ?? null, onLogin: [] };
   await app.register(fastifyCookie);
   const sessions = new Map<string, Session>();
@@ -109,13 +113,40 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   }, 60_000);
   sweep.unref();
   app.addHook('onClose', async () => clearInterval(sweep));
-  const keysOf = (ip: string, username: string) => [`ip:${ip}`, `user:${username.toLowerCase()}`];
+
+  // Cookie устройства (OWASP, Device Cookies): устройство, уже входившее с TOTP, считается отдельно,
+  // поэтому чужой перебор с других адресов не закрывает администратору вход. Ключ не покидает БД.
+  const deviceMac = (body: string) => {
+    let key = getSetting(db, 'auth.device_key');
+    if (!key) setSetting(db, 'auth.device_key', (key = newId()));
+    return createHmac('sha256', key).update(body).digest();
+  };
+  const nameOf = (username: string) => Buffer.from(username.toLowerCase()).toString('base64url');
+  const deviceCookie = (username: string) => {
+    const body = `${nameOf(username)}.${randomBytes(16).toString('hex')}`;
+    return `${body}.${deviceMac(body).toString('base64url')}`;
+  };
+  /** nonce действительной cookie этого пользователя, иначе null. */
+  const deviceNonce = (cookie: string | undefined, username: string): string | null => {
+    const [name, nonce, sig, extra] = cookie?.split('.') ?? [];
+    if (!sig || extra !== undefined || name !== nameOf(username)) return null;
+    const want = deviceMac(`${name}.${nonce}`);
+    const got = Buffer.from(sig, 'base64url');
+    return got.length === want.length && timingSafeEqual(got, want) ? nonce : null;
+  };
+  const keysOf = (request: FastifyRequest, username: string) => {
+    const nonce = deviceNonce(request.cookies.orbit_device, username);
+    // IPv6 по /64: абоненту выдают подсеть целиком; для IPv4 canonAddr вернёт null
+    return nonce ? [`device:${nonce}`] : [`ip:${canonAddr(`${request.ip}/64`) ?? request.ip}`, `user:${username.toLowerCase()}`];
+  };
 
   const startSession = (reply: FastifyReply, username: string, jwt: string) => {
     const id = newId();
     sessions.set(id, { username, jwt, checkedAt: Date.now() });
     for (const cb of handle.onLogin) cb(jwt);
-    reply.setCookie('orbit_session', id, cookieOpts).clearCookie('orbit_login', { path: '/' });
+    reply.setCookie('orbit_session', id, cookieOpts)
+      .setCookie('orbit_device', deviceCookie(username), { ...cookieOpts, maxAge: DEVICE_TTL_S })
+      .clearCookie('orbit_login', { path: '/' });
   };
 
   /** В Orbit пускают только включённого администратора Komodo. */
@@ -181,11 +212,11 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     },
     async (request, reply) => {
       const { username, password } = request.body;
-      const keys = keysOf(request.ip, username);
+      const keys = keysOf(request, username);
       const slot = reserve(keys);
       if ('wait' in slot) return tooMany(reply, slot.wait);
       try {
-        const res = await komodo.loginLocalUser(komodoUrl, username, password);
+        const res = await komodo.loginLocalUser(komodoUrl, username, password, request.ip);
         release(keys, slot.ts);
         // Komodo выдал JWT без второго шага: у записи нет TOTP. JWT не сохраняется.
         if (res.type === 'jwt') {
@@ -229,11 +260,11 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
       if (!p || p.expires <= Date.now()) {
         return reply.clearCookie('orbit_login', { path: '/' }).code(401).send({ restart: true });
       }
-      const keys = keysOf(request.ip, p.username);
+      const keys = keysOf(request, p.username);
       const slot = reserve(keys);
       if ('wait' in slot) return tooMany(reply, slot.wait);
       try {
-        const jwt = await komodo.completeTotpLogin(komodoUrl, p.cookie, request.body.code);
+        const jwt = await komodo.completeTotpLogin(komodoUrl, p.cookie, request.body.code, request.ip);
         release(keys, slot.ts); // пароль и код верны: дальнейшие отказы лимит неудач не тратят
         const user = await komodo.getUser(komodoUrl, jwt).catch(() => null);
         // любая ошибка проверки, в т.ч. 401, это недоступный Komodo, а не неверный код
