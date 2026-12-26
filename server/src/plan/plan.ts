@@ -369,14 +369,15 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   }
 
   // прошлый запуск или перезагрузка сорвались, а файлы на диске уже совпадают: сверка выше этого не видит (on_change: reload, deployed_contents null)
-  if (exists && spec.reload && input.unfinished?.includes(st.name)) force = changed = needReload = true;
+  const again = exists && !!spec.reload && !!input.unfinished?.includes(st.name);
+  if (again) force = changed = needReload = true;
 
   // ingress на сервере контроллера: проект там уже поднят установщиком (захват). compose up его не пересоздаёт, новые сайты включает reload
   const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
   if (changed && (force || restartAll || restartSvc.size || !exists)) {
     const restarts = !exists || stopped ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} ${regranted.every((s) => rotate.has(variableName(st.module, s))) ? 'перевыпущен по запросу' : 'перевыпускается после восстановления панели'})` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : again ? ' (повтор: прошлый запуск не завершился)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} ${regranted.every((s) => rotate.has(variableName(st.module, s))) ? 'перевыпущен по запросу' : 'перевыпускается после восстановления панели'})` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
         // compose up не перезапускает контейнер из-за нового содержимого смонтированного файла

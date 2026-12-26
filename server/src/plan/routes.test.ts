@@ -50,6 +50,19 @@ beforeEach(() => start());
 afterEach(() => app.close());
 
 describe('план T1', () => {
+  it('перезагрузка ingress сорвалась: повтор не пустой и не «успешный», после успеха план пуст', async () => {
+    await setDraft(singleServer());
+    const terminal = k.api.executeTerminal.getMockImplementation()!;
+    let broken = true;
+    k.api.executeTerminal.mockImplementation(async (...a: Parameters<typeof terminal>) => (broken && /reload/.test(String(a[1])) ? { lines: ['nginx: bad'], exitCode: 1 } : terminal(...a)));
+    expect((await applyNow(true)).status).toBe('failed');
+    const mine = async () => (await getPlan()).steps.filter((s) => s.stack === 'main-ingress').map((s) => s.kind);
+    expect(await mine()).toEqual(['stack.deploy', 'reload']);
+    broken = false;
+    expect(await applyNow(true)).toMatchObject({ status: 'succeeded' });
+    expect(await mine()).toEqual([]);
+  });
+
   it('первое развёртывание: порядок, install перед секретом, значения секретов в плане нет', async () => {
     await setDraft(singleServer());
     const plan = await getPlan();

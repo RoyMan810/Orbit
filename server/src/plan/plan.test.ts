@@ -37,7 +37,7 @@ describe('ingress: прошлый запуск или перезагрузка �
   it('повтор снова развёртывает и перезагружает, хотя файлы совпадают', () => {
     const steps = again(['main-ingress']);
     expect(steps.map((s) => s.kind)).toEqual(['stack.deploy', 'reload']);
-    expect(steps[0]).toMatchObject({ dangerous: false, data: { force: true } });
+    expect(steps[0]).toMatchObject({ dangerous: false, data: { force: true }, summary: expect.stringContaining('прошлый запуск не завершился') });
   });
   it('без незавершённого запуска план ingress пуст', () => {
     expect(again([])).toEqual([]);
