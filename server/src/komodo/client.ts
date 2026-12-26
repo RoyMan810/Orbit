@@ -150,6 +150,22 @@ export interface KomodoStack {
   };
 }
 
+/**
+ * K12: nginx контроллера после reload через 60 с (worker_shutdown_timeout) рвёт соединения агентов. Агент возвращается сразу,
+ * но Core до следующего опроса считает сервер недоступным и отказывает, не отправив команду: повторить безопасно. Всего ждём 30 интервалов.
+ */
+export async function whenConnected<T>(run: () => Promise<T>, intervalMs = 1000, onRetry?: () => void): Promise<T> {
+  for (let n = 0; ; n++) {
+    try {
+      return await run();
+    } catch (e) {
+      if (n === 6 || !((e instanceof UpdateFailedError || e instanceof KomodoError) && e.message.includes('Cannot send command when Server is unreachable'))) throw e;
+      onRetry?.();
+      await new Promise((r) => setTimeout(r, 5 * intervalMs));
+    }
+  }
+}
+
 /** Исход неизвестен: сетевой сбой, таймаут или 502/503/504 от nginx на write-запрос (Komodo сам отвечает 500). */
 export function isUnknownOutcome(e: unknown): boolean {
   if (e instanceof KomodoError) return [502, 503, 504].includes(e.status);

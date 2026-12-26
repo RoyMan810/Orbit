@@ -17,7 +17,7 @@ import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
 import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
-import { isUnknownOutcome, KomodoError, UpdateFailedError, type StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, KomodoError, UpdateFailedError, whenConnected, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
@@ -224,13 +224,13 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const restoreIngress = async (stack: string, reason: string): Promise<void> => {
     try {
       try {
-        await retryLate(() => client.destroyStack(stack));
+        await whenConnected(() => retryLate(() => client.destroyStack(stack)), d.poll?.intervalMs);
       } catch (e) {
         // исход неизвестен: новый ingress мог остаться на 80/443, «возвращён» было бы неправдой
         if (deployedNew.has(stack) || isUnknownOutcome(e)) throw e;
       }
       await client.updateStack(stack, switched.get(stack) as never);
-      await retryLate(() => client.deployStack(stack));
+      await whenConnected(() => retryLate(() => client.deployStack(stack)), d.poll?.intervalMs);
     } catch (e) {
       throw new Error(`${reason}, откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
     }
@@ -551,7 +551,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         continue;
       }
       try {
-        await client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll);
+        await whenConnected(async () => client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll), d.poll?.intervalMs);
         restored.push(w.path);
       } catch {
         failedBack.push(w.path);
@@ -581,7 +581,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       continue;
     }
     try {
-      const note = await exec(s);
+      const note = await whenConnected(() => exec(s), d.poll?.intervalMs, () => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message: 'Агент сервера переподключается к Komodo, повторяю' }));
       // только принудительный деплой перезапускает контейнер с новым значением Variable (K1); обычный деплой пометку regrant не снимает
       if (s.kind === 'stack.deploy' && s.data?.force) deployedOk.add(s.stack);
       track(s);
