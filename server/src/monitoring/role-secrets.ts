@@ -10,8 +10,8 @@ import { placedRoles, variableName } from '../render/context.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import type { Topology } from '../topology/types.ts';
 
-/** Значение секретной Variable для служебного пользователя Komodo: хуку его отдавать нельзя. */
-export const MASKED = '#########';
+/** Вместо секретной Variable служебный пользователь Komodo видит решётки (2.4: всегда 14, 2.3: по длине значения): хуку их отдавать нельзя. */
+export const isMasked = (v: unknown): boolean => typeof v === 'string' && /^#+$/.test(v);
 const SAFE = /^[A-Za-z0-9-]+$/;
 
 const nameOf = (server: string, module: string, role: string) => {
@@ -160,7 +160,7 @@ export async function replaceRoleSecret(d: { db: Db; registry: ModuleRegistry; t
 export async function collectRoleSecrets(d: { db: Db; client: Pick<StackApi, 'listVariables'>; registry: ModuleRegistry; topology: Topology; secretsDir?: string }): Promise<string[]> {
   if (!d.secretsDir) return [];
   const vars = await d.client.listVariables();
-  const values = new Map(vars.flatMap((v) => (typeof v.value === 'string' && v.value !== MASKED ? [[v.name, v.value] as const] : [])));
+  const values = new Map(vars.flatMap((v) => (typeof v.value === 'string' && !isMasked(v.value) ? [[v.name, v.value] as const] : [])));
   return staleRoleSecrets({ registry: d.registry, topology: d.topology, secretsDir: d.secretsDir, variables: vars.map((v) => v.name), values, rotated: readRotated(d.db) });
 }
 

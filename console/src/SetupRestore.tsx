@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-interface Plan { file: string; komodoVersion: string; hasKeys: boolean; replaced: string[]; warnings: string[]; dangerous: string }
+interface Plan { file: string; komodoVersion: string; replaced: string[]; warnings: string[]; dangerous: string }
 interface Step { step: string; ok: boolean; error?: string }
 interface Result { state: 'running' | 'ok' | 'failed' | 'unknown'; steps: Step[]; error: string | null; warnings?: string[]; recovery?: 'installer_restored' | 'installer_broken' | null }
 type Json = Record<string, unknown>;

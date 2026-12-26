@@ -509,11 +509,11 @@ describe('секрет приёмника Gatus', () => {
     expect(await run(await planOf(null))).toBe('succeeded');
     const value = k.variables.get(VAR)!;
     writeHookRotation(db, 'deploy');
-    const masked = { ...k.api, getVariable: async (name: string) => ({ name, value: '#########' }) };
+    const masked = { ...k.api, getVariable: async (name: string) => ({ name, value: '##############' }) };
     const plan = { steps: [], hash: '' };
     await runApply({ db, client: masked as never, registry: modules, topology: t, applied: t, plan, replan: async () => plan, author: 'restore', procedure: 1, emit: () => {}, roleSecretsDir: dir, recordApplied: false });
     expect(hookSecretAccepted(db, 'gatus', value)).toBe(true);
-    expect(hookSecretAccepted(db, 'gatus', '#########')).toBe(false);
+    expect(hookSecretAccepted(db, 'gatus', '##############')).toBe(false);
     expect(readHookRotation(db)).toBe('deploy');
     expect(readRotatedAt(db)[VAR]).toBeUndefined();
   });

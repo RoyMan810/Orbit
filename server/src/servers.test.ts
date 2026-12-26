@@ -78,6 +78,13 @@ describe('POST /api/servers', () => {
   it('плохое имя -> 400', async () => {
     expect((await send('POST', '/api/servers', { name: 'Bad_Name' })).statusCode).toBe(400);
   });
+  it('вход старше 15 минут (Komodo 2.4) -> просьба войти заново', async () => {
+    api.createOnboardingKey.mockRejectedValue(new KomodoError('/write/CreateOnboardingKey', 403, '{"error":"Reauthentication required"}'));
+    const res = await send('POST', '/api/servers', { name: 'n1' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ error: 'relogin_required', message: expect.stringContaining('войдите снова') });
+    expect(listJournal(db).procedures[0].status).toBe('failed');
+  });
   it('таймаут -> процедура unknown', async () => {
     api.createOnboardingKey.mockRejectedValue(new Error('The operation was aborted due to timeout'));
     expect((await send('POST', '/api/servers', { name: 'n1' })).statusCode).toBe(502);

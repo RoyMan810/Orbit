@@ -125,7 +125,7 @@ export async function fetchKomodoState(client: StackApi, names: string[]): Promi
   const stacks: Record<string, KomodoStack> = {};
   for (const n of names) {
     const item = existing.get(n);
-    if (item) stacks[n] = { ...(await client.getStack(n)), state: item.info?.state, running: item.info?.state === 'running' && item.info.project_missing === false };
+    if (item) stacks[n] = { ...(await client.getStack(n)), state: item.info?.state, running: ['running', 'unhealthy'].includes(item.info?.state ?? '') && item.info?.project_missing === false };
   }
   return { stacks, variables: (await client.listVariables()).map((v) => v.name) };
 }

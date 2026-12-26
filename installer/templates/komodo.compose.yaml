@@ -1,4 +1,4 @@
-# Komodo 2.3.4 с FerretDB. Основа: compose/ferretdb.compose.yaml из тега v2.3.4.
+# Komodo 2.4.0 с FerretDB. Основа: compose/ferretdb.compose.yaml из тега v2.4.0.
 # Отклонения от официального файла помечены "# Orbit: <причина>".
 
 services:
@@ -38,8 +38,8 @@ services:
       FERRETDB_POSTGRESQL_URL: postgres://${KOMODO_DATABASE_USERNAME}:${KOMODO_DATABASE_PASSWORD}@postgres:5432/postgres
 
   core:
-    # Orbit: образ закреплён по digest (тег 2.3.4 вместо плавающего "2")
-    image: ghcr.io/moghtech/komodo-core:2.3.4@sha256:91b2afd7b3bb2abea0ebd3046d65ec457eb1f3d505868d1d60cb0f8562490ef9
+    # Orbit: образ закреплён по digest (тег 2.4.0 вместо плавающего "2")
+    image: ghcr.io/moghtech/komodo-core:2.4.0@sha256:696ccc8a657c7ebb1020ef3adfd4c02e360f11bd9f58867b01adc36c6bd871aa
     init: true
     restart: unless-stopped
     depends_on:
@@ -61,7 +61,7 @@ services:
 
   periphery:
     # Orbit: образ закреплён по digest
-    image: ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
+    image: ghcr.io/moghtech/komodo-periphery:2.4.0@sha256:f7bc1821f469c3e689411467685d210a785e6a76cc51337113dbced26a5ddef3
     init: true
     restart: unless-stopped
     depends_on:

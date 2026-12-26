@@ -25,7 +25,9 @@ if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then exit 1; fi
 case "$*" in
   *"km database backup"*) echo x >"$STUB_DUMP/t1.gz"; [ "\${STUB_BIG_ERROR:-0}" != 1 ] || { echo "ERROR boom"; yes "$(printf '%0100d' 0)" | head -n 4000; }; [ "\${STUB_NO_COUNTS:-0}" = 1 ] || { echo "2026-12-18T10:00:00Z  INFO [Server]: Backed up 6 items"; echo "2026-12-18T10:00:00Z  INFO [Stack]: Backed up 3 items"; } ;;
   *"km database restore"*) echo "2026-12-18T10:00:01Z  INFO [Server]: Restored 6 items"; echo "2026-12-18T10:00:01Z  INFO [Stack]: Restored \${STUB_RESTORE_STACK:-3} items" ;;
-  *"ps -q"*) echo cid1; echo cid2 ;;
+  *"ps -q"*|*"ps -aq"*) echo cid1; echo cid2 ;;
+  "cp cid1:/config/keys/."*) [ "\${STUB_NO_KEYS:-0}" = 1 ] || echo OLDKEY >"\${@: -1}/core.key" ;;
+  "cp "*":/config/keys") cat "\${2%.}core.key" >"$STUB_KEYS" ;;
   *"{{.Image}}"*) echo "\${STUB_OLD_ID:-}" ;;
   "inspect"*) echo "running 0" ;;
   "image inspect"*) echo "$STUB_IMG_ID" ;;
@@ -35,9 +37,9 @@ exit 0
 const CURL = `#!/bin/bash
 case "$*" in
   *9120/version*)
-    if { [ "\${STUB_CORE_BAD:-0}" = 1 ] && grep -q 'komodo-core:2.3.5' "$STUB_KC"; } || { [ "\${STUB_CORE_BAD_ALWAYS:-0}" = 1 ] && ! grep -q 'database restore' "$STUB_LOG"; }; then exit 22; fi
+    if { [ "\${STUB_CORE_BAD:-0}" = 1 ] && grep -qE 'komodo-core:(2.3.5|2.4.0)' "$STUB_KC"; } || { [ "\${STUB_CORE_BAD_ALWAYS:-0}" = 1 ] && ! grep -q 'database restore' "$STUB_LOG"; }; then exit 22; fi
     # STUB_CORE_WRONG: Core отвечает не той версией, что в compose
-    if [ -n "\${STUB_CORE_WRONG:-}" ]; then echo "$STUB_CORE_WRONG"; elif grep -q 'komodo-core:2.3.5' "$STUB_KC"; then echo 2.3.5; else echo 2.3.4; fi ;;
+    if [ -n "\${STUB_CORE_WRONG:-}" ]; then echo "$STUB_CORE_WRONG"; elif grep -qE 'komodo-core:(2.3.5|2.4.0)' "$STUB_KC"; then sed -n 's/.*komodo-core:\\([0-9.]*\\)@.*/\\1/p' "$STUB_KC"; else echo 2.3.4; fi ;;
   *8080*)
     if [ "\${STUB_ORBIT_BAD:-0}" = 1 ] && grep -q 'image: orbit:new' "$STUB_OC"; then exit 22; fi ;;
 esac
@@ -67,7 +69,7 @@ function run(env: Record<string, string> = {}, resume = false) {
   const r = spawnSync('bash', [posix(SCRIPT), posix(work)], {
     env: {
       ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_UPGRADE_ROOT: posix(root), ORBIT_UPGRADE_SHM: posix(dir), WAIT_SECS: '4', STABLE_SECS: '0',
-      STUB_LOG: posix(join(dir, 'docker.log')), STUB_DUMP: posix(join(root, 'upgrade-tmp/km-dump')), STUB_IMG_ID: 'sha256:id1', STUB_KC: posix(KC()), STUB_OC: posix(OC()), STUB_DB: posix(join(root, 'orbit/data/orbit.db')), ...env,
+      STUB_LOG: posix(join(dir, 'docker.log')), STUB_DUMP: posix(join(root, 'upgrade-tmp/km-dump')), STUB_IMG_ID: 'sha256:id1', STUB_KC: posix(KC()), STUB_KEYS: posix(join(dir, 'keys-volume')), STUB_OC: posix(OC()), STUB_DB: posix(join(root, 'orbit/data/orbit.db')), ...env,
     },
     encoding: 'utf8',
   });
@@ -221,14 +223,38 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(readFileSync(OC(), 'utf8')).toContain('orbit:old');
   });
 
-  it('прежний Core тоже не поднялся: дамп km восстанавливается, тома keys не трогаются', () => {
+  it('прежний Core тоже не поднялся: дамп km и прежние ключи восстанавливаются', () => {
     const { result, log } = run({ STUB_CORE_BAD: '1', STUB_CORE_BAD_ALWAYS: '1' });
     expect(result.state).toBe('failed');
     expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', rolled_back: true });
     expect(result.error).toContain('восстановлена из дампа');
     expect(log).toContain('volume rm komodo_postgres-data komodo_ferretdb-state');
-    expect(log).not.toContain('keys');
+    expect(readFileSync(join(dir, 'keys-volume'), 'utf8')).toBe('OLDKEY\n'); // прежние ключи возвращены в том
     expect(log).toContain('km database restore');
+  });
+
+  describe('новая minor (2.3.4 -> 2.4.0)', () => {
+    beforeEach(() => writeFileSync(join(work, 'upgrade.env'), readFileSync(join(work, 'upgrade.env'), 'utf8').replaceAll('2.3.5', '2.4.0')));
+
+    it('прежний Core здоров, но БД уже изменена: всегда восстанавливаются дамп и ключи', () => {
+      const { result, log } = run({ STUB_CORE_BAD: '1' });
+      expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', ok: false, rolled_back: true });
+      expect(result.error).toContain('восстановлена из дампа');
+      const order = ['volume rm', 'km database restore', ':/config/keys\n', 'up -d core periphery\n'].map((s) => log.lastIndexOf(s));
+      expect([...order].sort((a, b) => a - b)).toEqual(order);
+      expect(readFileSync(KC(), 'utf8')).toContain(CORE_OLD);
+      expect(existsSync(join(root, 'upgrade-tmp'))).toBe(false);
+    });
+    it.each([['STUB_NO_COUNTS', 'счётчиков'], ['STUB_NO_KEYS', 'ключи Komodo']])('%s: откатить было бы нечем, обновление не начинается', (stub, text) => {
+      const { result, log } = run({ [stub]: '1' });
+      expect(result.steps.at(-1)).toMatchObject({ step: 'dump', ok: false });
+      expect(result.error).toContain(text);
+      expect(log).not.toContain('pull');
+    });
+    it('успех', () => {
+      expect(run().result.state).toBe('ok');
+      expect(existsSync(join(root, 'upgrade-tmp'))).toBe(false);
+    });
   });
 
   it('прежний Core не здоров, а дампа со счётчиками нет: ничего не удаляется, итог «ручное восстановление»', () => {

@@ -66,6 +66,17 @@ describe('migrate: база версии 6', () => {
 });
 
 describe('migrate: защита версий', () => {
+  it('0018: удалённая настройка бота убирается из сохранённых топологий, остальное не меняется', () => {
+    const db = openDb(':memory:');
+    db.exec('PRAGMA user_version = 17');
+    const ins = db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, 'a', 'x')");
+    ins.run('topology', '{"modules":{"bedolaga":{"config":{"builtin_backup":true,"x":1}}}}');
+    ins.run('applied', '{"modules":{}}');
+    migrate(db);
+    expect(db.prepare('SELECT id, body FROM drafts ORDER BY id').all()).toEqual([
+      { id: 'applied', body: '{"modules":{}}' }, { id: 'topology', body: '{"modules":{"bedolaga":{"config":{"x":1}}}}' },
+    ]);
+  });
   it('user_version новее миграций -> ошибка', () => {
     const db = new DatabaseSync(':memory:');
     db.exec('PRAGMA user_version = 99');

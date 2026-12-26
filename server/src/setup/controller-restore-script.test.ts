@@ -45,7 +45,7 @@ function setup() {
   put(join(b, 'files/orbit.secrets/bootstrap-admin'), 'old');
   put(join(b, 'files/ingress-caddy.ingress/Caddyfile'), 'caddy');
   put(join(b, 'files/monitoring-gatus.monitoring/compose.yaml'), 'gatus');
-  put(join(work, 'restore.env'), "KM_IMAGE='km:img'\nHAS_KEYS=1\n");
+  put(join(work, 'restore.env'), "KM_IMAGE='km:img'\n");
   put(join(work, 'km-expect.txt'), 'Server\t12\n');
   const ingress = posix(join(root, 'ingress-caddy')), gatus = posix(join(root, 'gatus'));
   put(join(work, 'entries.tsv'), `ingress\t${ingress}\tingress-caddy.ingress\nmonitoring\t${gatus}\tmonitoring-gatus.monitoring\n`);
@@ -181,14 +181,12 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     expect(log).not.toContain('km database restore');
   });
 
-  it('без keys: ключи не копируются; повтор после сбоя проходит с начала', () => {
-    writeFileSync(join(work, 'restore.env'), "KM_IMAGE='km:img'\nHAS_KEYS=0\n");
+  it('повтор после сбоя проходит с начала', () => {
     expect(run({ STUB_FAIL: 'up -d core' }).result.state).toBe('failed');
     rmSync(join(dir, 'docker.log'));
     const { result, log } = run();
     expect(result.state).toBe('ok');
-    expect(log).not.toContain('docker cp');
-    expect(log).not.toMatch(/^cp /m);
+    expect(log).toMatch(/^cp /m);
     // повтор: шаги начинаются заново, прежние записи не накапливаются
     expect(stepNames(result)).toHaveLength(9);
   });

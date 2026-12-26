@@ -76,8 +76,8 @@ describe('KomodoClient', () => {
     expect(Buffer.from(/^eval "\$\(echo '([A-Za-z0-9+/=\n]+)' \| base64 -d\)"$/.exec(sent)![1], 'base64').toString()).toBe(command);
   });
 
-  it('executeTerminal: терминал не создан (агент переподключается): один повтор; другой отказ не повторяется', async () => {
-    const f = vi.fn().mockResolvedValueOnce(new Response('{"error":"Failed to create Server Terminal on Periphery"}', { status: 500 })).mockResolvedValueOnce(new Response('ok\n__KOMODO_EXIT_CODE:0\n'));
+  it.each([['Failed to create Server Terminal on Periphery', 500], ["Cannot open a terminal: Server 'srv' is not reachable", 409]])('executeTerminal: %s (агент переподключается): один повтор; другой отказ не повторяется', async (error, status) => {
+    const f = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status })).mockResolvedValueOnce(new Response('ok\n__KOMODO_EXIT_CODE:0\n'));
     vi.stubGlobal('fetch', f);
     expect((await keyClient.executeTerminal('srv', 'true')).exitCode).toBe(0);
     expect(f).toHaveBeenCalledTimes(2);

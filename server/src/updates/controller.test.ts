@@ -67,10 +67,13 @@ describe('план', () => {
   it('версия ниже текущей отклоняется даже с confirm_unverified', async () => {
     expect(await code(planController(deps(), { komodo_tag: '2.3.3', confirm_unverified: true }))).toBe('downgrade');
   });
-  it('другая minor (2.4.0) несовместима даже с confirm_unverified; та же minor требует подтверждения', async () => {
-    expect(await code(planController(deps(), { komodo_tag: '2.4.0', confirm_unverified: true }))).toBe('incompatible');
-    expect(await code(planController(deps(), { komodo_tag: '2.4.0' }))).toBe('incompatible');
+  it('непроверенная minor несовместима даже с confirm_unverified; та же minor требует подтверждения', async () => {
+    expect(await code(planController(deps(), { komodo_tag: '2.5.0', confirm_unverified: true }))).toBe('incompatible');
+    expect(await code(planController(deps(), { komodo_tag: '2.5.0' }))).toBe('incompatible');
     expect(await code(planController(deps(), { komodo_tag: '2.3.9' }))).toBe('unverified');
+  });
+  it('2.3.4 -> 2.4.0: проверенный переход на новую minor, дамп снимает km прежней версии', async () => {
+    expect((await planController(deps(), { komodo_tag: '2.4.0' })).komodo).toMatchObject({ from: '2.3.4', verified: true, km_image: requireKomodoCliImage('2.3.4') });
   });
   it('непроверенная версия с флагом: digest обоих образов в плане, шаги опасные, hash стабилен', async () => {
     const p = await planController(deps(), { komodo_tag: 'v2.3.5', confirm_unverified: true });
@@ -359,14 +362,14 @@ describe('periphery серверов', () => {
 
 describe('версии контроллера', () => {
   it('checkVersions: строка controller с доступной версией, проверенность по compat.yaml, одно уведомление', async () => {
-    await checkVersions({ db, registry, log, fetch: fetchStub });
+    await checkVersions({ db, registry, log, fetch: fetchStub, komodoVersion: async () => '2.3.4' });
     const row = db.prepare("SELECT * FROM versions WHERE module = 'controller'").get() as Record<string, unknown>;
     expect(row).toMatchObject({ image: 'ghcr.io/moghtech/komodo-core', current_tag: '2.3.4', available_tag: '2.3.5', available_digest: D('a'), verified: 0, error: null });
-    await checkVersions({ db, registry, log, fetch: fetchStub });
+    await checkVersions({ db, registry, log, fetch: fetchStub, komodoVersion: async () => '2.3.4' });
     expect((db.prepare("SELECT payload FROM notify_queue WHERE kind = 'update.available'").all() as { payload: string }[]).filter((r) => r.payload.includes('"controller"'))).toHaveLength(1);
   });
   it('сбой GitHub: «неизвестно» с ошибкой, прежняя доступная версия остаётся', async () => {
-    await checkVersions({ db, registry, log, fetch: fetchStub });
+    await checkVersions({ db, registry, log, fetch: fetchStub, komodoVersion: async () => '2.3.4' });
     await checkVersions({ db, registry, log, fetch: (async () => new Response('', { status: 500 })) as never });
     expect(db.prepare("SELECT available_tag, error FROM versions WHERE module = 'controller'").get()).toMatchObject({ available_tag: '2.3.5', error: expect.stringContaining('500') });
   });

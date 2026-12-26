@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { Db } from '../db/index.ts';
 import { getSetting } from '../setup/index.ts';
+import { msg } from '../util.ts';
 
 export const COMPAT_FILE = resolve(import.meta.dirname, '../../../installer/compat.yaml');
 export const CONTROLLER_MODULE = 'controller';
@@ -45,18 +46,8 @@ export function requireKomodoCliImage(version: string, c = loadControllerCompat(
 /** Записанная версия Komodo контроллера: после обновления из настройки (её ставит процедура), иначе версия установщика. Фактическую даёт GetVersion. */
 export const controllerKomodoTag = (db: Db): string => getSetting(db, 'controller.komodo_tag') ?? installerKomodoTag();
 
-/**
- * Образ km под фактическую версию Core: GetVersion служебным ключом; если запрос не удался (права ключа на GetVersion не проверены) —
- * записанная версия. Версии нет в compat — Error с причиной.
- */
-export async function resolveKmImage(db: Db, client: { getVersion(): Promise<{ version: string }> }): Promise<{ image: string; version: string; source: 'api' | 'recorded' }> {
-  let version: string;
-  let source: 'api' | 'recorded' = 'api';
-  try {
-    version = stripV((await client.getVersion()).version);
-  } catch {
-    version = controllerKomodoTag(db);
-    source = 'recorded';
-  }
-  return { image: requireKomodoCliImage(version), version, source };
+/** Образ km под фактическую версию Core. Komodo не ответил: отказ, а не догадка (копия всё равно идёт через его терминал). */
+export async function resolveKmImage(client: { getVersion(): Promise<{ version: string }> }): Promise<string> {
+  const { version } = await client.getVersion().catch((e: unknown) => { throw new Error(`Komodo не ответил, версия Core неизвестна: ${msg(e)}`); });
+  return requireKomodoCliImage(version);
 }

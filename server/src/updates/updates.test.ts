@@ -691,7 +691,7 @@ describe('релиз Komodo для контроллера', () => {
   it('current не вида X.Y.Z: самый новый релиз, без NaN', async () => {
     for (const cur of ['2.3', '2.3.4-rc1', 'abc', '']) expect(await latestControllerRelease(list(rel), 'o/r', cur)).toBe('v2.4.0');
   });
-  it('checkController: 2.3.3 -> доступна проверенная 2.3.4; 2.3.4 -> 2.4.0 не проверена; сеть = ошибка', async () => {
+  it('checkController: своя minor, затем новая; проверенность по compat.yaml; сеть = ошибка', async () => {
     const f = (async (url: string) => {
       if (url.includes('/releases?')) return new Response(JSON.stringify(rel));
       if (url.includes('/token')) return new Response(JSON.stringify({ token: 'T' }));
@@ -701,7 +701,7 @@ describe('релиз Komodo для контроллера', () => {
     await checkController({ db, registry, log }, '2.3.3', f);
     expect(row()).toEqual({ available_tag: '2.3.4', verified: 1, error: null });
     await checkController({ db, registry, log }, '2.3.4', f);
-    expect(row()).toEqual({ available_tag: '2.4.0', verified: 0, error: null });
+    expect(row()).toEqual({ available_tag: '2.4.0', verified: 1, error: null });
     expect(await checkController({ db, registry, log }, '2.3.4', (async () => { throw new Error('down'); }) as never)).toEqual({ error: true });
     expect(row()).toMatchObject({ available_tag: '2.4.0', error: expect.stringContaining('down') });
   });
@@ -715,7 +715,7 @@ describe('релиз Komodo для контроллера', () => {
     await checkVersions({ db, registry, log, fetch: f, komodoVersion: async () => 'v2.3.3' });
     expect(row()).toEqual({ current_tag: '2.3.3', available_tag: '2.3.4' });
     await checkVersions({ db, registry, log, fetch: f, komodoVersion: async () => { throw new Error('down'); } });
-    expect(row()).toEqual({ current_tag: '2.3.4', available_tag: '2.4.0' });
+    expect(row()).toEqual({ current_tag: '2.3.3', available_tag: '2.3.4' });
   });
 });
 

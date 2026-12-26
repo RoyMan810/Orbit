@@ -34,8 +34,9 @@ function buildTree(work: string, o: Opts = {}) {
   const put = (p: string, data = 'x') => { mkdirSync(dirname(join(b, p)), { recursive: true }); writeFileSync(join(b, p), data); };
   put('manifest.json', JSON.stringify({ scope: o.scope ?? 'ctl', ...(o.counts === null ? {} : { km_backed_up: o.counts ?? ['2026-12-17T16:46:45Z  INFO [Server]: Backed up 12 items', '2026-12-17T16:46:45Z  INFO [Stack]: Backed up 3 items'] }) }));
   if (o.dump !== false) put('km/20261217T060000/Server.gz');
-  if (o.keys !== false) { put('volumes/komodo.keys/core.key'); put('volumes/komodo.keys/periphery.pub'); }
-  put('files/komodo.config/compose.env', `COMPOSE_KOMODO_IMAGE_TAG="${o.tag ?? TAG}"\nKOMODO_HOST=${o.host ?? 'https://komodo.test'}\nKOMODO_DATABASE_PASSWORD=secret-db\n`);
+  if (o.keys !== false) { put('volumes/komodo.keys/core.key'); put('volumes/komodo.keys/encryption.key'); }
+  put('files/komodo.config/compose.env', `KOMODO_HOST=${o.host ?? 'https://komodo.test'}\nKOMODO_DATABASE_PASSWORD=secret-db\n`);
+  put('files/komodo.config/ferretdb.compose.yaml', `services:\n  core:\n    image: ghcr.io/moghtech/komodo-core:${o.tag ?? TAG}@sha256:x\n`);
   for (const s of ['db-password', 'jwt-secret', 'webhook-secret']) put(`files/komodo.config/secrets/${s}`);
   put('files/orbit.secrets/komodo-service.json');
   put('files/ingress-caddy.ingress/Caddyfile');
@@ -78,18 +79,14 @@ const refusalOf = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => (e
 describe('проверка архива контроллера', () => {
   it('полный архив: ключи, стеки ingress и Gatus по топологии из архива, счётчики km', async () => {
     const info = await inspect();
-    expect(info).toMatchObject({ hasKeys: true, komodoHostMatches: true, komodoVersion: TAG, warnings: [] });
+    expect(info).toMatchObject({ komodoHostMatches: true, komodoVersion: TAG, warnings: [] });
     expect(info.entries).toEqual([
       { role: 'ingress', path: '/opt/orbit/ingress-caddy', name: 'ingress-caddy.ingress' },
       { role: 'monitoring', path: '/opt/orbit/gatus', name: 'monitoring-gatus.monitoring' },
     ]);
     expect(info.kmExpect).toEqual([{ name: 'Server', count: 12 }, { name: 'Stack', count: 3 }]);
   });
-  it('без keys: можно, но предупреждение', async () => {
-    const info = await inspect({ keys: false });
-    expect(info.hasKeys).toBe(false);
-    expect(info.warnings.join(' ')).toMatch(/подключить заново/);
-  });
+  it('без ключа шифрования Komodo: отказ', async () => expect(await refusalOf(inspect({ keys: false }))).toBe('no_komodo_keys'));
   it('другой домен Komodo: предупреждение; без счётчиков km: предупреждение', async () => {
     const info = await inspect({ host: 'https://other.test', counts: null });
     expect(info.komodoHostMatches).toBe(false);
@@ -151,12 +148,11 @@ describe('итог восстановления после перезапуск�
 
   it('ok: журнал, restore.last, каталог со временными данными удалён', async () => {
     write('result.json', JSON.stringify({ state: 'ok', started: 'a', updated: 'b', steps: [{ step: 'down', ok: true, at: 'a' }], error: null }));
-    write('restore.env', 'HAS_KEYS=0\n');
     write('backup-secret', 'открытые секреты');
     expect(await finalizeRestore(db, cfgDir())).toBe(false);
     expect(existsSync(restoreDir(cfgDir()))).toBe(false);
     expect(db.prepare("SELECT status FROM procedures WHERE kind = 'controller.restore'").get()).toEqual({ status: 'succeeded' });
-    expect(JSON.parse((db.prepare("SELECT value FROM settings WHERE key = 'restore.last'").get() as { value: string }).value)).toMatchObject({ state: 'ok', hasKeys: false });
+    expect(JSON.parse((db.prepare("SELECT value FROM settings WHERE key = 'restore.last'").get() as { value: string }).value)).toMatchObject({ state: 'ok' });
   });
   it('running: ничего не удаляется, ждём; failed: в журнале сбой; каталог без итога удаляется', async () => {
     write('result.json', JSON.stringify({ state: 'running', started: 'a', updated: 'b', steps: [], error: null }));
@@ -282,7 +278,7 @@ describe('маршруты мастера', () => {
     const ins = await req('POST', '/api/setup/restore/inspect', { file: FILE, key });
     KEYLOG.push(ins.body);
     expect(ins.statusCode, ins.body).toBe(200);
-    expect(ins.json()).toMatchObject({ hasKeys: true, komodoVersion: TAG });
+    expect(ins.json()).toMatchObject({ komodoVersion: TAG });
     expect(ins.json().replaced.join(' ')).toMatch(/orbit.db/);
     // зашифрованный файл удалён сразу после распаковки; распакованное лежит в каталоге восстановления
     expect(existsSync(join(dir, 'data/transfer', FILE))).toBe(false);
@@ -300,7 +296,7 @@ describe('маршруты мастера', () => {
     expect(cmd).toContain('Restart=on-failure');
     expect(cmd).toContain('systemctl enable --quiet orbit-restore');
     const d = join(dir, 'data/restore');
-    expect(readFileSync(join(d, 'restore.env'), 'utf8')).toContain('HAS_KEYS=1');
+    expect(readFileSync(join(d, 'restore.env'), 'utf8')).toContain('KM_IMAGE=');
     expect(readFileSync(join(d, 'entries.tsv'), 'utf8')).toContain('ingress\t/opt/orbit/ingress-caddy\tingress-caddy.ingress');
     expect(readFileSync(join(d, 'km-expect.txt'), 'utf8')).toBe('Server\t12\nStack\t3\n');
     expect(existsSync(join(d, 'controller-restore.sh'))).toBe(true);

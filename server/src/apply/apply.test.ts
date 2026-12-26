@@ -181,7 +181,7 @@ describe('недоступный сервер и applied', () => {
 
 describe('агент переподключается к Core', () => {
   const step: Step = { id: 'x:stack.remove', server: 'main', stack: 'x', kind: 'stack.remove', summary: 'remove', restarts: [], dangerous: true };
-  const refused = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Cannot send command when Server is unreachable or disabled' }] } as never);
+  const refused = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: "ERROR: Cannot send command: Server 'main' is not reachable" }] } as never);
   it('отклонённая команда повторяется', async () => {
     const { k, run } = setup([step], {});
     k.api.destroyStack.mockRejectedValueOnce(refused()).mockRejectedValueOnce(refused());

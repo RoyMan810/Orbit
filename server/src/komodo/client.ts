@@ -1,4 +1,4 @@
-// Клиент API Komodo 2.3.4 на встроенном fetch (npm-пакет komodo_client не используем, он под GPL).
+// Клиент API Komodo 2.4 (работает и с 2.3) на встроенном fetch (npm-пакет komodo_client не используем, он под GPL).
 // Справочник запросов: https://docs.rs/komodo_client/latest/komodo_client/api/index.html
 import { msg } from '../util.ts';
 
@@ -26,6 +26,14 @@ export class KomodoError extends Error {
     this.body = body;
   }
 }
+
+/** Komodo 2.4 выпускает ключи и служебных пользователей только в первые 15 минут после входа (reauthentication_window_seconds). */
+export const needsRelogin = (e: unknown): boolean => e instanceof KomodoError && e.status === 403 && e.body.includes('Reauthentication required');
+export const RELOGIN = 'Komodo разрешает это действие только в первые 15 минут после входа. Выйдите из Orbit, войдите снова и повторите.';
+
+/** Core отказал, не отправив команду: до следующего опроса он считает сервер недоступным (первый текст у Komodo 2.3, второй у 2.4). */
+const notReachable = (e: unknown): boolean =>
+  (e instanceof UpdateFailedError || e instanceof KomodoError) && /Cannot send command when Server is unreachable|Cannot [a-z ]+: Server '[^']*' is not reachable/.test(e.message);
 
 /** Komodo только по HTTPS (иначе ключи и пароль уйдут открытым текстом); http допустим только на loopback (контроллер, мимо ingress). */
 export function assertHttps(baseUrl: string): void {
@@ -162,7 +170,7 @@ export async function whenConnected<T>(run: () => Promise<T>, intervalMs = 1000,
     try {
       return await run();
     } catch (e) {
-      if (n === 6 || !((e instanceof UpdateFailedError || e instanceof KomodoError) && e.message.includes('Cannot send command when Server is unreachable'))) throw e;
+      if (n === 6 || !notReachable(e)) throw e;
       onRetry?.();
       await new Promise((r) => setTimeout(r, 5 * intervalMs));
     }
@@ -257,7 +265,7 @@ export class KomodoClient {
     return this.call('write', 'CreateVariable', p);
   }
 
-  /** Администратор видит значение секретной Variable, служебный пользователь видит `#########`. */
+  /** Администратор видит значение секретной Variable, служебный пользователь видит решётки (isMasked). */
   getVariable(name: string) {
     return this.call<{ name: string; value: string; is_secret?: boolean }>('read', 'GetVariable', { name });
   }
@@ -423,7 +431,7 @@ export class KomodoClient {
     }, timeoutMs);
     const res = await send().catch(async (e: unknown) => {
       // соединение агента оборвалось до отправки команды (Core сначала создаёт терминал): повтор безопасен
-      if (!(e instanceof KomodoError && e.message.includes('Failed to create Server Terminal on Periphery'))) throw e;
+      if (!notReachable(e) && !(e instanceof KomodoError && e.message.includes('Failed to create Server Terminal on Periphery'))) throw e;
       await new Promise((r) => setTimeout(r, 2000));
       return send();
     });

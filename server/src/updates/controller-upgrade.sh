@@ -13,7 +13,8 @@
 #                              по умолчанию пусто: в прежнем compose меняются только строки образа (так делали версии до 1.0)
 # Итог по шагам: <каталог>/result.json (тот же формат, что у controller-restore.sh). Шаги: dump, komodo, orbit.
 # Сбой шага возвращает прежний compose ТОЛЬКО этого шага; прежние успешные шаги остаются. Повтор безопасен: уже обновлённый шаг только проверяется.
-# Официальной страницы обновления Komodo 2.3.4 нет: процедура = смена image в compose, pull и up -d.
+# Обновление Komodo = смена image в compose, pull и up -d. Возврат на прежнюю minor (2.4 -> 2.3) по заметкам к выпуску 2.4:
+# дамп до обновления в пустую БД и прежние ключи Core и periphery.
 set -uo pipefail
 
 DIR=${1:?каталог обновления}
@@ -77,7 +78,7 @@ oc() { docker compose -p orbit -f "$OC" "$@"; }
 # образ сравнивается целиком: orbit:1.0.0 это подстрока orbit:1.0.0-rc1
 has_image() { awk -v img="$1" '$1 == "image:" && $2 == img { f = 1 } END { exit !f }' "$2"; } # has_image образ файл
 
-# Core: неавторизованный GET /version на 127.0.0.1:9120 (Komodo 2.3.4: 200, text/plain, тело ровно «2.3.4» без v) отдаёт версию,
+# Core: неавторизованный GET /version на 127.0.0.1:9120 (200, text/plain, тело ровно «2.4.0» без v) отдаёт версию,
 # равную ожидаемой (без v), контейнеры core и periphery running и не перезапускаются STABLE секунд. Связь periphery и GetVersion проверяет Orbit после старта.
 containers_state() { docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$@" 2>/dev/null; }
 wait_komodo() { # wait_komodo ожидаемая_версия
@@ -138,22 +139,27 @@ write_result running
 
 # ---------------------------------------------------------------- Komodo Core и periphery
 # Откат шага, всегда заканчивается fail. Метки в SNAP: после обрыва откат повторяется, а не принимает недовосстановленную БД за исправную
+restore_keys() { # ключи кладутся в том через созданный, но не запущенный контейнер
+  dc create core periphery >/dev/null 2>&1 && docker cp "$SNAP/km-keys/." "$(dc ps -aq core | head -n1):/config/keys" >/dev/null 2>&1
+}
+# новая minor меняет БД и ключи необратимо (2.4 шифрует секреты в БД): прежний Core на такой БД запустится, но секретов не прочтёт
+same_minor() { [ "${CORE_VERSION%.*}" = "${FROM_VERSION%.*}" ]; }
 rollback_komodo() {
   touch "$SNAP/komodo-rollback"
   [ ! -e "$KC.prev" ] || mv -f "$KC.prev" "$KC"
   # Если прежний Core здоров, БД не трогалась (или миграция обратима): тома не удаляются.
-  if [ ! -e "$SNAP/komodo-restore" ] && dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then fail komodo "новая версия не прошла проверку, возвращён прежний compose; БД Komodo не трогалась" true; fi
+  if same_minor && [ ! -e "$SNAP/komodo-restore" ] && dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then fail komodo "новая версия не прошла проверку, возвращён прежний compose; БД Komodo не трогалась" true; fi
   # прежний Core нездоров (новый мог мигрировать БД): тома БД удаляются только при наличии дампа с прочитанными счётчиками Backed up
-  if [ -z "$(kmcounts "$SNAP/km-backup.log" 'Backed up')" ] || [ -z "$(ls -A "$SNAP/km-dump" 2>/dev/null)" ]; then
-    fail komodo "нужно ручное восстановление: прежний Core не поднялся, а дампа БД со счётчиками нет; ничего не удалялось, восстановите контроллер из копии pre_update" false
+  if [ -z "$(kmcounts "$SNAP/km-backup.log" 'Backed up')" ] || [ -z "$(ls -A "$SNAP/km-dump" 2>/dev/null)" ] || [ ! -s "$SNAP/km-keys/core.key" ]; then
+    fail komodo "нужно ручное восстановление: прежний Core не поднялся или его БД уже изменена, а дампа БД со счётчиками или ключей нет; ничего не удалялось, восстановите контроллер из копии pre_update" false
   fi
   touch "$SNAP/komodo-restore"; sync
   dc down >/dev/null 2>&1
-  docker volume rm komodo_postgres-data komodo_ferretdb-state >/dev/null 2>&1 # том keys не трогается никогда
-  if dc up -d --wait postgres ferretdb >/dev/null 2>&1 && km restore && dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then
-    fail komodo "новая версия не прошла проверку; прежний compose возвращён, БД Komodo восстановлена из дампа (счётчики сошлись)" true
+  docker volume rm komodo_postgres-data komodo_ferretdb-state >/dev/null 2>&1
+  if dc up -d --wait postgres ferretdb >/dev/null 2>&1 && km restore && restore_keys && dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then
+    fail komodo "новая версия не прошла проверку; прежний compose возвращён, БД Komodo восстановлена из дампа (счётчики сошлись), ключи прежние" true
   fi
-  fail komodo "новая версия не прошла проверку, откат не удался (восстановление дампа не прошло сверку счётчиков или Core не поднялся): восстановите контроллер из копии pre_update" false
+  fail komodo "новая версия не прошла проверку, откат не удался (восстановление дампа не прошло сверку счётчиков, ключи не записаны или Core не поднялся): восстановите контроллер из копии pre_update" false
 }
 komodo_done=0
 # при продолжении завершённый шаг не повторяется: его сбой оставил бы остановленным Orbit
@@ -162,9 +168,12 @@ if [ "$DO_KOMODO" = 1 ] && ! has_step komodo; then
   [ ! -e "$SNAP/komodo-rollback" ] || rollback_komodo
   grep -qF "image: $CORE_IMAGE" "$KC" && grep -qF "image: $PERIPHERY_IMAGE" "$KC" && komodo_done=1
   if [ "$komodo_done" = 0 ]; then
-    # 1. Дамп БД Komodo для отката при миграции (открытым текстом, каталог 700, удаляется после шага)
+    # 1. Дамп БД и ключи Komodo для отката при миграции (открытым текстом, каталог 700, удаляются после шага)
     rm -rf "$SNAP/km-dump"; install -d -m 700 "$SNAP/km-dump"
     km backup && [ -n "$(ls -A "$SNAP/km-dump")" ] || fail dump "km database backup не удался: обновление не начиналось"
+    same_minor || [ -n "$(kmcounts "$SNAP/km-backup.log" 'Backed up')" ] || fail dump "в выводе km нет счётчиков, откат был бы невозможен: обновление не начиналось"
+    rm -rf "$SNAP/km-keys"; install -d -m 700 "$SNAP/km-keys"
+    docker cp "$(dc ps -q core | head -n1):/config/keys/." "$SNAP/km-keys" >/dev/null 2>&1 && [ -s "$SNAP/km-keys/core.key" ] || fail dump "ключи Komodo не скопированы: обновление не начиналось"
     ok_step dump
     # 2. Новый compose; прежний лежит рядом как .prev
     cp -p "$KC" "$KC.prev"
@@ -182,7 +191,7 @@ if [ "$DO_KOMODO" = 1 ] && ! has_step komodo; then
     wait_komodo "$CORE_VERSION" || { [ ! -s "$SNAP/km-backup.log" ] || rollback_komodo; false; } || fail komodo "compose уже содержит новые образы, но Core не прошёл проверку: откат не выполнялся" false
   fi
   ok_step komodo "$([ "$komodo_done" = 1 ] && echo 'уже обновлено')"
-  rm -rf "$SNAP/km-dump"
+  rm -rf "$SNAP/km-dump" "$SNAP/km-keys"
 fi
 
 # ---------------------------------------------------------------- Orbit

@@ -12,7 +12,7 @@ import { addRevision, finishProcedure } from '../journal.ts';
 import { applyBackupToken } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
-import { clearRotated, MASKED, readRoleSecrets, readRegrant, readRotated, recordRotation, syncRoleSecrets, writeRegrant, type Rotated } from '../monitoring/role-secrets.ts';
+import { clearRotated, isMasked, readRoleSecrets, readRegrant, readRotated, recordRotation, syncRoleSecrets, writeRegrant, type Rotated } from '../monitoring/role-secrets.ts';
 import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
 import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
@@ -124,7 +124,7 @@ export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry
       }
     }
   }
-  for (const [k, v] of Object.entries(out)) if (v === MASKED) delete out[k];
+  for (const [k, v] of Object.entries(out)) if (isMasked(v)) delete out[k];
   return out;
 }
 

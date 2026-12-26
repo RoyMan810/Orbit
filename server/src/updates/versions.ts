@@ -9,6 +9,7 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { knownVersions } from '../adoption/version.ts';
 import { appliedTopology } from '../backup/run.ts';
+import { setSetting } from '../setup/index.ts';
 import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, loadControllerCompat } from './controller-compat.ts';
 import { stacksUsing } from './module-update.ts';
 import { currentOf, readLock } from './pins.ts';
@@ -229,6 +230,7 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
   if (!sum.rate_limited) {
     // Komodo могли обновить не через Orbit: записанная версия тогда устарела бы и предложила не тот релиз
     const live = d.komodoVersion ? await d.komodoVersion().then(stripV, () => null) : null;
+    if (live) setSetting(d.db, 'controller.komodo_tag', live); // новый Orbit знает лишь версию своего установщика, а Core мог остаться прежним
     if ((await checkController(d, live ?? controllerKomodoTag(d.db), f)).error) sum.errors++;
   }
   return sum;

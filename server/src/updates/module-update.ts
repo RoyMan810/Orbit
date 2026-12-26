@@ -7,7 +7,7 @@ import { adoptedStacks, OVERRIDE, readAdoptedPins } from '../adoption/stacks.ts'
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
 import { applyLock, runApply } from '../apply/apply.ts';
-import { MASKED, readRoleSecrets } from '../monitoring/role-secrets.ts';
+import { isMasked, readRoleSecrets } from '../monitoring/role-secrets.ts';
 import type { Db } from '../db/index.ts';
 import type { RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
@@ -169,7 +169,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
       const need = d.registry.get(s.module)?.roles[s.role]?.update_secrets ?? [];
       if (!need.length) continue;
       const have = (await readRoleSecrets(d.config.secretsDir, s.server, s.module, s.role)) ?? {};
-      const lack = need.filter((k) => !have[k] || have[k] === MASKED);
+      const lack = need.filter((k) => !have[k] || isMasked(have[k]));
       if (!lack.length) continue;
       // Variable нет вовсе: план администратора файл не заполнит, нужно создать секрет (у принятой установки ADMIN_PASSWORD в Orbit не задаётся: поля формы нет)
       const known = await Promise.resolve().then(() => d.client.listVariables()).then((l) => new Set(l.map((v) => v.name)), () => null);

@@ -3,7 +3,7 @@ import type { AuthHandle } from './auth/index.ts';
 import type { Config } from './config.ts';
 import type { Db } from './db/index.ts';
 import { addRevision, finishProcedure, startProcedure } from './journal.ts';
-import { KomodoClient, KomodoError, type StackApi } from './komodo/client.ts';
+import { KomodoClient, KomodoError, needsRelogin, RELOGIN, type StackApi } from './komodo/client.ts';
 import { msg } from './util.ts';
 
 /** Часть клиента Komodo, нужная экрану серверов; подменяется в тестах. */
@@ -150,6 +150,7 @@ export function registerServers(app: FastifyInstance, config: Config, db: Db, ma
         if (isUnknownOutcome(e)) finishProcedure(db, proc, 'unknown');
         else finishProcedure(db, proc, 'failed', msg(e));
         request.log.warn({ err: msg(e) }, 'создание ключа подключения не удалось');
+        if (needsRelogin(e)) return reply.code(403).send({ error: 'relogin_required', message: RELOGIN });
         return reply.code(502).send({ error: 'komodo_unavailable', message: 'Не удалось создать ключ подключения в Komodo' });
       }
     },

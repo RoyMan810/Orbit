@@ -3,7 +3,7 @@
 # Работает на хосте контроллера отдельным юнитом orbit-restore.service: юнит переживает остановку Core, periphery и Orbit, а после
 # kill или перезагрузки systemd запускает скрипт снова. Обрыв на шагах 1-6: они повторяются с начала (все данные берутся из архива),
 # позже: готовые шаги пропускаются. Запускает Orbit: server/src/setup/controller-restore.ts кладёт скрипт и данные в <каталог>.
-# Использование: controller-restore.sh <каталог>. В каталоге: backup/ (распакованный архив), restore.env (KM_IMAGE, HAS_KEYS),
+# Использование: controller-restore.sh <каталог>. В каталоге: backup/ (распакованный архив), restore.env (KM_IMAGE),
 # km-expect.txt (счётчики km из manifest.json: имя<TAB>число), entries.tsv (роль<TAB>каталог на хосте<TAB>имя в архиве).
 # Итог по шагам пишется в <каталог>/result.json.
 # Сбой на шагах 1-6 (Orbit не тронут): скрипт возвращает состояние установщика (down -v, прежние compose.env и secrets, up -d):
@@ -19,7 +19,7 @@ SRC=$DIR/backup
 RESULT=$DIR/result.json
 # shellcheck disable=SC1091
 . "$DIR/restore.env"
-: "${KM_IMAGE:?}" "${HAS_KEYS:?}"
+: "${KM_IMAGE:?}"
 
 umask 077
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -153,11 +153,9 @@ if ! has_step up; then
 
   # 5. Контейнеры Core и periphery создаются без запуска, ключи кладутся в общий том keys
   dc create core periphery >/dev/null 2>&1 || fail keys "docker compose create не удался"
-  if [ "$HAS_KEYS" = 1 ]; then
-    cid=$(dc ps -aq core | head -n1)
-    [ -n "$cid" ] || fail keys "не найден контейнер core"
-    docker cp "$SRC/volumes/komodo.keys/." "$cid:/config/keys" >/dev/null 2>&1 || fail keys "не удалось записать ключи в том keys"
-  fi
+  cid=$(dc ps -aq core | head -n1)
+  [ -n "$cid" ] || fail keys "не найден контейнер core"
+  docker cp "$SRC/volumes/komodo.keys/." "$cid:/config/keys" >/dev/null 2>&1 || fail keys "не удалось записать ключи в том keys"
   ok_step keys
 
   # 6.

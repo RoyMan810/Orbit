@@ -141,9 +141,7 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
     client = await serviceClient(d);
     expected = expectedLabel(t, d.registry, server);
     if (scope === 'controller') {
-      const km = await resolveKmImage(d.db, client);
-      if (km.source === 'recorded') d.log.warn({ version: km.version }, 'бэкап контроллера: GetVersion не ответил, образ km по записанной версии');
-      built = buildJob(d.db, t, d.registry, server, level, { ...extra, scope, kmImage: km.image });
+      built = buildJob(d.db, t, d.registry, server, level, { ...extra, scope, kmImage: await resolveKmImage(client) });
     }
   } catch (e) {
     if (e instanceof BackupError || e instanceof RenderError) return fail(`Отказ Orbit: ${msg(e)}`, false, 'orbit_refused');
