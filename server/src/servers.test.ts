@@ -83,7 +83,7 @@ describe('POST /api/servers', () => {
     const res = await send('POST', '/api/servers', { name: 'n1' });
     expect(res.statusCode).toBe(403);
     expect(res.json()).toMatchObject({ error: 'relogin_required', message: expect.stringContaining('войдите снова') });
-    expect(listJournal(db).procedures[0].status).toBe('failed');
+    expect(listJournal(db).procedures[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('войдите снова') });
   });
   it('таймаут -> процедура unknown', async () => {
     api.createOnboardingKey.mockRejectedValue(new Error('The operation was aborted due to timeout'));

@@ -148,7 +148,7 @@ export function registerServers(app: FastifyInstance, config: Config, db: Db, ma
         };
       } catch (e) {
         if (isUnknownOutcome(e)) finishProcedure(db, proc, 'unknown');
-        else finishProcedure(db, proc, 'failed', msg(e));
+        else finishProcedure(db, proc, 'failed', needsRelogin(e) ? RELOGIN : msg(e));
         request.log.warn({ err: msg(e) }, 'создание ключа подключения не удалось');
         if (needsRelogin(e)) return reply.code(403).send({ error: 'relogin_required', message: RELOGIN });
         return reply.code(502).send({ error: 'komodo_unavailable', message: 'Не удалось создать ключ подключения в Komodo' });
@@ -186,7 +186,7 @@ export function registerServers(app: FastifyInstance, config: Config, db: Db, ma
         await client.deleteServer(id);
       } catch (e) {
         if (isUnknownOutcome(e)) finishProcedure(db, proc, 'unknown');
-        else finishProcedure(db, proc, 'failed', msg(e));
+        else finishProcedure(db, proc, 'failed', needsRelogin(e) ? RELOGIN : msg(e));
         return reply.code(502).send({ error: 'komodo_unavailable', message: 'Не удалось удалить сервер в Komodo' });
       }
       finishProcedure(db, proc, 'succeeded');
