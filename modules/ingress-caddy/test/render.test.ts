@@ -78,7 +78,7 @@ describe('ingress-caddy', () => {
     const s = caddyfile(t1());
     const denied = ['komodo.example.com', 'orbit.example.com', 'panel.example.com', 'sub.example.com'].filter((d) => block(s, d).includes('@denied'));
     expect(denied).toEqual(['komodo.example.com', 'orbit.example.com']);
-    expect(block(s, 'komodo.example.com')).toMatch(/handle \/ws\/periphery\* \{\n\s+reverse_proxy[\s\S]*?\n\s+handle \{\n\s+@denied not remote_ip 198\.51\.100\.7 203\.0\.113\.11 127\.0\.0\.1 ::1\n\s+respond @denied 403/);
+    expect(block(s, 'komodo.example.com')).toMatch(/handle \/ws\/periphery\* \{\n\s+reverse_proxy[\s\S]*?\n\s+handle \{\n\s+@denied not remote_ip 198\.51\.100\.7 127\.0\.0\.1 ::1\n\s+respond @denied 403/);
     expect(block(s, 'orbit.example.com')).toContain('@denied not remote_ip 198.51.100.7 203.0.113.11\n');
     expect(block(s, 'orbit.example.com')).not.toContain('127.0.0.1 ::1');
     expect(block(s, 'orbit.example.com')).not.toContain('/ws/periphery');

@@ -195,9 +195,8 @@ export function capabilityProvider(placed: PlacedRole[], registry: ModuleRegistr
   );
 }
 
-/** Allow-список сайтов контроллера: адреса администратора и IP серверов топологии (имена хостов пропускаются), без дублей. */
-export function controllerAllow(t: Topology): string[] {
-  if (!t.firewall.admin_allow_from.length) return []; // закрыто для всех: с адреса ноды в интернет выходят и клиенты VPN
+/** Allow-список сайта Orbit: адреса администратора и IP серверов топологии (имена хостов пропускаются), без дублей. */
+function orbitAllow(t: Topology): string[] {
   return [...new Set([...t.firewall.admin_allow_from, ...t.servers.flatMap((s) => (s.address && isIP(s.address) ? [s.address] : []))])];
 }
 
@@ -264,7 +263,9 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
         if (!e.domain_key || !domain) continue;
         // Orbit защищён паролем и 2FA: без списка открыт всем (адрес администратора может меняться); Komodo и admin_only закрыты всегда
         const restricted = !!e.admin_only || (p.moduleId === null && (e.domain_key !== 'controller' || topology.firewall.admin_allow_from.length > 0));
-        const allow = restricted ? controllerAllow(topology) : null;
+        // адреса серверов только у Orbit: с адреса ноды в интернет выходят и клиенты VPN, Komodo и admin_only им не показываем
+        const isOrbit = p.moduleId === null && e.domain_key === 'controller';
+        const allow = !restricted ? null : isOrbit ? orbitAllow(topology) : topology.firewall.admin_allow_from;
         const routes = (e.routes ?? []).flatMap((r) => {
           const te = asList(registry.get(p.moduleId!)?.roles[r.role]?.expose)[0];
           const port = te && exposePort(te, p.server.role_config?.[r.role], topology.modules[p.moduleId!]?.config);

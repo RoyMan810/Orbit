@@ -57,8 +57,14 @@ describe('ingress-nginx: маршруты по путям', () => {
 
 describe('ingress-nginx', () => {
   const t1 = () => withNginx(topologyFixtures.t1());
-  it('allow/deny только у сайтов контроллера, Komodo пускает агентов и loopback', () => {
+  it('allow/deny только у сайтов контроллера, Komodo пускает агентов и loopback, но не адреса серверов', () => {
     const s = site(t1());
+    const komodo = s.split('\nserver {').find((x) => x.includes('server_name komodo.example.com;'))!;
+    const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
+    for (const srv of t1().servers.filter((x) => x.address)) {
+      expect(orbit).toContain(`allow ${srv.address};`);
+      expect(komodo).not.toContain(`allow ${srv.address};`);
+    }
     const blocks = s.split('\nserver {').slice(1);
     const withDeny = blocks.filter((b) => b.includes('deny all;')).map((b) => /server_name (\S+);/.exec(b)?.[1]);
     expect(withDeny).toEqual(['komodo.example.com', 'orbit.example.com']);
