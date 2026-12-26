@@ -99,6 +99,8 @@ describe('шаг 2', () => {
     expect(wiz.loginLocalUser).toHaveBeenCalledWith('https://komodo.test', 'orbit-bootstrap', 'boot-pass', expect.any(String));
     expect(wiz.updateUsername).toHaveBeenCalledWith('https://komodo.test', 'JWT-orbit-bootstrap', 'root');
     expect(wiz.updatePassword).toHaveBeenCalledWith('https://komodo.test', 'JWT-orbit-bootstrap', PASSWORD);
+    // сессия, сменившая пароль, единственная, которую Komodo 2.4 после этого принимает
+    expect(wiz.beginTotpEnrollment).toHaveBeenCalledWith('https://komodo.test', 'JWT-orbit-bootstrap');
     const done = await post('/api/setup/admin/totp', { code: '123456' });
     expect(done.json()).toEqual({ ok: true, recoveryCodes: ['rc1', 'rc2'] });
     expect(client.createApiKeyForServiceUser).toHaveBeenCalledWith({ user_id: 'id-orbit-service', name: 'orbit', expires: 0 });

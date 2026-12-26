@@ -200,8 +200,8 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
           step = 'смена пароля';
           await deps.updatePassword(url, boot.jwt, password);
         }
-        step = 'вход администратором';
-        const res = admin ?? (await deps.loginLocalUser(url, username, password, request.ip));
+        // Komodo 2.4 при смене пароля завершает все сессии, выданные до следующей секунды, кроме сменившей: новый вход сразу получил бы 401
+        const res = admin ?? boot!;
         if (res.type !== 'jwt') {
           // TOTP уже подтверждён прошлой попыткой мастера (сбой или перезапуск дальше по шагу 2): продолжить через relogin
           if (username === getSetting(db, 'setup.admin_username_pending')) return err(reply, 409, 'admin_session_lost', 'Подключение TOTP уже подтверждено. Войдите с кодом TOTP, чтобы завершить шаг.');

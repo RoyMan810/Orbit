@@ -27,7 +27,7 @@ export function Login({ expired = false, onDone }: { expired?: boolean; onDone: 
       setStep('password');
       setPassword('');
       setCode('');
-      return setMessage('Код не принят или время вышло. Введите пароль заново.');
+      return setMessage('Код не принят или время вышло. Введите пароль заново и дождитесь следующего кода: один код дважды не принимается.');
     }
     if (status === 403 && typeof data.message === 'string') {
       // ожидающий вход уже израсходован: снова с пароля
