@@ -2,7 +2,7 @@
 import { join } from 'node:path';
 import { loadRoleSecrets } from '../apply/apply.ts';
 import { hookRunOptions, runHook, type FirewallState, type HookFirewallRule, type RunOptions } from '../hooks/runner.ts';
-import type { StackApi } from '../komodo/client.ts';
+import { READ_TIMEOUT_MS, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { PlanError } from '../plan/plan.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
@@ -43,7 +43,7 @@ export async function observe(d: FirewallDeps, server: string): Promise<{ state:
   const mod = firewallProvider(d.registry);
   if (!mod?.hooks?.discover) return { state: null, error: 'нет модуля-поставщика файрвола с хуком discover' };
   try {
-    const r = await runScript(d.client, d.topology, server, providerScript(d.registry, mod, 'read.sh'), TERMINAL.read);
+    const r = await runScript(d.client, d.topology, server, providerScript(d.registry, mod, 'read.sh'), TERMINAL.read, READ_TIMEOUT_MS);
     if (r.exitCode !== 0) return { state: null, error: `чтение состояния не удалось (код ${r.exitCode ?? 'не получен'}): ${r.lines.slice(-3).join(' ')}` };
     const out = await runHook(
       join(d.registry.dirOf(mod.id), mod.hooks.discover),

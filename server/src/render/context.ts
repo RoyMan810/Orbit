@@ -120,10 +120,10 @@ export const missingDataWarnings = (t: Topology, registry: ModuleRegistry): stri
     return lost.length ? [`Роль ${p.name} на сервере ${p.server.id}: ${lost.join(', ')} не найдены на диске сервера и в копии не войдут. Если такие данные есть, копируйте их своими средствами.`] : [];
   });
 
-/** Роль данных для бэкапа: непустой раздел backup в манифесте роли (ADR 0007). */
 /** Порядок ключей в параметрах формы ничего не значит: иначе экспорт (ключи отсортированы) и импорт меняли бы файлы и команды стеков. */
 const sortKeys = <T>(x: T): T => (Array.isArray(x) ? x.map(sortKeys) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, sortKeys(v)])) : x) as T;
 
+/** Роль данных для бэкапа: непустой раздел backup в манифесте роли (ADR 0007). */
 const hasBackupData = (r: RoleSpec | undefined) => !!r?.backup && !!(r.backup.postgres?.length || r.backup.volumes?.length || r.backup.files?.length);
 
 /** У сервера есть роль включённого модуля с данными для бэкапа сервисов (scope svc). */

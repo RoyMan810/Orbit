@@ -35,6 +35,8 @@ export function assertHttps(baseUrl: string): void {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const TERMINAL_TIMEOUT_MS = 10 * 60_000;
+/** Чтение для экранов: если связь с агентом оборвалась посреди команды, Core не отвечает вовсе, а терминал занят до тайм-аута. */
+export const READ_TIMEOUT_MS = 60_000;
 
 /** fetch без редиректов (иначе ключи и тело с секретами уйдут на чужой адрес) и с таймаутом. */
 export function komodoFetch(url: string, init: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {

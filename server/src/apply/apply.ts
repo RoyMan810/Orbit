@@ -197,6 +197,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const restored = new Set<string>();
   // стеки, у которых новый ingress уже деплоился (до этого DestroyStack нового проекта может не пройти: compose-файла ещё нет)
   const deployedNew = new Set<string>();
+  // шаги, чей перезапуск уже выполнен: повтор отклонённого деплоя не перезапускает службу снова
+  const restarted = new Set<string>();
 
   /**
    * K10: Core ждёт сообщения агента около 10 с, а занятый сервер молчит дольше; операция при этом идёт и заканчивается.
@@ -357,7 +359,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           } catch (e) {
             throw new PlanError(`Не удалось получить состояние серверов перед сменой ingress контроллера (ничего не изменено): ${msg(e)}`);
           }
-          agentsBefore = new Set(list.filter((x) => x.info?.state === 'Ok' && inTopology.has(x.name)).map((x) => x.name));
+          if (!switched.has(s.stack)) agentsBefore = new Set(list.filter((x) => x.info?.state === 'Ok' && inTopology.has(x.name)).map((x) => x.name));
         }
         // без образа нового ingress сайты лежали бы всё время скачивания, а при недоступном реестре до отката
         for (const image of (data.images ?? []) as string[]) {
@@ -365,18 +367,19 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           if (got.exitCode !== 0) throw new PlanError(`Образ нового ingress не скачан (ничего не изменено): ${got.lines.slice(-3).join(' ')}`);
         }
         // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
-        switched.set(s.stack, (await client.getStack(s.stack)).config);
+        if (!switched.has(s.stack)) switched.set(s.stack, (await client.getStack(s.stack)).config); // повтор шага не должен запомнить новую
         await retryLate(() => client.destroyStack(s.stack), onRetry, true);
         await client.updateStack(s.stack, data.config as never);
         return;
       }
       case 'stack.deploy':
         // перезапуск до деплоя: деплой обновляет deployed_contents, и после обрыва между ними план перезапуск бы потерял
-        if (data.restart) await retryLate(() => client.restartStack(s.stack, data.restart as string[]), onRetry);
+        if (data.restart && !restarted.has(s.id)) await retryLate(() => client.restartStack(s.stack, data.restart as string[]), onRetry);
+        restarted.add(s.id);
+        if (switched.has(s.stack)) deployedNew.add(s.stack); // до деплоя: сорванный по тайм-ауту мог поднять контейнер
         await retryLate(() => client.deployStack(s.stack), onRetry, switched.has(s.stack));
         db.prepare('DELETE FROM pending_redeploy WHERE stack = ?').run(s.stack); // передеплой после смены Variables выполнен
         if (switched.has(s.stack)) {
-          deployedNew.add(s.stack);
           await verifySwitch(s);
         }
         else if (data.verify) {
@@ -551,7 +554,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         continue;
       }
       try {
-        await whenConnected(async () => client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll), d.poll?.intervalMs);
+        await whenConnected(async () => client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll), failedBack.length ? 0 : d.poll?.intervalMs);
         restored.push(w.path);
       } catch {
         failedBack.push(w.path);

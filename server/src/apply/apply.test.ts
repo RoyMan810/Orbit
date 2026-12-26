@@ -170,6 +170,12 @@ describe('K12: агент переподключается к Core', () => {
     expect(await run()).toBe('succeeded');
     expect(k.api.destroyStack).toHaveBeenCalledTimes(3);
   });
+  it('деплой отклонён после перезапуска: служба не перезапускается снова', async () => {
+    const { k, run } = setup([{ ...step, id: 'x:stack.deploy', kind: 'stack.deploy', data: { restart: ['a'] } }], {});
+    k.api.deployStack.mockRejectedValueOnce(refused());
+    expect(await run()).toBe('succeeded');
+    expect(k.api.restartStack).toHaveBeenCalledTimes(1);
+  });
   it('сервер не вернулся: определённый отказ', async () => {
     const { k, run } = setup([step], {});
     k.api.destroyStack.mockRejectedValue(refused());
