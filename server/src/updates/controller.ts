@@ -713,7 +713,7 @@ export const peripheryCommand = (tag: string) =>
 
 /**
  * Серверы по одному: скрипт `setup-periphery.py --version` через терминал Komodo. Скрипт перезапускает periphery, терминал при этом закрывается:
- * обрыв (exitCode null или ошибка запроса) ожидаем и сбоем не считается; успех определяется по версии сервера в Komodo после переподключения.
+ * обрыв (exitCode null или ошибка запроса) ожидаем и сбоем не считается, как и ответ, который так и не закрылся; успех определяется по версии сервера в Komodo после переподключения.
  * Недоступный сервер пропускается с предупреждением, остальные обновляются.
  */
 export async function updateServers(d: ControllerDeps, author: string): Promise<{ id: number; done: Promise<ServerOutcome[]> }> {
@@ -735,18 +735,17 @@ export async function updateServers(d: ControllerDeps, author: string): Promise<
         if (!info) { out.push({ server: name, state: 'skipped', detail: 'сервера нет в Komodo' }); continue; }
         if (info.state !== 'Ok') { out.push({ server: name, state: 'skipped', detail: `сервер недоступен (${info.state ?? 'состояние неизвестно'}): обновите позже` }); continue; }
         if (stripV(info.version ?? '') === target) { out.push({ server: name, state: 'current' }); continue; }
-        let exit: number | null = null;
-        try {
-          exit = (await d.client.executeTerminal(name, peripheryCommand(target), 'orbit-periphery-update', 5 * 60_000)).exitCode;
-        } catch { /* терминал закрылся вместе с перезапуском periphery */ }
-        if (exit !== null && exit !== 0) { out.push({ server: name, state: 'failed', detail: `скрипт setup-periphery.py завершился с кодом ${exit}` }); continue; }
-        const deadline = Date.now() + (d.poll?.timeoutMs ?? 5 * 60_000);
+        // ответ терминала может не закрыться после перезапуска periphery: версию опрашиваем сразу, терминал сообщает лишь о сбое скрипта
+        const run: { exit: number | null } = { exit: null };
+        void d.client.executeTerminal(name, peripheryCommand(target), 'orbit-periphery-update', 5 * 60_000).then((r) => { run.exit = r.exitCode; }, () => undefined);
+        const deadline = Date.now() + (d.poll?.timeoutMs ?? 10 * 60_000);
         let ok = false;
-        while (Date.now() < deadline && !ok) {
+        while (Date.now() < deadline && !ok && !run.exit) {
           await sleep(d.poll?.intervalMs ?? 5000);
           const i = (await list().catch(() => new Map<string, { state?: string; version?: string }>())).get(name);
           ok = i?.state === 'Ok' && stripV(i.version ?? '') === target;
         }
+        if (!ok && run.exit) { out.push({ server: name, state: 'failed', detail: `скрипт setup-periphery.py завершился с кодом ${run.exit}` }); continue; }
         out.push(ok ? { server: name, state: 'updated' } : { server: name, state: 'unknown', detail: `версия ${target} в Komodo не подтверждена за отведённое время` });
       }
     } catch (e) {

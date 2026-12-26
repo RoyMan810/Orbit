@@ -329,6 +329,15 @@ describe('periphery серверов', () => {
     expect(proc(id).status).toBe('failed');
     expect(proc(id).error).toContain('n3');
   });
+  it('ответ терминала не закрылся после перезапуска агента: обновление не ждёт его', async () => {
+    servers = [{ name: 'main', info: { state: 'Ok', version: '2.3.4' } }, { name: 'n2', info: { state: 'Ok', version: '2.3.3' } }, { name: 'n4', info: { state: 'Ok', version: '2.3.3' } }];
+    terminal.mockImplementation((name: string) => {
+      servers.find((s) => s.name === name)!.info.version = '2.3.4';
+      return new Promise(() => undefined);
+    });
+    const { done } = await updateServers(deps(), 'admin');
+    expect((await done).map((o) => o.state)).toEqual(['updated', 'skipped', 'updated']) // n3 в Komodo нет;
+  });
   it('версия не подтвердилась: unknown, а не успех; ненулевой код скрипта: failed', async () => {
     servers = [{ name: 'main', info: { state: 'Ok', version: '2.3.4' } }, { name: 'n2', info: { state: 'Ok', version: '2.3.3' } }, { name: 'n3', info: { state: 'Ok', version: '2.3.3' } }];
     terminal.mockImplementation(async (name: string) => (name === 'n3' ? { lines: [], exitCode: 1 } : { lines: [], exitCode: null }));
