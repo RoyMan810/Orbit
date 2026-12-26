@@ -5,7 +5,7 @@
 # backup-run берёт уже скачанный при деплое образ и в реестр не ходит: разовые запуски работают без интернета. Профиль run включается явным запуском сервиса
 x-backup: &backup
   # образ из релиза Orbit, строка с digest в images.lock модуля (orbit_images)
-  image: ghcr.io/royman810/orbit-backup:77f4e4949b44@sha256:0dc21671d731c5c07e36a71a2d641762dfdec86785ec18aaa5bdd385b105900d
+  image: ghcr.io/royman810/orbit-backup:c8593d78fe09@sha256:bdbb31ed347e7b802042dc90c402c2d2825f73b015496789746d363d21ca611d
   init: true
   environment:
     - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}

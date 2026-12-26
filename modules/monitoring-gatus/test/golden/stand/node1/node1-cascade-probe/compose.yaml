@@ -3,7 +3,7 @@
 services:
   probe:
     # Orbit: образ из релиза Orbit, строка с digest в images.lock модуля (orbit_images)
-    image: ghcr.io/royman810/orbit-probe:f27d89f66168@sha256:dbdd721eca9a6aeb6b54391cd699eb5dccd8de5b1a462b3cf098b6b86dfecce7
+    image: ghcr.io/royman810/orbit-probe:2c5f88e4934f@sha256:26361c6723fd251b627e1df7678b827498be9b716d595738f878b3ba04d6b1ec
     container_name: orbit-probe
     restart: unless-stopped
     network_mode: host
