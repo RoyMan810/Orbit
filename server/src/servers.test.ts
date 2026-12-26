@@ -67,7 +67,7 @@ describe('POST /api/servers', () => {
     expect(command).toContain('komodo/v2.3.4/config/periphery.config.toml');
     expect(command).toContain('--core-address https://pub.test --connect-as n1 --onboarding-key ' + SECRET);
     // сервер прежнего контроллера: настройки агента и ключ старого Core отставляются до установки
-    expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeGreaterThan(0);
+    expect(command).toContain('/etc/komodo/keys/core.pub /etc/komodo/keys/core.pq;');
     expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeLessThan(command.indexOf('setup-periphery.py'));
     expect(expiresAt).toBeGreaterThan(Date.now());
     expect(api.createOnboardingKey.mock.calls[0][0].name).toBe('orbit-n1');

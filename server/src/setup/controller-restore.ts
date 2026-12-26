@@ -174,9 +174,9 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   if (!existsSync(join(src, 'files/orbit.secrets'))) refuse('no_orbit_secrets', 'В архиве нет секретов Orbit.');
   const version = compose.match(/^\s*image:\s*\S*\/komodo-core:v?(\d+\.\d+\.\d+)/m)?.[1];
   if (!version) return refuse('no_version', 'В compose архива нет версии Komodo.');
+  if (version !== installed) refuse('komodo_version', `Версия Komodo в архиве (${version}) не совпадает с установленной (${installed}). Установите контроллер той версии Orbit, которой сделана копия.`);
   // без encryption.key Core не запустится: секреты в БД Komodo зашифрованы этим ключом
   if (!existsSync(join(src, 'volumes/komodo.keys/encryption.key'))) refuse('no_komodo_keys', 'В архиве нет ключа шифрования Komodo (том keys, encryption.key): прочитать базу Komodo из копии нельзя.');
-  if (version !== installed) refuse('komodo_version', `Версия Komodo в архиве (${version}) не совпадает с установленной (${installed}). Установите контроллер той версии Orbit, которой сделана копия.`);
   let kmImage: string;
   try {
     kmImage = requireKomodoCliImage(version);

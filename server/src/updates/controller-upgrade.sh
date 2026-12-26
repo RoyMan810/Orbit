@@ -20,6 +20,7 @@ set -uo pipefail
 DIR=${1:?каталог обновления}
 ROOT=${ORBIT_UPGRADE_ROOT:-/opt/orbit}
 SHM=${ORBIT_UPGRADE_SHM:-/dev/shm}
+PERIPHERY=${ORBIT_UPGRADE_PERIPHERY:-/etc/komodo} # PERIPHERY_ROOT_DIRECTORY
 RESULT=$DIR/result.json
 # shellcheck disable=SC1091
 . "$DIR/upgrade.env"
@@ -33,10 +34,12 @@ STEPS=""
 # дамп БД Komodo (открытым текстом) и снимок базы Orbit удаляются вместе с записью итога (write_result), а при обрыве остаются:
 # по ним продолжение делает откат. Снимки лежат вне каталога Orbit: он (uid 10001) не смог бы удалить каталог root
 SNAP=$ROOT/upgrade-tmp
+# метка keep: тома БД уже удалены, а откат не удался. Дамп и ключи остались единственной копией и переезжают в каталог из метки
+drop_snap() { if [ -s "$SNAP/keep" ]; then mv "$SNAP" "$(cat "$SNAP/keep")"; else rm -rf "$SNAP"; fi; }
 RESUME=0
 if [ -e "$DIR/started" ]; then
   # итог уже записан: продолжать нечего
-  if grep -qE '^\{"state":"(ok|failed)"' "$RESULT" 2>/dev/null; then rm -rf "$SNAP"; exit 0; fi
+  if grep -qE '^\{"state":"(ok|failed)"' "$RESULT" 2>/dev/null; then drop_snap; exit 0; fi
   RESUME=1
   STEPS=$(sed -n 's/.*"steps":\[\(.*\)\],"error":.*/\1/p' "$RESULT" 2>/dev/null)
 else
@@ -48,13 +51,14 @@ touch "$DIR/started"
 trap 'exit 143' TERM
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
-clean() { printf %s "$1" | tr -d '"\\\000-\037' | cut -c1-300; }
+clean() { printf %s "$1" | tr -d '"\\\000-\037' | cut -c1-900; }
 write_result() { # write_result state [ошибка]
   local err=null
   [ -z "${2:-}" ] || err="\"$(clean "$2")\""
   # диск полон: прежний итог не затирается пустым; окончательный пишется ещё раз после удаления снимков
-  put_result "$1" "$err" || [ "$1" = running ] || { rm -rf "$SNAP"; put_result "$1" "$err"; }
-  [ "$1" = running ] || rm -rf "$SNAP"
+  if put_result "$1" "$err"; then [ "$1" = running ] || drop_snap; return; fi
+  # единственная копия дампа места ради не удаляется: итог запишет продолжение, оно повторит откат
+  [ "$1" = running ] || [ -s "$SNAP/keep" ] || { rm -rf "$SNAP"; put_result "$1" "$err"; }
 }
 put_result() { # put_result state ошибка_json
   printf '{"state":"%s","started":"%s","updated":"%s","steps":[%s],"error":%s}\n' "$1" "$STARTED" "$(now)" "$STEPS" "$2" >"$RESULT.tmp" &&
@@ -79,8 +83,9 @@ oc() { docker compose -p orbit -f "$OC" "$@"; }
 has_image() { awk -v img="$1" '$1 == "image:" && $2 == img { f = 1 } END { exit !f }' "$2"; } # has_image образ файл
 
 # Core: неавторизованный GET /version на 127.0.0.1:9120 (200, text/plain, тело ровно «2.4.0» без v) отдаёт версию,
-# равную ожидаемой (без v), контейнеры core и periphery running и не перезапускаются STABLE секунд. Связь periphery и GetVersion проверяет Orbit после старта.
-containers_state() { docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$@" 2>/dev/null; }
+# равную ожидаемой (без v), контейнеры core и periphery running, healthy (проверка есть в образах с 2.4: periphery здоров, только когда Core его принял)
+# и не перезапускаются STABLE секунд. GetVersion проверяет Orbit после старта.
+containers_state() { docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}healthy{{end}} {{.RestartCount}}' "$@" 2>/dev/null; }
 wait_komodo() { # wait_komodo ожидаемая_версия
   local i=0 code ids a b want=$1
   while [ "$i" -lt "$WAIT" ]; do
@@ -92,7 +97,7 @@ wait_komodo() { # wait_komodo ожидаемая_версия
         a=$(containers_state $ids); sleep "$STABLE"
         # shellcheck disable=SC2086
         b=$(containers_state $ids)
-        if [ "$a" = "$b" ] && ! grep -qv '^running ' <<<"$b"; then return 0; fi
+        if [ "$a" = "$b" ] && ! grep -qv '^running healthy ' <<<"$b"; then return 0; fi
       fi
     fi
     sleep 2; i=$((i + 2))
@@ -140,6 +145,8 @@ write_result running
 # ---------------------------------------------------------------- Komodo Core и periphery
 # Откат шага, всегда заканчивается fail. Метки в SNAP: после обрыва откат повторяется, а не принимает недовосстановленную БД за исправную
 restore_keys() { # ключи кладутся в том через созданный, но не запущенный контейнер
+  # отпечаток post-quantum ключа Core 2.4 агент хранит вне тома; Core с прежним ключом при новом обновлении создаст другой, и агент его отверг бы
+  rm -f "$PERIPHERY/keys/core.pq"
   dc create core periphery >/dev/null 2>&1 && docker cp "$SNAP/km-keys/." "$(dc ps -aq core | head -n1):/config/keys" >/dev/null 2>&1
 }
 # новая minor меняет БД и ключи необратимо (2.4 шифрует секреты в БД): прежний Core на такой БД запустится, но секретов не прочтёт
@@ -153,13 +160,17 @@ rollback_komodo() {
   if [ -z "$(kmcounts "$SNAP/km-backup.log" 'Backed up')" ] || [ -z "$(ls -A "$SNAP/km-dump" 2>/dev/null)" ] || [ ! -s "$SNAP/km-keys/core.key" ]; then
     fail komodo "нужно ручное восстановление: прежний Core не поднялся или его БД уже изменена, а дампа БД со счётчиками или ключей нет; ничего не удалялось, восстановите контроллер из копии pre_update" false
   fi
-  touch "$SNAP/komodo-restore"; sync
+  kept=$ROOT/komodo-dump-$(date -u +%Y%m%dT%H%M%SZ)
+  touch "$SNAP/komodo-restore"; echo "$kept" >"$SNAP/keep"; sync
   dc down >/dev/null 2>&1
-  docker volume rm komodo_postgres-data komodo_ferretdb-state >/dev/null 2>&1
+  # km пишет поверх: в непустой БД остались бы записи новой версии, а счётчики сошлись бы
+  docker volume rm -f komodo_postgres-data komodo_ferretdb-state >/dev/null 2>&1 ||
+    fail komodo "новая версия не прошла проверку, откат не удался: тома БД не удаляются. Дамп БД и прежние ключи (открытым текстом) сохранены в $kept, порядок ручного отката в installer/README.md" false
   if dc up -d --wait postgres ferretdb >/dev/null 2>&1 && km restore && restore_keys && dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$FROM_VERSION"; then
+    rm -f "$SNAP/keep"
     fail komodo "новая версия не прошла проверку; прежний compose возвращён, БД Komodo восстановлена из дампа (счётчики сошлись), ключи прежние" true
   fi
-  fail komodo "новая версия не прошла проверку, откат не удался (восстановление дампа не прошло сверку счётчиков, ключи не записаны или Core не поднялся): восстановите контроллер из копии pre_update" false
+  fail komodo "новая версия не прошла проверку, откат не удался (дамп не прошёл сверку счётчиков, ключи не записаны или Core не поднялся). Дамп БД и прежние ключи (открытым текстом) сохранены в $kept, порядок ручного отката в installer/README.md" false
 }
 komodo_done=0
 # при продолжении завершённый шаг не повторяется: его сбой оставил бы остановленным Orbit
@@ -179,10 +190,10 @@ if [ "$DO_KOMODO" = 1 ] && ! has_step komodo; then
     cp -p "$KC" "$KC.prev"
     sed "s|^\( *image: \)ghcr.io/moghtech/komodo-core:.*|\1$CORE_IMAGE|; s|^\( *image: \)ghcr.io/moghtech/komodo-periphery:.*|\1$PERIPHERY_IMAGE|" "$KC.prev" >"$KC.next" || fail komodo "не удалось подготовить compose"
     grep -qF "image: $CORE_IMAGE" "$KC.next" && grep -qF "image: $PERIPHERY_IMAGE" "$KC.next" || { rm -f "$KC.next"; fail komodo "в compose нет строк image Core и periphery"; }
+    # pull до замены compose: сбой скачивания или обрыв посреди него ничего не меняет
+    docker compose -p komodo -f "$KC.next" --env-file "$KOMODO/compose.env" pull core periphery >/dev/null 2>&1 || { rm -f "$KC.next"; fail komodo "docker compose pull не удался, прежний compose на месте" true; }
     sync # дамп на диске до замены compose: по нему откатывает продолжение
     mv -f "$KC.next" "$KC"
-    # pull до остановки: сбой скачивания ничего не меняет
-    dc pull core periphery >/dev/null 2>&1 || { mv -f "$KC.prev" "$KC"; fail komodo "docker compose pull не удался, прежний compose возвращён" true; }
     { dc up -d core periphery >/dev/null 2>&1 && wait_komodo "$CORE_VERSION"; } || rollback_komodo
   fi
   if [ "$komodo_done" = 1 ]; then

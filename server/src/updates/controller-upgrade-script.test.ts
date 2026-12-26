@@ -1,6 +1,6 @@
 // Скрипт controller-upgrade.sh с заглушками docker, curl и sleep в PATH: порядок шагов, откат только шага со сбоем, дамп km, повтор.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -29,7 +29,7 @@ case "$*" in
   "cp cid1:/config/keys/."*) [ "\${STUB_NO_KEYS:-0}" = 1 ] || echo OLDKEY >"\${@: -1}/core.key" ;;
   "cp "*":/config/keys") cat "\${2%.}core.key" >"$STUB_KEYS" ;;
   *"{{.Image}}"*) echo "\${STUB_OLD_ID:-}" ;;
-  "inspect"*) echo "running 0" ;;
+  "inspect"*) echo "running \${STUB_HEALTH:-healthy} 0" ;;
   "image inspect"*) echo "$STUB_IMG_ID" ;;
 esac
 exit 0
@@ -68,7 +68,7 @@ function run(env: Record<string, string> = {}, resume = false) {
   if (!resume) rmSync(join(work, 'started'), { force: true });
   const r = spawnSync('bash', [posix(SCRIPT), posix(work)], {
     env: {
-      ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_UPGRADE_ROOT: posix(root), ORBIT_UPGRADE_SHM: posix(dir), WAIT_SECS: '4', STABLE_SECS: '0',
+      ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_UPGRADE_ROOT: posix(root), ORBIT_UPGRADE_SHM: posix(dir), ORBIT_UPGRADE_PERIPHERY: posix(join(dir, 'periphery')), WAIT_SECS: '4', STABLE_SECS: '0',
       STUB_LOG: posix(join(dir, 'docker.log')), STUB_DUMP: posix(join(root, 'upgrade-tmp/km-dump')), STUB_IMG_ID: 'sha256:id1', STUB_KC: posix(KC()), STUB_KEYS: posix(join(dir, 'keys-volume')), STUB_OC: posix(OC()), STUB_DB: posix(join(root, 'orbit/data/orbit.db')), ...env,
     },
     encoding: 'utf8',
@@ -228,7 +228,7 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
     expect(result.state).toBe('failed');
     expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', rolled_back: true });
     expect(result.error).toContain('восстановлена из дампа');
-    expect(log).toContain('volume rm komodo_postgres-data komodo_ferretdb-state');
+    expect(log).toContain('volume rm -f komodo_postgres-data komodo_ferretdb-state');
     expect(readFileSync(join(dir, 'keys-volume'), 'utf8')).toBe('OLDKEY\n'); // прежние ключи возвращены в том
     expect(log).toContain('km database restore');
   });
@@ -236,7 +236,9 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
   describe('новая minor (2.3.4 -> 2.4.0)', () => {
     beforeEach(() => writeFileSync(join(work, 'upgrade.env'), readFileSync(join(work, 'upgrade.env'), 'utf8').replaceAll('2.3.5', '2.4.0')));
 
+    const kept = () => readdirSync(root).filter((n) => n.startsWith('komodo-dump-'));
     it('прежний Core здоров, но БД уже изменена: всегда восстанавливаются дамп и ключи', () => {
+      put(join(dir, 'periphery/keys/core.pq'));
       const { result, log } = run({ STUB_CORE_BAD: '1' });
       expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', ok: false, rolled_back: true });
       expect(result.error).toContain('восстановлена из дампа');
@@ -244,6 +246,20 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
       expect([...order].sort((a, b) => a - b)).toEqual(order);
       expect(readFileSync(KC(), 'utf8')).toContain(CORE_OLD);
       expect(existsSync(join(root, 'upgrade-tmp'))).toBe(false);
+      expect(existsSync(join(dir, 'periphery/keys/core.pq'))).toBe(false); // иначе агент отверг бы Core при повторном обновлении
+      expect(kept()).toEqual([]);
+    });
+    it.each([['тома БД не удалились', { STUB_FAIL: 'volume rm' }], ['дамп не сошёлся', { STUB_RESTORE_STACK: '2' }], ['ключи не записались', { STUB_FAIL: 'create core' }]])('%s: откат не удался, дамп и ключи сохранены, путь в итоге', (_n, env) => {
+      const { result, log } = run({ STUB_CORE_BAD: '1', ...env });
+      expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', ok: false, rolled_back: false });
+      const [name] = kept();
+      expect(result.error).toContain(name);
+      expect(existsSync(join(root, name, 'km-dump/t1.gz'))).toBe(true);
+      expect(existsSync(join(root, name, 'km-keys/core.key'))).toBe(true);
+      if (_n.startsWith('тома')) expect(log).not.toContain('database restore');
+    });
+    it('агент контроллера не принят новым Core (unhealthy): это не успех', () => {
+      expect(run({ STUB_HEALTH: 'unhealthy' }).result.state).toBe('failed');
     });
     it.each([['STUB_NO_COUNTS', 'счётчиков'], ['STUB_NO_KEYS', 'ключи Komodo']])('%s: откатить было бы нечем, обновление не начинается', (stub, text) => {
       const { result, log } = run({ [stub]: '1' });

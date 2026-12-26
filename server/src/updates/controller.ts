@@ -512,7 +512,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('digest_unknown', `Digest образов Komodo ${tag} не получен: ${msg(e)}`);
     }
     komodo = { from, to: { tag, core, periphery }, verified, km_image: kmImage };
-    steps.push({ id: 'komodo', summary: `Komodo Core и periphery контроллера ${from} → ${tag} (образы по digest, БД Komodo не обновляется; дамп БД для отката при миграции). Core и интерфейс Komodo недоступны несколько минут${verified ? '' : `. Версии ${tag} нет в compat.yaml: копия контроллера после обновления будет отказывать, пока версию не добавят (digest образа cli)`}`, dangerous: true });
+    steps.push({ id: 'komodo', summary: `Komodo Core и periphery контроллера ${from} → ${tag} (образы по digest; новая версия сама обновит свою базу, перед этим снимаются дамп и ключи для отката). Всем придётся войти заново. Core и интерфейс Komodo недоступны несколько минут${verified ? '' : `. Версии ${tag} нет в compat.yaml: копия контроллера после обновления будет отказывать, пока версию не добавят (digest образа cli)`}`, dangerous: true });
   }
   let orbit: ControllerPlan['orbit'] = null;
   if (req.orbit_image || req.orbit_release) {

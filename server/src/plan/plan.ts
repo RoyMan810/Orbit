@@ -359,8 +359,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     const stale = deployed === null ? [] : st.files.map((f) => ({ f, file: spec.files.find((x) => x.path === f.path)! })).filter(({ f, file }) =>
       !(f.path !== st.compose_path && file.on_change === 'reload')
       && deployed.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents !== f.contents);
-    // не деплоенному стеку перезапускать нечего: первый запуск не опасен
-    if (deployed === null && !have.running) force = changed = true;
+    // не деплоенному стеку перезапускать нечего: первый запуск не опасен. Сорванный первый запуск оставляет часть служб работающими
+    if (deployed === null && (!have.running || input.unfinished?.includes(st.name))) force = changed = true;
     for (const { f, file } of stale) {
       changed = true;
       if (f.path !== st.compose_path && file.on_change === 'restart' && file.services?.length) file.services.forEach((s) => restartSvc.add(s));

@@ -103,7 +103,10 @@ export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>
         continue;
       }
       try {
-        secrets[key] = (await d.client.getVariable(variableName(r.module, key))).value;
+        const { value } = await d.client.getVariable(variableName(r.module, key));
+        // маску видит и администратор, если Komodo не смог расшифровать значение: в файл она не идёт
+        if (isMasked(value)) throw new Error(`Komodo не отдал значение ${variableName(r.module, key)}: проверьте ключ шифрования Komodo`);
+        secrets[key] = value;
       } catch (e) {
         // Variable ещё нет (до wire): в файл не попадает, следующее применение дополнит
         if (!(e instanceof KomodoError)) throw e;

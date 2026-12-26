@@ -260,7 +260,9 @@ export async function checkController(d: VersionDeps, current: string, f: Fetch 
   let digest: string | null;
   let error: string | null = null;
   try {
-    tag = stripV(await latestControllerRelease(f, c.sources.komodo.github, current));
+    // проверенная версия новее текущей предлагается раньше самого свежего релиза: для непроверенной нет km, и копии контроллера перестали бы делаться
+    const verified = c.verified.map((v) => stripV(String(v.komodo))).filter((v) => isOlder(current, v)).sort(newestFirst)[0];
+    tag = verified ?? stripV(await latestControllerRelease(f, c.sources.komodo.github, current));
     if (isOlder(tag, current)) tag = current;
     digest = tag === current ? '' : await fetchDigest(f, image, tag);
   } catch (e) {

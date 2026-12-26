@@ -84,14 +84,41 @@ sudo ./installer/install.sh --orbit-image <образ>   # или --orbit-image-
 
 | Компонент | Как обновляется | Откат при сбое |
 | --- | --- | --- |
-| Komodo Core и periphery контроллера | новый compose (образы по digest из `installer/compat.yaml`), `pull`, `up -d`; прежний compose сохраняется рядом как `.prev`. Дамп БД Komodo (`km database backup`) делается перед шагом | возврат прежнего compose; если Core уже мигрировал БД, восстанавливается дамп. Проверка: Core отвечает, `core` и `periphery` running и не перезапускались 15 с |
+| Komodo Core и periphery контроллера | новый compose (образы по digest из `installer/compat.yaml`), `pull`, `up -d`; прежний compose сохраняется рядом как `.prev`. Дамп БД Komodo (`km database backup`) и копия ключей делаются перед шагом | возврат прежнего compose; если Core уже изменил БД, а при смене minor (2.3 → 2.4) всегда, восстанавливаются дамп и ключи. Проверка: Core отвечает, `core` и `periphery` running, healthy и не перезапускались 15 с |
 | Orbit | из подписанного релиза (образ по digest, проверка подписи и сумм, новая версия не ниже текущей) или файлом `docker save` на экране «Обновления» (`docker load`, сверка ID и тега; плавающий `latest` отвергается). Файл без подписи принимается только после отдельного опасного подтверждения | прежний compose и снимок `orbit.db` возвращаются, Orbit поднимается снова |
 | Gatus и ingress контроллера | скриптом обновления не обновляются. Их образы закреплены в `images.lock` модулей и меняются обычным планом при релизе Orbit | обычный план |
 | Образ бэкапа | задаёт релиз Orbit (digest в `modules/backup/images.lock`), скачивает обычный план | обычный план |
 
 Скрипт `server/src/updates/controller-upgrade.sh` работает отдельным юнитом `orbit-upgrade.service` на хосте, поэтому переживает перезапуск Core и Orbit. Если скрипт убит или сервер перезагрузился, systemd запускает его снова, и он продолжает с места обрыва: доводит обновление до конца или откатывает его по сохранённым снимкам. Юнит остаётся на хосте и без начатого обновления не запускается. Шаги: `dump`, `komodo`, `orbit`. Итог пишется в `result.json`, Orbit читает его после старта и сообщает в Telegram. Сбой шага возвращает прежний compose только этого шага; уже успешные шаги остаются. Повтор безопасен: уже обновлённый шаг только проверяется. Если итога нет больше часа, исход считается неизвестным, а Orbit не делает откат сам.
 
-Версия Komodo должна быть проверена в `installer/compat.yaml` (сейчас 2.3.4). Непроверенная версия ставится только явным подтверждением. Komodo 2.4 не поддерживается: она меняет шифрование БД и ключи.
+Версия Komodo должна быть проверена в `installer/compat.yaml` (сейчас 2.4.0). Непроверенная версия ставится только явным подтверждением.
+
+### Ручной откат Komodo
+
+Нужен, только если Orbit сообщил, что откат не удался, и назвал каталог `/opt/orbit/komodo-dump-<время>`. В нём дамп БД (`km-dump`) и прежние ключи (`km-keys`) открытым текстом: после отката удалите каталог. Команды выполняются на контроллере от root:
+
+```bash
+DUMP=/opt/orbit/komodo-dump-<время>
+CLI=ghcr.io/moghtech/komodo-cli:2.3.4   # версия Komodo до обновления
+cd /opt/orbit/komodo
+kc() { docker compose -p komodo -f ferretdb.compose.yaml --env-file compose.env "$@"; }
+grep image: ferretdb.compose.yaml       # у core и periphery должна стоять прежняя версия
+
+kc down
+docker volume rm -f komodo_postgres-data komodo_ferretdb-state
+kc up -d --wait postgres ferretdb
+docker run --rm --network komodo_default --env-file <(grep -E '^KOMODO_DATABASE_(USERNAME|PASSWORD)=' compose.env) \
+  -e KOMODO_DATABASE_ADDRESS=ferretdb:27017 -v "$DUMP/km-dump:/backups:ro" "$CLI" km database restore -y
+```
+
+Числа `Restored` должны совпасть с `Backed up` в `$DUMP/km-backup.log`. Если том не удаляется, посмотрите, какой контейнер его держит: `docker ps -a --filter volume=komodo_postgres-data`. Затем верните ключи и запустите Komodo:
+
+```bash
+kc create core periphery
+docker cp "$DUMP/km-keys/." "$(kc ps -aq core):/config/keys"
+rm -f /etc/komodo/keys/core.pq
+kc up -d
+```
 
 **Periphery серверов** обновляется отдельной кнопкой после успеха контроллера: по одному серверу, в терминале Komodo выполняется официальный скрипт `setup-periphery.py` нужной версии. Скрипт качается с `raw.githubusercontent.com`, поэтому серверу нужен к нему доступ. Версию Core контроллер получает от Komodo, а версии релизов проверяются через GitHub, так что контроллеру нужен доступ к GitHub. Серверы в состоянии не `Ok` пропускаются с предупреждением. Обрыв терминала при перезапуске periphery ожидается, успех определяется по версии сервера после переподключения. Эта команда не проверена.
 
@@ -101,7 +128,7 @@ sudo ./installer/install.sh --orbit-image <образ>   # или --orbit-image-
 
 | Компонент | Отклонение | Причина |
 | --- | --- | --- |
-| Komodo | образы postgres, ferretdb, core, periphery закреплены по digest (core и periphery 2.3.4 вместо плавающего `2`) | в официальном файле у postgres и ferretdb тегов нет; безопасность по умолчанию |
+| Komodo | образы postgres, ferretdb, core, periphery закреплены по digest (core и periphery 2.4.0 вместо плавающего `2`) | в официальном файле у postgres и ferretdb тегов нет; безопасность по умолчанию |
 | Komodo | healthcheck у postgres, `depends_on: condition: service_healthy` у ferretdb | без него Core падает при первом старте. Core ждёт ferretdb без условия: у образа ferretdb healthcheck не проверялся |
 | Komodo | `127.0.0.1:9120:9120` вместо `9120:9120` | наружу только через nginx |
 | Komodo | случайные пароль БД, JWT, webhook; `KOMODO_HOST`; `KOMODO_DISABLE_USER_REGISTRATION=true`; `KOMODO_INIT_ADMIN_USERNAME=orbit-bootstrap`; первый сервер = hostname | заглушки официального файла небезопасны; Orbit входит служебной учёткой |

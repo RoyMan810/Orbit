@@ -361,17 +361,18 @@ describe('periphery серверов', () => {
 });
 
 describe('версии контроллера', () => {
+  const newer = (async (url: string, init?: RequestInit) => (url.includes('/releases?') ? new Response(JSON.stringify([{ tag_name: 'v2.4.1' }])) : fetchStub(url, init))) as typeof fetchStub;
   it('checkVersions: строка controller с доступной версией, проверенность по compat.yaml, одно уведомление', async () => {
-    await checkVersions({ db, registry, log, fetch: fetchStub, komodoVersion: async () => '2.3.4' });
+    await checkVersions({ db, registry, log, fetch: newer, komodoVersion: async () => '2.4.0' });
     const row = db.prepare("SELECT * FROM versions WHERE module = 'controller'").get() as Record<string, unknown>;
-    expect(row).toMatchObject({ image: 'ghcr.io/moghtech/komodo-core', current_tag: '2.3.4', available_tag: '2.3.5', available_digest: D('a'), verified: 0, error: null });
-    await checkVersions({ db, registry, log, fetch: fetchStub, komodoVersion: async () => '2.3.4' });
+    expect(row).toMatchObject({ image: 'ghcr.io/moghtech/komodo-core', current_tag: '2.4.0', available_tag: '2.4.1', available_digest: D('a'), verified: 0, error: null });
+    await checkVersions({ db, registry, log, fetch: newer, komodoVersion: async () => '2.4.0' });
     expect((db.prepare("SELECT payload FROM notify_queue WHERE kind = 'update.available'").all() as { payload: string }[]).filter((r) => r.payload.includes('"controller"'))).toHaveLength(1);
   });
   it('сбой GitHub: «неизвестно» с ошибкой, прежняя доступная версия остаётся', async () => {
-    await checkVersions({ db, registry, log, fetch: fetchStub, komodoVersion: async () => '2.3.4' });
+    await checkVersions({ db, registry, log, fetch: newer, komodoVersion: async () => '2.4.0' });
     await checkVersions({ db, registry, log, fetch: (async () => new Response('', { status: 500 })) as never });
-    expect(db.prepare("SELECT available_tag, error FROM versions WHERE module = 'controller'").get()).toMatchObject({ available_tag: '2.3.5', error: expect.stringContaining('500') });
+    expect(db.prepare("SELECT available_tag, error FROM versions WHERE module = 'controller'").get()).toMatchObject({ available_tag: '2.4.1', error: expect.stringContaining('500') });
   });
 });
 
