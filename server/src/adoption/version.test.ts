@@ -163,13 +163,14 @@ describe('закрепление', { timeout: 60_000 }, () => {
   });
 
   it('бот, собранный на сервере, переходит на опубликованный образ той же версии', async () => {
+    host = host.replaceAll('5.3.0', '5.4.0'); // версия из images.lock: digest берётся оттуда, без обращения к реестру
     const r = await run(pinBot);
     expect(r.result, r.error ?? '').toBe('succeeded');
-    expect(r.plan).toMatchObject({ from: { tag: '5.3.0 (собран на сервере)' }, to: { tag: 'v5.3.0', digest: BOT_DIGEST }, verified: true });
+    expect(r.plan).toMatchObject({ from: { tag: '5.4.0 (собран на сервере)' }, to: { tag: 'v5.4.0', digest: BOT_DIGEST }, verified: true });
     expect(r.plan.steps[0]).toMatchObject({ dangerous: true, summary: expect.stringContaining('опубликованным той же версии') });
     expect(r.plan.notes.join()).toContain('docker compose -f docker-compose.local.yml -f docker-compose.override.yml up -d');
     expect(files.get(BOT_DIR)).toContain('build: !reset null');
-    expect(image('remnawave_bot')).toBe(`${BOT}:v5.3.0@${BOT_DIGEST}`);
+    expect(image('remnawave_bot')).toBe(`${BOT}:v5.4.0@${BOT_DIGEST}`);
   });
 
   it.each([

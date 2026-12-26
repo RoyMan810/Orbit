@@ -3,3 +3,4 @@
 remnawave_min: 3.0.0
 verified:
   - {bot: 5.4.0, cabinet: 1.84.0, remnawave_min: 3.0.0}
+  - {bot: 5.3.0, cabinet: 1.83.0, remnawave_min: 3.0.0}
