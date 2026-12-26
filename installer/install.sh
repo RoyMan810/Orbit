@@ -200,7 +200,7 @@ valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo
 
 [ -z "$ORBIT_IMAGE_FILE" ] || [ -r "$ORBIT_IMAGE_FILE" ] || die "не читается --orbit-image-file: $ORBIT_IMAGE_FILE"
 
-# ТЗ 11, CR-52: с бэкендом nftables и UFW контейнеры теряют выход в сеть. Поля нет в старом Docker или демон не отвечает: не отказ
+# С бэкендом nftables и UFW контейнеры теряют выход в сеть. Поля нет в старом Docker или демон не отвечает: не отказ
 # значение бывает с суффиксом (nftables+firewalld)
 if command -v docker >/dev/null && [[ "$(docker info -f '{{.FirewallBackend.Driver}}' 2>/dev/null || true)" == nftables* ]]; then
   die 'Docker работает с бэкендом nftables, он не поддерживается: уберите "firewall-backend": "nftables" из /etc/docker/daemon.json и перезагрузите сервер'
@@ -316,7 +316,7 @@ dck up -d
 
 # ---------------------------------------------------------------- ingress и сертификат
 # nginx и acme.sh контроллера: экземпляр модуля ingress-nginx в /opt/orbit/ingress (проект orbit-ingress).
-# Файлы рендерит образ Orbit по шаблонам модуля (тот же рендер, что у Orbit), после запуска Orbit берёт стек под управление (ТЗ 4.1).
+# Файлы рендерит образ Orbit по шаблонам модуля (тот же рендер, что у Orbit), после запуска Orbit берёт стек под управление.
 if [ "$OWN_INGRESS" = 1 ]; then
   INGRESS="$ROOT/ingress"
   # Метка .orbit-installed: после успешной установки ingress принадлежит Orbit (он берёт стек под управление и добавляет
@@ -327,7 +327,7 @@ if [ "$OWN_INGRESS" = 1 ]; then
   else
     log "Рендер ingress контроллера (модуль ingress-nginx) в $INGRESS"
     mkdir -p "$INGRESS"
-    # nginx и acme M1 жили в проекте orbit (те же имена контейнеров): убираем, иначе имена заняты
+    # nginx и acme прежних версий установщика жили в проекте orbit (те же имена контейнеров): убираем, иначе имена заняты
     for c in orbit-nginx orbit-acme; do
       if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$c" 2>/dev/null || true)" = orbit ]; then docker rm -f "$c" >/dev/null; fi
     done
@@ -368,10 +368,10 @@ log "Запуск Orbit"
 dc up -d orbit
 
 # ---------------------------------------------------------------- Gatus и проба каскада
-# Миграция с M1: Gatus жил в проекте orbit с файлом orbit/gatus/config.yaml
+# Миграция с прежних версий: Gatus жил в проекте orbit с файлом orbit/gatus/config.yaml
 rm -f "$ROOT/orbit/gatus/config.yaml"
 rmdir "$ROOT/orbit/gatus" 2>/dev/null || true
-# Gatus контроллера: экземпляр модуля monitoring-gatus в /opt/orbit/gatus (проект orbit-gatus), роль monitoring (CR-28 п. 8).
+# Gatus контроллера: экземпляр модуля monitoring-gatus в /opt/orbit/gatus (проект orbit-gatus), роль monitoring.
 # Файлы рендерит образ Orbit по шаблонам модуля; Orbit берёт стек под управление так же, как ingress. Метка .orbit-installed: после
 # успешной установки стек принадлежит Orbit, повторный запуск файлы не перерендеривает (иначе пропали бы файлы, которые пишет Orbit).
 GATUS="$ROOT/gatus"
@@ -381,7 +381,7 @@ if [ -e "$GATUS/.orbit-installed" ]; then
 else
   log "Рендер Gatus контроллера (модуль monitoring-gatus) в $GATUS"
   mkdir -p "$GATUS"
-  # M1 ставил Gatus проектом orbit (контейнер orbit-gatus-1): убираем, иначе занят порт веб-интерфейса
+  # Прежние версии ставили Gatus проектом orbit (контейнер orbit-gatus-1): убираем, иначе занят порт веб-интерфейса
   if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' orbit-gatus-1 2>/dev/null || true)" = orbit ]; then docker rm -f orbit-gatus-1 >/dev/null; fi
   # секрет передаётся окружением (-e без значения), а не аргументом: аргументы видны в списке процессов
   ORBIT_HOOK_GATUS="$HOOK_GATUS" docker run --rm --user 0:0 -e ORBIT_HOOK_GATUS -v "$GATUS:/out" "$ORBIT_IMAGE" node server/src/cli/render-controller-gatus.ts \

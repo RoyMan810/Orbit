@@ -9,7 +9,7 @@ const CONNECT_MS = 45_000;
 const SUB_READY_MS = 60_000; // контейнер страницы может ещё стартовать после deploy
 const STARTING = [502, 503, 504];
 const ORBIT_TOKEN_SCOPES = ['nodes:*', 'keygen:read', 'config-profiles:read', 'users:*', 'subscriptions:read', 'system:read', 'internal-squads:read', 'hosts:read'];
-/** Минимум по стенду (С-П3-10); в документации scopes страницы не названы. */
+/** Минимальный набор; в документации scopes страницы не названы. */
 const SUB_TOKEN_SCOPES = ['subscriptions:read', 'subscription-page-configs:read', 'system:read'];
 export const MONITOR_USER = 'monitor';
 const MONITOR_SQUAD = 'orbit-monitor';
@@ -101,9 +101,9 @@ export const install: Handler = async (input, deps) => {
   return ok();
 };
 
-// ---- grant (CR-22)
+// ---- grant
 
-const TOKEN_NAME_MAX = 30; // панель отвечает 400 на имя токена длиннее 30 знаков (стенд M2)
+const TOKEN_NAME_MAX = 30; // панель отвечает 400 на имя токена длиннее 30 знаков
 
 /** `orbit-<модуль>-<роль>`; длинное имя режется с детерминированным хвостом-хешем, чтобы имена разных потребителей не совпали. */
 export function grantTokenName(module: string, role: string): string {
@@ -183,7 +183,7 @@ export const grant: Handler = async (input, deps) => {
   }
 
   // обычный grant (потеря Variable, восстановление панели): прежние свои удаляются после выпуска нового
-  // TODO(не проверено на стенде): панель принимает второй токен с тем же именем
+  // TODO(не проверено): панель принимает второй токен с тем же именем
   const r = await revoke();
   return { status: 'ok', message: `Токен выпущен для ${g.consumer.module}/${g.consumer.role}: ${until}${r.note}`, secret: issued.token, token, revoked: r.revoked };
 };
@@ -231,7 +231,7 @@ export const wire: Handler = async (input, deps) => {
     const patch: Record<string, unknown> = {};
     if (found.name !== name) patch.name = name;
     if (found.address !== address) patch.address = address;
-    if (found.port !== port) patch.port = port; // порт передаём явно (С-П3-6)
+    if (found.port !== port) patch.port = port; // порт передаём явно
     const cur = found.configProfile?.activeConfigProfileUuid;
     if (cur !== profile) patch.configProfile = { activeConfigProfileUuid: profile, activeInbounds: await c.profileInbounds(token, profile) };
     if (!Object.keys(patch).length) return ok(`Нода "${name}" уже настроена`);
@@ -261,9 +261,9 @@ export const wire: Handler = async (input, deps) => {
 
 // ---- health
 
-/** Рабочие конфигурации в Xray JSON подписки: прокси-outbounds с адресом не 0.0.0.0 (заглушка стенда: vless://0000…@0.0.0.0:1, С-П3-9).
+/** Рабочие конфигурации в Xray JSON подписки: прокси-outbounds с адресом не 0.0.0.0 (заглушка панели: vless://0000…@0.0.0.0:1).
  * Смотрим только outbounds[].settings.vnext[].address и settings.servers[].address; dns.servers и др. адреса не считаются.
- * TODO(стенд): формат живого ответа /json (массив конфигураций с outbounds) не проверен. */
+ * TODO(не проверено): формат живого ответа /json (массив конфигураций с outbounds) не проверен. */
 export function hasWorkingConfigs(body: string): boolean | null {
   let json: unknown;
   try {
@@ -343,7 +343,7 @@ export const health: Handler = async (input, deps) => {
         const working = hasWorkingConfigs(r.body);
         if (working === null) return fail(`Подписка ${MONITOR_USER}: ответ не Xray JSON (${b})`);
         if (working) return ok(`Подписка ${MONITOR_USER} содержит рабочие конфигурации (${b})`);
-        // CR-53: без нод подписке нечего отдать, это порядок установки, а не сбой страницы
+        // без нод подписке нечего отдать, это порядок установки, а не сбой страницы
         if (!(await c.listNodes(token)).some((n) => n.isConnected)) return { status: 'degraded', message: `Подписка ${MONITOR_USER} отвечает, но подключённых нод в панели пока нет: рабочих конфигураций не будет до их запуска (${b})` };
         return fail(`Подписка ${MONITOR_USER} отвечает 200, но содержит только заглушки: в панели нужен сквад "${MONITOR_SQUAD}" с inbound нод и хосты для них (${b})`);
       } catch (e) {
@@ -356,7 +356,7 @@ export const health: Handler = async (input, deps) => {
   return ok();
 };
 
-// ---- adopt (ADR 0008): права токена и сопоставление нод; в панель ничего не пишет
+// ---- adopt: права токена и сопоставление нод; в панель ничего не пишет
 
 /** Право и запрос, которым Orbit пользуется на уровне «Наблюдение». */
 const OBSERVE_RIGHTS = [['system:read', '/api/system/metadata'], ['nodes:read', '/api/nodes'], ['config-profiles:read', '/api/config-profiles'], ['users:read', '/api/users?start=0&size=1']] as const;
@@ -431,7 +431,7 @@ export const options: Handler = async (input, deps) => {
     return { status: 'degraded', message: (e as Error).message, options: {} };
   }
   const profiles = await c.listProfiles(token);
-  // service_user: поле связи links[].service_user (CR-28 п. 5), список имён отдаётся при запросе для роли panel
+  // service_user: поле связи links[].service_user, список имён отдаётся при запросе для роли panel
   const base = profiles.map((p) => ({ const: p.uuid, title: p.name }));
   if (input.role !== 'panel') return ok(undefined, { options: { config_profile: base } });
   // сбой списка пользователей не ломает остальные поля: degraded с сообщением, service_user пуст
@@ -461,7 +461,7 @@ function withoutPorts(port: number | [number, number], holes: number[]): (number
   return out.map(([a, b]) => (a === b ? a : [a, b]));
 }
 
-/** ТЗ 11, 8.5: порты inbound ноды из панели (только чтение) и bridge-порты входящих каскадов. Пароль и ключи в вывод не идут. */
+/** Порты inbound ноды из панели (только чтение) и bridge-порты входящих каскадов. Пароль и ключи в вывод не идут. */
 export const firewall: Handler = async (input, deps) => {
   if (input.role !== 'node') return ok(undefined, { firewall: { rules: [] } });
   const ctx = need(input);
@@ -490,7 +490,7 @@ export const firewall: Handler = async (input, deps) => {
     drift.push(...r.drift);
   }
   // каскад: сервер-источник подключается к bridge-порту этого сервера. Bridge-inbound тоже в профиле ноды,
-  // но открыт только ноде-входу (ТЗ 11, 8.5): правило «всем» для его порта не создаётся (стенд M5)
+  // но открыт только ноде-входу: правило «всем» для его порта не создаётся
   const bridges = ctx.links.filter((l) => l.kind === 'cascade' && l.to === input.server);
   const bridgeProto = (l: (typeof bridges)[number]) => (l.outbound === 'hysteria2' ? 'udp' : 'tcp');
   // пара (порт, протокол): 443/tcp клиентов остаётся при bridge 443/udp

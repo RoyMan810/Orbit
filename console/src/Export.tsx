@@ -8,7 +8,7 @@ import { text } from './text.ts';
 const t = text.export;
 const fp = (k: HostKey) => `${k.type} ${k.fingerprint}`;
 
-/** Раздел «Экспорт в Git» (CR-43): в «Настройках» и на шаге мастера. */
+/** Раздел «Экспорт в Git»: в «Настройках» и на шаге мастера. */
 export function ExportSettings({ onKeyChange }: { onKeyChange?: () => void }) {
   const [view, setView] = useState<ExportView | null>(null);
   const [address, setAddress] = useState('');

@@ -115,7 +115,7 @@ describe('remnawave: хук checks', () => {
     expect(sig(c, 'c3.ru-de.credentials')).toMatchObject({ ok: false, message: 'Пользователя cascade нет в панели: сверка учётных данных невозможна' });
   });
 
-  it('hysteria2: auth outbound сверяется с vlessUuid (стенд M5: панель кладёт vlessUuid в auth)', async () => {
+  it('hysteria2: auth outbound сверяется с vlessUuid (панель кладёт vlessUuid в auth)', async () => {
     const hy = (auth: string) => ({ outbounds: [{ protocol: 'hysteria', tag: 'TO', settings: { version: 2, address: '203.0.113.22', port: 10444 }, streamSettings: { network: 'hysteria', hysteriaSettings: { version: 2, auth } } }] });
     const ok = (await setup(hy(UUID), topo({ outbound: 'hysteria2' })).run()).out.checks;
     expect(sig(ok, 'c3.ru-de.credentials')).toMatchObject({ ok: true });

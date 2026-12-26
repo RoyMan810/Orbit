@@ -106,7 +106,7 @@ const applyCtx = {
 };
 
 describe('шаблоны', () => {
-  // стенд 23.12.2026: ufw (Python) при LANGUAGE=ru отвечал по-русски и с LC_ALL=C
+  // ufw (Python) при LANGUAGE=ru отвечал по-русски и с LC_ALL=C
   it.each(['read.sh', 'check.sh.hbs', 'confirm.sh.hbs'])('%s: английский вывод при любой локали сервера', (f) => {
     expect(readFileSync(join(modDir, 'templates', f), 'utf8')).toContain('export LC_ALL=C LANGUAGE=C\n');
   });
@@ -131,7 +131,7 @@ describe('шаблоны', () => {
 });
 
 describe('read.sh', () => {
-  // терминал Komodo — TTY: без --no-pager systemctl запускает less, и его ESC-последовательности ломают заголовки секций (стенд M4)
+  // терминал Komodo — TTY: без --no-pager systemctl запускает less, и его ESC-последовательности ломают заголовки секций
   it('systemctl в stdout вызывается без пейджера', () => {
     const lines = readFileSync(join(modDir, 'templates/read.sh'), 'utf8').split('\n').filter((l) => /systemctl\s/.test(l) && !l.startsWith('#'));
     expect(lines.length).toBeGreaterThan(0);

@@ -3,14 +3,14 @@
 storage:
   type: sqlite
   path: /data/data.db
-# Невалидный файл останавливает проверки и веб до следующего валидного изменения (стенд M5, G5): Orbit проверяет конфигурацию до записи
+# Невалидный файл останавливает проверки и веб до следующего валидного изменения: Orbit проверяет конфигурацию до записи
 skip-invalid-config-update: true
 web:
   address: 127.0.0.1
   port: 8081
 alerting:
   custom:
-    # Секрет приёмника подставляет Gatus из env (${ORBIT_HOOK_GATUS}, стенд M5, G1); в конфигурации его нет
+    # Секрет приёмника подставляет Gatus из env (${ORBIT_HOOK_GATUS}); в конфигурации его нет
     url: "https://orbit.example.com/hooks/gatus/ctl/${ORBIT_HOOK_GATUS}"
     method: POST
     headers:

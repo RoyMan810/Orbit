@@ -13,7 +13,7 @@ describe('ingress-caddy: хук firewall', () => {
     expect(rules([panel, controller], 'acme').sort()).toEqual(['443/tcp any', '80/tcp any']);
     expect(rules([panel], 'custom').sort()).toEqual(['443/tcp any', '80/tcp any']);
   });
-  it('только контроллер с ACME -> 80 и 443 для всех (CR-27)', () => {
+  it('только контроллер с ACME -> 80 и 443 для всех', () => {
     expect(rules([controller], 'acme').sort()).toEqual(['443/tcp any', '80/tcp any']);
   });
   it('только контроллер со своим сертификатом -> 443 для всех, без 80', () => {

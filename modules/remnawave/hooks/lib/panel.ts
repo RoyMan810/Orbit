@@ -1,5 +1,4 @@
-// Клиент API панели Remnawave 3.4.11 для хуков. Формы запросов: docs/m0/stand-results.md, фаза D.
-// Всё, что не подтверждено на стенде, помечено TODO(не проверено).
+// Клиент API панели Remnawave 3.4.11 для хуков. Неподтверждённые формы запросов помечены TODO(не проверено).
 
 export interface Deps {
   fetch: typeof fetch;
@@ -64,7 +63,7 @@ export interface PanelUser {
   subscriptionUrl?: string;
   expireAt?: string | null;
   trafficLimitBytes?: number | null;
-  /** Использованный трафик в 3.x лежит здесь (стенд M5, R4: приходит в ответе by-username). */
+  /** Использованный трафик в 3.x лежит здесь (приходит в ответе by-username). */
   userTraffic?: { usedTrafficBytes?: number | null } | null;
   vlessUuid?: string;
 }
@@ -87,11 +86,11 @@ export class PanelClient {
     return this.deps.fetch(`${base}${path}`, {
       method,
       headers: {
-        // без них панель рвёт соединение (ТЗ 8.2, С-П3-3)
+        // без них панель рвёт соединение
         'X-Forwarded-For': '127.0.0.1',
         'X-Forwarded-Proto': 'https',
         ...(auth && 'token' in auth ? { Authorization: `Bearer ${auth.token}` } : {}),
-        // JWT администратора принимается только с этим заголовком (С-П3-1)
+        // JWT администратора принимается только с этим заголовком
         ...(auth && 'jwt' in auth ? { Authorization: `Bearer ${auth.jwt}`, 'x-remnawave-client-type': 'browser' } : {}),
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
         ...headers,
@@ -164,11 +163,11 @@ export class PanelClient {
     return (json.response ?? json) as T;
   }
 
-  // TODO(не проверено на стенде): форма ответа /api/auth/status; стенд подтвердил только поле isRegisterAllowed
+  // TODO(не проверено): форма ответа /api/auth/status; подтверждено только поле isRegisterAllowed
   authStatus() {
     return this.call<{ isRegisterAllowed?: boolean }>('GET', '/api/auth/status', null);
   }
-  // login {username, password} -> {response: {accessToken}} подтверждён (docs/m2/stand-results.md); TODO(не проверено на стенде): поля тела register взяты из контракта
+  // login {username, password} -> {response: {accessToken}} подтверждён; TODO(не проверено): поля тела register взяты из контракта
   async register(username: string, password: string): Promise<string> {
     return (await this.call<{ accessToken: string }>('POST', '/api/auth/register', null, { username, password })).accessToken;
   }
@@ -179,7 +178,7 @@ export class PanelClient {
   async createToken(jwt: string, p: { name: string; scopes: string[]; expiresInDays: number }): Promise<{ token: string; uuid: string }> {
     return this.call<{ token: string; uuid: string }>('POST', '/api/tokens', { jwt }, p); // R2: ответ несёт uuid
   }
-  /** Токены панели (стенд M3, R2: `response.tokens[]` с uuid и name); только JWT администратора. */
+  /** Токены панели (`response.tokens[]` с uuid и name); только JWT администратора. */
   async listTokens(jwt: string): Promise<{ uuid: string; name: string }[]> {
     return (await this.call<{ tokens: { uuid: string; name: string }[] }>('GET', '/api/tokens', { jwt })).tokens;
   }
@@ -187,7 +186,7 @@ export class PanelClient {
   async deleteToken(jwt: string, uuid: string): Promise<void> {
     await this.call<void>('DELETE', `/api/tokens/${encodeURIComponent(uuid)}`, { jwt });
   }
-  /** true: токен принят; false: 401/403 (отозван, истёк, мало прав). Проверка по /api/system/metadata (нужен system:read, С-П3-10). */
+  /** true: токен принят; false: 401/403 (отозван, истёк, мало прав). Проверка по /api/system/metadata (нужен system:read). */
   async tokenValid(token: string): Promise<boolean> {
     try {
       await this.call('GET', '/api/system/metadata', { token });
@@ -212,7 +211,7 @@ export class PanelClient {
   }
   /** Профили конфигурации: только uuid и имя. Тело профиля (config) содержит закрытые ключи и не читается. */
   async listProfiles(token: string): Promise<{ uuid: string; name: string }[]> {
-    // TODO(не проверено на стенде): форма ответа GET /api/config-profiles ({total, configProfiles}, по контракту 3.4.21)
+    // TODO(не проверено): форма ответа GET /api/config-profiles ({total, configProfiles}, по контракту 3.4.21)
     const r = await this.call<{ configProfiles: { uuid: string; name: string }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name }));
   }
@@ -221,7 +220,7 @@ export class PanelClient {
     const r = await this.call<{ configProfiles: { uuid: string; name: string; config: unknown }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name, config: p.config }));
   }
-  /** Имена пользователей панели (для options), не больше 100 тысяч; complete: false, если в панели их больше. Форма ответа {users, total} подтверждена на стенде (M5, R4). */
+  /** Имена пользователей панели (для options), не больше 100 тысяч; complete: false, если в панели их больше. Форма ответа {users, total} подтверждена. */
   async listUsernames(token: string): Promise<{ names: string[]; complete: boolean }> {
     const out: string[] = [];
     const size = 500;
@@ -235,7 +234,7 @@ export class PanelClient {
     }
     return { names: out, complete: total !== undefined && out.length >= total };
   }
-  /** uuid inbound профиля (ответ /api/config-profiles/inbounds, С-П3-4); rawInbound с секретами отбрасывается сразу. */
+  /** uuid inbound профиля (ответ /api/config-profiles/inbounds); rawInbound с секретами отбрасывается сразу. */
   async profileInbounds(token: string, profileUuid: string): Promise<string[]> {
     const r = await this.call<{ inbounds: { uuid: string; profileUuid: string }[] }>('GET', '/api/config-profiles/inbounds', { token });
     return r.inbounds.filter((i) => i.profileUuid === profileUuid).map((i) => i.uuid);
@@ -248,11 +247,11 @@ export class PanelClient {
   async listHosts(token: string): Promise<string[]> {
     return ((await this.call<{ remark: string }[]>('GET', '/api/hosts', { token })) ?? []).map((h) => h.remark);
   }
-  // TODO(не проверено на стенде): форма ответа GET /api/nodes (ожидается массив), поля uuid/name/address/port/isConnected (по контракту 3.4.21)
+  // TODO(не проверено): форма ответа GET /api/nodes (ожидается массив), поля uuid/name/address/port/isConnected (по контракту 3.4.21)
   async listNodes(token: string): Promise<PanelNode[]> {
     return (await this.call<PanelNode[]>('GET', '/api/nodes', { token })) ?? [];
   }
-  /** port передаётся всегда: без него панель подключается на :443 (С-П3-6). */
+  /** port передаётся всегда: без него панель подключается на :443. */
   createNode(token: string, p: { name: string; address: string; port: number; profileUuid: string; inboundUuids: string[] }) {
     return this.call<PanelNode>('POST', '/api/nodes', { token }, {
       name: p.name,
@@ -261,11 +260,11 @@ export class PanelClient {
       configProfile: { activeConfigProfileUuid: p.profileUuid, activeInbounds: p.inboundUuids },
     });
   }
-  /** Частичное обновление (С-П3-6: PATCH {uuid, port}); TODO(не проверено на стенде): смена name, address и configProfile тем же PATCH. */
+  /** Частичное обновление (PATCH {uuid, port}); TODO(не проверено): смена name, address и configProfile тем же PATCH. */
   updateNode(token: string, uuid: string, patch: Record<string, unknown>) {
     return this.call<PanelNode>('PATCH', '/api/nodes', { token }, { uuid, ...patch });
   }
-  // TODO(не проверено на стенде): DELETE /api/nodes/{uuid}
+  // TODO(не проверено): DELETE /api/nodes/{uuid}
   async deleteNode(token: string, uuid: string): Promise<void> {
     await this.call('DELETE', `/api/nodes/${encodeURIComponent(uuid)}`, { token });
   }
@@ -289,13 +288,13 @@ export class PanelClient {
   setUserSquads(token: string, username: string, squadUuids: string[]) {
     return this.call<PanelUser>('PATCH', '/api/users', { token }, { username, activeInternalSquads: squadUuids });
   }
-  // TODO(не проверено на стенде): GET /api/internal-squads и форма ответа ({internalSquads: [{uuid, name}]}, scope internal-squads:read)
+  // TODO(не проверено): GET /api/internal-squads и форма ответа ({internalSquads: [{uuid, name}]}, scope internal-squads:read)
   async listSquads(token: string): Promise<{ uuid: string; name: string }[]> {
     return (await this.call<{ internalSquads: { uuid: string; name: string }[] }>('GET', '/api/internal-squads', { token })).internalSquads;
   }
 }
 
-/** Подписка по публичному адресу: без User-Agent клиента ответ 403 (С-П3-9). Возвращает код и тело. */
+/** Подписка по публичному адресу: без User-Agent клиента ответ 403. Возвращает код и тело. */
 export async function fetchSubscription(deps: Deps, url: string, userAgent: string): Promise<{ status: number; body: string }> {
   const res = await deps.fetch(url, {
     headers: { 'User-Agent': userAgent, 'X-Forwarded-For': '127.0.0.1', 'X-Forwarded-Proto': 'https' },

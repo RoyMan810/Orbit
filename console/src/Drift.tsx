@@ -10,7 +10,7 @@ const t = text.drift;
 type Data = { servers: ServerDrift[] };
 const when = (d: string) => new Date(d).toLocaleString('ru-RU');
 
-/** Расхождения принятых установок (ТЗ 15): «Принять» меняет запись Orbit, «Вернуть» идёт через план и подтверждение. */
+/** Расхождения принятых установок: «Принять» меняет запись Orbit, «Вернуть» идёт через план и подтверждение. */
 export function Drift({ draft, change }: { draft: Topology; change: (next: Topology, question: string) => Promise<void> }) {
   const [servers, setServers] = useState<ServerDrift[] | null>(null);
   const [busy, setBusy] = useState(false);

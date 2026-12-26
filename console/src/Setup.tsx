@@ -43,7 +43,7 @@ export function Setup() {
   const [relogin, setRelogin] = useState(false);
   const [rlCode, setRlCode] = useState('');
   const [rlTotp, setRlTotp] = useState(false);
-  // первый экран: новая установка или восстановление из бэкапа (ТЗ 14.2); если шаги уже начаты, выбора нет
+  // первый экран: новая установка или восстановление из бэкапа; если шаги уже начаты, выбора нет
   const [mode, setMode] = useState<'new' | 'restore' | null>(null);
 
   async function load() {

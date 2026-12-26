@@ -1,6 +1,6 @@
-# Сайты ingress-nginx на {{server.id}}: проксирование на 127.0.0.1 (R3). Создаётся Orbit.
+# Сайты ingress-nginx на {{server.id}}: проксирование на 127.0.0.1. Создаётся Orbit.
 {{#*inline "acme_http01"}}
-# Порт 80: только проверка домена ACME HTTP-01, остальное закрыто без ответа (ТЗ 11)
+# Порт 80: только проверка домена ACME HTTP-01, остальное закрыто без ответа
 server {
     listen 80 default_server;
 {{#if @root.module.config.ipv6}}
@@ -38,7 +38,7 @@ proxy_set_header X-Forwarded-Host $host;
 proxy_set_header X-Forwarded-Port $server_port;
 proxy_set_header X-Real-IP $remote_addr;
 {{/inline}}
-{{! ТЗ 10, 17: ограничение на общем 443 по адресам; restricted=false: без ограничения; пустой allow у restricted даёт только deny all }}
+{{! Ограничение на общем 443 по адресам; restricted=false: без ограничения; пустой allow у restricted даёт только deny all }}
 {{#*inline "access"}}
 {{#if restricted}}
 {{#each allow}}
@@ -47,7 +47,7 @@ allow {{this}};
 deny all;
 {{/if}}
 {{/inline}}
-{{! Тип сайта выбирает ядро (kind). ws с allow: Komodo, агенты подключаются с любых адресов (M0, С-П11-5) }}
+{{! Тип сайта выбирает ядро (kind). ws с allow: Komodo, агенты подключаются с любых адресов }}
 {{#*inline "http"}}
 {{> access}}
 {{! Приёмники: путь открыт всем и идёт в тот же upstream; allow all перекрывает allow/deny уровня server }}
@@ -84,7 +84,7 @@ allow ::1;
 {{> access}}
 {{#if restricted}}
 # Агенты Komodo приходят с неизвестных заранее адресов и проходят проверку парой ключей;
-# входящий 443 по адресам серверов режет UFW (ТЗ 11)
+# входящий 443 по адресам серверов режет UFW
 location /ws/periphery {
     allow all;
     {{> proxy}}
@@ -113,7 +113,7 @@ server {
 
 # {{module}}/{{role}} ({{kind}})
 {{#if open_paths.length}}
-{{! Секрет приёмника лежит в пути (ТЗ 4.2): в журнале всё после префикса заменяется на ***.
+{{! Секрет приёмника лежит в пути: в журнале всё после префикса заменяется на ***.
     map с именованным захватом: nginx.org/en/docs/http/ngx_http_map_module.html; log_format: nginx.org/en/docs/http/ngx_http_log_module.html }}
 map $request_uri $orbit_log_uri_{{@index}} {
     default $request_uri;

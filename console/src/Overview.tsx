@@ -10,7 +10,7 @@ const t = text.overview;
 /** Проверка, отказ которой видят не все точки: инцидента нет, нужна проверка самой точки. */
 interface SplitCheck { id: string; title: string; observation_warning: boolean; signals: { point: string; state: string }[] }
 
-/** Главная: открытые инциденты, расхождения точек наблюдения (CR-28 п. 2) и предупреждения R8 из валидации черновика. */
+/** Главная: открытые инциденты, расхождения точек наблюдения и предупреждения R8 из валидации черновика. */
 export function Overview() {
   const [open, setOpen] = useState<number | null>(null);
   const [r8, setR8] = useState<Issue[]>([]);

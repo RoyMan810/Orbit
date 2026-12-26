@@ -1,4 +1,4 @@
-// Панель Remnawave в памяти для тестов хуков. Повторяет формы, подтверждённые на стенде M0/M2 (docs/m0/stand-results.md, фаза D):
+// Панель Remnawave в памяти для тестов хуков. Повторяет подтверждённые формы API:
 // без X-Forwarded-* соединение рвётся, JWT администратора принимается только с x-remnawave-client-type: browser.
 import type { Deps } from '../hooks/lib/panel.ts';
 
@@ -60,7 +60,7 @@ export function fakePanel(opts: { base?: string } = {}) {
       if (state.tokenCreateFails) return json(502);
       if (!isJwt || h['x-remnawave-client-type'] !== 'browser') return json(403);
       const b = body as { name?: string; scopes?: string[]; expiresInDays?: number };
-      // как у панели 3.4.11 (проверено на стенде M2): name не длиннее 30 символов
+      // как у панели 3.4.11: name не длиннее 30 символов
       if (!b.name || b.name.length > 30 || !b.scopes || !b.expiresInDays) return json(400);
       const token = `api-${++n}`;
       state.tokens.set(token, b.scopes);
@@ -93,7 +93,7 @@ export function fakePanel(opts: { base?: string } = {}) {
       const denied = needScope('nodes:write');
       if (denied) return denied;
       const b = body as Record<string, unknown>;
-      // как на стенде: без port панель ответит port: null и пойдёт на :443
+      // без port панель ответит port: null и пойдёт на :443
       const node = { uuid: `node-${++n}`, port: null, isConnected: state.connectNodes, ...b, configProfile: { activeConfigProfileUuid: (b.configProfile as { activeConfigProfileUuid: string }).activeConfigProfileUuid } };
       state.nodes.push(node);
       return json(201, node);
@@ -153,7 +153,7 @@ export function fakePanel(opts: { base?: string } = {}) {
     }
     calls.push({ method, path: url.pathname, headers, body });
     if (state.down) throw new TypeError('fetch failed');
-    // панель рвёт соединение без заголовков обратного прокси (ТЗ 8.2)
+    // панель рвёт соединение без заголовков обратного прокси
     if (!headers['x-forwarded-for'] || !headers['x-forwarded-proto']) throw new TypeError('fetch failed: socket hang up');
     const res = handle(method, url.pathname, headers, body, url.search);
     if (state.dropAfterWrite === `${method} ${url.pathname}`) {

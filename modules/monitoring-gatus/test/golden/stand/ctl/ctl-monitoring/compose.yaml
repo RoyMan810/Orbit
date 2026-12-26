@@ -6,7 +6,7 @@ services:
     image: ghcr.io/twin/gatus:stable@sha256:085ed63da963728965d00a3c78aa6167e3bf135218485b893201758e079e8415
     container_name: orbit-gatus
     restart: unless-stopped
-    # Orbit: host-сеть и web.address 127.0.0.1 (R3); проверки идут с адреса сервера
+    # Orbit: host-сеть и web.address 127.0.0.1; проверки идут с адреса сервера
     network_mode: host
     environment:
       - GATUS_CONFIG_PATH=/config
@@ -16,7 +16,7 @@ services:
       - ./config:/config:ro
       - gatus-data:/data
       # Orbit: только bundle хоста файлом (в Ubuntu .pem в /etc/ssl/certs это ссылки в /usr/share/ca-certificates, в контейнере битые):
-      # приёмник Orbit со своим сертификатом частного УЦ. Go читает этот путь первым; не проверено на стенде
+      # приёмник Orbit со своим сертификатом частного УЦ. Go читает этот путь первым; не проверено
       - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
   probe:
     # Orbit: образ из релиза Orbit, строка с digest в images.lock модуля (orbit_images)

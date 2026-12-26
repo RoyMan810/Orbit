@@ -85,10 +85,10 @@ describe('ingress-nginx', () => {
     expect(s).toMatch(/server_name panel\.example\.com;[\s\S]*?client_max_body_size 50m;[\s\S]*?\n}/);
     expect(s.match(/client_max_body_size 50m/g)).toHaveLength(1);
   });
-  it('B1: пустой admin_allow_from: сайты контроллера закрыты (deny all), а не открыты', () => {
+  it('пустой admin_allow_from: сайты контроллера закрыты (deny all), а не открыты', () => {
     const t = t1();
     t.firewall.admin_allow_from = [];
-    t.servers.forEach((s) => delete s.address); // адреса серверов тоже входят в allow (ТЗ 17)
+    t.servers.forEach((s) => delete s.address); // адреса серверов тоже входят в allow
     const blocks = site(t).split('\nserver {').slice(1);
     for (const d of ['komodo.example.com', 'orbit.example.com']) {
       const b = blocks.find((x) => x.includes(`server_name ${d};`))!;
@@ -109,7 +109,7 @@ describe('ingress-nginx', () => {
     expect(s).toMatch(/~\^\(\?<open_prefix>\/hooks\/\)\.\* "\$\{open_prefix\}\*\*\*";/);
     expect(s).not.toMatch(/log_format [^\n]*"\$request"/);
   });
-  it('I9: extra_config не попадает в сайты контроллера; фигурные скобки запрещены схемой', () => {
+  it('extra_config не попадает в сайты контроллера; фигурные скобки запрещены схемой', () => {
     const s = site(withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: { 'orbit.example.com': 'allow all;' } }));
     const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
     expect(orbit.replace(/location \/(hooks|api\/backup)\/ \{[\s\S]*?\n {4}\}/g, '')).not.toContain('allow all');
@@ -127,7 +127,7 @@ describe('ingress-nginx', () => {
     expect(registry.get('ingress-nginx')!.roles.ingress.stack!.reload).toEqual({ host_command: 'sh ./certs.sh reload' });
   });
 
-  it('B4: certs.sh: домены в кавычках внутри файла, образ как у acme в compose, при custom заглушки нет', () => {
+  it('certs.sh: домены в кавычках внутри файла, образ как у acme в compose, при custom заглушки нет', () => {
     const c = certs(cfg('acme_http01', { acme_email: 'a@example.com' }));
     for (const d of ['komodo.example.com', 'orbit.example.com', 'panel.example.com', 'sub.example.com']) expect(c).toContain(`'${d}' `);
     expect(c).toContain('MODE=\'acme_http01\'');
@@ -306,7 +306,7 @@ describe('ingress-nginx: свой сертификат из формы', () => {
   it('без custom_certs pre_deploy прежний', () => {
     expect(renderRole(withNginx(topologyFixtures.t1()), registry, 'main', 'ingress')!.pre_deploy).toBe('sh ./certs.sh prepare');
   });
-  it('смена сертификата: деплой стека и reload без перезапуска ingress (K6)', () => {
+  it('смена сертификата: деплой стека и reload без перезапуска ingress', () => {
     const topo = (fullchain: string, rev: number) =>
       withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: {}, custom_certs: { 'a.example.com': { fullchain, key: { $secret: 'set', rev } } } });
     const first = buildPlan({ topology: topo(chain, 1), applied: null, registry, komodo: { stacks: {}, variables: [] } });

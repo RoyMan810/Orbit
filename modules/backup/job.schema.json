@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "orbit-backup-job",
-  "title": "Задание и итог контейнера бэкапа Orbit (ADR 0007)",
+  "title": "Задание и итог контейнера бэкапа Orbit",
   "description": "Задание передаётся последним аргументом `orbit-backup <mode> <base64 JSON>`. Тома и файлы подключает Orbit ключами `-v` команды `docker compose run`: том `<volume>` в `/backup/volumes/<name>:ro`, файл хоста `<path>` в `/backup/files/<name>:ro` (для restore без `:ro`), каталог `local_dir` в `/archive`. Служебный приватный ключ age (verify, restore) контейнер забирает curl по одноразовой ссылке key_url в /dev/shm; в stdin и команду ключ не передаётся. Последняя строка stdout контейнера: JSON по `#/definitions/result`.",
   "definitions": {
     "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$", "description": "Имя элемента в архиве: <модуль>.<роль>[.<что>]" },

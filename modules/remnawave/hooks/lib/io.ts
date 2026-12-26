@@ -1,4 +1,4 @@
-// Вход и выход хука (ТЗ 7): JSON на stdin и stdout, код 0 (в том числе status fail), 10 «исход неизвестен».
+// Вход и выход хука: JSON на stdin и stdout, код 0 (в том числе status fail), 10 «исход неизвестен».
 import type { HookInput, HookOutput } from '../../../../server/src/hooks/runner.ts';
 import { UnknownOutcomeError } from './panel.ts';
 import type { Deps } from './panel.ts';

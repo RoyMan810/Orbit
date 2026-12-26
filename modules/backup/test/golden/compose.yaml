@@ -1,6 +1,6 @@
 # Бэкап Orbit на main. Создаётся Orbit, правки вручную будут перезаписаны.
 # Файл .env пишет Komodo из environment стека.
-# Постоянный контейнер ничего не делает: Komodo не выкатывает стек, где все сервисы под profiles (стенд M6, S1).
+# Постоянный контейнер ничего не делает: Komodo не выкатывает стек, где все сервисы под profiles.
 # Бэкап, проверка и восстановление запускает Orbit разовым контейнером сервиса backup-run: docker compose run --rm --entrypoint /usr/local/bin/orbit-backup backup-run <режим> <задание>
 # backup-run берёт уже скачанный при деплое образ и в реестр не ходит: разовые запуски работают без интернета. Профиль run включается явным запуском сервиса
 x-backup: &backup
@@ -13,7 +13,7 @@ x-backup: &backup
     - BACKUP_STOP_DURING_BACKUP_LABEL=orbit-backup-never-main
   volumes:
     - /var/run/docker.sock:/var/run/docker.sock
-    # корни хоста (в том числе частного УЦ контроллера): curl забирает ключ и переносит копии по HTTPS контроллера (как у Komodo Core в installer, K1 стенда M5); только bundle файлом
+    # корни хоста (в том числе частного УЦ контроллера): curl забирает ключ и переносит копии по HTTPS контроллера (как у Komodo Core в installer); только bundle файлом
     - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
 services:

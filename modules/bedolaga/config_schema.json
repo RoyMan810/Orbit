@@ -20,7 +20,7 @@
     "run_mode": {
       "enum": ["polling", "webhook"],
       "default": "polling",
-      "description": "BOT_RUN_MODE. polling работает без публичного адреса. webhook требует на домене bot сертификат публичного УЦ (Bedolaga не передаёт свой сертификат в setWebhook, CR-24)"
+      "description": "BOT_RUN_MODE. polling работает без публичного адреса. webhook требует на домене bot сертификат публичного УЦ (Bedolaga не передаёт свой сертификат в setWebhook)"
     },
     "web_api_port": {
       "type": "integer",

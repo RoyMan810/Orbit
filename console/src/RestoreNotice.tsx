@@ -3,8 +3,8 @@ import { api } from './api.ts';
 
 interface Last { at: string; state: 'ok' | 'failed' | 'unknown'; error: string | null; steps: { step: string; ok: boolean; error?: string }[]; hasKeys: boolean; warnings?: string[] }
 
-// Итог восстановления контроллера из бэкапа (ТЗ 14.2): показывается после входа, пока администратор его не закроет.
-// Без ключей Komodo серверы подключаются заново: команда выпускается тем же маршрутом, что на экране «Серверы» (A2).
+// Итог восстановления контроллера из бэкапа: показывается после входа, пока администратор его не закроет.
+// Без ключей Komodo серверы подключаются заново: команда выпускается тем же маршрутом, что на экране «Серверы».
 export function RestoreNotice() {
   const [data, setData] = useState<{ last: Last | null; reconnect: string[] } | null>(null);
   const [commands, setCommands] = useState<Record<string, string>>({});

@@ -1,4 +1,4 @@
-// Файлы релиза для release.yml (ADR 0009). Без зависимостей npm: работает в задаче с правом записи.
+// Файлы релиза для release.yml. Без зависимостей npm: работает в задаче с правом записи.
 // node .github/release.ts check-tag <тег>
 // node .github/release.ts build <каталог> <коммит> <образ@sha256:…>   (в каталоге уже лежит orbit-image-<версия>.tar.gz)
 import { execFileSync } from 'node:child_process';
