@@ -1,8 +1,8 @@
-# Официальный docker-compose.local.yml бота v5.3.0 («на одном сервере с панелью»); отличия: образы по digest вместо build: ., locales и vpn_logo.png из образа,
-# в сеть панели подключён только бот, и только когда панель на этом сервере (иначе бот ходит на домен панели).
+# Официальный docker-compose.local.yml бота v5.4.0 («на одном сервере с панелью»); отличия: образы по digest вместо build: ., locales и vpn_logo.png из образа;
+# бот подключён к сети панели, только когда панель на этом сервере (иначе он ходит на домен панели).
 services:
   postgres:
-    image: postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+    image: postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     container_name: remnawave_bot_db
     restart: unless-stopped
     environment:
@@ -29,19 +29,24 @@ services:
     image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
     container_name: remnawave_bot_redis
     restart: unless-stopped
-    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    command:
+      - sh
+      - -c
+      - exec redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy volatile-lru $${REDIS_PASSWORD:+--requirepass "$$REDIS_PASSWORD"}
     volumes:
       - redis_data:/data
     networks:
       - bot_network
     healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
+      test: ['CMD-SHELL', '[ -z "$$REDIS_PASSWORD" ] || export REDISCLI_AUTH="$$REDIS_PASSWORD"; redis-cli ping | grep -q PONG']
       interval: 30s
       timeout: 10s
       retries: 3
 
   bot:
-    image: ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.3.0@sha256:5b2eeee7ec2e742dbd1b20d66e5a6fb2ee76b3bb6b45d2d2def9644c340b9b7d
+    image: ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.4.0@sha256:285c5d38b277a58afd7ef6c513e1fdcf3655fdeae175e055a16c78e73e04c961
     container_name: remnawave_bot
     restart: unless-stopped
     depends_on:
@@ -76,7 +81,7 @@ services:
       test:
         [
           'CMD-SHELL',
-          'python -c "import requests, os; requests.get(''http://localhost:'' + os.environ.get(''WEB_API_PORT'', ''8080'') + ''/health'', headers={''X-API-Key'': os.environ.get(''WEB_API_DEFAULT_TOKEN'')}, timeout=5) or exit(1)"',
+          'python -c "import requests, os; requests.get(''http://localhost:'' + os.environ.get(''WEB_API_PORT'', ''8080'') + ''/health'', timeout=5) or exit(1)"',
         ]
       interval: 60s
       timeout: 10s

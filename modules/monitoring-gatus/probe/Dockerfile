@@ -1,4 +1,4 @@
-# Проба каскада Orbit (ADR 0006). Базовые образы закреплены по digest.
+# Проба каскада Orbit. Базовые образы закреплены по digest.
 # Node тот же, что в Dockerfile Orbit; бинарь Xray берётся из официального образа (distroless, shell в нём нет).
 # Версия Xray как в ноде Remnawave. 26.12.22 не принимает settings.vnext, а панель 3.4.11 отдаёт VLESS именно так
 FROM ghcr.io/xtls/xray-core:26.11.9@sha256:9812e382e229e9ed63fd179bf1a4e3fe244c12ff3ae4fd8128745d79c87575ab AS xray

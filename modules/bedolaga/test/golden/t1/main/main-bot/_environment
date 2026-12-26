@@ -17,6 +17,8 @@ CABINET_ENABLED=true
 CABINET_URL=https://cabinet.example.com
 CABINET_JWT_SECRET=[[BEDOLAGA_CABINET_JWT_SECRET]]
 CABINET_ALLOWED_ORIGINS=https://cabinet.example.com
-# Встроенный бэкап бота шлёт в Telegram архив с платёжными данными без шифрования: по умолчанию выключен
+# Ingress приходит через шлюз сети Docker (стандартные подсети); без этого все посетители кабинета делят один лимит запросов
+CABINET_TRUSTED_PROXIES=172.16.0.0/12,192.168.0.0/16
+# Встроенный бэкап бота выключен: копии делает Orbit, а отправка в Telegram без пароля архива не работает
 BACKUP_AUTO_ENABLED=false
 BACKUP_SEND_ENABLED=false

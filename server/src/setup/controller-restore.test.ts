@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { Encrypter, generateIdentity, identityToRecipient } from 'age-encryption';
+import { Encrypter, generateX25519Identity, identityToRecipient } from 'age-encryption';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.ts';
 import { installerKomodoTag } from '../updates/controller-compat.ts';
@@ -53,7 +53,7 @@ async function encrypt(work: string, dest: string) {
   const tgz = join(work, 'a.tar.gz');
   const r = spawnSync('tar', ['-czf', 'a.tar.gz', 'backup'], { cwd: work });
   if (r.status !== 0) throw new Error(String(r.stderr));
-  const priv = await generateIdentity();
+  const priv = await generateX25519Identity();
   const e = new Encrypter();
   e.addRecipient(await identityToRecipient(priv));
   writeFileSync(dest, await e.encrypt(readFileSync(tgz)));
@@ -107,7 +107,7 @@ describe('проверка архива контроллера', () => {
     buildTree(work);
     const file = join(dir, FILE);
     await encrypt(work, file);
-    expect(await refusalOf(extractArchive(file, await generateIdentity(), join(dir, 'o1')))).toBe('wrong_key');
+    expect(await refusalOf(extractArchive(file, await generateX25519Identity(), join(dir, 'o1')))).toBe('wrong_key');
     expect(await refusalOf(extractArchive(file, 'not-a-key', join(dir, 'o2')))).toBe('bad_key');
     const typo = 'AGE-SECRET-KEY-1' + 'Q'.repeat(58);
     const e = await extractArchive(file, typo, join(dir, 'o3')).catch((x: unknown) => x as Error);
@@ -343,7 +343,7 @@ describe('маршруты мастера', () => {
     expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(409);
     expect((await req('PUT', '/api/setup/restore/upload?name=main-svc-daily-20261217T060000Z.tar.gz.age', Buffer.from('x'))).statusCode).toBe(422);
     const { key } = await upload();
-    expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key: await generateIdentity() })).json()).toMatchObject({ error: 'wrong_key' });
+    expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key: await generateX25519Identity() })).json()).toMatchObject({ error: 'wrong_key' });
     expect(existsSync(join(dir, 'data/restore/backup'))).toBe(false); // остался только маркер prepared
     // файл остаётся для повторного ввода ключа; с верным ключом проверка проходит
     expect(existsSync(join(dir, 'data/transfer', FILE))).toBe(true);

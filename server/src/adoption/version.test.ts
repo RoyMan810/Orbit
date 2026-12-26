@@ -24,7 +24,7 @@ const PANEL = 'remnawave/backend';
 const BOT = 'ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot';
 const BOT_DIR = '/opt/remnawave-bedolaga-telegram-bot';
 const RUNNING = 'sha256:84019d2af92918b923b37ee5f4d68930be444ae7624f8bb0efa44466eef3f1ac';
-const BOT_DIGEST = 'sha256:5b2eeee7ec2e742dbd1b20d66e5a6fb2ee76b3bb6b45d2d2def9644c340b9b7d';
+const BOT_DIGEST = 'sha256:285c5d38b277a58afd7ef6c513e1fdcf3655fdeae175e055a16c78e73e04c961';
 const NEW = `sha256:${'d'.repeat(64)}`;
 const S = { panel: adoptedStackName('main', 'remnawave'), bot: adoptedStackName('main', 'remnawave-bedolaga-telegram-bot') };
 

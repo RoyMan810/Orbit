@@ -1,8 +1,8 @@
 # Модуль bedolaga
 
-Роли `bot` (бот Telegram Bedolaga, PostgreSQL и Redis одним стеком) и `cabinet` (веб-кабинет). Версии: бот v5.3.0, кабинет 1.83.0 (пара из заметок релизов, `compat.yaml`; панель Remnawave 3.0.0 и новее). Порядок выкатки: панель, grant токена, бот, кабинет (`provides bedolaga.bot` / `requires`).
+Роли `bot` (бот Telegram Bedolaga, PostgreSQL и Redis одним стеком) и `cabinet` (веб-кабинет). Версии: бот v5.4.0, кабинет 1.84.0 (пара из заметок релизов, `compat.yaml`; панель Remnawave 3.0.0 и новее). Порядок выкатки: панель, grant токена, бот, кабинет (`provides bedolaga.bot` / `requires`).
 
-Документация: бот `https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot` (тег v5.3.0, `docker-compose.local.yml` «на одном сервере с панелью»), кабинет `https://github.com/BEDOLAGA-DEV/bedolaga-cabinet`, docs `https://github.com/BEDOLAGA-DEV/docs`.
+Документация: бот `https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot` (тег v5.4.0, `docker-compose.local.yml` «на одном сервере с панелью»), кабинет `https://github.com/BEDOLAGA-DEV/bedolaga-cabinet`, docs `https://github.com/BEDOLAGA-DEV/docs`.
 
 | Роль | Каталог | Проект compose | Порт на хосте |
 |---|---|---|---|
@@ -40,7 +40,7 @@
 | Каталоги `logs`, `data`, `uploads` создаёт `pre_deploy` с владельцем 1000:1000 | образ запускается пользователем `app` (uid 1000), в документации это ручной `chown` |
 | `pg-upgrade-guard.sh` берётся из образа бота (`docker run --entrypoint cat`) в `pre_deploy`, в репозитории его нет | файл под Commons Clause: копировать нельзя |
 | `locales` и `vpn_logo.png` не монтируются | есть в образе |
-| В сеть панели `remnawave-network` подключён только бот, а не бот, postgres и redis | postgres и redis сети панели не нужны; меньше имён в общей сети |
+| `CABINET_TRUSTED_PROXIES=172.16.0.0/12,192.168.0.0/16` | ingress приходит в бот через шлюз сети Docker; без этого все посетители кабинета делят один лимит запросов. Порт бота открыт только на 127.0.0.1, поэтому чужих соединений из этих подсетей нет. Если в Docker заданы свои `default-address-pools`, лимит останется общим |
 | `.env` генерирует Orbit (минимальный набор), `.env.example` не копируется | пустые числовые поля из `.env.example` ломают проверку настроек; inline-комментарии в `.env` недопустимы |
 | `DATABASE_MODE=postgresql` в `.env` (в `environment` compose остаётся `auto`) | явное значение надёжнее |
 | `polling` по умолчанию | работает без публичного адреса |
@@ -69,7 +69,7 @@
 
 Роль `bot` (раздел `backup` манифеста): `pg_dump -Fc` БД `remnawave_bot` (пользователь `remnawave_user`, контейнер `remnawave_bot_db`), каталоги `data` и `uploads` (bind-каталоги в `/opt/bedolaga`, поэтому в `files`, а не `volumes`) и `.env`. Проверка копии: таблица `users` непуста, ревизия из `alembic_version`. При восстановлении останавливается `remnawave_bot`. `migrates_on_start: true`: Alembic мигрирует БД при старте, пути отката нет. Кабинет состояния не хранит.
 
-**Встроенный бэкап бота выключен** (отклонение от `.env.example`, где `BACKUP_AUTO_ENABLED=true` и `BACKUP_SEND_ENABLED=true`): он шлёт в Telegram архив с платёжными данными без шифрования. Включается полем формы `builtin_backup` (по умолчанию `false`), которое выставляет оба параметра. Бэкап Orbit (age) от него не зависит. Отклонение записано здесь и в `config_schema.json` (описание поля).
+**Встроенный бэкап бота выключен** (отклонение от `.env.example`, где `BACKUP_AUTO_ENABLED=true` и `BACKUP_SEND_ENABLED=true`): копии делает и шифрует Orbit. С v5.4.0 бот отправляет архив в Telegram только с паролем (`BACKUP_ARCHIVE_PASSWORD`), без него отправка отменяется.
 
 Что значит `migrates_on_start: true` для отката. Бот мигрирует БД (Alembic) при старте, пути отката нет. Откат бота v5.3.0 на v5.2.1 при ревизии `0143` в БД не стартует (`Can't locate revision identified by '0143'`, перезапуски по кругу при `State.Status = running`). Поэтому откат образа бота возможен только вместе с восстановлением БД из копии `pre_update`. Orbit при сбое выкатки не откатывает эту роль сам: окно остаётся открытым до решения администратора. Для обнаружения такого сбоя health учитывает рост `RestartCount` за минуту, а не только статус контейнера.
 

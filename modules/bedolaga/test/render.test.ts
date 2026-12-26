@@ -86,7 +86,7 @@ describe('bedolaga: требования официальной документ
   it('pre_deploy: каталоги, chown 1000, guard из образа бота (файл не в репозитории)', () => {
     const pd = renderTopology(t1(), registry).servers.main.stacks.find((s) => s.name === 'main-bot')!.pre_deploy;
     expect(pd).toContain('chown -R 1000:1000 logs data uploads');
-    expect(pd).toContain('docker run --rm --entrypoint cat ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.3.0@sha256:');
+    expect(pd).toContain('docker run --rm --entrypoint cat ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot:v5.4.0@sha256:');
     expect(pd).toContain('/app/docker/postgres/pg-upgrade-guard.sh > docker/postgres/.pg-upgrade-guard.sh.new && mv docker/postgres/.pg-upgrade-guard.sh.new docker/postgres/pg-upgrade-guard.sh');
   });
 

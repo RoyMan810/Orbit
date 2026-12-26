@@ -9,7 +9,7 @@ MODE={{sh module.config.cert_mode}}
 ACME_SERVER={{sh module.config.acme_server}}
 ACME_EMAIL={{#if (lookup module.config 'acme_email')}}{{sh (lookup module.config 'acme_email')}}{{else}}''{{/if}}
 # Orbit: тот же образ и digest, что у сервиса acme в compose.yaml
-ACME_IMAGE='ghcr.io/acmesh-official/acme.sh:latest@sha256:d8a64b9bc7e1b830c76d129219d0b52572ee9994ec7d6ddd1508c94b6ba84b1b'
+ACME_IMAGE='ghcr.io/acmesh-official/acme.sh:latest@sha256:bdea869aee4ffb5571692564caf20bab6a1eb656cda8efa0a78d4db3a8b5a395'
 PROJECT=orbit-ingress
 
 ngx() { docker compose -p "$PROJECT" exec -T nginx nginx -c /etc/nginx/orbit/nginx.conf "$@"; }
