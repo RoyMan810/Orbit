@@ -14,7 +14,6 @@ const config = {
   dataDir: ':memory:',
   consoleDir: process.cwd(),
   modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules'),
-  adminAllow: ['198.51.100.7'],
 };
 
 let app: Awaited<ReturnType<typeof buildApp>>;

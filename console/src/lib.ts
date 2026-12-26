@@ -342,6 +342,16 @@ export function setFwPerServer(t: Topology, id: string, patch: FwPerServer): Top
   const per = (t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {};
   return { ...t, firewall: { ...t.firewall, per_server: { ...per, [id]: { ...per[id], ...patch } } } };
 }
+/** Откуда разрешён SSH сервера: выбор сервера, иначе общий, иначе адреса администратора. mode null: ещё не выбрано. */
+export function sshChoice(t: Topology, id: string): { mode: 'list' | 'any' | null; list: string[]; inherited: boolean } {
+  const own = (fwPerServer(t, id).ssh as { allow_from?: string[] } | undefined)?.allow_from;
+  const list = own ?? (t.firewall.ssh as { allow_from?: string[] } | undefined)?.allow_from ?? t.firewall.admin_allow_from;
+  const mode = list.some((a) => /\/0+$/.test(a)) ? 'any' : own || list.length ? 'list' : null;
+  return { mode, list, inherited: !own && list.length > 0 };
+}
+export function setSshAllow(t: Topology, id: string, allow: string[]): Topology {
+  return setFwPerServer(t, id, { ssh: { ...(fwPerServer(t, id).ssh as object | undefined), allow_from: allow } });
+}
 /** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик) и точка из monitoring.points. Связи не трогаются: их правят на экране Каскады. */
 export function removeServer(t: Topology, id: string): Topology {
   const per = { ...((t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {}) };

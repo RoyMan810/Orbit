@@ -278,10 +278,10 @@ describe('validateTopology: ingress, модули, домены, порты', ()
 });
 
 describe('validateTopology: пустой список администратора', () => {
-  it('пустой admin_allow_from при роли controller: ошибка R6', () => {
+  it('пустой admin_allow_from допустим', () => {
     const t = singleServer();
     t.firewall.admin_allow_from = [];
-    expect(check(t)).toMatchObject([{ rule: 'R6', severity: 'error', path: 'firewall.admin_allow_from' }]);
+    expect(check(t)).toEqual([]);
   });
 });
 
@@ -305,9 +305,14 @@ describe('validateTopology: управление файрволом', () => {
   it('нет источников SSH', () => {
     const t = managed();
     t.firewall.admin_allow_from = [];
-    expect(check(t).map((i) => i.path)).toEqual(['firewall.admin_allow_from', 'firewall.per_server.ru1.ssh.allow_from']);
+    expect(check(t)).toMatchObject([{ severity: 'error', path: 'firewall.per_server.ru1.ssh.allow_from' }]);
     t.firewall.per_server!.ru1.ssh = { allow_from: ['192.0.2.1'] };
-    expect(check(t).map((i) => i.path)).toEqual(['firewall.admin_allow_from']);
+    expect(check(t)).toEqual([]);
+  });
+  it('SSH с любого адреса: только предупреждение', () => {
+    const t = managed();
+    t.firewall.per_server!.ru1.ssh = { allow_from: ['0.0.0.0/0'] };
+    expect(check(t)).toMatchObject([{ severity: 'warning', path: 'firewall.per_server.ru1.ssh.allow_from' }]);
   });
   it('порт SSH вне диапазона', () => {
     const t = managed();

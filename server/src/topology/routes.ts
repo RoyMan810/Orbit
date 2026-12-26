@@ -4,7 +4,6 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { KomodoError } from '../komodo/client.ts';
 import type { ClientFactory } from '../servers.ts';
-import { getSetting } from '../setup/index.ts';
 import { controllerOptions, ensureControllerDraft } from './controller.ts';
 import { emptyTopology, parseStoredTopology, storedTopology, type Topology } from './types.ts';
 import { effectiveVersions, type RevisionVersions } from '../updates/pins.ts';
@@ -16,15 +15,11 @@ import { validateTopology } from './validate.ts';
 const DRAFT_ID = 'topology' as const;
 
 export function registerTopology(app: FastifyInstance, config: Config, db: Db, registry: ModuleRegistry, makeClient: ClientFactory) {
-  const adminAllow = (): string[] => {
-    const saved = getSetting(db, 'admin.allow');
-    return saved ? (JSON.parse(saved) as string[]) : config.adminAllow;
-  };
 
   app.get('/api/draft', async () => {
     // ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
-    ensureControllerDraft(db, controllerOptions(config, adminAllow()));
-    const topology = storedTopology(db, DRAFT_ID) ?? emptyTopology(adminAllow());
+    ensureControllerDraft(db, controllerOptions(config));
+    const topology = storedTopology(db, DRAFT_ID) ?? emptyTopology();
     return { topology, issues: validateTopology(topology, registry) };
   });
 
@@ -83,7 +78,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
       target: parseStoredTopology(row.topology),
       versions: JSON.parse(row.versions) as RevisionVersions,
       current: effectiveVersions(db, registry),
-      draft: storedTopology(db, DRAFT_ID) ?? emptyTopology(adminAllow()),
+      draft: storedTopology(db, DRAFT_ID) ?? emptyTopology(),
       applied: storedTopology(db, 'applied'),
       registry,
       variables,

@@ -165,12 +165,15 @@ describe('auth', () => {
     expect(f.mock.calls[0][0]).toBe('https://k.test/auth/login/LoginLocalUser');
     expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ username: 'u', password: 'p' });
   });
-  it('LoginLocalUser: Totp и cookie id из Set-Cookie', async () => {
+  it.each(['id', '__Host-id'])('cookie %s (Komodo 2.3.4 и 2.4.0): берётся из Set-Cookie и уходит обратно как есть', async (name) => {
     const headers = new Headers();
     headers.append('Set-Cookie', 'other=1; Path=/');
-    headers.append('Set-Cookie', 'id=COOKIE123; HttpOnly; Secure; SameSite=Lax; Max-Age=180');
+    headers.append('Set-Cookie', `${name}=COOKIE123; HttpOnly; Secure; SameSite=Lax; Max-Age=180`);
     mockFetch(new Response('{"type":"Totp","data":{}}', { headers }));
-    expect(await loginLocalUser(base, 'u', 'p')).toEqual({ type: 'totp', cookie: 'COOKIE123' });
+    expect(await loginLocalUser(base, 'u', 'p')).toEqual({ type: 'totp', cookie: `${name}=COOKIE123` });
+    const f = mockFetch(new Response('{"jwt":"j2"}'));
+    await completeTotpLogin(base, `${name}=COOKIE123`, '123456');
+    expect(f.mock.calls[0][1].headers).toMatchObject({ Cookie: `${name}=COOKIE123` });
   });
   it('Totp без cookie -> ошибка', async () => {
     mockFetch(new Response('{"type":"Totp","data":{}}'));
@@ -179,7 +182,7 @@ describe('auth', () => {
   it('CompleteTotpLogin шлёт Cookie: id=… и код', async () => {
     // форма ответа Komodo 2.3.4: {jwt}
     const f = mockFetch(new Response('{"jwt":"j2"}'));
-    expect(await completeTotpLogin(base, 'C', '123456')).toBe('j2');
+    expect(await completeTotpLogin(base, 'id=C', '123456')).toBe('j2');
     expect(f.mock.calls[0][1].headers).toMatchObject({ Cookie: 'id=C' });
     expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ code: '123456' });
   });
@@ -200,5 +203,18 @@ describe('parseTerminalStream', () => {
     expect(parseTerminalStream('a\n__KOMODO_EXIT_CODE:\n').exitCode).toBeNull();
     expect(parseTerminalStream('a\n__KOMODO_EXIT_CODE:x1\n').exitCode).toBeNull();
     expect(parseTerminalStream('__KOMODO_EXIT_CODE:-1\n').exitCode).toBe(-1);
+  });
+});
+
+describe('IP клиента при входе', () => {
+  it('X-Forwarded-For в обоих шагах входа', async () => {
+    const f = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ type: 'Jwt', data: { jwt: 'J' } })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ jwt: 'J' })));
+    vi.stubGlobal('fetch', f);
+    await loginLocalUser('https://k.test', 'u', 'p', '203.0.113.7');
+    await completeTotpLogin('https://k.test', 'KID', '1', '203.0.113.7');
+    for (const call of f.mock.calls) expect(call[1].headers['X-Forwarded-For']).toBe('203.0.113.7');
+    vi.unstubAllGlobals();
   });
 });

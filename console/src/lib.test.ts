@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -569,5 +569,17 @@ describe('опрос хода обновления', () => {
     expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, 6)).next).toBe('wait');
     expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, 7))).toEqual({ next: 'done' });
     expect(watchStep({ procedureId: 7, after: 3 }, st(false, null, null)).next).toBe('wait');
+  });
+});
+
+describe('выбор источника SSH', () => {
+  const base: Topology = { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
+  it('по умолчанию не выбрано; список, любой адрес и унаследованное значение; порт сервера сохраняется', () => {
+    expect(sshChoice(base, 'x')).toEqual({ mode: null, list: [], inherited: false });
+    expect(sshChoice({ ...base, firewall: { admin_allow_from: ['192.0.2.1'] } }, 'x')).toEqual({ mode: 'list', list: ['192.0.2.1'], inherited: true });
+    const any = setSshAllow(setFwPerServer(base, 'x', { ssh: { port: 2200 } }), 'x', ['0.0.0.0/0']);
+    expect(sshChoice(any, 'x')).toMatchObject({ mode: 'any', inherited: false });
+    expect(any.firewall.per_server).toEqual({ x: { ssh: { port: 2200, allow_from: ['0.0.0.0/0'] } } });
+    expect(sshChoice(setSshAllow(base, 'x', []), 'x').mode).toBe('list');
   });
 });

@@ -11,7 +11,7 @@ ROOT=${ORBIT_INSTALL_ROOT:-/opt/orbit}
 # В архиве релиза рядом лежит полная ссылка на образ этой версии по digest; в клоне репозитория файла нет
 IMAGE_REF="$SCRIPT_DIR/orbit-image.ref"
 
-ORBIT_DOMAIN="" KOMODO_DOMAIN="" ADMIN_ALLOW="" ACME_EMAIL="" TLS_CERT="" TLS_KEY="" TLS_CA="" ACME_STAGING="" ORBIT_IMAGE_FILE="" ORBIT_IMAGE=""
+ORBIT_DOMAIN="" KOMODO_DOMAIN="" ACME_EMAIL="" TLS_CERT="" TLS_KEY="" TLS_CA="" ACME_STAGING="" ORBIT_IMAGE_FILE="" ORBIT_IMAGE=""
 
 log() { printf '==> %s\n' "$*"; }
 die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
@@ -21,7 +21,6 @@ usage() {
 Использование: install.sh [параметры]
   --orbit-domain <домен>    домен Orbit
   --komodo-domain <домен>   домен Komodo
-  --admin-allow <список>    адреса администратора (IP/CIDR через запятую)
   --acme-email <email>      выпуск сертификата Let's Encrypt (HTTP-01)
   --acme-staging            выпуск на staging Let's Encrypt (проверка на VPS; сертификат не доверенный)
   --tls-cert <файл> --tls-key <файл>   свой сертификат и ключ (PEM) вместо ACME
@@ -36,7 +35,6 @@ while [ $# -gt 0 ]; do
   case $1 in
     --orbit-domain) ORBIT_DOMAIN=${2:?}; shift 2 ;;
     --komodo-domain) KOMODO_DOMAIN=${2:?}; shift 2 ;;
-    --admin-allow) ADMIN_ALLOW=${2:?}; shift 2 ;;
     --acme-email) ACME_EMAIL=${2:?}; shift 2 ;;
     --acme-staging) ACME_STAGING=1; shift ;;
     --tls-cert) TLS_CERT=${2:?}; shift 2 ;;
@@ -150,12 +148,6 @@ render() { # render шаблон -> stdout; все @@KEY@@ должны быть
   printf '%s\n' "$out"
 }
 
-allow_lines() {
-  local item items
-  IFS=',' read -ra items <<<"$ADMIN_ALLOW"
-  for item in "${items[@]}"; do printf '    allow %s;\n' "$item"; done
-}
-
 dc() { docker compose -p orbit -f "$ROOT/orbit/compose.yaml" "$@"; }
 
 print_snippet() {
@@ -190,11 +182,9 @@ if [ -z "$INSTALLED" ] && [ -z "$ORBIT_IMAGE" ] && [ -z "$ORBIT_IMAGE_FILE" ]; t
 fi
 ask ORBIT_DOMAIN "Домен Orbit"
 ask KOMODO_DOMAIN "Домен Komodo"
-ask ADMIN_ALLOW "Адреса администратора (IP/CIDR через запятую)"
 valid_domain "$ORBIT_DOMAIN" || die "некорректный домен Orbit: $ORBIT_DOMAIN"
 valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo: $KOMODO_DOMAIN"
 [ "$ORBIT_DOMAIN" != "$KOMODO_DOMAIN" ] || die "домены Orbit и Komodo должны различаться"
-[[ $ADMIN_ALLOW =~ ^[0-9a-fA-F:./,]+$ ]] || die "некорректный список --admin-allow: $ADMIN_ALLOW"
 [ -z "$ORBIT_IMAGE" ] || [[ $ORBIT_IMAGE =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "некорректный образ: $ORBIT_IMAGE"
 [ -z "$ACME_EMAIL" ] || [[ $ACME_EMAIL =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "некорректный --acme-email: $ACME_EMAIL"
 
@@ -282,11 +272,10 @@ SERVER_NAME=$(server_name)
 ACME_SERVER=""
 [ "$CERT_MODE" != acme_http01 ] || { ACME_SERVER=letsencrypt; [ -z "$ACME_STAGING" ] || ACME_SERVER=letsencrypt_test; }
 VARS=(
-  [ORBIT_DOMAIN]=$ORBIT_DOMAIN [ADMIN_ALLOW]=$ADMIN_ALLOW [KOMODO_DOMAIN]=$KOMODO_DOMAIN
+  [ORBIT_DOMAIN]=$ORBIT_DOMAIN [KOMODO_DOMAIN]=$KOMODO_DOMAIN
   [DB_PASSWORD]=$DB_PASSWORD [WEBHOOK_SECRET]=$WEBHOOK_SECRET [JWT_SECRET]=$JWT_SECRET
   [BOOTSTRAP_PASSWORD]=$BOOTSTRAP_PASSWORD [HOSTNAME]=$SERVER_NAME
   [LISTEN6_443]=${V6:+"listen [::]:443 ssl;"}
-  [ALLOW]=$(allow_lines)
   [SSL_CERT]=/etc/nginx/certs/fullchain.pem [SSL_KEY]=/etc/nginx/certs/privkey.pem
 )
 
@@ -299,7 +288,7 @@ if [ -z "$INSTALLED" ]; then
   (umask 077; render "$TPL/komodo.compose.env" > "$ROOT/komodo/compose.env")
   render "$TPL/komodo.compose.yaml" > "$ROOT/komodo/ferretdb.compose.yaml"
   # compose Orbit рендерит сам образ Orbit: тот же рендер использует обновление контроллера
-  ORBIT_ARGS=(--image "$ORBIT_IMAGE" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" --server-name "$SERVER_NAME"
+  ORBIT_ARGS=(--image "$ORBIT_IMAGE" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --server-name "$SERVER_NAME"
     --cert-mode "$CERT_MODE" --acme-email "$ACME_EMAIL" --acme-server "$ACME_SERVER")
   [ -z "$TLS_CA" ] || ORBIT_ARGS+=(--ca)
   [ "$IPV6" = 1 ] || ORBIT_ARGS+=(--no-ipv6)
@@ -331,7 +320,7 @@ if [ "$OWN_INGRESS" = 1 ]; then
     for c in orbit-nginx orbit-acme; do
       if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$c" 2>/dev/null || true)" = orbit ]; then docker rm -f "$c" >/dev/null; fi
     done
-    RENDER_ARGS=(--out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" --cert-mode "$CERT_MODE")
+    RENDER_ARGS=(--out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --cert-mode "$CERT_MODE")
     [ "$IPV6" = 1 ] || RENDER_ARGS+=(--no-ipv6)
     if [ "$CERT_MODE" = acme_http01 ]; then RENDER_ARGS+=(--acme-email "$ACME_EMAIL" --acme-server "$ACME_SERVER"); fi
     # от root: каталог принадлежит root, файлы стека пишет и Komodo (root)
@@ -385,7 +374,7 @@ else
   if [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' orbit-gatus-1 2>/dev/null || true)" = orbit ]; then docker rm -f orbit-gatus-1 >/dev/null; fi
   # секрет передаётся окружением (-e без значения), а не аргументом: аргументы видны в списке процессов
   ORBIT_HOOK_GATUS="$HOOK_GATUS" docker run --rm --user 0:0 -e ORBIT_HOOK_GATUS -v "$GATUS:/out" "$ORBIT_IMAGE" node server/src/cli/render-controller-gatus.ts \
-    --out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --admin-allow "$ADMIN_ALLOW" || die "не удалось отрендерить Gatus контроллера"
+    --out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" || die "не удалось отрендерить Gatus контроллера"
   # скачивание отдельно от запуска: при сбое ни один контейнер стека не создаётся
   log "Скачивание образов Gatus и пробы"
   # --policy missing: образы, уже лежащие локально, не запрашиваются, и сбой реестра им не мешает
@@ -402,7 +391,7 @@ if [ "$OWN_INGRESS" = 0 ] && [ -z "$INSTALLED" ]; then print_snippet; fi
 # правила UFW здесь не меняются: ими управляет администратор, позже план Orbit
 UFW_STATUS=$(LC_ALL=C LANGUAGE=C ufw status 2>/dev/null || true)
 if grep -q '^Status: active' <<<"$UFW_STATUS" && ! grep -qE '^([0-9:]+,)*443(,[0-9:]+)*(/tcp)? +ALLOW( IN)? +Anywhere' <<<"$UFW_STATUS"; then
-  printf '\nВнимание: UFW включён, а разрешения для порта 443 в нём не видно. Если мастер не открывается, выполните:\n  ufw allow 443/tcp\nПорт нужен всем: через него подключаются агенты серверов, а интерфейсы nginx открывает только адресам администратора.\n'
+  printf '\nВнимание: UFW включён, а разрешения для порта 443 в нём не видно. Если мастер не открывается, выполните:\n  ufw allow 443/tcp\nПорт нужен всем: через него открываются Orbit (вход по паролю и коду 2FA) и подключаются агенты серверов.\n'
 fi
 
 cat <<TXT

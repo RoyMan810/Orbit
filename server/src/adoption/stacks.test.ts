@@ -20,7 +20,7 @@ const VAR = 'TEST_PANEL_APP_SECRET';
 const RECORD: AdoptedStack = { stack: STACK, server: 'ext', project: 'remnawave', run_directory: '/srv/panel', roles: ['test-panel'] };
 const config = {
   ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
-  dataDir: ':memory:', consoleDir: process.cwd(), adminAllow: ['198.51.100.7'],
+  dataDir: ':memory:', consoleDir: process.cwd(),
   modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules'),
 };
 

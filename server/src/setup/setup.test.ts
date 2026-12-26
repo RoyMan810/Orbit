@@ -7,7 +7,7 @@ import { loadConfig } from '../config.ts';
 import { openDb } from '../db/index.ts';
 import { KomodoError } from '../komodo/client.ts';
 import type { KomodoDeps } from '../auth/index.ts';
-import { isValidAllowEntry, type WizardDeps } from './index.ts';
+import type { WizardDeps } from './index.ts';
 
 const TOKEN = `123456789:${'A'.repeat(35)}`; // из частей: secretlint принимает цельную заглушку за настоящий токен
 const PASSWORD = 'correct horse battery';
@@ -51,7 +51,7 @@ beforeEach(async () => {
     fetch: vi.fn().mockResolvedValue(new Response('{"ok":true}', { status: 200 })),
   };
   const config = {
-    ...loadConfig({ KOMODO_URL: 'https://komodo.test', ORBIT_DOMAIN: 'orbit.test', ORBIT_ADMIN_ALLOW: '203.0.113.5, 10.0.0.0/8' }),
+    ...loadConfig({ KOMODO_URL: 'https://komodo.test', ORBIT_DOMAIN: 'orbit.test' }),
     dataDir: ':memory:', consoleDir: process.cwd(), secretsDir: dir,
   };
   db = openDb(':memory:');
@@ -80,7 +80,7 @@ describe('вход в мастер', () => {
     const raw = String(res.headers['set-cookie']);
     for (const f of ['HttpOnly', 'Secure', 'SameSite=Strict']) expect(raw).toContain(f);
     const s = (await get('/api/setup/state')).json();
-    expect(s).toMatchObject({ orbitDomain: 'orbit.test', komodoHost: 'komodo.test', adminAllow: ['203.0.113.5', '10.0.0.0/8'] });
+    expect(s).toMatchObject({ orbitDomain: 'orbit.test', komodoHost: 'komodo.test' });
   });
 
   it('без сессии 401; неверный код 401, после 5 неудач 429 (даже с верным кодом)', async () => {
@@ -91,26 +91,12 @@ describe('вход в мастер', () => {
   });
 });
 
-describe('шаг 1', () => {
-  it('валидация адресов и ревизия', async () => {
-    await start();
-    expect((await post('/api/setup/addresses', { allow: ['1.2.3.4', 'nope'] })).statusCode).toBe(400);
-    expect((await post('/api/setup/addresses', { allow: ['1.2.3.4', '2001:db8::/32'] })).statusCode).toBe(200);
-    expect((await get('/api/setup/state')).json().adminAllow).toEqual(['1.2.3.4', '2001:db8::/32']);
-    expect(db.prepare('SELECT COUNT(*) AS n FROM revisions').get()).toEqual({ n: 1 });
-  });
-  it('isValidAllowEntry', () => {
-    expect(['1.1.1.1', '10.0.0.0/8', '::1', 'fe80::/10'].every(isValidAllowEntry)).toBe(true);
-    expect(['', '1.1.1.1/33', '::/129', '1.1.1/8', '1.1.1.1/8/8', 'a'].some(isValidAllowEntry)).toBe(false);
-  });
-});
-
 describe('шаг 2', () => {
   it('полный путь: bootstrap становится админом, TOTP, ключ 600, файл bootstrap удалён', async () => {
     await start();
     const begin = await post('/api/setup/admin', { username: 'root', password: PASSWORD });
     expect(begin.json()).toEqual({ uri: 'otpauth://x', png: 'PNG' });
-    expect(wiz.loginLocalUser).toHaveBeenCalledWith('https://komodo.test', 'orbit-bootstrap', 'boot-pass');
+    expect(wiz.loginLocalUser).toHaveBeenCalledWith('https://komodo.test', 'orbit-bootstrap', 'boot-pass', expect.any(String));
     expect(wiz.updateUsername).toHaveBeenCalledWith('https://komodo.test', 'JWT-orbit-bootstrap', 'root');
     expect(wiz.updatePassword).toHaveBeenCalledWith('https://komodo.test', 'JWT-orbit-bootstrap', PASSWORD);
     const done = await post('/api/setup/admin/totp', { code: '123456' });
@@ -187,12 +173,12 @@ describe('шаг 2', () => {
 
 describe('шаг 2: сбои и повторы', () => {
   it('закодированный путь не обходит проверки: 401 без сессии, 410 после завершения', async () => {
-    expect((await post('/api/%73etup/addresses', { allow: ['1.2.3.4'] }, {})).statusCode).toBe(401);
+    expect((await post('/api/%73etup/telegram/skip', {}, {})).statusCode).toBe(401);
     await start();
     setSettingDone();
-    const r = await post('/api/%73etup/addresses', { allow: ['1.2.3.4'] });
+    const r = await post('/api/%73etup/telegram/skip');
     expect(r.statusCode).toBe(410);
-    expect(getSettingRow('setup.step1')).toBeUndefined();
+    expect(getSettingRow('setup.step3')).toBeUndefined();
     const anon = await post('/api/%73etup/state', {}, {});
     expect([401, 404, 410]).toContain(anon.statusCode);
   });
@@ -350,7 +336,6 @@ describe('шаг 3 и завершение', () => {
   it('пропуск Telegram: только после администратора, шаг готов, чат не задан', async () => {
     await start();
     expect((await post('/api/setup/telegram/skip')).statusCode).toBe(409);
-    await post('/api/setup/addresses', { allow: ['1.2.3.4'] });
     await step2();
     expect((await post('/api/setup/telegram/skip')).statusCode).toBe(200);
     expect(getSettingRow('setup.step3')).toEqual({ value: '1' });
@@ -359,7 +344,6 @@ describe('шаг 3 и завершение', () => {
 
   it('тест, подтверждение: секрет в Komodo, chat_id в settings без токена; завершение удаляет wizard-code и даёт 410', async () => {
     await start();
-    await post('/api/setup/addresses', { allow: ['1.2.3.4'] });
     await step2();
     expect((await post('/api/setup/complete')).statusCode).toBe(409);
     expect((await post('/api/setup/telegram/confirm')).statusCode).toBe(409);

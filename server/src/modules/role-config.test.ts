@@ -92,7 +92,6 @@ describe('hook_secrets: wire сохраняет секрет сразу', () => 
       dataDir: ':memory:',
       consoleDir: process.cwd(),
       modulesDir,
-      adminAllow: ['198.51.100.7'],
     };
     app = await buildApp(config, db, komodo as never, () => k.api as never);
     const login = await loginCookie(app);

@@ -42,7 +42,7 @@ beforeEach(async () => {
   db = openDb(':memory:');
   secretsDir = mkdtempSync(join(tmpdir(), 'orbit-adopt-'));
   const komodo = komodoStub();
-  const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), adminAllow: ['198.51.100.7'], modulesDir: resolve(import.meta.dirname, '../../../modules'), secretsDir };
+  const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: resolve(import.meta.dirname, '../../../modules'), secretsDir };
   app = await buildApp(config, db, komodo as never, () => k.api as never);
   cookie = await loginCookie(app);
 });

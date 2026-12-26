@@ -15,7 +15,6 @@ export interface ExportSettings {
   /** Только окна администратора. */
   windows: { title: string; starts_at: string; duration_minutes: number; repeat: string; scope: string[] }[];
   /** Справочно: импорт их не применяет. */
-  admin_allow: string[];
   age_public: string | null;
 }
 

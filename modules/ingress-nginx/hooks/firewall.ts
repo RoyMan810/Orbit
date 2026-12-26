@@ -1,5 +1,5 @@
 // Хук firewall роли ingress: 80 и 443 по сайтам сервера. Только читает контекст, сеть не нужна.
-type Site = { restricted?: boolean };
+type Site = { restricted?: boolean; module?: string };
 type Input = { context: { ingress?: { sites: Site[] }; module: { config: { cert_mode?: string } } } };
 
 export function firewall(input: Input) {
@@ -9,7 +9,7 @@ export function firewall(input: Input) {
     // 443 всем и на контроллере: агент нового сервера подключается до того, как сервер попадёт в топологию; интерфейсы закрывает allow-список ingress
     rules.push({ port: 443, proto: 'tcp', from: 'any' });
     // сервер только с Orbit/Komodo: 80 нужен лишь для ACME HTTP-01
-    const onlyRestricted = sites.every((s) => s.restricted);
+    const onlyRestricted = sites.every((s) => s.restricted || s.module === 'core');
     const acme = input.context.module.config.cert_mode !== 'custom';
     if (!onlyRestricted || acme) rules.push({ port: 80, proto: 'tcp', from: 'any' });
   }

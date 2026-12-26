@@ -97,13 +97,11 @@ export function createExport(d: ExportDeps) {
 
   function settings(): ExportSettings {
     const windows = db.prepare('SELECT title, starts_at, duration_minutes, repeat, scope FROM maintenance_windows WHERE admin = 1 ORDER BY id').all() as unknown as (Omit<ExportSettings['windows'][number], 'scope'> & { scope: string })[];
-    const allow = getSetting(db, 'admin.allow');
     return {
       versions: effectiveVersions(db, d.registry),
       telegram: { chat_id: getSetting(db, 'telegram.chat_id') || null, topic_id: commonTopicId(db), topics: Object.fromEntries(TOPIC_KEYS.map((k) => [k, ownTopicId(db, k)])) },
       notifications: { backup_success: getSetting(db, 'backup.notify_success') === '1' },
       windows: windows.map((w) => ({ ...w, scope: JSON.parse(w.scope) as string[] })),
-      admin_allow: allow ? (JSON.parse(allow) as string[]) : config.adminAllow,
       age_public: publicKeys(db)?.main ?? null,
     };
   }

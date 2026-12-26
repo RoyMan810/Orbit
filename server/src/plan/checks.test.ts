@@ -23,7 +23,7 @@ writeFileSync(join(modules, 'test-panel/images.lock'), 'images:\n  - {image: exa
 patch('test-sub/module.yaml', '{capability: test.api}', '{capability: test.api, min: 2.0.0}');
 afterAll(() => rmSync(modules, { recursive: true, force: true }));
 
-const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: modules, adminAllow: ['198.51.100.7'] };
+const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: modules };
 
 let app: Awaited<ReturnType<typeof buildApp>>;
 let db: Db;

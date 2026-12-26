@@ -26,7 +26,7 @@
 ## Поведение
 
 - Порт 80: соединение закрывается без ответа.
-- Сайты контроллера (`restricted`): `@denied not remote_ip <allow...>` и `respond @denied 403` внутри `handle`. Пустой `admin_allow_from`: `respond 403` (сайт закрыт, а не открыт). Komodo (`kind: ws`) дополнительно пускает loopback (`127.0.0.1 ::1`, обращения Orbit) и обходит ограничение на `handle /ws/periphery*` (агенты с любых адресов). У сайта Orbit loopback не добавляется (как в nginx).
+- Сайты `restricted` (Komodo, `admin_only`, при заданном списке адресов и Orbit): `@denied not remote_ip <allow...>` и `respond @denied 403` внутри `handle`. Если разрешать некого: `respond 403`. Сайт Orbit при пустом `admin_allow_from` не `restricted`. Komodo (`kind: ws`) дополнительно пускает loopback (`127.0.0.1 ::1`, обращения Orbit) и обходит ограничение на `handle /ws/periphery*` (агенты с любых адресов). У сайта Orbit loopback не добавляется (как в nginx).
 - `routes` (кабинет Bedolaga): `handle <путь>*` без `strip_prefix` и `handle_path <путь>*` со срезанием префикса, длинные пути раньше, общий `handle` последним; ограничение по адресам действует и на маршруты.
 - `kind: ws`: `stream_close_delay 5m` в `reverse_proxy` (агенты Komodo не рвутся при reload). nginx держит 60 с (`worker_shutdown_timeout`); значение 5m взято из примера документации. Взаимодействие с `grace_period 10s` не проверено.
 - IPv6: без `bind` Caddy слушает `*:443` и принимает IPv6; на хосте без IPv6 это не мешает, поэтому поля `ipv6`, как у nginx, нет.

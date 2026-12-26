@@ -58,11 +58,10 @@ You can pass the parameters at once. Without a terminal (for example, from cloud
 curl -fsSL https://github.com/RoyMan810/Orbit/releases/latest/download/get.sh | sudo bash -s -- \
   --orbit-domain orbit.example.com \
   --komodo-domain komodo.example.com \
-  --admin-allow 203.0.113.5,198.51.100.0/24 \
   --acme-email admin@example.com
 ```
 
-- `--admin-allow` is a comma-separated list of administrator addresses. The Orbit and Komodo interfaces are open only to them.
+- You do not need to give an administrator address: the Orbit site is open from any address and protected by a password and a two-factor code, and the Komodo interface is closed from outside. If your address is static, you can restrict access on the "Топология" (Topology) screen.
 - Without `--acme-email` and without your own `--tls-cert` and `--tls-key`, the installer asks how to get a certificate.
 - The installer asks for any missing parameter in the terminal.
 - At the end the installer prints the wizard address, for example `https://orbit.example.com/setup#code=…`. The code is after `#`, so it does not appear in the nginx access log.
@@ -133,7 +132,7 @@ The full list with workarounds is in [docs/limitations.md](docs/limitations.md) 
 
 ## Security
 
-- The controller has full access to all servers. That is why login requires a two-factor code, the interfaces are open only to the administrator's addresses, and there is one administrator.
+- The controller has full access to all servers. That is why login requires a two-factor code, there is one administrator, and the Komodo interface is closed from outside. If your address is static, restrict access to Orbit too on the "Топология" (Topology) screen.
 - Secrets are stored in Komodo secrets and in the controller's secrets directory. They do not go to Git, the journal or the logs.
 - Images are pinned by digest. Modules are accepted only after review.
 - How to report a vulnerability, and what to do if you suspect a compromise: [SECURITY.md](SECURITY.md). Secret rotation procedures: [docs/secrets.md](docs/secrets.md) (in Russian).
