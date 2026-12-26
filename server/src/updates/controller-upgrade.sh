@@ -121,7 +121,9 @@ km() { # km backup|restore
   if [ "$1" = backup ]; then
     docker run --rm --network komodo_default --env-file "$envf" -e KOMODO_DATABASE_ADDRESS=ferretdb:27017 -v "$SNAP/km-dump:/backups" "$KM_IMAGE" km database backup -y >"$log" 2>&1
   else
-    docker run --rm --network komodo_default --env-file "$envf" -e KOMODO_DATABASE_ADDRESS=ferretdb:27017 -v "$SNAP/km-dump:/backups:ro" "$KM_IMAGE" km database restore -y >"$log" 2>&1
+    # restore берёт цель из KOMODO_CLI_DATABASE_TARGET_*, KOMODO_DATABASE_* не видит (как в controller-restore.sh)
+    sed -i 's/^KOMODO_DATABASE_/KOMODO_CLI_DATABASE_TARGET_/' "$envf"
+    docker run --rm --network komodo_default --env-file "$envf" -e KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017 -e KOMODO_CLI_DATABASE_TARGET_DB_NAME=komodo -v "$SNAP/km-dump:/backups:ro" "$KM_IMAGE" km database restore -y >"$log" 2>&1
   fi
   rc=$?
   rm -f "$envf"

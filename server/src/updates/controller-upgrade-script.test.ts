@@ -24,7 +24,7 @@ if [ -n "\${STUB_KILL:-}" ] && [[ "$*" == *"$STUB_KILL"* ]] && [ "$(grep -cF -- 
 if [ -n "\${STUB_FAIL:-}" ] && [[ "$*" == *"$STUB_FAIL"* ]]; then exit 1; fi
 case "$*" in
   *"km database backup"*) echo x >"$STUB_DUMP/t1.gz"; [ "\${STUB_BIG_ERROR:-0}" != 1 ] || { echo "ERROR boom"; yes "$(printf '%0100d' 0)" | head -n 4000; }; [ "\${STUB_NO_COUNTS:-0}" = 1 ] || { echo "2026-12-18T10:00:00Z  INFO [Server]: Backed up 6 items"; echo "2026-12-18T10:00:00Z  INFO [Stack]: Backed up 3 items"; } ;;
-  *"km database restore"*) echo "2026-12-18T10:00:01Z  INFO [Server]: Restored 6 items"; echo "2026-12-18T10:00:01Z  INFO [Stack]: Restored \${STUB_RESTORE_STACK:-3} items" ;;
+  *"km database restore"*) [[ "$*" == *KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017* ]] || { echo "ERROR: localhost:27017"; exit 0; }; echo "2026-12-18T10:00:01Z  INFO [Server]: Restored 6 items"; echo "2026-12-18T10:00:01Z  INFO [Stack]: Restored \${STUB_RESTORE_STACK:-3} items" ;;
   *"ps -q"*|*"ps -aq"*) echo cid1; echo cid2 ;;
   "cp cid1:/config/keys/."*) [ "\${STUB_NO_KEYS:-0}" = 1 ] || echo OLDKEY >"\${@: -1}/core.key" ;;
   "cp "*":/config/keys") cat "\${2%.}core.key" >"$STUB_KEYS" ;;

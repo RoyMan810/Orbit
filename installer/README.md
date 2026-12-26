@@ -106,8 +106,10 @@ grep image: ferretdb.compose.yaml       # у core и periphery должна ст
 kc down
 docker volume rm -f komodo_postgres-data komodo_ferretdb-state
 kc up -d --wait postgres ferretdb
-docker run --rm --network komodo_default --env-file <(grep -E '^KOMODO_DATABASE_(USERNAME|PASSWORD)=' compose.env) \
-  -e KOMODO_DATABASE_ADDRESS=ferretdb:27017 -v "$DUMP/km-dump:/backups:ro" "$CLI" km database restore -y
+docker run --rm --network komodo_default \
+  --env-file <(sed -nE 's/^KOMODO_DATABASE_(USERNAME|PASSWORD)=/KOMODO_CLI_DATABASE_TARGET_\1=/p' compose.env) \
+  -e KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017 -e KOMODO_CLI_DATABASE_TARGET_DB_NAME=komodo \
+  -v "$DUMP/km-dump:/backups:ro" "$CLI" km database restore -y
 ```
 
 Числа `Restored` должны совпасть с `Backed up` в `$DUMP/km-backup.log`. Если том не удаляется, посмотрите, какой контейнер его держит: `docker ps -a --filter volume=komodo_postgres-data`. Затем верните ключи и запустите Komodo:
