@@ -79,6 +79,8 @@ export interface PlanInput {
   discovered?: Record<string, DiscoveredServer>;
   /** Последний результат хука health по имени стека; не ok = в плане повторная проверка. */
   health?: Record<string, { status: string; message?: string | null }>;
+  /** Стеки, прошлый запуск или перезагрузка которых не завершились (readUnfinished). */
+  unfinished?: string[];
   /** Файрвол серверов с manage (собирается до buildPlan: чтение серверов и хуки асинхронны). */
   firewall?: Record<string, FirewallInfo>;
   /** Мониторинг (T6a): каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
@@ -365,6 +367,9 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
       else restartAll = true;
     }
   }
+
+  // прошлый запуск или перезагрузка сорвались, а файлы на диске уже совпадают: сверка выше этого не видит (on_change: reload, deployed_contents null)
+  if (exists && spec.reload && input.unfinished?.includes(st.name)) force = changed = needReload = true;
 
   // ingress на сервере контроллера: проект там уже поднят установщиком (захват). compose up его не пересоздаёт, новые сайты включает reload
   const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');

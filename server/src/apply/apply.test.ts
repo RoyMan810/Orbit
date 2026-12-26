@@ -4,7 +4,7 @@ import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { openDb } from '../db/index.ts';
 import { KomodoError, UpdateFailedError } from '../komodo/client.ts';
 import type { Plan, Step } from '../plan/plan.ts';
-import { reloadCommand, runApply, type ApplyEvent } from './apply.ts';
+import { readUnfinished, reloadCommand, runApply, type ApplyEvent } from './apply.ts';
 
 const write = (path: string, contents: string, previous: string | null): Step => ({
   id: `x:file.write:${path}`, server: 'main', stack: 'x', kind: 'file.write', summary: path, restarts: [], dangerous: false, data: { path, contents, previous },
@@ -129,6 +129,24 @@ describe('откат файлов', () => {
     expect(status).toBe('failed');
     expect(k.stacks.get('x')!.files.get('a')).toBe('manual');
     expect(events[0]).toContain('НЕ возвращено');
+  });
+});
+
+describe('unfinished_stacks', () => {
+  it('перезагрузка отказала: стек остаётся незавершённым, успешный повтор снимает пометку', async () => {
+    const { k, run, db } = setup([write('a', 'new-a', null), reload], {});
+    k.api.executeTerminal.mockResolvedValueOnce({ lines: ['nginx: bad'], exitCode: 1 });
+    expect(await run()).toBe('failed');
+    expect(readUnfinished(db)).toEqual(['x']);
+    expect(await run()).toBe('succeeded');
+    expect(readUnfinished(db)).toEqual([]);
+  });
+  it('пометка стоит до выполнения шага: падение Orbit посреди перезагрузки её не теряет', async () => {
+    const { k, run, db } = setup([reload], {});
+    let during: string[] = [];
+    k.api.executeTerminal.mockImplementationOnce(async () => { during = readUnfinished(db); return { lines: [], exitCode: 0 }; });
+    expect(await run()).toBe('succeeded');
+    expect(during).toEqual(['x']);
   });
 });
 

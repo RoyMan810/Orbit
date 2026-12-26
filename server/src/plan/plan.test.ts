@@ -26,6 +26,24 @@ describe('захват контроллера', () => {
   });
 });
 
+describe('ingress: прошлый запуск или перезагрузка не завершились', () => {
+  // проект поднят установщиком: файлы уже записаны, Komodo стек не деплоил
+  const again = (unfinished: string[]) => {
+    const steps = plan().steps.filter((s) => s.stack === 'main-ingress');
+    const files = steps.filter((s) => s.kind === 'file.write').map((s) => ({ path: s.data!.path as string, contents: s.data!.contents as string }));
+    const stack = { config: steps.find((s) => s.kind === 'stack.create')!.data!.config as never, info: { remote_contents: files, deployed_contents: null }, running: true };
+    return buildPlan({ topology: singleServer(), applied: null, registry: fixtureRegistry(), unfinished, komodo: { stacks: { 'main-ingress': stack }, variables: [] } }).steps.filter((s) => s.stack === 'main-ingress');
+  };
+  it('повтор снова развёртывает и перезагружает, хотя файлы совпадают', () => {
+    const steps = again(['main-ingress']);
+    expect(steps.map((s) => s.kind)).toEqual(['stack.deploy', 'reload']);
+    expect(steps[0]).toMatchObject({ dangerous: false, data: { force: true } });
+  });
+  it('без незавершённого запуска план ingress пуст', () => {
+    expect(again([])).toEqual([]);
+  });
+});
+
 describe('порядок ingress и хуков', () => {
   it('wire/health ролей сервера идут после шагов ingress этого сервера', () => {
     const ids = plan().steps.map((s) => s.id);

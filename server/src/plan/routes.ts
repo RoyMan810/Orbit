@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { applyLock, loadRoleSecrets, readHealth, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
+import { applyLock, loadRoleSecrets, readHealth, readOrbitStacks, readUnfinished, runApply, type ApplyEvent } from '../apply/apply.ts';
 import { anyUpdating } from '../updates/module-update.ts';
 import { isUpgrading } from '../updates/controller.ts';
 import type { ClientFactory } from '../servers.ts';
@@ -86,7 +86,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         const unreachable = Object.fromEntries(servers.filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
         const komodo = await fetchKomodoState(client, orbitStackNames(topology, applied, registry, [...orbitStacks, ...adoptedStacks.map((s) => s.stack)]));
         const volumes = await collectVolumes({ topology, registry, komodo, unreachable, client });
-        return buildPlan({ topology, applied, registry, unreachable, volumes, komodo, servers: servers.flatMap((x) => [x.name, x.id]), orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db) });
+        return buildPlan({ topology, applied, registry, unreachable, volumes, komodo, servers: servers.flatMap((x) => [x.name, x.id]), orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), unfinished: readUnfinished(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
