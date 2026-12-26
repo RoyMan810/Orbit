@@ -150,7 +150,7 @@
 
 ### 3.7. Ключ сессий и ключ вебхуков Komodo
 
-В терминале контроллера: впишите новые значения в `KOMODO_JWT_SECRET` и `KOMODO_WEBHOOK_SECRET` в `/opt/orbit/komodo/compose.env` и в файлы `secrets/jwt-secret`, `secrets/webhook-secret`, затем шаг 4 из 3.6. Первый запрос в Orbit может ответить «Komodo не ответил», после обновления страницы Orbit попросит войти. Orbit вебхуками Komodo не пользуется: ключ важен, только если вы настроили их сами. **Откат:** прежние значения и повтор шага 4.
+В терминале контроллера: впишите новые значения в `KOMODO_JWT_SECRET` и `KOMODO_WEBHOOK_SECRET` в `/opt/orbit/komodo/compose.env` и в файлы `secrets/jwt-secret`, `secrets/webhook-secret` (ключ сессий не короче 32 символов: `openssl rand -hex 24`), затем шаг 4 из 3.6. Первый запрос в Orbit может ответить «Komodo не ответил», после обновления страницы Orbit попросит войти. Orbit вебхуками Komodo не пользуется: ключ важен, только если вы настроили их сами. **Откат:** прежние значения и повтор шага 4.
 
 ### 3.8. Токены Telegram
 
