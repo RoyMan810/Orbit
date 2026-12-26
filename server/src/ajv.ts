@@ -7,7 +7,7 @@ const addFormats = addFormatsModule as unknown as typeof addFormatsModule.defaul
 /** Ajv с форматами (ipv4, ipv6, hostname, uri...). lenient: strict выключен, нужен схемам модулей (в них ключи ui:*). */
 /** useDefaults: подставляет `default` из схемы в проверяемые данные (меняет их на месте: передавайте копию). */
 export function createAjv(lenient = false, useDefaults = false): Ajv {
-  const ajv = new Ajv({ allErrors: true, ...(lenient ? { strict: false } : {}), ...(useDefaults ? { useDefaults: true } : {}) });
+  const ajv = new Ajv({ allErrors: true, allowUnionTypes: true, ...(lenient ? { strict: false } : {}), ...(useDefaults ? { useDefaults: true } : {}) });
   addFormats(ajv);
   return ajv;
 }

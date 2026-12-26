@@ -60,6 +60,7 @@ export interface PanelUser {
   username: string;
   status?: string;
   shortUuid: string;
+  activeInternalSquads?: { uuid: string }[];
   subscriptionUrl?: string;
   expireAt?: string | null;
   trafficLimitBytes?: number | null;
@@ -99,6 +100,10 @@ export class PanelClient {
       // пароль и токен панели не должны уехать по чужому адресу из Location
       redirect: 'manual',
       signal: AbortSignal.timeout(this.deps.timeoutMs ?? 15_000),
+    }).catch((e: Error) => {
+      // «fetch failed» без причины бесполезен: имя не найдено, порт закрыт или сертификату нет доверия, написано в cause
+      const c = e.cause as { message?: string; code?: string } | undefined;
+      throw c ? new Error(`${e.message}: ${c.message || c.code}`, { cause: c }) : e;
     });
   }
 
@@ -280,6 +285,9 @@ export class PanelClient {
       hwidDeviceLimit: 0,
       ...(p.squadUuids.length ? { activeInternalSquads: p.squadUuids } : {}),
     });
+  }
+  setUserSquads(token: string, username: string, squadUuids: string[]) {
+    return this.call<PanelUser>('PATCH', '/api/users', { token }, { username, activeInternalSquads: squadUuids });
   }
   // TODO(не проверено на стенде): GET /api/internal-squads и форма ответа ({internalSquads: [{uuid, name}]}, scope internal-squads:read)
   async listSquads(token: string): Promise<{ uuid: string; name: string }[]> {

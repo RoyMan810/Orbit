@@ -15,6 +15,11 @@ describe('захват контроллера', () => {
     expect(d.dangerous).toBe(true);
     expect(d.summary).toContain('захват');
   });
+  it('после первого деплоя ingress контроллера перезагружается: compose up его не пересоздаёт; на другом сервере не нужно', () => {
+    const ids = plan(twoServers()).steps.map((s) => s.id);
+    expect(ids.indexOf('main-ingress:reload')).toBeGreaterThan(ids.indexOf('main-ingress:stack.deploy'));
+    expect(ids).not.toContain('sub-ingress:reload');
+  });
   it('ingress на другом сервере: первый запуск не опасен', () => {
     const d = plan(twoServers()).steps.find((s) => s.id === 'sub-ingress:stack.deploy')!;
     expect(d.dangerous).toBe(false);

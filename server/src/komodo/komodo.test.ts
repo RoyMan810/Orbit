@@ -76,6 +76,17 @@ describe('KomodoClient', () => {
     expect(Buffer.from(/^eval "\$\(echo '([A-Za-z0-9+/=\n]+)' \| base64 -d\)"$/.exec(sent)![1], 'base64').toString()).toBe(command);
   });
 
+  it('executeTerminal: терминал не создан (агент переподключается): один повтор; другой отказ не повторяется', async () => {
+    const f = vi.fn().mockResolvedValueOnce(new Response('{"error":"Failed to create Server Terminal on Periphery"}', { status: 500 })).mockResolvedValueOnce(new Response('ok\n__KOMODO_EXIT_CODE:0\n'));
+    vi.stubGlobal('fetch', f);
+    expect((await keyClient.executeTerminal('srv', 'true')).exitCode).toBe(0);
+    expect(f).toHaveBeenCalledTimes(2);
+    const g = vi.fn().mockResolvedValue(new Response('{"error":"Failed to execute command on Terminal"}', { status: 500 }));
+    vi.stubGlobal('fetch', g);
+    await expect(keyClient.executeTerminal('srv', 'true')).rejects.toThrow('Failed to execute');
+    expect(g).toHaveBeenCalledTimes(1);
+  });
+
   it('executeTerminal: тело запроса и разбор потока', async () => {
     const f = mockFetch(new Response('Linux x\n__KOMODO_EXIT_CODE:0\n'));
     expect(await keyClient.executeTerminal('srv', 'uname -a')).toEqual({ lines: ['Linux x'], exitCode: 0 });

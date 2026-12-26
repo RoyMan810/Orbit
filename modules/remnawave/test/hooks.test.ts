@@ -259,6 +259,11 @@ describe('перенаправления панели и подписки', () =
     now: () => new Date(),
   };
 
+  it('нет связи с панелью: в тексте причина, а не только «fetch failed»', async () => {
+    const down = { ...deps, fetch: (async () => { throw new TypeError('fetch failed', { cause: new Error('self-signed certificate') }); }) as typeof fetch };
+    await expect(new PanelClient(['https://p'], down).resolve()).rejects.toThrow('https://p: fetch failed: self-signed certificate');
+  });
+
   it('не выполняются: понятная ошибка панели, код 3xx у подписки', async () => {
     await expect(new PanelClient(['https://p'], deps).login('a', 'b')).rejects.toThrow(/HTTP 302: панель ответила перенаправлением/);
     expect((await fetchSubscription(deps, 'https://s/x', 'ua')).status).toBe(302);
@@ -289,7 +294,20 @@ describe('subscription-page', () => {
     const { panel, secrets } = await wired();
     panel.state.squads.push({ uuid: 'sq-1', name: 'orbit-monitor' });
     expect(out(await run(wire, panel, input('wire', 'subscription-page', 'main', t1(), secrets))).status).toBe('ok');
-    expect(panel.state.users[0].activeInternalSquads).toEqual(['sq-1']);
+    expect(panel.state.users[0].activeInternalSquads).toEqual([{ uuid: 'sq-1' }]);
+  });
+
+  it('wire: сквад создан позже пользователя: monitor добавлен в него, прочие сквады остались, повтор ничего не меняет', async () => {
+    const { panel, secrets } = await wired();
+    const i = input('wire', 'subscription-page', 'main', t1(), secrets);
+    await run(wire, panel, i);
+    panel.state.users[0].activeInternalSquads = [{ uuid: 'sq-own' }];
+    panel.state.squads.push({ uuid: 'sq-1', name: 'orbit-monitor' });
+    expect(out(await run(wire, panel, i))).toMatchObject({ status: 'ok', message: expect.stringContaining('добавлен') });
+    expect(panel.state.users[0].activeInternalSquads).toEqual([{ uuid: 'sq-own' }, { uuid: 'sq-1' }]);
+    const before = panel.calls.length;
+    expect(out(await run(wire, panel, i)).message).toContain('уже есть');
+    expect(panel.calls.slice(before).filter((c) => c.method === 'PATCH')).toEqual([]);
   });
 
   async function withMonitor() {

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import { runScript } from '../firewall/host.ts';
 import type { RunOptions } from '../hooks/runner.ts';
-import { isUnknownOutcome, UpdateFailedError, type StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, UpdateFailedError, whenConnected, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import type { AdoptedProject, Topology } from '../topology/types.ts';
 import { readLock } from '../updates/pins.ts';
@@ -322,7 +322,7 @@ export async function changeInstall(d: ChangeDeps, t: Topology, stack: string, c
     return undo(msg(e));
   }
   try {
-    await d.client.waitUpdate(await d.client.deployStack(stack), d.poll);
+    await whenConnected(async () => d.client.waitUpdate(await d.client.deployStack(stack), d.poll), d.poll?.intervalMs);
   } catch (e) {
     if (isUnknownOutcome(e)) return result('unknown', `исход неизвестен: ${msg(e)}`, true);
     const now = await snapshot().catch(() => null);

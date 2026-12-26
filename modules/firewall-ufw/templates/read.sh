@@ -12,7 +12,7 @@ s sshd-port; sshd -T 2>/dev/null | awk '/^port /{print $2}'
 s rollback-timer; systemctl --no-pager show orbit-ufw-rollback.timer -p ActiveState,NextElapseUSecMonotonic
 s docker-backend; docker info --format '{{json .FirewallBackend}}' 2>&1
 s ip-forward; sysctl -n net.ipv4.ip_forward
-s docker-published; for c in $(docker ps -q 2>/dev/null); do docker inspect -f '{{.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}' $c; done
+s docker-published; docker ps -q 2>/dev/null | xargs -r docker inspect -f '{{.Name}}|{{.HostConfig.NetworkMode}}|{{json .NetworkSettings.Ports}}'
 s docker-user; iptables -S DOCKER-USER 2>/dev/null || echo none
 s docker-user6; ip6tables -S DOCKER-USER 2>/dev/null || echo none
 # echo после cat: файл без перевода строки в конце не должен склеиться с заголовком следующей секции

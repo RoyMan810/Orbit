@@ -1,5 +1,6 @@
 // Клиент API Komodo 2.3.4 на встроенном fetch (ADR 0002: npm-пакет komodo_client не используем, он под GPL).
 // Справочник запросов: https://docs.rs/komodo_client/latest/komodo_client/api/index.html
+import { msg } from '../util.ts';
 
 /** Ключ служебного пользователя или JWT вошедшего пользователя. */
 export type KomodoAuth =
@@ -35,6 +36,8 @@ export function assertHttps(baseUrl: string): void {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const TERMINAL_TIMEOUT_MS = 10 * 60_000;
+/** Чтение для экранов: если связь с агентом оборвалась посреди команды, Core не отвечает вовсе, а терминал занят до тайм-аута. */
+export const READ_TIMEOUT_MS = 60_000;
 
 /** fetch без редиректов (иначе ключи и тело с секретами уйдут на чужой адрес) и с таймаутом. */
 export function komodoFetch(url: string, init: RequestInit, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
@@ -148,6 +151,22 @@ export interface KomodoStack {
     deployed_contents?: { path: string; contents: string }[] | null;
     remote_errors?: unknown[] | null;
   };
+}
+
+/**
+ * K12: nginx контроллера после reload через 60 с (worker_shutdown_timeout) рвёт соединения агентов. Агент возвращается сразу,
+ * но Core до следующего опроса считает сервер недоступным и отказывает, не отправив команду: повторить безопасно. Всего ждём 30 интервалов.
+ */
+export async function whenConnected<T>(run: () => Promise<T>, intervalMs = 1000, onRetry?: () => void): Promise<T> {
+  for (let n = 0; ; n++) {
+    try {
+      return await run();
+    } catch (e) {
+      if (n === 6 || !((e instanceof UpdateFailedError || e instanceof KomodoError) && e.message.includes('Cannot send command when Server is unreachable'))) throw e;
+      onRetry?.();
+      await new Promise((r) => setTimeout(r, 5 * intervalMs));
+    }
+  }
 }
 
 /** Исход неизвестен: сетевой сбой, таймаут или 502/503/504 от nginx на write-запрос (Komodo сам отвечает 500). */
@@ -321,7 +340,7 @@ export class KomodoClient {
         u = await this.getUpdate(id);
       } catch (e) {
         // операция принята, а ответ не прочитан (5xx, сеть, истёкший JWT): отказом это не считается
-        throw new Error(`Komodo: Update ${id} принят, но его состояние не прочитано, исход неизвестен: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+        throw new Error(`Komodo: Update ${id} принят, но его состояние не прочитано, исход неизвестен: ${msg(e)}`, { cause: e });
       }
     }
     if (u.success === false) throw new UpdateFailedError(u);
@@ -396,12 +415,18 @@ export class KomodoClient {
   }
 
   private async terminalRequest(server: string, command: string, terminal: string, timeoutMs: number) {
-    const res = await this.post('/terminal/execute', {
+    const send = () => this.post('/terminal/execute', {
       target: { type: 'Server', params: { server } },
       terminal,
       command: shortLines(command),
       init: { command: 'bash', recreate: 'Always' },
     }, timeoutMs);
+    const res = await send().catch(async (e: unknown) => {
+      // K12: соединение агента оборвалось до отправки команды (Core сначала создаёт терминал): повтор безопасен
+      if (!(e instanceof KomodoError && e.message.includes('Failed to create Server Terminal on Periphery'))) throw e;
+      await new Promise((r) => setTimeout(r, 2000));
+      return send();
+    });
     // TODO(не подтверждено): потоковое чтение по мере прихода; здесь читаем тело целиком
     // shortcut: встроенный fetch (undici) рвёт ответ после 300 с без вывода (bodyTimeout, UND_ERR_BODY_TIMEOUT), timeoutMs больше этого не спасает; долгие молчаливые команды выводят пустую строку раз в минуту (orbit-backup.sh). Если такая команда появится ещё, нужен свой dispatcher с bodyTimeout: 0 или node:https
     return parseTerminalStream(await res.text());

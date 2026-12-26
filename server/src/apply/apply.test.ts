@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { openDb } from '../db/index.ts';
-import { KomodoError } from '../komodo/client.ts';
+import { KomodoError, UpdateFailedError } from '../komodo/client.ts';
 import type { Plan, Step } from '../plan/plan.ts';
 import { reloadCommand, runApply, type ApplyEvent } from './apply.ts';
 
@@ -158,5 +158,59 @@ describe('недоступный сервер и applied', () => {
     const r = await runApply({ db, client: k.api as never, registry: fixtureRegistry(), topology: singleServer(), applied: null, plan, replan: async () => plan, author: 'a', procedure: 1, emit: () => {}, poll: { intervalMs: 1 }, recordApplied: false });
     expect(r).toBe('succeeded');
     expect(db.prepare("SELECT 1 FROM drafts WHERE id = 'applied'").get()).toBeUndefined();
+  });
+});
+
+describe('K12: агент переподключается к Core', () => {
+  const step: Step = { id: 'x:stack.remove', server: 'main', stack: 'x', kind: 'stack.remove', summary: 'remove', restarts: [], dangerous: true };
+  const refused = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Cannot send command when Server is unreachable or disabled' }] } as never);
+  it('отклонённая команда повторяется', async () => {
+    const { k, run } = setup([step], {});
+    k.api.destroyStack.mockRejectedValueOnce(refused()).mockRejectedValueOnce(refused());
+    expect(await run()).toBe('succeeded');
+    expect(k.api.destroyStack).toHaveBeenCalledTimes(3);
+  });
+  it('деплой отклонён после перезапуска: служба не перезапускается снова', async () => {
+    const { k, run } = setup([{ ...step, id: 'x:stack.deploy', kind: 'stack.deploy', data: { restart: ['a'] } }], {});
+    k.api.deployStack.mockRejectedValueOnce(refused());
+    expect(await run()).toBe('succeeded');
+    expect(k.api.restartStack).toHaveBeenCalledTimes(1);
+  });
+  it('сервер не вернулся: определённый отказ', async () => {
+    const { k, run } = setup([step], {});
+    k.api.destroyStack.mockRejectedValue(refused());
+    expect(await run()).toBe('failed');
+    expect(k.api.destroyStack).toHaveBeenCalledTimes(7);
+  });
+});
+
+describe('K10: агент не ответил Core вовремя', () => {
+  const step: Step = { id: 'x:stack.deploy', server: 'main', stack: 'x', kind: 'stack.deploy', summary: 'deploy', restarts: [], dangerous: false };
+  const late = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Timed out waiting for message.' }] } as never);
+  it('деплой повторяется и завершается успехом', async () => {
+    const { k, run } = setup([step], {});
+    k.api.deployStack.mockRejectedValueOnce(late());
+    const events: ApplyEvent[] = [];
+    expect(await run(undefined, (e) => events.push(e))).toBe('succeeded');
+    expect(k.api.deployStack).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(events)).toContain('повторяю');
+  });
+  it('агент молчит и после повторов: исход неизвестен', async () => {
+    const { k, run } = setup([step], {});
+    k.api.deployStack.mockRejectedValue(late());
+    expect(await run()).toBe('unknown');
+    expect(k.api.deployStack).toHaveBeenCalledTimes(4);
+  });
+  it('повторы получили определённый отказ: исход неизвестен, файлы не откатываются', async () => {
+    const { k, run } = setup([write('a', 'new', 'old'), step], { a: 'old' });
+    k.api.deployStack.mockRejectedValue(new KomodoError('/deploy', 500, 'занято')).mockRejectedValueOnce(late());
+    expect(await run()).toBe('unknown');
+    expect(k.stacks.get('x')!.files.get('a')).toBe('new');
+  });
+  it('обычный отказ не повторяется', async () => {
+    const { k, run } = setup([step], {});
+    k.api.deployStack.mockRejectedValue(new UpdateFailedError({ success: false } as never));
+    expect(await run()).toBe('failed');
+    expect(k.api.deployStack).toHaveBeenCalledTimes(1);
   });
 });

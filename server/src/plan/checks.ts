@@ -1,6 +1,6 @@
 // Проверки плана (ADR 0009): то, что Komodo принял бы молча, а сервис сломался бы или потерял данные. Действуют на любом пути, не только при откате.
 import { TOKEN_SECRET } from '../backup/token.ts';
-import type { StackApi } from '../komodo/client.ts';
+import { READ_TIMEOUT_MS, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { capabilityProvider, placedRoles, variableName, type PlacedRole } from '../render/context.ts';
 import { renderTopology, type RenderedStack } from '../render/render.ts';
@@ -39,7 +39,7 @@ export async function collectVolumes(d: { topology: Topology; registry: ModuleRe
   }
   return Object.fromEntries(await Promise.all([...wanted].map(async ([server, volumes]) => {
     const command = volumes.map((v) => `docker volume ls -q --filter ${shellQuote(`name=^${v}$`)}`).join(' && ');
-    const r = await d.client.executeTerminal(server, command, 'orbit-data').catch(() => null);
+    const r = await d.client.executeTerminal(server, command, 'orbit-data', READ_TIMEOUT_MS).catch(() => null);
     return [server, r?.exitCode === 0 ? new Set(r.lines.map((l) => l.replace(ANSI, '').trim()).filter((l) => volumes.includes(l))) : null] as const;
   })));
 }

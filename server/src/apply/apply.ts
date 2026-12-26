@@ -17,7 +17,7 @@ import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
 import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
-import { isUnknownOutcome, KomodoError, type StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, KomodoError, UpdateFailedError, whenConnected, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
@@ -25,7 +25,7 @@ import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import { effectiveVersions } from '../updates/pins.ts';
 import { maskDeadman } from '../topology/secrets.ts';
 import type { Topology } from '../topology/types.ts';
-import { msg, shellQuote as q } from '../util.ts';
+import { msg, pullLines, shellQuote as q } from '../util.ts';
 
 export type ApplyEvent =
   | { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string }
@@ -76,6 +76,11 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
     req.end();
   });
 }
+
+/** Повторов операции со стеком, если агент не ответил Core вовремя (K10). */
+const LATE_RETRIES = 3;
+/** Скачивание образа нового ingress перед сменой: медленный канал и 5 попыток. */
+const PULL_TIMEOUT_MS = 30 * 60_000;
 
 /** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
 const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions', 'backup.token']);
@@ -192,20 +197,47 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const restored = new Set<string>();
   // стеки, у которых новый ingress уже деплоился (до этого DestroyStack нового проекта может не пройти: compose-файла ещё нет)
   const deployedNew = new Set<string>();
+  // шаги, чей перезапуск уже выполнен: повтор отклонённого деплоя не перезапускает службу снова
+  const restarted = new Set<string>();
+
+  /**
+   * K10: Core ждёт сообщения агента около 10 с, а занятый сервер молчит дольше; операция при этом идёт и заканчивается.
+   * compose up, down и restart повторять безопасно: ждём и просим снова. После тайм-аута отказ повтора ничего не говорит о первом
+   * запуске (Komodo мог ответить «занято»), поэтому исход неизвестен: иначе откат вернул бы старые файлы под работающим новым стеком.
+   * definite: смена ingress. Сайты лежат, поэтому определённый отказ последнего повтора остаётся отказом и ведёт к возврату прежнего.
+   */
+  const retryLate = async (op: () => ReturnType<StackApi['deployStack']>, onRetry?: () => void, definite = false): Promise<void> => {
+    let late = false;
+    for (let n = 0; ; n++) {
+      try {
+        await client.waitUpdate(await op(), d.poll);
+        return;
+      } catch (e) {
+        late ||= e instanceof UpdateFailedError && e.timedOut;
+        if (!late || (definite && n === LATE_RETRIES && !isUnknownOutcome(e))) throw e;
+        if (n === LATE_RETRIES) throw new Error(`сервер не отвечал Komodo вовремя, повторов: ${n}, исход неизвестен. ${msg(e)}`, { cause: e });
+        onRetry?.();
+        await new Promise((r) => setTimeout(r, 20 * (d.poll?.intervalMs ?? 1000)));
+      }
+    }
+  };
 
   /** Откат смены ingress: destroy нового, прежняя конфигурация, deploy прежнего. Сбой посреди отката: обычный Error = unknown. */
   const restoreIngress = async (stack: string, reason: string): Promise<void> => {
+    let unstopped: unknown;
     try {
       try {
-        await client.waitUpdate(await client.destroyStack(stack), d.poll);
+        await whenConnected(() => retryLate(() => client.destroyStack(stack)), d.poll?.intervalMs);
       } catch (e) {
-        if (deployedNew.has(stack)) throw e;
+        // новый ingress мог остаться на 80/443: прежний всё равно запускаем (сайты лежат), но «возвращён» было бы неправдой
+        if (deployedNew.has(stack) || isUnknownOutcome(e)) unstopped = e;
       }
       await client.updateStack(stack, switched.get(stack) as never);
-      await client.waitUpdate(await client.deployStack(stack), d.poll);
+      await whenConnected(() => retryLate(() => client.deployStack(stack)), d.poll?.intervalMs);
     } catch (e) {
       throw new Error(`${reason}, откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
     }
+    if (unstopped) throw new Error(`${reason}. Прежний ingress запущен, но остановка нового не подтверждена: ${msg(unstopped)}`, { cause: unstopped });
     restored.add(stack);
   };
 
@@ -289,6 +321,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     if (!snapshots) await takeSnapshots();
     const data = s.data ?? {};
     const wait = (u: Parameters<StackApi['waitUpdate']>[0]) => client.waitUpdate(u, d.poll);
+    const onRetry = () => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message: 'Сервер занят и не ответил Komodo вовремя, повторяю' });
     // второй рубеж после плана: стек чужой установки этими шагами не меняется никогда
     if (['stack.create', 'stack.update', 'stack.deploy', 'stack.remove', 'file.write', 'ingress.switch', 'reload'].includes(s.kind) && readAdoptedStacks(db).some((x) => !x.released && (x.stack === s.stack || (data.config && sameInstall(x, s.server, data.config))))) throw new PlanError(`Стек ${s.stack} принадлежит принятой установке: шаг ${s.kind} для него запрещён`);
     switch (s.kind) {
@@ -328,21 +361,27 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           } catch (e) {
             throw new PlanError(`Не удалось получить состояние серверов перед сменой ingress контроллера (ничего не изменено): ${msg(e)}`);
           }
-          agentsBefore = new Set(list.filter((x) => x.info?.state === 'Ok' && inTopology.has(x.name)).map((x) => x.name));
+          if (!switched.has(s.stack)) agentsBefore = new Set(list.filter((x) => x.info?.state === 'Ok' && inTopology.has(x.name)).map((x) => x.name));
+        }
+        // без образа нового ingress сайты лежали бы всё время скачивания, а при недоступном реестре до отката
+        for (const image of (data.images ?? []) as string[]) {
+          const got = await client.executeTerminal(s.server, `bash -c ${q(pullLines(image).join('\n'))}`, undefined, PULL_TIMEOUT_MS);
+          if (got.exitCode !== 0) throw new PlanError(`Образ нового ingress не скачан (ничего не изменено): ${got.lines.slice(-3).join(' ')}`);
         }
         // файлы и тома старого проекта остаются на сервере: DestroyStack освобождает 80/443
-        switched.set(s.stack, (await client.getStack(s.stack)).config);
-        await wait(await client.destroyStack(s.stack));
+        if (!switched.has(s.stack)) switched.set(s.stack, (await client.getStack(s.stack)).config); // повтор шага не должен запомнить новую
+        await retryLate(() => client.destroyStack(s.stack), onRetry, true);
         await client.updateStack(s.stack, data.config as never);
         return;
       }
       case 'stack.deploy':
         // перезапуск до деплоя: деплой обновляет deployed_contents, и после обрыва между ними план перезапуск бы потерял
-        if (data.restart) await wait(await client.restartStack(s.stack, data.restart as string[]));
-        await wait(await client.deployStack(s.stack));
+        if (data.restart && !restarted.has(s.id)) await retryLate(() => client.restartStack(s.stack, data.restart as string[]), onRetry);
+        restarted.add(s.id);
+        if (switched.has(s.stack)) deployedNew.add(s.stack); // до деплоя: сорванный по тайм-ауту мог поднять контейнер
+        await retryLate(() => client.deployStack(s.stack), onRetry, switched.has(s.stack));
         db.prepare('DELETE FROM pending_redeploy WHERE stack = ?').run(s.stack); // передеплой после смены Variables выполнен
         if (switched.has(s.stack)) {
-          deployedNew.add(s.stack);
           await verifySwitch(s);
         }
         else if (data.verify) {
@@ -517,7 +556,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         continue;
       }
       try {
-        await client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll);
+        await whenConnected(async () => client.waitUpdate(await client.writeStackFileContents({ stack, file_path: w.path, contents: w.previous! }), d.poll), failedBack.length ? 0 : d.poll?.intervalMs);
         restored.push(w.path);
       } catch {
         failedBack.push(w.path);
@@ -547,7 +586,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       continue;
     }
     try {
-      const note = await exec(s);
+      const note = await whenConnected(() => exec(s), d.poll?.intervalMs, () => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message: 'Агент сервера переподключается к Komodo, повторяю' }));
       // только принудительный деплой перезапускает контейнер с новым значением Variable (K1); обычный деплой пометку regrant не снимает
       if (s.kind === 'stack.deploy' && s.data?.force) deployedOk.add(s.stack);
       track(s);
