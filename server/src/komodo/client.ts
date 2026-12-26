@@ -412,12 +412,18 @@ export class KomodoClient {
   }
 
   private async terminalRequest(server: string, command: string, terminal: string, timeoutMs: number) {
-    const res = await this.post('/terminal/execute', {
+    const send = () => this.post('/terminal/execute', {
       target: { type: 'Server', params: { server } },
       terminal,
       command: shortLines(command),
       init: { command: 'bash', recreate: 'Always' },
     }, timeoutMs);
+    const res = await send().catch(async (e: unknown) => {
+      // K12: соединение агента оборвалось до отправки команды (Core сначала создаёт терминал): повтор безопасен
+      if (!(e instanceof KomodoError && e.message.includes('Failed to create Server Terminal on Periphery'))) throw e;
+      await new Promise((r) => setTimeout(r, 2000));
+      return send();
+    });
     // TODO(не подтверждено): потоковое чтение по мере прихода; здесь читаем тело целиком
     // shortcut: встроенный fetch (undici) рвёт ответ после 300 с без вывода (bodyTimeout, UND_ERR_BODY_TIMEOUT), timeoutMs больше этого не спасает; долгие молчаливые команды выводят пустую строку раз в минуту (orbit-backup.sh). Если такая команда появится ещё, нужен свой dispatcher с bodyTimeout: 0 или node:https
     return parseTerminalStream(await res.text());
