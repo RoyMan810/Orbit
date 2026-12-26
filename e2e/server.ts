@@ -25,7 +25,7 @@ const db = openDb(':memory:');
 db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('topology', ?, 'e2e', ?)").run(JSON.stringify(singleServer()), new Date().toISOString());
 
 // общей заглушке хватает вызовов плана; экранам нужны ещё версия Core и ключи подключения
-const api = { ...fakeKomodo().api, getVersion: async () => ({ version: '2.3.4' }), listOnboardingKeys: async () => [] };
+const api = { ...fakeKomodo().api, getVersion: async () => ({ version: '2.4.0' }), listOnboardingKeys: async () => [] };
 // всегда второй шаг входа (без TOTP Orbit не пускает); пользователь обязан быть включённым администратором
 const komodo = {
   loginLocalUser: async () => ({ type: 'totp' as const, cookie: 'komodo-cookie' }),

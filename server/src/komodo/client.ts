@@ -256,7 +256,7 @@ export class KomodoClient {
     return this.call<{ key: string; secret: string }>('write', 'CreateApiKeyForServiceUser', p);
   }
 
-  // сверено с исходниками Komodo v2.3.4 (client/core/rs/src/api/write/api_key.rs)
+  // сверено с исходниками Komodo (client/core/rs/src/api/write/api_key.rs)
   deleteApiKeyForServiceUser(key: string) {
     return this.call('write', 'DeleteApiKeyForServiceUser', { key });
   }
@@ -387,12 +387,12 @@ export class KomodoClient {
     return this.call('write', 'UpdateVariableValue', p);
   }
 
-  // DeleteVariable {name} (исходники Komodo 2.3.4, api/write/variable.rs)
+  // DeleteVariable {name} (исходники Komodo, api/write/variable.rs)
   deleteVariable(name: string) {
     return this.call('write', 'DeleteVariable', { name });
   }
 
-  // Alerters. Формы запросов из исходников Komodo 2.3.4.
+  // Alerters. Формы запросов из исходников Komodo.
   // ListAlerters без параметров отвечает [{id, name, ...}].
   listAlerters() {
     return this.call<{ id: string; name: string }[]>('read', 'ListAlerters');

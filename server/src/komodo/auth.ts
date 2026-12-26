@@ -48,13 +48,13 @@ export async function loginLocalUser(baseUrl: string, username: string, password
 
 export async function completeTotpLogin(baseUrl: string, cookie: string, code: string, ip?: string): Promise<string> {
   const res = await postJson(baseUrl, '/auth/login/CompleteTotpLogin', { code }, { ...forwarded(ip), Cookie: cookie });
-  // Komodo 2.3.4 отвечает {jwt}, а не {type:"Jwt", data:{jwt}}, как у LoginLocalUser
+  // Komodo отвечает {jwt}, а не {type:"Jwt", data:{jwt}}, как у LoginLocalUser
   const data = (await res.json()) as { jwt?: string };
   if (!data.jwt) throw new Error('Komodo: ответ CompleteTotpLogin без поля jwt');
   return data.jwt;
 }
 
-// Komodo 2.3.4: тело {}, ответ {uri, png} и cookie входа (Max-Age 180),
+// Komodo: тело {}, ответ {uri, png} и cookie входа (Max-Age 180),
 // в которой Komodo держит ожидающее подключение; без неё ConfirmTotpEnrollment отвечает 401.
 export async function beginTotpEnrollment(baseUrl: string, jwt: string): Promise<{ uri: string; png: string; cookie: string }> {
   const res = await postJson(baseUrl, '/auth/manage/BeginTotpEnrollment', {}, authHeaders({ type: 'jwt', jwt }));
@@ -70,7 +70,7 @@ export async function confirmTotpEnrollment(baseUrl: string, jwt: string, cookie
   return (await res.json()) as { recovery_codes: string[] };
 }
 
-// Komodo 2.3.4: init admin меняет себе имя и пароль, ответ 200 {}.
+// Komodo: init admin меняет себе имя и пароль, ответ 200 {}.
 export async function updateUsername(baseUrl: string, jwt: string, username: string): Promise<void> {
   await postJson(baseUrl, '/auth/manage/UpdateUsername', { username }, authHeaders({ type: 'jwt', jwt }));
 }

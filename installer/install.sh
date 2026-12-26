@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Установщик контроллера Orbit: Docker, Komodo 2.3.4 (FerretDB), Orbit, Gatus и проба (модуль monitoring-gatus), ingress (nginx модуля ingress-nginx), сертификат.
+# Установщик контроллера Orbit: Docker, Komodo 2.4.0 (FerretDB), Orbit, Gatus и проба (модуль monitoring-gatus), ingress (nginx модуля ingress-nginx), сертификат.
 # Повторный запуск безопасен: секреты и выпущенный сертификат сохраняются. Описание: installer/README.md.
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true

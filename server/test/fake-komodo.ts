@@ -1,4 +1,4 @@
-// Состояние Komodo в памяти для тестов плана и применения: повторяет формы ответов Komodo 2.3.4.
+// Состояние Komodo в памяти для тестов плана и применения: повторяет формы ответов Komodo.
 import { vi } from 'vitest';
 import { KomodoError, UpdateFailedError } from '../src/komodo/client.ts';
 

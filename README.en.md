@@ -42,7 +42,7 @@ Orbit does not do what is configured in the Remnawave panel itself: users, profi
 | Telegram | a bot and a private chat (optional, but without them no notifications arrive) |
 | Scale | up to 10 servers and up to 5 cascades per controller |
 
-Component versions that Orbit has checked: Komodo 2.3.4, Remnawave panel 3.4.11, node 3.4.6, Subscription Page 8.0.1, Bedolaga bot v5.4.0, cabinet 1.84.0. The list is in `installer/compat.yaml` and in the `compat.yaml` files of the modules. Orbit does not move to newer versions without your decision: updates are started with a button, and automatic updates are off by default.
+Component versions that Orbit has checked: Komodo 2.4.0, Remnawave panel 3.4.11, node 3.4.6, Subscription Page 8.0.1, Bedolaga bot v5.4.0, cabinet 1.84.0. The list is in `installer/compat.yaml` and in the `compat.yaml` files of the modules. Orbit does not move to newer versions without your decision: updates are started with a button, and automatic updates are off by default.
 
 ## Installation
 

@@ -1,6 +1,6 @@
 # Установщик контроллера Orbit
 
-Ставит на чистый сервер Ubuntu 24.04+ или Debian 13 (amd64): Docker Engine, Komodo Core 2.3.4 с FerretDB и Periphery, Orbit, Gatus с пробой каскада (модуль monitoring-gatus), ingress (nginx и acme.sh модуля ingress-nginx) и сертификат.
+Ставит на чистый сервер Ubuntu 24.04+ или Debian 13 (amd64): Docker Engine, Komodo Core 2.4.0 с FerretDB и Periphery, Orbit, Gatus с пробой каскада (модуль monitoring-gatus), ingress (nginx и acme.sh модуля ingress-nginx) и сертификат.
 
 ## Использование
 
