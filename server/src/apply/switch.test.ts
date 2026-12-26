@@ -171,6 +171,16 @@ describe('смена типа ingress', () => {
     expect(await run()).toBe('unknown');
   });
 
+  it('новый ingress не деплоится и не останавливается: прежний всё равно запускается, итог unknown', async () => {
+    const { k, run, oldConfig } = await setup();
+    const destroy = k.api.destroyStack.getMockImplementation()!;
+    k.api.destroyStack.mockImplementationOnce(destroy).mockRejectedValueOnce(new UpdateFailedError({ success: false } as never));
+    k.api.deployStack.mockRejectedValueOnce(new UpdateFailedError({ success: false } as never));
+    expect(await run()).toBe('unknown');
+    expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
+    expect(k.calls.at(-1)).toBe('deployStack:main-ingress');
+  });
+
   it('K12: повтор шага смены не запоминает новую конфигурацию вместо прежней', async () => {
     const { k, run, oldConfig } = await setup();
     const update = k.api.updateStack.getMockImplementation()!;

@@ -224,18 +224,20 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
 
   /** Откат смены ingress: destroy нового, прежняя конфигурация, deploy прежнего. Сбой посреди отката: обычный Error = unknown. */
   const restoreIngress = async (stack: string, reason: string): Promise<void> => {
+    let unstopped: unknown;
     try {
       try {
         await whenConnected(() => retryLate(() => client.destroyStack(stack)), d.poll?.intervalMs);
       } catch (e) {
-        // исход неизвестен: новый ingress мог остаться на 80/443, «возвращён» было бы неправдой
-        if (deployedNew.has(stack) || isUnknownOutcome(e)) throw e;
+        // новый ingress мог остаться на 80/443: прежний всё равно запускаем (сайты лежат), но «возвращён» было бы неправдой
+        if (deployedNew.has(stack) || isUnknownOutcome(e)) unstopped = e;
       }
       await client.updateStack(stack, switched.get(stack) as never);
       await whenConnected(() => retryLate(() => client.deployStack(stack)), d.poll?.intervalMs);
     } catch (e) {
       throw new Error(`${reason}, откат на прежний ingress не завершён: ${msg(e)}`, { cause: e });
     }
+    if (unstopped) throw new Error(`${reason}. Прежний ingress запущен, но остановка нового не подтверждена: ${msg(unstopped)}`, { cause: unstopped });
     restored.add(stack);
   };
 

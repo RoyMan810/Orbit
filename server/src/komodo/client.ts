@@ -1,5 +1,6 @@
 // Клиент API Komodo 2.3.4 на встроенном fetch (ADR 0002: npm-пакет komodo_client не используем, он под GPL).
 // Справочник запросов: https://docs.rs/komodo_client/latest/komodo_client/api/index.html
+import { msg } from '../util.ts';
 
 /** Ключ служебного пользователя или JWT вошедшего пользователя. */
 export type KomodoAuth =
@@ -339,7 +340,7 @@ export class KomodoClient {
         u = await this.getUpdate(id);
       } catch (e) {
         // операция принята, а ответ не прочитан (5xx, сеть, истёкший JWT): отказом это не считается
-        throw new Error(`Komodo: Update ${id} принят, но его состояние не прочитано, исход неизвестен: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+        throw new Error(`Komodo: Update ${id} принят, но его состояние не прочитано, исход неизвестен: ${msg(e)}`, { cause: e });
       }
     }
     if (u.success === false) throw new UpdateFailedError(u);
