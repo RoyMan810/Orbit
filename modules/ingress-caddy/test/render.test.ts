@@ -86,7 +86,6 @@ describe('ingress-caddy', () => {
   it('пустой admin_allow_from: Orbit открыт всем, Komodo закрыт (golden)', () => {
     const t = t1();
     t.firewall.admin_allow_from = [];
-    t.servers.forEach((s) => delete s.address);
     const s = caddyfile(t);
     expect(block(s, 'orbit.example.com')).not.toMatch(/respond|@denied/);
     expect(block(s, 'orbit.example.com')).toContain('reverse_proxy');

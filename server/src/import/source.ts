@@ -102,6 +102,7 @@ const settingsShape = createAjv().compile({
       repeat: { enum: ['none', 'daily', 'weekly'] }, scope: { type: 'array', maxItems: 200, items: { ...str, minLength: 1 } },
     } } },
     age_public: { type: ['string', 'null'], maxLength: 200 },
+    admin_allow: {}, // писали версии до 1.0.0-rc.3, адреса берутся из topology.yaml
   },
 });
 

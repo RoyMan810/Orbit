@@ -197,6 +197,7 @@ export function capabilityProvider(placed: PlacedRole[], registry: ModuleRegistr
 
 /** Allow-список сайтов контроллера: адреса администратора и IP серверов топологии (имена хостов пропускаются), без дублей. */
 export function controllerAllow(t: Topology): string[] {
+  if (!t.firewall.admin_allow_from.length) return []; // закрыто для всех: с адреса ноды в интернет выходят и клиенты VPN
   return [...new Set([...t.firewall.admin_allow_from, ...t.servers.flatMap((s) => (s.address && isIP(s.address) ? [s.address] : []))])];
 }
 

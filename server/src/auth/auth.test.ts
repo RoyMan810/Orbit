@@ -266,6 +266,11 @@ describe('cookie устройства', () => {
     expect((await login(`${value.slice(0, -2)}${value.endsWith('AA') ? 'BB' : 'AA'}`)).statusCode).toBe(429);
     expect((await login(other)).statusCode).toBe(429);
     expect((await login(value)).statusCode).toBe(200);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 181 * 86_400_000); // срок проверяет и сервер
+    fail();
+    for (let i = 0; i < 5; i++) await post('/api/auth/login', body, {}, `198.51.100.${i}`);
+    expect((await login(value)).statusCode).toBe(429);
+    vi.mocked(Date.now).mockRestore();
   });
 
   it('у самого устройства тот же лимит, и он не тратит лимит IP', async () => {

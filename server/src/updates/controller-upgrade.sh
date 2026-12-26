@@ -43,7 +43,7 @@ if [ -e "$DIR/started" ]; then
   RESUME=1
   STEPS=$(sed -n 's/.*"steps":\[\(.*\)\],"error":.*/\1/p' "$RESULT" 2>/dev/null)
 else
-  rm -rf "$SNAP"
+  drop_snap
 fi
 install -d -m 700 "$SNAP"
 touch "$DIR/started"
@@ -57,7 +57,7 @@ write_result() { # write_result state [ошибка]
   [ -z "${2:-}" ] || err="\"$(clean "$2")\""
   # диск полон: прежний итог не затирается пустым; окончательный пишется ещё раз после удаления снимков
   if put_result "$1" "$err"; then [ "$1" = running ] || drop_snap; return; fi
-  # единственная копия дампа места ради не удаляется: итог запишет продолжение, оно повторит откат
+  # единственная копия дампа места ради не удаляется: остаётся в $SNAP до продолжения или следующего обновления (drop_snap её сохранит)
   [ "$1" = running ] || [ -s "$SNAP/keep" ] || { rm -rf "$SNAP"; put_result "$1" "$err"; }
 }
 put_result() { # put_result state ошибка_json
@@ -94,7 +94,7 @@ wait_komodo() { # wait_komodo ожидаемая_версия
       ids=$(dc ps -q core periphery 2>/dev/null | tr '\n' ' ')
       if [ -n "$ids" ]; then
         # shellcheck disable=SC2086
-        a=$(containers_state $ids); sleep "$STABLE"
+        a=$(containers_state $ids); sleep "$STABLE"; i=$((i + STABLE))
         # shellcheck disable=SC2086
         b=$(containers_state $ids)
         if [ "$a" = "$b" ] && ! grep -qv '^running healthy ' <<<"$b"; then return 0; fi
@@ -160,8 +160,10 @@ rollback_komodo() {
   if [ -z "$(kmcounts "$SNAP/km-backup.log" 'Backed up')" ] || [ -z "$(ls -A "$SNAP/km-dump" 2>/dev/null)" ] || [ ! -s "$SNAP/km-keys/core.key" ]; then
     fail komodo "нужно ручное восстановление: прежний Core не поднялся или его БД уже изменена, а дампа БД со счётчиками или ключей нет; ничего не удалялось, восстановите контроллер из копии pre_update" false
   fi
-  kept=$ROOT/komodo-dump-$(date -u +%Y%m%dT%H%M%SZ)
-  touch "$SNAP/komodo-restore"; echo "$kept" >"$SNAP/keep"; sync
+  [ -s "$SNAP/keep" ] || mv "$SNAP/kept" "$SNAP/keep" 2>/dev/null ||
+    fail komodo "новая версия не прошла проверку, а сохранить дамп на случай сбоя не удалось: БД не тронута, восстановите контроллер из копии pre_update" false
+  kept=$(cat "$SNAP/keep")
+  touch "$SNAP/komodo-restore"; sync
   dc down >/dev/null 2>&1
   # km пишет поверх: в непустой БД остались бы записи новой версии, а счётчики сошлись бы
   docker volume rm -f komodo_postgres-data komodo_ferretdb-state >/dev/null 2>&1 ||
@@ -185,6 +187,8 @@ if [ "$DO_KOMODO" = 1 ] && ! has_step komodo; then
     same_minor || [ -n "$(kmcounts "$SNAP/km-backup.log" 'Backed up')" ] || fail dump "в выводе km нет счётчиков, откат был бы невозможен: обновление не начиналось"
     rm -rf "$SNAP/km-keys"; install -d -m 700 "$SNAP/km-keys"
     docker cp "$(dc ps -q core | head -n1):/config/keys/." "$SNAP/km-keys" >/dev/null 2>&1 && [ -s "$SNAP/km-keys/core.key" ] || fail dump "ключи Komodo не скопированы: обновление не начиналось"
+    # каталог на случай неудачного отката записывается заранее: потом место на диске может кончиться
+    { echo "$ROOT/komodo-dump-$(date -u +%Y%m%dT%H%M%SZ)" >"$SNAP/kept"; } 2>/dev/null && [ -s "$SNAP/kept" ] || fail dump "нет места на диске: обновление не начиналось"
     ok_step dump
     # 2. Новый compose; прежний лежит рядом как .prev
     cp -p "$KC" "$KC.prev"
@@ -202,7 +206,7 @@ if [ "$DO_KOMODO" = 1 ] && ! has_step komodo; then
     wait_komodo "$CORE_VERSION" || { [ ! -s "$SNAP/km-backup.log" ] || rollback_komodo; false; } || fail komodo "compose уже содержит новые образы, но Core не прошёл проверку: откат не выполнялся" false
   fi
   ok_step komodo "$([ "$komodo_done" = 1 ] && echo 'уже обновлено')"
-  rm -rf "$SNAP/km-dump" "$SNAP/km-keys"
+  rm -rf "$SNAP/km-dump" "$SNAP/km-keys" "$SNAP/kept"
 fi
 
 # ---------------------------------------------------------------- Orbit

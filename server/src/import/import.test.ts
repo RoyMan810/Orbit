@@ -333,6 +333,11 @@ describe('API импорта', () => {
     expect(x.state()).toMatchObject({ hold: false, allow: null });
   });
 
+  it('settings.yaml прежних версий с admin_allow принимается', async () => {
+    const f = files();
+    expect((await send('POST', '/api/import', { ...f, settings: `${f.settings}admin_allow:\n  - 192.0.2.1\n` })).statusCode).toBe(200);
+  });
+
   it('настройки: различия, подтверждение непроверенной версии, повтор без изменений', async () => {
     await send('POST', '/api/import', files());
     const diff = (await send('GET', '/api/import/settings')).json<Diff>();

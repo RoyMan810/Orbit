@@ -5,6 +5,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { Config } from '../config.ts';
+import { canonAddr } from '../firewall/desired.ts';
 import type { Db } from '../db/index.ts';
 import { confirmKey, createCandidate, hasKey } from '../backup/key.ts';
 import { CONFIRM_BODY, KEY_MISMATCH } from './backup-settings.ts';
@@ -117,7 +118,8 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
   /** Секунды ожидания, если лимит неудач по ключу исчерпан, иначе 0. */
   const blockedFor = (key: string) => {
     const recent = (fails.get(key) ?? []).filter((t) => Date.now() - t < FAIL_WINDOW_MS);
-    fails.set(key, recent);
+    if (recent.length) fails.set(key, recent);
+    else fails.delete(key);
     return recent.length >= MAX_FAILS ? Math.ceil((recent[0] + FAIL_WINDOW_MS - Date.now()) / 1000) : 0;
   };
   const addFail = (key: string) => fails.set(key, [...(fails.get(key) ?? []), Date.now()]);
@@ -126,7 +128,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     '/api/setup/start',
     { schema: { body: { type: 'object', required: ['code'], additionalProperties: false, properties: { code: { type: 'string', minLength: 1, maxLength: 256 } } } } },
     async (request, reply) => {
-      const key = request.ip;
+      const key = canonAddr(`${request.ip}/64`) ?? request.ip; // IPv6 по /64, как при входе
       const wait = blockedFor(key);
       if (wait) return reply.code(429).header('Retry-After', wait).send({ error: 'too_many_attempts', retryAfter: wait });
       const expected = await readFile(codeFile, 'utf8').then((t) => t.trim(), () => '');

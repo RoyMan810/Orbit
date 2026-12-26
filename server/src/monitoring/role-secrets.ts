@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { KomodoError, type StackApi } from '../komodo/client.ts';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
+import { PlanError } from '../plan/plan.ts';
 import { placedRoles, variableName } from '../render/context.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import type { Topology } from '../topology/types.ts';
@@ -105,7 +106,7 @@ export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>
       try {
         const { value } = await d.client.getVariable(variableName(r.module, key));
         // маску видит и администратор, если Komodo не смог расшифровать значение: в файл она не идёт
-        if (isMasked(value)) throw new Error(`Komodo не отдал значение ${variableName(r.module, key)}: проверьте ключ шифрования Komodo`);
+        if (isMasked(value)) throw new PlanError(`Komodo не отдал значение ${variableName(r.module, key)}: проверьте ключ шифрования Komodo`);
         secrets[key] = value;
       } catch (e) {
         // Variable ещё нет (до wire): в файл не попадает, следующее применение дополнит

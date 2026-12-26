@@ -88,7 +88,6 @@ describe('ingress-nginx', () => {
   it('пустой admin_allow_from: Orbit открыт всем, Komodo закрыт (golden)', () => {
     const t = t1();
     t.firewall.admin_allow_from = [];
-    t.servers.forEach((s) => delete s.address); // адреса серверов тоже входят в allow
     const blocks = site(t).split('\nserver {').slice(1);
     const of = (d: string) => blocks.find((x) => x.includes(`server_name ${d};`))!;
     expect(of('orbit.example.com')).not.toContain('deny all;');

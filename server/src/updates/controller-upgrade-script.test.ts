@@ -258,6 +258,19 @@ const names = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.step);
       expect(existsSync(join(root, name, 'km-keys/core.key'))).toBe(true);
       if (_n.startsWith('тома')) expect(log).not.toContain('database restore');
     });
+    it('метки каталога для дампа нет: тома БД не удаляются', () => {
+      run({ STUB_CORE_BAD: '1', STUB_KILL: 'down' });
+      rmSync(join(root, 'upgrade-tmp/keep'));
+      rmSync(join(dir, 'docker.log'));
+      const { result, log } = run({ STUB_CORE_BAD: '1' }, true);
+      expect(result.steps.at(-1)).toMatchObject({ step: 'komodo', ok: false, rolled_back: false });
+      expect(log).not.toContain('volume rm');
+    });
+    it('откат оборвался, следующее обновление запущено заново: прежний дамп сохраняется', () => {
+      run({ STUB_CORE_BAD: '1', STUB_KILL: 'km database restore' });
+      run();
+      expect(existsSync(join(root, kept()[0], 'km-dump/t1.gz'))).toBe(true);
+    });
     it('агент контроллера не принят новым Core (unhealthy): это не успех', () => {
       expect(run({ STUB_HEALTH: 'unhealthy' }).result.state).toBe('failed');
     });

@@ -662,7 +662,7 @@ async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion:
     state = 'unknown'; error = 'Файл итога не найден: исход обновления неизвестен, проверьте контейнеры контроллера.';
   } else if (r.state === 'running') {
     if (Math.min(Date.now() - Date.parse(r.updated), uptimeMs) < STALE_RUNNING_MS) return true;
-    state = 'unknown'; error = 'Скрипт обновления давно не писал итог: исход неизвестен.'; steps = r.steps;
+    state = 'unknown'; error = 'Скрипт обновления давно не писал итог: исход неизвестен. Если обновлялся Komodo, дамп его базы может лежать на контроллере в /opt/orbit/upgrade-tmp или /opt/orbit/komodo-dump-*: не удаляйте его, пока не проверите Komodo.'; steps = r.steps;
   } else {
     state = r.state; error = r.error; steps = r.steps;
   }

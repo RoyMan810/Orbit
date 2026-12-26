@@ -123,7 +123,7 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   };
   const nameOf = (username: string) => Buffer.from(username.toLowerCase()).toString('base64url');
   const deviceCookie = (username: string) => {
-    const body = `${nameOf(username)}.${randomBytes(16).toString('hex')}`;
+    const body = `${nameOf(username)}.${Date.now() + DEVICE_TTL_S * 1000}-${randomBytes(16).toString('hex')}`;
     return `${body}.${deviceMac(body).toString('base64url')}`;
   };
   /** nonce действительной cookie этого пользователя, иначе null. */
@@ -132,7 +132,7 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     if (!sig || extra !== undefined || name !== nameOf(username)) return null;
     const want = deviceMac(`${name}.${nonce}`);
     const got = Buffer.from(sig, 'base64url');
-    return got.length === want.length && timingSafeEqual(got, want) ? nonce : null;
+    return got.length === want.length && timingSafeEqual(got, want) && parseInt(nonce) > Date.now() ? nonce : null;
   };
   const keysOf = (request: FastifyRequest, username: string) => {
     const nonce = deviceNonce(request.cookies.orbit_device, username);
