@@ -366,9 +366,9 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     }
   }
 
+  // ingress на сервере контроллера: проект там уже поднят установщиком (захват). compose up его не пересоздаёт, новые сайты включает reload
+  const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
   if (changed && (force || restartAll || restartSvc.size || !exists)) {
-    // ingress на сервере контроллера: проект там уже поднят установщиком (захват)
-    const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
     const restarts = !exists || stopped ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
       mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} ${regranted.every((s) => rotate.has(variableName(st.module, s))) ? 'перевыпущен по запросу' : 'перевыпускается после восстановления панели'})` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
@@ -379,7 +379,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
       }),
     );
   }
-  if (needReload && exists) {
+  if (needReload && (exists || adopting)) {
     if (!spec.reload) throw new PlanError(`Модуль ${st.module}, роль ${st.role}: файл с on_change: reload, но у стека нет reload`);
     steps.push(
       mk('reload', '', `Перезагрузить ${spec.reload.service ?? 'службу скриптом'} в стеке ${st.name} без перезапуска контейнера`, {
