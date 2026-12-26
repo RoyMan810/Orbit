@@ -1,4 +1,4 @@
-// Выполнение скриптов модуля-поставщика firewall на сервере через терминал Komodo (ADR 0005, стенд U4).
+// Выполнение скриптов модуля-поставщика firewall на сервере через терминал Komodo.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StackApi } from '../komodo/client.ts';
@@ -28,7 +28,7 @@ export function hostCommand(script: string, onController: boolean): string {
 }
 
 /**
- * Терминалы Komodo (стенд U11): второй вызов в тот же терминал обрывает первую команду без вывода и кода выхода,
+ * Терминалы Komodo: второй вызов в тот же терминал обрывает первую команду без вывода и кода выхода,
  * поэтому применение и подтверждение (сериализованы блокировкой apply), чтение и проверка снаружи идут в разные терминалы.
  */
 export const TERMINAL = { apply: 'orbit-firewall', read: 'orbit-firewall-read', check: 'orbit-firewall-check' } as const;

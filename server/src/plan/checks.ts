@@ -1,4 +1,4 @@
-// Проверки плана (ADR 0009): то, что Komodo принял бы молча, а сервис сломался бы или потерял данные. Действуют на любом пути, не только при откате.
+// Проверки плана: то, что Komodo принял бы молча, а сервис сломался бы или потерял данные. Действуют на любом пути, не только при откате.
 import { TOKEN_SECRET } from '../backup/token.ts';
 import { READ_TIMEOUT_MS, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -80,7 +80,7 @@ function checkData(input: PlanInput, want: RenderedStack[], steps: Step[]): void
   }
 }
 
-/** Komodo при отсутствующей Variable сообщает об успехе и запускает контейнер с буквальным [[ИМЯ]] (стенд M8, E5). */
+/** Komodo при отсутствующей Variable сообщает об успехе и запускает контейнер с буквальным [[ИМЯ]]. */
 function checkVariables(input: PlanInput, want: RenderedStack[], scheduled: Set<string>): void {
   const { topology, registry, komodo } = input;
   const problems = new Map<string, string>();

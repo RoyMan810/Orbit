@@ -1,4 +1,4 @@
-// Вход и выход хука (ТЗ 7): JSON на stdin и stdout, код 0 (в том числе status fail).
+// Вход и выход хука: JSON на stdin и stdout, код 0 (в том числе status fail).
 import type { HookInput, HookOutput } from '../../../../server/src/hooks/runner.ts';
 
 export type { HookInput, HookOutput };

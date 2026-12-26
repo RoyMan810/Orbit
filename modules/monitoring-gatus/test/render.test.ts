@@ -17,7 +17,7 @@ cpSync(modDir, join(root, 'monitoring-gatus'), { recursive: true });
 cpSync(resolve(modDir, '../ingress-nginx'), join(root, 'ingress-nginx'), { recursive: true });
 const registry = loadModules(root);
 
-/** Стенд M5: ctl и mon точки наблюдения, node1 -> node2 каскад. */
+/** ctl и mon точки наблюдения, node1 -> node2 каскад. */
 function topo(): Topology {
   return {
     ...emptyTopology(['198.51.100.7']),
@@ -49,7 +49,7 @@ describe('monitoring-gatus: golden', () => {
 });
 
 describe('monitoring-gatus: топология', () => {
-  it('топология стенда валидна, в том числе ctl только с ролью monitoring без домена monitoring', () => {
+  it('тестовая топология валидна, в том числе ctl только с ролью monitoring без домена monitoring', () => {
     expect(errors(topo())).toEqual([]);
     const t = topo();
     t.servers[0].roles = ['controller', 'ingress', 'monitoring'];

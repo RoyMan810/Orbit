@@ -205,7 +205,7 @@ describe('exposePort', () => {
   });
 });
 
-describe('loadModules: firewall (CR-25)', () => {
+describe('loadModules: firewall', () => {
   const mod = (from: string) =>
     fixture({ foo: { 'module.yaml': base().replace('    stack:', `    firewall:\n      - {port: 80, proto: tcp, from: "${from}"}\n    stack:`), 't.hbs': '' } });
   it('допустимые from и config_key', () => {
@@ -225,7 +225,7 @@ describe('loadModules: firewall (CR-25)', () => {
   });
 });
 
-describe('loadModules: секреты формы и data (A17)', () => {
+describe('loadModules: секреты формы и data', () => {
   const withSecrets = (stackExtra: string, roleExtra = '', top = 'config_schema: s.json\n') =>
     base(`      ${stackExtra}\n${roleExtra}${top}`);
   const load = (y: string, schema: unknown = {}) => fixture({ foo: { 'module.yaml': y, 't.hbs': '', 's.json': JSON.stringify(schema) } });

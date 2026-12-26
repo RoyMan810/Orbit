@@ -1,4 +1,4 @@
-// Ежемесячная проверка копий (ТЗ 14.2, ADR 0007): последняя копия svc сервера восстанавливается во временный postgres, считаются таблицы и ревизия миграций.
+// Ежемесячная проверка копий: последняя копия svc сервера восстанавливается во временный postgres, считаются таблицы и ревизия миграций.
 import type { FastifyInstance } from 'fastify';
 import type { Db } from '../db/index.ts';
 import { finishProcedure, startProcedure } from '../journal.ts';
@@ -81,7 +81,7 @@ export function startVerifyScheduler(d: OpsDeps & { tickMs?: number }): { stop()
 
 export interface BackupWarning { code: 'no_key' | 'no_telegram' | 'single_external' | 'no_external' | 'not_verified' | 'adopted_no_data'; server?: string; message: string }
 
-/** Предупреждения для Обзора (ТЗ 14.1, 14.2, 16): ключ, единственная внешняя копия, давняя проверка. */
+/** Предупреждения для Обзора: ключ, единственная внешняя копия, давняя проверка. */
 export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?: () => Date }): BackupWarning[] {
   const servers = backupServers(d);
   const now = nowOf(d);

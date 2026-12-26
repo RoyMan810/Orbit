@@ -1,4 +1,4 @@
-// Приёмники событий (ТЗ 4.2) и API инцидентов для Console.
+// Приёмники событий и API инцидентов для Console.
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.ts';
@@ -20,7 +20,7 @@ export function setHookSecret(db: Db, source: 'gatus' | 'komodo', value: string)
   ).run(source, sha(value).toString('hex'), new Date().toISOString());
 }
 
-// На время смены (CR-48) принимаются и прежние хеши: не все отправители уже получили новое значение.
+// На время смены принимаются и прежние хеши: не все отправители уже получили новое значение.
 const previousKey = (source: string) => `hooks.previous.${source}`;
 const previousHashes = (db: Db, source: string) => JSON.parse(getSetting(db, previousKey(source)) || '[]') as string[];
 export function keepPreviousHookSecret(db: Db, source: 'gatus' | 'komodo'): void {

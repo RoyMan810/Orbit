@@ -26,7 +26,7 @@ const listenTcp = () =>
     srv.listen(0, '127.0.0.1', () => resolve((srv.address() as { port: number }).port));
   });
 
-// Фиктивные ключи: настоящих UUID и ключей стенда здесь нет
+// Фиктивные ключи: настоящих UUID и ключей здесь нет
 const vlessFlat = (address: string, port: number) => ({
   tag: 'proxy', protocol: 'vless',
   settings: { address, port, id: '00000000-0000-4000-8000-000000000001', encryption: 'none' },

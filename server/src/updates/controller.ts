@@ -1,9 +1,9 @@
-// Обновление контроллера (ТЗ 13, A13, A18; ADR 0007): Komodo Core и periphery контроллера, затем Orbit; periphery серверов отдельным шагом.
+// Обновление контроллера: Komodo Core и periphery контроллера, затем Orbit; periphery серверов отдельным шагом.
 // Orbit не переживает собственный перезапуск, поэтому работу делает скрипт controller-upgrade.sh отдельным юнитом systemd на хосте
 // (как controller-restore.ts: запуск через терминал Komodo и nsenter, итог result.json, чтение итога Orbit при старте).
 // Gatus и ingress контроллера сюда не входят: они обновляются процедурой модуля (updates.sources, module-update.ts) с копией контроллера
 // перед обновлением. Образы пробы и бэкапа задаёт релиз Orbit: обычный план.
-// Orbit обновляется из подписанного релиза (образ по digest, orbit-release.ts) или из файла образа; compose и скрипт берутся из НОВОГО образа (ADR 0009).
+// Orbit обновляется из подписанного релиза (образ по digest, orbit-release.ts) или из файла образа; compose и скрипт берутся из НОВОГО образа.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
@@ -97,7 +97,7 @@ export interface ControllerDeps extends BackupDeps {
 const upgradeDir = (c: Pick<Config, 'dataDir'>) => join(c.dataDir, UPGRADE_SUBDIR);
 const imagesDir = (c: Pick<Config, 'dataDir'>) => join(c.dataDir, IMAGES_SUBDIR);
 
-// ---------------------------------------------------------------- образы Orbit (загрузка файлом, CR-29 п. 3)
+// ---------------------------------------------------------------- образы Orbit (загрузка файлом)
 export interface OrbitImage {
   id: string; tag: string; image_id: string; bytes: number; loaded_at: string;
   /** Из package.json внутри образа, а не из тега. */
@@ -245,7 +245,7 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     loading = locked = true;
     if (readImages(d.db).some((i) => i.tag === tag)) throw new BackupError(`Образ с тегом ${tag} уже загружен: сначала удалите его из списка`);
     // тот же тег, что у работающего образа: docker load перетёр бы его, прежний образ остался бы без тега и откат стал бы невозможен
-    // работающий образ читается из контейнера orbit (старая установка без ORBIT_IMAGE в окружении тоже защищена); не проверено на стенде: метки compose
+    // работающий образ читается из контейнера orbit (старая установка без ORBIT_IMAGE в окружении тоже защищена); не проверено: метки compose
     const probe = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(RUNNING_PROBE, true), 'orbit-image-load', 60_000).catch(() => null);
     const seen = probe?.exitCode === 0 ? /ORBIT_RUNNING=(\S+) (sha256:[0-9a-f]{64})/.exec(probe.lines.join('\n')) : null;
     const running = seen?.[1] ?? d.config.orbitImage ?? null;
@@ -491,7 +491,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил, версия Core неизвестна: ${msg(e)}`);
     }
     if (from === tag) throw new ControllerRefusal('same_version', `Core уже версии ${tag}.`);
-    // откат Komodo на младший патч официально не подтверждён (решение заказчика 23.12.2026)
+    // откат Komodo на младший патч официально не подтверждён
     if (isOlder(tag, from)) throw new ControllerRefusal('downgrade', `Core версии ${from}: вернуться на более раннюю ${tag} нельзя.`);
     // дамп и откат БД идут утилитой km версии работающего Core (from), а не новой
     let kmImage: string;
@@ -501,7 +501,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('compat_unknown', msg(e));
     }
     const verified = isKomodoVerified(tag);
-    // другая minor (например 2.4: меняет шифрование БД и ключей, ADR 0007) не подтверждается флагом: только после проверки на стенде и записи в compat.yaml
+    // другая minor (например 2.4: меняет шифрование БД и ключей) не подтверждается флагом: только после проверки и записи в compat.yaml
     if (!verified && !isKomodoSameMinor(tag)) throw new ControllerRefusal('incompatible', `Версия Komodo ${tag} несовместима: её minor отличается от проверенных в installer/compat.yaml, подтвердить установку нельзя.`);
     if (!verified && !req.confirm_unverified) throw new ControllerRefusal('unverified', `Версия Komodo ${tag} не проверена Orbit (нет в installer/compat.yaml). Для установки нужен confirm_unverified.`);
     const c = loadControllerCompat().sources.komodo.images;
@@ -512,7 +512,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('digest_unknown', `Digest образов Komodo ${tag} не получен: ${msg(e)}`);
     }
     komodo = { from, to: { tag, core, periphery }, verified, km_image: kmImage };
-    steps.push({ id: 'komodo', summary: `Komodo Core и periphery контроллера ${from} → ${tag} (образы по digest, БД Komodo не обновляется; дамп БД для отката при миграции). Core и интерфейс Komodo недоступны несколько минут${verified ? '' : `. Версии ${tag} нет в compat.yaml: копия контроллера после обновления будет отказывать, пока версию не добавят (digest образа cli)`}`, dangerous: true });
+    steps.push({ id: 'komodo', summary: `Komodo Core и periphery контроллера ${from} → ${tag} (образы по digest; новая версия сама обновит свою базу, перед этим снимаются дамп и ключи для отката). Всем придётся войти заново. Core и интерфейс Komodo недоступны несколько минут${verified ? '' : `. Версии ${tag} нет в compat.yaml: копия контроллера после обновления будет отказывать, пока версию не добавят (digest образа cli)`}`, dangerous: true });
   }
   let orbit: ControllerPlan['orbit'] = null;
   if (req.orbit_image || req.orbit_release) {
@@ -662,7 +662,7 @@ async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion:
     state = 'unknown'; error = 'Файл итога не найден: исход обновления неизвестен, проверьте контейнеры контроллера.';
   } else if (r.state === 'running') {
     if (Math.min(Date.now() - Date.parse(r.updated), uptimeMs) < STALE_RUNNING_MS) return true;
-    state = 'unknown'; error = 'Скрипт обновления давно не писал итог: исход неизвестен.'; steps = r.steps;
+    state = 'unknown'; error = 'Скрипт обновления давно не писал итог: исход неизвестен. Если обновлялся Komodo, дамп его базы может лежать на контроллере в /opt/orbit/upgrade-tmp или /opt/orbit/komodo-dump-*: не удаляйте его, пока не проверите Komodo.'; steps = r.steps;
   } else {
     state = r.state; error = r.error; steps = r.steps;
   }
@@ -707,13 +707,13 @@ export function startUpgradeWatcher(db: Db, config: Pick<Config, 'dataDir'>, log
 export interface ServerOutcome { server: string; state: 'updated' | 'current' | 'skipped' | 'failed' | 'unknown'; detail?: string }
 let serversRunning = false;
 
-/** Официальный скрипт установки periphery нужной версии (docs/m6/research-komodo.md, раздел 3; на стенде не проверено). */
+/** Официальный скрипт установки periphery нужной версии (не проверено). */
 export const peripheryCommand = (tag: string) =>
   `S=; [ "$(id -u)" = 0 ] || S=sudo; curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py | $S python3 - --version v${tag}`;
 
 /**
  * Серверы по одному: скрипт `setup-periphery.py --version` через терминал Komodo. Скрипт перезапускает periphery, терминал при этом закрывается:
- * обрыв (exitCode null или ошибка запроса) ожидаем и сбоем не считается; успех определяется по версии сервера в Komodo после переподключения.
+ * обрыв (exitCode null или ошибка запроса) ожидаем и сбоем не считается, как и ответ, который так и не закрылся; успех определяется по версии сервера в Komodo после переподключения.
  * Недоступный сервер пропускается с предупреждением, остальные обновляются.
  */
 export async function updateServers(d: ControllerDeps, author: string): Promise<{ id: number; done: Promise<ServerOutcome[]> }> {
@@ -735,18 +735,17 @@ export async function updateServers(d: ControllerDeps, author: string): Promise<
         if (!info) { out.push({ server: name, state: 'skipped', detail: 'сервера нет в Komodo' }); continue; }
         if (info.state !== 'Ok') { out.push({ server: name, state: 'skipped', detail: `сервер недоступен (${info.state ?? 'состояние неизвестно'}): обновите позже` }); continue; }
         if (stripV(info.version ?? '') === target) { out.push({ server: name, state: 'current' }); continue; }
-        let exit: number | null = null;
-        try {
-          exit = (await d.client.executeTerminal(name, peripheryCommand(target), 'orbit-periphery-update', 5 * 60_000)).exitCode;
-        } catch { /* терминал закрылся вместе с перезапуском periphery */ }
-        if (exit !== null && exit !== 0) { out.push({ server: name, state: 'failed', detail: `скрипт setup-periphery.py завершился с кодом ${exit}` }); continue; }
-        const deadline = Date.now() + (d.poll?.timeoutMs ?? 5 * 60_000);
+        // ответ терминала может не закрыться после перезапуска periphery: версию опрашиваем сразу, терминал сообщает лишь о сбое скрипта
+        const run: { exit: number | null } = { exit: null };
+        void d.client.executeTerminal(name, peripheryCommand(target), 'orbit-periphery-update', 5 * 60_000).then((r) => { run.exit = r.exitCode; }, () => undefined);
+        const deadline = Date.now() + (d.poll?.timeoutMs ?? 10 * 60_000);
         let ok = false;
-        while (Date.now() < deadline && !ok) {
+        while (Date.now() < deadline && !ok && !run.exit) {
           await sleep(d.poll?.intervalMs ?? 5000);
           const i = (await list().catch(() => new Map<string, { state?: string; version?: string }>())).get(name);
           ok = i?.state === 'Ok' && stripV(i.version ?? '') === target;
         }
+        if (!ok && run.exit) { out.push({ server: name, state: 'failed', detail: `скрипт setup-periphery.py завершился с кодом ${run.exit}` }); continue; }
         out.push(ok ? { server: name, state: 'updated' } : { server: name, state: 'unknown', detail: `версия ${target} в Komodo не подтверждена за отведённое время` });
       }
     } catch (e) {

@@ -104,15 +104,16 @@ export function Topology() {
       <p><Link href="/cascades">{text.topology.linksMoved}</Link></p>
 
       <h3>{text.topology.admin}</h3>
-      <Lines value={t.firewall.admin_allow_from} onChange={(v) => edit({ ...t, firewall: { ...t.firewall, admin_allow_from: v } })} />
+      <p id="admin-allow-hint">{text.topology.adminHint}</p>
+      <Lines label={text.topology.admin} describedBy="admin-allow-hint" value={t.firewall.admin_allow_from} onChange={(v) => edit({ ...t, firewall: { ...t.firewall, admin_allow_from: v } })} />
       <FieldIssues issues={d.issues} path="firewall.admin_allow_from" deep />
     </>
   );
 }
 
 /** Список по строке на значение. Набранный текст хранится как есть (пустая строка после Enter не пропадает), наружу идёт разобранный список. */
-export function Lines({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
+export function Lines({ value, onChange, label, describedBy }: { value: string[]; onChange: (v: string[]) => void; label?: string; describedBy?: string }) {
   const [raw, setRaw] = useState('');
   const shown = parseLines(raw).join('\n') === value.join('\n') ? raw : value.join('\n');
-  return <textarea rows={3} value={shown} onChange={(e) => { setRaw(e.target.value); onChange(parseLines(e.target.value)); }} />;
+  return <textarea rows={3} aria-label={label} aria-describedby={describedBy} value={shown} onChange={(e) => { setRaw(e.target.value); onChange(parseLines(e.target.value)); }} />;
 }

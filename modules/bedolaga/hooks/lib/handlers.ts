@@ -4,7 +4,7 @@ import type { Handler, HookInput, HookOutput } from './io.ts';
 
 const FRESH_ERROR_S = 900; // ошибка доставки webhook моложе 15 минут считается свежей
 const TIMEOUT_MS = 10_000;
-// После deploy бот ещё поднимает веб-API (стенд M3, T2: 502 около 20 с); ~90 с, в пределах hooks_timeout_s манифеста
+// После deploy бот ещё поднимает веб-API (502 около 20 с); ~90 с, в пределах hooks_timeout_s манифеста
 const READY_MS = 90_000;
 const READY_INTERVAL_MS = 3000;
 /** Бот ещё стартует: ingress отвечает 502–504 или соединения нет. Остальные коды ждать бессмысленно. */
@@ -63,7 +63,7 @@ export const health: Handler = async (input, deps) => {
   const port = Number(isBot ? cfg.web_api_port : cfg.cabinet_port);
   const domain = isBot ? ctx.domains.bot : ctx.domains.cabinet;
   const path = isBot ? '/health' : '/';
-  // loopback сервера роли, иначе публичный домен (на /health бота ключ не нужен, B6)
+  // loopback сервера роли, иначе публичный домен (на /health бота ключ не нужен)
   const url = loopbackOk(ctx) ? `http://127.0.0.1:${port}${path}` : `https://${domain}${path}`;
   const deadline = deps.now().getTime() + READY_MS;
   let code = await status(deps, url);

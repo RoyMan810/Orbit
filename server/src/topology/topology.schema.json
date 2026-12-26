@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Топология Orbit (ТЗ 6); секретов нет",
+  "title": "Топология Orbit; секретов нет",
   "type": "object",
   "additionalProperties": false,
   "required": [

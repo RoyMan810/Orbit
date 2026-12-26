@@ -12,7 +12,6 @@ const config = {
   dataDir: ':memory:',
   consoleDir: process.cwd(),
   modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules'),
-  adminAllow: ['198.51.100.7'],
 };
 
 let app: Awaited<ReturnType<typeof buildApp>>;
@@ -33,9 +32,9 @@ describe('/api/draft', () => {
     expect((await app.inject({ method: 'GET', url: '/api/draft' })).statusCode).toBe(401);
   });
 
-  it('по умолчанию пустая топология с адресами администратора', async () => {
+  it('по умолчанию пустая топология', async () => {
     const r = await send('GET', '/api/draft');
-    expect(r.json()).toEqual({ topology: emptyTopology(['198.51.100.7']), issues: [] });
+    expect(r.json()).toEqual({ topology: emptyTopology(), issues: [] });
   });
 
   it('плохой черновик: 422 и не сохраняется', async () => {

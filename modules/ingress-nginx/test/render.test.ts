@@ -57,8 +57,14 @@ describe('ingress-nginx: маршруты по путям', () => {
 
 describe('ingress-nginx', () => {
   const t1 = () => withNginx(topologyFixtures.t1());
-  it('allow/deny только у сайтов контроллера, Komodo пускает агентов и loopback', () => {
+  it('allow/deny только у сайтов контроллера, Komodo пускает агентов и loopback, но не адреса серверов', () => {
     const s = site(t1());
+    const komodo = s.split('\nserver {').find((x) => x.includes('server_name komodo.example.com;'))!;
+    const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
+    for (const srv of t1().servers.filter((x) => x.address)) {
+      expect(orbit).toContain(`allow ${srv.address};`);
+      expect(komodo).not.toContain(`allow ${srv.address};`);
+    }
     const blocks = s.split('\nserver {').slice(1);
     const withDeny = blocks.filter((b) => b.includes('deny all;')).map((b) => /server_name (\S+);/.exec(b)?.[1]);
     expect(withDeny).toEqual(['komodo.example.com', 'orbit.example.com']);
@@ -85,16 +91,16 @@ describe('ingress-nginx', () => {
     expect(s).toMatch(/server_name panel\.example\.com;[\s\S]*?client_max_body_size 50m;[\s\S]*?\n}/);
     expect(s.match(/client_max_body_size 50m/g)).toHaveLength(1);
   });
-  it('B1: пустой admin_allow_from: сайты контроллера закрыты (deny all), а не открыты', () => {
+  it('пустой admin_allow_from: Orbit открыт всем, Komodo закрыт (golden)', () => {
     const t = t1();
     t.firewall.admin_allow_from = [];
-    t.servers.forEach((s) => delete s.address); // адреса серверов тоже входят в allow (ТЗ 17)
     const blocks = site(t).split('\nserver {').slice(1);
-    for (const d of ['komodo.example.com', 'orbit.example.com']) {
-      const b = blocks.find((x) => x.includes(`server_name ${d};`))!;
-      expect(b).toContain('deny all;');
-      expect(b.replace(/location \/hooks\/ \{[\s\S]*?\n {4}\}/, '').replace(/allow (127\.0\.0\.1|::1|all);/g, '')).not.toMatch(/allow /);
-    }
+    const of = (d: string) => blocks.find((x) => x.includes(`server_name ${d};`))!;
+    expect(of('orbit.example.com')).not.toContain('deny all;');
+    expect(of('orbit.example.com')).toContain('access_log /var/log/nginx/access.log orbit_masked_');
+    expect(of('komodo.example.com')).toContain('deny all;');
+    expect(of('komodo.example.com').replace(/allow (127\.0\.0\.1|::1|all);/g, '')).not.toMatch(/allow /);
+    expectGolden(join(modDir, 'test/golden/open'), { 'sites.conf': site(t) });
   });
   it('open_paths: /hooks/ без allow/deny, путь маскируется в журнале; allow = админ + IP серверов без дублей', () => {
     const t = withNginx(topologyFixtures.t2());
@@ -109,7 +115,7 @@ describe('ingress-nginx', () => {
     expect(s).toMatch(/~\^\(\?<open_prefix>\/hooks\/\)\.\* "\$\{open_prefix\}\*\*\*";/);
     expect(s).not.toMatch(/log_format [^\n]*"\$request"/);
   });
-  it('I9: extra_config не попадает в сайты контроллера; фигурные скобки запрещены схемой', () => {
+  it('extra_config не попадает в сайты контроллера; фигурные скобки запрещены схемой', () => {
     const s = site(withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: { 'orbit.example.com': 'allow all;' } }));
     const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
     expect(orbit.replace(/location \/(hooks|api\/backup)\/ \{[\s\S]*?\n {4}\}/g, '')).not.toContain('allow all');
@@ -127,7 +133,7 @@ describe('ingress-nginx', () => {
     expect(registry.get('ingress-nginx')!.roles.ingress.stack!.reload).toEqual({ host_command: 'sh ./certs.sh reload' });
   });
 
-  it('B4: certs.sh: домены в кавычках внутри файла, образ как у acme в compose, при custom заглушки нет', () => {
+  it('certs.sh: домены в кавычках внутри файла, образ как у acme в compose, при custom заглушки нет', () => {
     const c = certs(cfg('acme_http01', { acme_email: 'a@example.com' }));
     for (const d of ['komodo.example.com', 'orbit.example.com', 'panel.example.com', 'sub.example.com']) expect(c).toContain(`'${d}' `);
     expect(c).toContain('MODE=\'acme_http01\'');
@@ -306,7 +312,7 @@ describe('ingress-nginx: свой сертификат из формы', () => {
   it('без custom_certs pre_deploy прежний', () => {
     expect(renderRole(withNginx(topologyFixtures.t1()), registry, 'main', 'ingress')!.pre_deploy).toBe('sh ./certs.sh prepare');
   });
-  it('смена сертификата: деплой стека и reload без перезапуска ingress (K6)', () => {
+  it('смена сертификата: деплой стека и reload без перезапуска ingress', () => {
     const topo = (fullchain: string, rev: number) =>
       withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: {}, custom_certs: { 'a.example.com': { fullchain, key: { $secret: 'set', rev } } } });
     const first = buildPlan({ topology: topo(chain, 1), applied: null, registry, komodo: { stacks: {}, variables: [] } });

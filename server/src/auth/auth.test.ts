@@ -104,7 +104,7 @@ describe('вход', () => {
     expect(String(res.headers['set-cookie'])).toMatch(/orbit_login=.*HttpOnly.*Secure.*SameSite=Strict/);
     const ok = await post('/api/auth/totp', { code: '123456' }, { orbit_login: cookieOf(res, 'orbit_login')! });
     expect(ok.json()).toEqual({ ok: true });
-    expect(komodo.completeTotpLogin).toHaveBeenCalledWith('https://komodo.test', 'KID', '123456');
+    expect(komodo.completeTotpLogin).toHaveBeenCalledWith('https://komodo.test', 'KID', '123456', '203.0.113.1');
     expect(cookieOf(ok, 'orbit_session')).toBeTruthy();
   });
 
@@ -180,7 +180,7 @@ describe('защита /api/*', () => {
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
   });
 
-  it('Komodo перезапускается (getUser бросает): запрос не проходит, но сессия остаётся (аудит п. 10)', async () => {
+  it('Komodo перезапускается (getUser бросает): запрос не проходит, но сессия остаётся', async () => {
     const cookies = await session();
     vi.advanceTimersByTime(31_000);
     komodo.getUser.mockRejectedValueOnce(new KomodoError('/user', 502, 'Bad Gateway'));
@@ -239,5 +239,54 @@ describe('Origin', () => {
     expect((await send('https://orbit.test')).statusCode).toBe(200);
     expect((await strict.inject('/api/health')).statusCode).toBe(200);
     await strict.close();
+  });
+});
+
+describe('cookie устройства', () => {
+  const fail = () => komodo.loginLocalUser.mockRejectedValue(new KomodoError('/auth', 401, 'x'));
+  const ok = () => komodo.loginLocalUser.mockResolvedValue({ type: 'totp', cookie: 'KID' });
+  const device = async (username = 'admin') => {
+    const first = await post('/api/auth/login', { username, password: 'pw' });
+    const res = await post('/api/auth/totp', { code: '123456' }, { orbit_login: cookieOf(first, 'orbit_login')! });
+    return res.cookies.find((c) => c.name === 'orbit_device')!;
+  };
+
+  it('ставится после входа с TOTP: httpOnly, secure, strict, 180 дней', async () => {
+    expect(await device()).toMatchObject({ httpOnly: true, secure: true, sameSite: 'Strict', maxAge: 180 * 86_400 });
+  });
+
+  it('перебор с чужих адресов не блокирует устройство; подделка и чужое имя не считаются cookie', async () => {
+    const value = (await device()).value;
+    const other = (await device('other')).value;
+    fail();
+    for (let i = 0; i < 5; i++) await post('/api/auth/login', body, {}, `198.51.100.${i}`);
+    ok();
+    const login = (cookie?: string) => post('/api/auth/login', body, cookie ? { orbit_device: cookie } : {}, '198.51.100.200');
+    expect((await login()).statusCode).toBe(429);
+    expect((await login(`${value.slice(0, -2)}${value.endsWith('AA') ? 'BB' : 'AA'}`)).statusCode).toBe(429);
+    expect((await login(other)).statusCode).toBe(429);
+    expect((await login(value)).statusCode).toBe(200);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 181 * 86_400_000); // срок проверяет и сервер
+    fail();
+    for (let i = 0; i < 5; i++) await post('/api/auth/login', body, {}, `198.51.100.${i}`);
+    expect((await login(value)).statusCode).toBe(429);
+    vi.mocked(Date.now).mockRestore();
+  });
+
+  it('у самого устройства тот же лимит, и он не тратит лимит IP', async () => {
+    const value = (await device()).value;
+    fail();
+    for (let i = 0; i < 5; i++) expect((await post('/api/auth/login', body, { orbit_device: value }, `192.0.2.${i}`)).statusCode).toBe(401);
+    expect((await post('/api/auth/login', body, { orbit_device: value }, '192.0.2.99')).statusCode).toBe(429);
+    ok();
+    expect((await post('/api/auth/login', body, {}, '192.0.2.99')).statusCode).toBe(200);
+  });
+
+  it('IPv6 считается по /64; IP клиента уходит в Komodo', async () => {
+    fail();
+    for (let i = 0; i < 5; i++) await post('/api/auth/login', { username: `u${i}`, password: 'x' }, {}, `2001:db8:1:2::${i + 1}`);
+    expect((await post('/api/auth/login', { username: 'z', password: 'x' }, {}, '2001:db8:1:2:ffff::1')).statusCode).toBe(429);
+    expect((await post('/api/auth/login', { username: 'z', password: 'x' }, {}, '2001:db8:1:3::1')).statusCode).toBe(401);
+    expect(komodo.loginLocalUser).toHaveBeenLastCalledWith('https://komodo.test', 'z', 'x', '2001:db8:1:3::1');
   });
 });

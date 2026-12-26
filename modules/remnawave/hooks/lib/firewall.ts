@@ -1,4 +1,4 @@
-// Правила файрвола по rawInbound Xray (docs/m4/research-xray-inbounds.md). rawInbound содержит секреты:
+// Правила файрвола по rawInbound Xray. rawInbound содержит секреты:
 // отсюда наружу идут только порты и протоколы, сам объект не логируется и в сообщения не попадает.
 import type { HookOutput } from './io.ts';
 

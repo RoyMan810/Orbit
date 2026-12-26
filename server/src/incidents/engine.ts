@@ -1,4 +1,4 @@
-// Движок инцидентов (ADR 0006, CR-28 п. 2, 3, 9): чистые функции над Db, время приходит параметром.
+// Движок инцидентов: чистые функции над Db, время приходит параметром.
 import type { Db } from '../db/index.ts';
 
 export interface Ctx {
@@ -30,7 +30,7 @@ interface Sig { check_id: string; point: string; state: 'ok' | 'fail' | 'unknown
 interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; started_at: string; closed_at: string | null; parent_id: number | null }
 
 const FLAP_MS = 10 * 60_000;
-/** Срок хранения входящих событий и отправленных уведомлений (решение заказчика 19.12.2026); инциденты не удаляются. */
+/** Срок хранения входящих событий и отправленных уведомлений; инциденты не удаляются. */
 const KEEP_MS = 30 * 86_400_000;
 const iso = (d: Date) => d.toISOString();
 const rows = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).all(...p) as unknown as T[];
@@ -189,7 +189,7 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string, closeReason?: string) {
   if (suppressed(db, ctx.now, c.object, deps)) return;
 
   const last = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'closed' AND cause_check = ? ORDER BY closed_at DESC LIMIT 1", c.object, c.id);
-  // ТЗ 12.2: объединяется повторное открытие «того же инцидента», то есть с той же причиной; другая причина на том же объекте даёт новый
+  // объединяется повторное открытие «того же инцидента», то есть с той же причиной; другая причина на том же объекте даёт новый
   if (last?.closed_at && ctx.now.getTime() - Date.parse(last.closed_at) <= FLAP_MS) {
     db.prepare("UPDATE incidents SET state = 'open', closed_at = NULL, reopen_count = reopen_count + 1 WHERE id = ?").run(last.id);
     addSignal(db, ctx, last.id, c, 'member');
@@ -287,7 +287,7 @@ export function komodoDedupKey(a: KomodoAlert): string {
   return `${a._id?.$oid ?? `${a.data?.type}+${a.target?.id}+${a.ts}`}:${a.resolved ? 1 : 0}`;
 }
 
-/** StackState Komodo (docs/m5/research-gatus-komodo-telegram.md 2.5): отказ только stopped/down/dead/unhealthy/paused; переходные состояния null. */
+/** StackState Komodo: отказ только stopped/down/dead/unhealthy/paused; переходные состояния null. */
 function stackState(to: string): Eff | null {
   const t = to.toLowerCase();
   return t === 'running' ? 'ok' : t === 'unknown' ? 'unknown' : ['stopped', 'down', 'dead', 'unhealthy', 'paused'].includes(t) ? 'fail' : null;
@@ -295,7 +295,7 @@ function stackState(to: string): Eff | null {
 
 const KIND: Record<string, [string, string]> = { ServerCpu: ['cpu', 'CPU'], ServerMem: ['mem', 'память'], ServerDisk: ['disk', 'диск'] };
 
-// ContainerStateChange сигнала не даёт: пишется только в events (на стенде M5 событие не приходило, формат не проверен).
+// ContainerStateChange сигнала не даёт: пишется только в events (событие не приходило, формат не проверен).
 /** Определяет проверку Komodo по тревоге; создаёт строку каталога, если её нет. null: тип не ведёт сигналов. */
 function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff } | null {
   const d = a.data?.data ?? {};
@@ -308,7 +308,7 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
   } else if (type === 'StackStateChange') {
     id = `komodo.stack.${name}`;
     const server = String(d.server_name ?? '');
-    // StackState Komodo (docs/m5/research-gatus-komodo-telegram.md 2.5): отказ только stopped/down/dead/unhealthy/paused;
+    // StackState Komodo: отказ только stopped/down/dead/unhealthy/paused;
     // deploying, restarting, created, removing и прочие переходные не дают ложный инцидент при каждом применении
     const st = stackState(String(d.to ?? ''));
     if (!st) return null;
@@ -388,7 +388,7 @@ function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStat
     const prev = row<Sig & { changed_at: string }>(db, 'SELECT * FROM signals WHERE check_id = ? AND point = ?', c.id, point);
     if (prev?.state === 'unknown') res = res.filter((r) => Date.parse(r.timestamp ?? '') > Date.parse(prev.changed_at));
     // и только позже последнего восстановления предка: отказы при лежащем родителе его следствие, даже если сигнала
-    // ещё не было или он не дошёл до порога (стенд A7, шаг 5: сервер панели закрылся, через 1 с открылись его сайты)
+    // ещё не было или он не дошёл до порога (пример: сервер панели закрылся, через 1 с открылись его сайты)
     const recovered = parentRecoveredAt(db, c);
     if (recovered) res = res.filter((r) => Date.parse(r.timestamp ?? '') > recovered);
     const tail = (n: number) => (res.length >= n ? res.slice(-n) : []);

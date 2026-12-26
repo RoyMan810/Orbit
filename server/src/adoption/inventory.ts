@@ -1,4 +1,4 @@
-// Разбор вывода read.sh в Inventory (ADR 0008). Любая неожиданность = ошибка: «не удалось проверить», а не «ничего нет».
+// Разбор вывода read.sh в Inventory. Любая неожиданность = ошибка: «не удалось проверить», а не «ничего нет».
 
 export interface Mount { type: string; name: string; source: string; destination: string; rw: boolean }
 export interface PublishedPort { port: number; proto: string; host_ip: string; host_port: number }

@@ -4,7 +4,6 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { KomodoError } from '../komodo/client.ts';
 import type { ClientFactory } from '../servers.ts';
-import { getSetting } from '../setup/index.ts';
 import { controllerOptions, ensureControllerDraft } from './controller.ts';
 import { emptyTopology, parseStoredTopology, storedTopology, type Topology } from './types.ts';
 import { effectiveVersions, type RevisionVersions } from '../updates/pins.ts';
@@ -16,22 +15,18 @@ import { validateTopology } from './validate.ts';
 const DRAFT_ID = 'topology' as const;
 
 export function registerTopology(app: FastifyInstance, config: Config, db: Db, registry: ModuleRegistry, makeClient: ClientFactory) {
-  const adminAllow = (): string[] => {
-    const saved = getSetting(db, 'admin.allow');
-    return saved ? (JSON.parse(saved) as string[]) : config.adminAllow;
-  };
 
   app.get('/api/draft', async () => {
-    // ТЗ 4.1: ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
-    ensureControllerDraft(db, controllerOptions(config, adminAllow()));
-    const topology = storedTopology(db, DRAFT_ID) ?? emptyTopology(adminAllow());
+    // ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
+    ensureControllerDraft(db, controllerOptions(config));
+    const topology = storedTopology(db, DRAFT_ID) ?? emptyTopology();
     return { topology, issues: validateTopology(topology, registry) };
   });
 
-  // ошибки отклоняются при сохранении (ТЗ 6); ревизия появится при применении
-  // shortcut: последний пишущий побеждает (один администратор, ТЗ 17); ETag по ревизии, когда появятся роли пользователей
+  // ошибки отклоняются при сохранении; ревизия появится при применении
+  // shortcut: последний пишущий побеждает (один администратор); ETag по ревизии, когда появятся роли пользователей
   app.put('/api/draft', async (request, reply) => {
-    // writeOnly-поля модулей: значения не попадают в БД, уходят в секретные Variables Komodo (ADR 0004)
+    // writeOnly-поля модулей: значения не попадают в БД, уходят в секретные Variables Komodo
     const prev = storedTopology(db, DRAFT_ID);
     const { merged, writes, errors } = collectSecretWrites(request.body as Topology, prev, registry);
     if (errors.length) return reply.code(400).send({ error: 'secret_invalid', message: errors.join(' ') });
@@ -83,7 +78,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
       target: parseStoredTopology(row.topology),
       versions: JSON.parse(row.versions) as RevisionVersions,
       current: effectiveVersions(db, registry),
-      draft: storedTopology(db, DRAFT_ID) ?? emptyTopology(adminAllow()),
+      draft: storedTopology(db, DRAFT_ID) ?? emptyTopology(),
       applied: storedTopology(db, 'applied'),
       registry,
       variables,

@@ -15,7 +15,6 @@ const config = {
   dataDir: ':memory:',
   consoleDir: process.cwd(),
   modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules'),
-  adminAllow: ['198.51.100.7'],
 };
 
 let app: Awaited<ReturnType<typeof buildApp>>;
@@ -49,7 +48,20 @@ const start = async (cfg = config) => {
 beforeEach(() => start());
 afterEach(() => app.close());
 
-describe('план T1', () => {
+describe('план: всё на одном сервере', () => {
+  it('перезагрузка ingress сорвалась: повтор не пустой и не «успешный», после успеха план пуст', async () => {
+    await setDraft(singleServer());
+    const terminal = k.api.executeTerminal.getMockImplementation()!;
+    let broken = true;
+    k.api.executeTerminal.mockImplementation(async (...a: Parameters<typeof terminal>) => (broken && /reload/.test(String(a[1])) ? { lines: ['nginx: bad'], exitCode: 1 } : terminal(...a)));
+    expect((await applyNow(true)).status).toBe('failed');
+    const mine = async () => (await getPlan()).steps.filter((s) => s.stack === 'main-ingress').map((s) => s.kind);
+    expect(await mine()).toEqual(['stack.deploy', 'reload']);
+    broken = false;
+    expect(await applyNow(true)).toMatchObject({ status: 'succeeded' });
+    expect(await mine()).toEqual([]);
+  });
+
   it('первое развёртывание: порядок, install перед секретом, значения секретов в плане нет', async () => {
     await setDraft(singleServer());
     const plan = await getPlan();
@@ -163,7 +175,7 @@ describe('план T1', () => {
   });
 });
 
-describe('CR-18: значения проверяются снова перед применением', () => {
+describe('значения проверяются снова перед применением', () => {
   const withRegion = (region: string) => {
     const t = singleServer();
     t.servers.push({ id: 'd', address: '203.0.113.30', roles: ['ingress', 'dummy-web'], ingress: 'test' });
@@ -318,7 +330,7 @@ describe('GET /api/links/service-user-options', () => {
   });
 });
 
-describe('ревью пакета B', () => {
+describe('сбои и повторы применения', () => {
   const sitesPath = 'conf.d/sites.conf';
   const changeDomain = () => {
     const t = singleServer();
@@ -326,7 +338,7 @@ describe('ревью пакета B', () => {
     return t;
   };
 
-  it('I1: nginx -t упал после file.write: прежнее содержимое возвращено, процедура failed с текстом nginx', async () => {
+  it('nginx -t упал после file.write: прежнее содержимое возвращено, процедура failed с текстом nginx', async () => {
     await setDraft(singleServer());
     await applyNow();
     const before = k.stacks.get('main-ingress')!.files.get(sitesPath);
@@ -339,7 +351,7 @@ describe('ревью пакета B', () => {
     expect(k.stacks.get('main-ingress')!.files.get(sitesPath)).toBe(before);
   });
 
-  it('I2: deploy оборвался после file.write: файл уже на месте, но следующий план содержит stack.deploy', async () => {
+  it('deploy оборвался после file.write: файл уже на месте, но следующий план содержит stack.deploy', async () => {
     await setDraft(singleServer());
     await applyNow();
     await setDraft(changeDomain());
@@ -385,7 +397,7 @@ describe('ревью пакета B', () => {
     }
   });
 
-  it('I3: смена модуля ingress: один опасный ingress.switch вместо remove и create (T5)', async () => {
+  it('смена модуля ingress: один опасный ingress.switch вместо remove и create', async () => {
     await setDraft(singleServer());
     await applyNow();
     const t = singleServer();
@@ -396,7 +408,7 @@ describe('ревью пакета B', () => {
     expect(steps.some((s) => ['stack.remove', 'stack.create', 'stack.update'].includes(s.kind))).toBe(false);
   });
 
-  it('I5: общий секрет двух ролей: одна Variable, значение от первой роли', async () => {
+  it('общий секрет двух ролей: одна Variable, значение от первой роли', async () => {
     const t = singleServer();
     t.servers[0].roles.push('twin-a', 'twin-b');
     t.modules['test-twin'] = {};
@@ -408,7 +420,7 @@ describe('ревью пакета B', () => {
     expect(k.api.createVariable.mock.calls.filter((c) => (c[0] as { name: string }).name === 'TEST_TWIN_SHARED')).toHaveLength(1);
   });
 
-  it('I6: выданный install секрет не попадает в procedures.error, details, SSE', async () => {
+  it('выданный install секрет не попадает в procedures.error, details, SSE', async () => {
     await setDraft(singleServer());
     k.api.createStack.mockRejectedValueOnce(new KomodoError('/write', 500, 'cannot use token generated-secret'));
     const r = await applyNow();
@@ -420,7 +432,7 @@ describe('ревью пакета B', () => {
     expect(events.body).not.toContain('generated-secret');
   });
 
-  it('I8: частичное применение: созданный стек учтён и удаляется, если роль убрана из черновика', async () => {
+  it('частичное применение: созданный стек учтён и удаляется, если роль убрана из черновика', async () => {
     await setDraft(singleServer());
     k.api.createStack.mockImplementation(async (name: string, config: object) => {
       if (name === 'main-test-sub') throw new KomodoError('/write', 500, 'bad');
@@ -459,7 +471,7 @@ describe('ревью пакета B', () => {
   });
 });
 
-describe('T7: принятый запущенный проект, сироты', () => {
+describe('принятый запущенный проект, сироты', () => {
   it('deployed_contents null и проект запущен, файлы совпадают: деплоя в плане нет; не запущен: есть', async () => {
     await setDraft(singleServer());
     await applyNow();

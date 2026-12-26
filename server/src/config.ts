@@ -15,9 +15,7 @@ export interface Config {
   secretsDir: string;
   /** Домен Orbit (ORBIT_DOMAIN): по нему проверяется Origin изменяющих запросов; без домена проверка выключена (только dev). */
   orbitDomain: string;
-  /** Адреса администратора, переданные установщиком. */
-  adminAllow: string[];
-  /** Сведения об ingress контроллера, поставленном установщиком (ТЗ 4.1); null: установщик свой nginx не ставил. */
+  /** Сведения об ingress контроллера, поставленном установщиком; null: установщик свой nginx не ставил. */
   controller: { serverName: string; certMode: 'acme_http01' | 'custom'; acmeEmail?: string; acmeServer?: 'letsencrypt' | 'letsencrypt_test'; ipv6?: boolean } | null;
   /** Полное имя образа Orbit (ORBIT_IMAGE из compose установщика); null: установка старше этой переменной. */
   orbitImage: string | null;
@@ -55,7 +53,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     komodoUrl,
     komodoPublicUrl,
     secretsDir: resolve(env.ORBIT_SECRETS_DIR || './secrets'),
-    adminAllow: (env.ORBIT_ADMIN_ALLOW ?? '').split(',').map((a) => a.trim()).filter(Boolean),
     // под vitest логи молчат
     logLevel: env.ORBIT_LOG_LEVEL || (process.env.VITEST ? 'silent' : 'info'),
     host,

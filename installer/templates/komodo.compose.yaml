@@ -1,9 +1,9 @@
-# Komodo 2.3.4 с FerretDB. Основа: compose/ferretdb.compose.yaml из тега v2.3.4.
+# Komodo 2.4.0 с FerretDB. Основа: compose/ferretdb.compose.yaml из тега v2.4.0.
 # Отклонения от официального файла помечены "# Orbit: <причина>".
 
 services:
   postgres:
-    # Orbit: образ закреплён (в официальном файле тега нет, комментарий "Pin to a specific version"); тег 17-0.107.0-ferretdb-2.7.0 проверен на стенде M0
+    # Orbit: образ закреплён (в официальном файле тега нет, комментарий "Pin to a specific version")
     image: ghcr.io/ferretdb/postgres-documentdb:17-0.107.0-ferretdb-2.7.0@sha256:2386795ec2aa7ae559304361979f1dc5708d383ee9020ae63dadc2940dfe58f7
     labels:
       komodo.skip: # Prevent Komodo from stopping with StopAllContainers
@@ -14,7 +14,7 @@ services:
       POSTGRES_USER: ${KOMODO_DATABASE_USERNAME}
       POSTGRES_PASSWORD: ${KOMODO_DATABASE_PASSWORD}
       POSTGRES_DB: postgres
-    # Orbit: в официальном файле нет проверки готовности, и Core при первом старте падает (ТЗ 16.1)
+    # Orbit: в официальном файле нет проверки готовности, и Core при первом старте падает
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d postgres"]
       interval: 5s
@@ -38,14 +38,14 @@ services:
       FERRETDB_POSTGRESQL_URL: postgres://${KOMODO_DATABASE_USERNAME}:${KOMODO_DATABASE_PASSWORD}@postgres:5432/postgres
 
   core:
-    # Orbit: образ закреплён по digest (тег 2.3.4 вместо плавающего "2")
-    image: ghcr.io/moghtech/komodo-core:2.3.4@sha256:91b2afd7b3bb2abea0ebd3046d65ec457eb1f3d505868d1d60cb0f8562490ef9
+    # Orbit: образ закреплён по digest (тег 2.4.0 вместо плавающего "2")
+    image: ghcr.io/moghtech/komodo-core:2.4.0@sha256:696ccc8a657c7ebb1020ef3adfd4c02e360f11bd9f58867b01adc36c6bd871aa
     init: true
     restart: unless-stopped
     depends_on:
       - ferretdb
     ports:
-      # Orbit: только 127.0.0.1 вместо 9120:9120, наружу Core выходит через nginx (ТЗ 5, R3)
+      # Orbit: только 127.0.0.1 вместо 9120:9120, наружу Core выходит через nginx
       - 127.0.0.1:9120:9120
     env_file: ./compose.env
     environment:
@@ -53,15 +53,15 @@ services:
     volumes:
       - keys:/config/keys
       - ${COMPOSE_KOMODO_BACKUPS_PATH}:/backups
-      # Orbit: Core проверяет сертификат приёмника Orbit по системному хранилищу своего контейнера (стенд M5, K1); корни хоста,
-      # в том числе частного УЦ контроллера, должны быть видны Core, иначе alerter не доставит события (ADR 0006).
+      # Orbit: Core проверяет сертификат приёмника Orbit по системному хранилищу своего контейнера; корни хоста,
+      # в том числе частного УЦ контроллера, должны быть видны Core, иначе alerter не доставит события.
       # Только bundle файлом: в Ubuntu .pem в /etc/ssl/certs это ссылки в /usr/share/ca-certificates, в контейнере они битые.
-      # На стенде K1 Core принял УЦ, добавленный в этот же файл; обновление bundle на хосте (замена файла) контейнер видит после пересоздания
+      # Обновление bundle на хосте (замена файла) контейнер видит после пересоздания
       - /etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
 
   periphery:
     # Orbit: образ закреплён по digest
-    image: ghcr.io/moghtech/komodo-periphery:2.3.4@sha256:fb4b52961fcce7a31e3776930e422967b6640f653de876f59f26dea243e29beb
+    image: ghcr.io/moghtech/komodo-periphery:2.4.0@sha256:f7bc1821f469c3e689411467685d210a785e6a76cc51337113dbced26a5ddef3
     init: true
     restart: unless-stopped
     depends_on:
@@ -74,7 +74,7 @@ services:
       # Путь внутри и снаружи контейнера должен совпадать
       - ${PERIPHERY_ROOT_DIRECTORY:-/etc/komodo}:${PERIPHERY_ROOT_DIRECTORY:-/etc/komodo}
       # Orbit: стеки по официальным каталогам (/opt/remnawave, /opt/orbit/ingress) на контроллере; без этого запись вне /etc/komodo
-      # уходит внутрь контейнера Periphery, а bind-пути compose считаются на хосте (стенд M2, docs/m2/stand-results.md). Путь тот же внутри и снаружи.
+      # уходит внутрь контейнера Periphery, а bind-пути compose считаются на хосте. Путь тот же внутри и снаружи.
       - /opt:/opt
 
 volumes:

@@ -1,4 +1,4 @@
-// Запуск бэкапа сервера: проверка метки образа, терминал агента, разбор итога, запись копии и уведомления (ADR 0007).
+// Запуск бэкапа сервера: проверка метки образа, терминал агента, разбор итога, запись копии и уведомления.
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Config } from '../config.ts';
@@ -18,7 +18,7 @@ import { backupCommand, buildJob, BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN, 
 import { parseOutcome, type BackupResult } from './result.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
-/** Терминал бэкапа свой на сервер: параллельный execute в один терминал обрывает предыдущий (стенд M5). */
+/** Терминал бэкапа свой на сервер: параллельный execute в один терминал обрывает предыдущий. */
 export const BACKUP_TERMINAL = 'orbit-backup';
 /** Отдельный терминал для сверки и удаления: терминал создаётся с recreate Always и оборвал бы идущий бэкап. */
 export const BACKUP_CHECK_TERMINAL = 'orbit-backup-check';
@@ -141,9 +141,7 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
     client = await serviceClient(d);
     expected = expectedLabel(t, d.registry, server);
     if (scope === 'controller') {
-      const km = await resolveKmImage(d.db, client);
-      if (km.source === 'recorded') d.log.warn({ version: km.version }, 'бэкап контроллера: GetVersion не ответил, образ km по записанной версии');
-      built = buildJob(d.db, t, d.registry, server, level, { ...extra, scope, kmImage: km.image });
+      built = buildJob(d.db, t, d.registry, server, level, { ...extra, scope, kmImage: await resolveKmImage(client) });
     }
   } catch (e) {
     if (e instanceof BackupError || e instanceof RenderError) return fail(`Отказ Orbit: ${msg(e)}`, false, 'orbit_refused');

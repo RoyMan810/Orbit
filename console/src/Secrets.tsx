@@ -9,7 +9,7 @@ const DOC = 'https://github.com/RoyMan810/Orbit/blob/main/docs/secrets.md';
 const COLORS = { done: '#1b5e20', planned: '#1b5e20', incomplete: '#8a6d00', unknown: '#8a6d00', error: '#b00020' } as const;
 
 /**
- * Раздел «Секреты» (CR-48): значений секретов здесь нет, только состояние и перевыпуск.
+ * Раздел «Секреты»: значений секретов здесь нет, только состояние и перевыпуск.
  * revision растёт, когда ключ меняют в соседнем разделе: список перечитывается.
  */
 export function Secrets({ revision }: { revision: number }) {

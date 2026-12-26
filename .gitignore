@@ -5,7 +5,6 @@ test-results/
 *.log
 .env
 .env.*
-!.env.example
 *.sqlite
 *.sqlite-*
 *.db
@@ -17,5 +16,7 @@ Thumbs.db
 data/
 *.db-*
 
-# Сведения о стенде и серверах (только локально)
+# Рабочие материалы разработки (только локально)
+/dev/
+/CLAUDE.md
 docs/*.local.md

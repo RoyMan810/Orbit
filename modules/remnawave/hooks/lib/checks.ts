@@ -1,4 +1,4 @@
-// Хук checks (ADR 0006, CR-28 п. 5, 6): только чтение API панели. Отдаёт цели пробы по связям и сигналы Orbit:
+// Хук checks: только чтение API панели. Отдаёт цели пробы по связям и сигналы Orbit:
 // C3 (monitor и служебный пользователь каскада), сверка учётных данных с outbound ноды-входа, статус нод в панели.
 // Вызывается один раз на панель (роль panel); для прочих ролей возвращает пустой результат.
 import { isIP } from 'node:net';
@@ -41,7 +41,7 @@ export function compareAddr(a: string, b: string): 'same' | 'differ' | 'unknown'
 }
 
 /** Учётные данные outbound ноды-входа к выходу связи: плоская форма (settings.address/id) и vnext[0]. undecided: нашёлся outbound с тем же портом, но адреса домен и IP несопоставимы. */
-// Hysteria 2: панель кладёт в auth inbound vlessUuid пользователя (стенд M5, Remnawave 3.4.11, подписка /json служебного пользователя)
+// Hysteria 2: панель кладёт в auth inbound vlessUuid пользователя (Remnawave 3.4.11, подписка /json служебного пользователя)
 export function findOutboundId(config: unknown, exit: { address: string | null; port: number }, kind: 'vless' | 'hysteria2' = 'vless'): { id: string | null; seen: string[]; undecided: boolean } {
   const seen: string[] = [];
   let undecided = false;
@@ -114,11 +114,11 @@ async function collect(input: HookInput, c: PanelClient, token: string, now: Dat
 
   const monitor = await c.userByName(token, MONITOR_USER);
   const profiles = links.some((l) => l.service_user) ? await c.profilesWithConfig(token) : [];
-  // подписка monitor у Subscription Page; без её домена цели пробы не строятся (подписка панели без страницы: не проверено на стенде)
+  // подписка monitor у Subscription Page; без её домена цели пробы не строятся (подписка панели без страницы: не проверено)
   const prefix = String(ctx.module.config.subscription_prefix || '');
   const subBase = ctx.domains.subscription ? `https://${ctx.domains.subscription}${prefix ? `/${prefix}` : ''}` : null;
 
-  // на принятой панели Orbit сам пользователя не создаёт (ADR 0008): его отсутствие не отказ, проверить просто нечем
+  // на принятой панели Orbit сам пользователя не создаёт: его отсутствие не отказ, проверить просто нечем
   const unchecked = !monitor && ctx.adopted ? `Не проверяется: в панели нет пользователя ${MONITOR_USER}, а в принятой установке Orbit его не создаёт` : null;
   const probe_skipped: NonNullable<HookChecks['probe_skipped']> = unchecked ? links.map((l) => ({ link: l.id, reason: unchecked })) : [];
 

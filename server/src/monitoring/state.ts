@@ -1,4 +1,4 @@
-// Итоги по связям для экрана Каскады: C1/C2/C3 по точкам (ADR 0006).
+// Итоги по связям для экрана Каскады: C1/C2/C3 по точкам.
 import type { Db } from '../db/index.ts';
 import type { Ctx } from '../incidents/engine.ts';
 import { getSetting } from '../setup/index.ts';

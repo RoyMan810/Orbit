@@ -1,4 +1,4 @@
-// Общий тест контракта модулей (ADR 0009, A17): каждый каталог modules/* и examples/modules/*.
+// Общий тест контракта модулей: каждый каталог modules/* и examples/modules/*.
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -117,7 +117,7 @@ describe('demo-page рядом с модулями проекта', () => {
     const komodo = komodoStub();
     const client = { createVariable, getVariable: vi.fn().mockRejectedValue(new KomodoError('/read', 500, 'no variable found with given name')) };
     const db = openDb(':memory:');
-    const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: all, adminAllow: ['198.51.100.7'] };
+    const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: all };
     const app = await buildApp(config, db, komodo as never, () => client as never);
     const login = await loginCookie(app);
     const payload = topology();

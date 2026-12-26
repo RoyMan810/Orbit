@@ -1,4 +1,4 @@
-// Релизы Orbit (ADR 0009, ТЗ 13 и 17). Источник истины подписанный SHA256SUMS: версия, образ и список модулей берутся из release.json,
+// Релизы Orbit. Источник истины подписанный SHA256SUMS: версия, образ и список модулей берутся из release.json,
 // чья сумма в нём записана. Ответ API GitHub только подсказывает, какой тег проверять. Доверенные ключи лежат в работающем образе.
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -48,7 +48,7 @@ export interface ReleaseDeps {
 }
 
 /**
- * Откуда берутся релизы. ORBIT_RELEASES_URL только для стенда: <адрес>/releases отдаёт список как API GitHub,
+ * Откуда берутся релизы. ORBIT_RELEASES_URL только для тестов: <адрес>/releases отдаёт список как API GitHub,
  * <адрес>/download/v<версия>/<имя> файлы релиза. Ключей эта переменная не меняет: подпись проверяется теми же, что в образе.
  */
 function source(): { list: string; files: string; page: string } {
@@ -172,7 +172,7 @@ export async function checkOrbitRelease(d: ReleaseDeps): Promise<boolean> {
     d.log.warn({ err: state.error }, 'версия Orbit: проверка не удалась');
   }
   setSetting(d.db, SETTING, JSON.stringify(state));
-  // то же событие и порядок, что у Komodo и модулей: раз на версию, только для релиза с верной подписью (ТЗ 12.2)
+  // то же событие и порядок, что у Komodo и модулей: раз на версию, только для релиза с верной подписью
   const found = state.available;
   if (!state.error && found?.signed && getSetting(d.db, NOTIFIED) !== found.version) {
     enqueue(d.db, 'update.available', { module: 'orbit', current, tag: found.version, prerelease: found.prerelease });

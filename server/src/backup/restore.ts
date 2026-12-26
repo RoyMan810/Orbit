@@ -1,4 +1,4 @@
-// Восстановление сервиса (ТЗ 14.2, A11, ADR 0007): план, затем (confirm + confirm_dangerous) перенос копии на цель,
+// Восстановление сервиса: план, затем (confirm + confirm_dangerous) перенос копии на цель,
 // копия pre_restore, режим restore контейнера, health модуля, итог в журнал и Telegram. Обрыв = «исход неизвестен».
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -25,7 +25,7 @@ import { msg } from '../util.ts';
 /** Терминал проверки health после восстановления: свой, чтобы не пересекаться с orbit-update. */
 export const RESTORE_TERMINAL = 'orbit-restore';
 
-/** Окно обслуживания на время остановки сервиса: цель восстановления до часа (ТЗ 14.2) с запасом. */
+/** Окно обслуживания на время остановки сервиса: цель восстановления до часа с запасом. */
 const RESTORE_WINDOW_MIN = 90;
 
 export class RestoreRefusal extends BackupError {
@@ -71,7 +71,7 @@ function loadCopy(d: OpsDeps, src: RestoreSource): Copy {
   const t = getTransfer(d, src.id);
   if (!t) throw new RestoreRefusal('not_found', 'Файл в каталоге передачи не найден (мог быть удалён автоочисткой через 24 часа).');
   const server = t.source === 'upload' ? null : t.source;
-  // файл забран в Orbit из копии сервера: роли берутся из её записи (сервер-источник мог уже потерять роли, перенос A11)
+  // файл забран в Orbit из копии сервера: роли берутся из её записи (сервер-источник мог уже потерять роли при переносе)
   const rec = server ? (d.db.prepare('SELECT roles, dir FROM backups WHERE server = ? AND file = ?').get(server, t.file) as { roles: string | null; dir: string | null } | undefined) : undefined;
   return { file: t.file, scope: t.scope, server, dir: rec?.dir ?? null, sha256: t.sha256, bytes: t.bytes, created_at: t.created_at, roles: rec?.roles ? (JSON.parse(rec.roles) as string[]) : null, backupId: null };
 }
@@ -92,13 +92,13 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   const allRoles = copy.roles ?? (copy.server ? placedRoles(t, d.registry).filter((p) => p.server.id === copy.server && p.moduleId && p.role.backup).map((p) => `${p.moduleId}.${p.name}`) : have);
   // only: откат обновления восстанавливает роли одного модуля, соседние на сервере не трогаются
   const asked = only ? allRoles.filter((r) => only.includes(r)) : allRoles;
-  // ADR 0008: «Наблюдение» данных не меняет; соседние роли копии при этом восстанавливаются
+  // «Наблюдение» данных не меняет; соседние роли копии при этом восстанавливаются
   const observed = placed.filter((p) => p.server.adopted?.some((a) => a.level === 'observe' && Object.hasOwn(a.roles, p.name))).map((p) => `${p.moduleId}.${p.name}`).filter((r) => asked.includes(r));
   const roles = asked.filter((r) => !observed.includes(r));
   if (observed.length && !roles.length) throw new RestoreRefusal('adopted', `Роли ${observed.join(', ')} на сервере "${target}" приняты на уровне «Наблюдение»: Orbit не меняет их данные. Восстановление доступно на уровне «Управление».`);
   const missing = roles.filter((r) => !have.includes(r));
   if (!roles.length) throw new RestoreRefusal('no_roles', 'В копии нет данных ролей: восстанавливать нечего.');
-  // ADR 0008: перенос принятой роли между серверами не поддерживается
+  // перенос принятой роли между серверами не поддерживается
   const adopted = placedRoles(t, d.registry).filter((p) => (p.server.id === target || p.server.id === copy.server) && p.moduleId && roles.includes(`${p.moduleId}.${p.name}`) && isAdopted(p.server, p.name));
   if (adopted.length && copy.server && copy.server !== target) throw new RestoreRefusal('adopted', `Роль ${adopted[0].name} принята на сервере "${adopted[0].server.id}": перенос принятой роли между серверами не поддерживается.`);
   if (missing.length) throw new RestoreRefusal('roles_missing', `На сервере "${target}" не стоят роли из копии: ${missing.join(', ')}. Перенесите роли в Топологии и примените план, затем повторите.`);
@@ -172,7 +172,7 @@ export async function defaultHealth(d: RestoreDeps, server: string, roles: strin
     }
     // принятая роль: wire меняет панель под Orbit, а health ждёт порты и /health своего шаблона; остаётся проверка контейнеров
     const hooks = isAdopted(p.server, p.name) ? undefined : d.registry.get(p.moduleId!)?.hooks;
-    // восстановленная БД не знает токен, выпущенный после копии (перенос A11, ротация): сначала wire, затем health; секреты из файлов ролей (CR-30)
+    // восстановленная БД не знает токен, выпущенный после копии (перенос, ротация): сначала wire, затем health; секреты из файлов ролей
     const steps: Step[] = (['wire', 'health'] as const).filter((h) => hooks?.[h]).map((h) => ({ id: `${server}-${p.name}:hook:${h}`, server, stack: `${server}-${p.name}`, kind: 'hook', summary: `Хук ${h} роли ${p.name}`, restarts: [], dangerous: false, data: { hook: h, module: p.moduleId, role: p.name } }));
     if (steps.length) {
       const plan = { steps, hash: '' };
@@ -181,9 +181,9 @@ export async function defaultHealth(d: RestoreDeps, server: string, roles: strin
       if (r !== 'succeeded') return { ok: false, detail: `${p.moduleId}.${p.name}: хук ${steps.map((x) => x.data!.hook).join(' и ')} не прошёл` };
     }
     // копия панели может быть старше ключа потребителя (бот): в восстановленной БД этого токена нет. Фон Variables не пишет:
-    // ставим пометку, план администратора выдаст ключ заново (grant), запишет Variable и перезапустит потребителя (решение заказчика)
+    // ставим пометку, план администратора выдаст ключ заново (grant), запишет Variable и перезапустит потребителя
     const marks = regrantOf(d, all, p);
-    // копия старше отзыва вернула бы отозванные токены: снова числим их неотозванными (CR-48)
+    // копия старше отзыва вернула бы отозванные токены: снова числим их неотозванными
     tokensRevived(d.db, [...marks.map((x) => x.variable), ...Object.keys(p.role.tokens ?? {}).map((s) => variableName(p.moduleId!, s))]);
     if (marks.length) {
       markRegrant(d.db, marks.map((x) => x.variable));

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Восстановление контроллера из бэкапа (ТЗ 14.2, A12; порядок проверен на стенде M6, docs/m6/stand-results.md S4).
-# Работает на хосте контроллера отдельным юнитом orbit-restore.service: юнит переживает остановку Core, periphery и Orbit (стенд S7), а после
+# Восстановление контроллера из бэкапа.
+# Работает на хосте контроллера отдельным юнитом orbit-restore.service: юнит переживает остановку Core, periphery и Orbit, а после
 # kill или перезагрузки systemd запускает скрипт снова. Обрыв на шагах 1-6: они повторяются с начала (все данные берутся из архива),
 # позже: готовые шаги пропускаются. Запускает Orbit: server/src/setup/controller-restore.ts кладёт скрипт и данные в <каталог>.
-# Использование: controller-restore.sh <каталог>. В каталоге: backup/ (распакованный архив), restore.env (KM_IMAGE, HAS_KEYS),
+# Использование: controller-restore.sh <каталог>. В каталоге: backup/ (распакованный архив), restore.env (KM_IMAGE),
 # km-expect.txt (счётчики km из manifest.json: имя<TAB>число), entries.tsv (роль<TAB>каталог на хосте<TAB>имя в архиве).
 # Итог по шагам пишется в <каталог>/result.json.
 # Сбой на шагах 1-6 (Orbit не тронут): скрипт возвращает состояние установщика (down -v, прежние compose.env и secrets, up -d):
@@ -19,7 +19,7 @@ SRC=$DIR/backup
 RESULT=$DIR/result.json
 # shellcheck disable=SC1091
 . "$DIR/restore.env"
-: "${KM_IMAGE:?}" "${HAS_KEYS:?}"
+: "${KM_IMAGE:?}"
 
 umask 077
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -79,7 +79,7 @@ SAVED=$DIR/installer-state
 if [ ! -e "$SAVED/.saved" ]; then
   { mkdir -p "$SAVED/secrets" && cp -a "$KOMODO/compose.env" "$SAVED/compose.env" && cp -a "$KOMODO/secrets/." "$SAVED/secrets/" && : >"$SAVED/.saved"; } \
     || { write_result failed "не удалось сохранить состояние установщика: ничего не изменено"; exit 1; }
-  own "$SAVED" # каталог восстановления убирает Orbit (uid 10001), иначе EACCES (стенд A12)
+  own "$SAVED" # каталог восстановления убирает Orbit (uid 10001), иначе EACCES
 fi
 rollback_installer() {
   mkdir -p "$KOMODO/secrets" && install -m 600 "$SAVED/compose.env" "$KOMODO/compose.env" \
@@ -94,7 +94,7 @@ if ! has_step up; then
   docker rm -f orbit-restore-km >/dev/null 2>&1
   rm -f "$SHM"/orbit-restore.*
 
-  # 1. Тома БД установщика новые и пустые: убираем (ТЗ 14.2: восстановление только в пустую БД)
+  # 1. Тома БД установщика новые и пустые: убираем (восстановление только в пустую БД)
   dc down -v >/dev/null 2>&1 || fail down "docker compose down -v не удался"
   docker volume inspect komodo_postgres-data >/dev/null 2>&1 && fail down "том БД Komodo остался после down -v: восстановление только в пустую БД"
   ok_step down
@@ -110,10 +110,10 @@ if ! has_step up; then
   dc up -d --wait postgres ferretdb >/dev/null 2>&1 || fail db "БД Komodo не поднялась"
   ok_step db
 
-  # 4. km database restore образом той же версии, что Core. Код выхода сбоя не отражает (стенд S3): разбираем вывод.
+  # 4. km database restore образом той же версии, что Core. Код выхода сбоя не отражает: разбираем вывод.
   envf=$(mktemp -p "$SHM" orbit-restore.XXXXXX) || fail km "нет tmpfs для пароля БД"
   trap 'rm -rf "$TMP"; rm -f "$envf"' EXIT
-  # restore берёт цель из KOMODO_CLI_DATABASE_TARGET_* (komo.do/docs/setup/backup, research-komodo.md), KOMODO_DATABASE_* не видит (стенд A12)
+  # restore берёт цель из KOMODO_CLI_DATABASE_TARGET_* (komo.do/docs/setup/backup), KOMODO_DATABASE_* не видит
   sed -n 's/^KOMODO_DATABASE_\(USERNAME\|PASSWORD\)=/KOMODO_CLI_DATABASE_TARGET_\1=/p' "$KOMODO/compose.env" >"$envf"
   [ "$(grep -c . "$envf")" -eq 2 ] || fail km "в compose.env нет данных БД"
   log=$TMP/km-restore.log
@@ -125,7 +125,7 @@ if ! has_step up; then
   sed "s/$esc\[[0-9;]*m//g" "$log" >"$log.plain"
   [ "$rc" -eq 0 ] || fail km "km завершился с кодом $rc"
   if grep -q 'ERROR' "$log.plain"; then fail km "km сообщил об ошибке: $(grep -m1 'ERROR' "$log.plain")"; fi
-  # Счётчики: «[Коллекция]: Restored N items» против km-expect.txt (имя<TAB>число из manifest.json; стенд: «INFO [Server]: Restored 6 items»).
+  # Счётчики: «[Коллекция]: Restored N items» против km-expect.txt (имя<TAB>число из manifest.json; строка km: «INFO [Server]: Restored 6 items»).
   # Сопоставление по имени в скобках; коллекции с 0 может не быть в выводе; неразобранная строка даёт предупреждение; сбой только при
   # расхождении чисел. Разбор строки совпадает с parseKmCounts в controller-restore.ts (общая таблица вариантов в тестах).
   if [ -s "$DIR/km-expect.txt" ]; then
@@ -153,11 +153,9 @@ if ! has_step up; then
 
   # 5. Контейнеры Core и periphery создаются без запуска, ключи кладутся в общий том keys
   dc create core periphery >/dev/null 2>&1 || fail keys "docker compose create не удался"
-  if [ "$HAS_KEYS" = 1 ]; then
-    cid=$(dc ps -aq core | head -n1)
-    [ -n "$cid" ] || fail keys "не найден контейнер core"
-    docker cp "$SRC/volumes/komodo.keys/." "$cid:/config/keys" >/dev/null 2>&1 || fail keys "не удалось записать ключи в том keys"
-  fi
+  cid=$(dc ps -aq core | head -n1)
+  [ -n "$cid" ] || fail keys "не найден контейнер core"
+  docker cp "$SRC/volumes/komodo.keys/." "$cid:/config/keys" >/dev/null 2>&1 || fail keys "не удалось записать ключи в том keys"
   ok_step keys
 
   # 6.

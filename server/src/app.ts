@@ -119,7 +119,7 @@ export async function buildApp(
   });
 
   // регистрируется до маршрутов: onRequest-хук защищает всё под /api/*
-  const auth = await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain);
+  const auth = await registerAuth(app, config.komodoUrl, komodo, config.orbitDomain, db);
 
   await registerSetup(app, config, db, wizard, registry);
 

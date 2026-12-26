@@ -1,4 +1,4 @@
-// Темы Telegram по видам сообщений (ТЗ 12.2, CR-38): своя тема вида, иначе общая, иначе чат без темы.
+// Темы Telegram по видам сообщений: своя тема вида, иначе общая, иначе чат без темы.
 import type { Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import type { TelegramError } from './telegram.ts';

@@ -1,4 +1,4 @@
-// Восстановление контроллера из бэкапа через мастер (ТЗ 14.2, 16.1, A12; порядок проверен на стенде M6, S4 и S7).
+// Восстановление контроллера из бэкапа через мастер.
 // Orbit проверяет архив, строит план и по подтверждению запускает на хосте скрипт controller-restore.sh отдельным юнитом systemd.
 // Приватный ключ age живёт только в памяти процесса на время расшифровки: не в логах, не в журнале, не в файлах и не в ответах.
 // Расшифрованный архив содержит открытые секреты: каталог 700, файлы 600, удаляется в любом исходе.
@@ -64,7 +64,7 @@ export const restoreDir = (config: Pick<Config, 'dataDir'>) => join(config.dataD
 // ---------------------------------------------------------------- счётчики km
 export interface KmCount { name: string; count: number }
 /**
- * Строки km после снятия ANSI (стенд, komodo-cli 2.3.4): «2026-12-17T16:46:45Z  INFO [Server]: Backed up 6 items» и «… [Server]: Restored 6 items».
+ * Строки km после снятия ANSI (komodo-cli 2.3.4): «2026-12-17T16:46:45Z  INFO [Server]: Backed up 6 items» и «… [Server]: Restored 6 items».
  * Имя коллекции в скобках стоит перед числом; если скобок перед числом нет, берётся последняя скобка после. Строка с «Backed up»/«Restored»,
  * которую не удалось разобрать (нет числа или имени), попадает в unparsed: это предупреждение, а не сбой. Тот же разбор делает awk в
  * controller-restore.sh; общая таблица вариантов в тестах.
@@ -127,11 +127,10 @@ export async function extractArchive(file: string, privateKey: string, out: stri
 // ---------------------------------------------------------------- проверка состава
 export interface ArchiveInfo {
   file: string;
-  /** Версия Komodo из compose.env архива. */
+  /** Версия Komodo из строки image в compose архива. */
   komodoVersion: string;
   /** Образ km (komodo-cli) этой версии по digest из compat.yaml. */
   kmImage: string;
-  hasKeys: boolean;
   hasCa: boolean;
   /** Стеки из архива: роль, каталог на хосте, имя в архиве. */
   entries: { role: 'ingress' | 'monitoring'; path: string; name: string }[];
@@ -142,7 +141,6 @@ export interface ArchiveInfo {
 }
 
 const envValue = (env: string, key: string): string | undefined => env.match(new RegExp(`^${key}=(?:"([^"\\n]*)"|([^\\s#]*))`, 'm'))?.slice(1).find((x) => x !== undefined);
-const nonEmptyDir = (p: string) => existsSync(p) && statSync(p).isDirectory() && readdirSync(p).length > 0;
 
 /** Проверка распакованного архива (out/backup) до любых изменений. installed: версия Komodo этой установки. Бросает RestoreRefusal. */
 export function checkArchive(out: string, file: string, config: Pick<Config, 'komodoPublicUrl'>, registry: ModuleRegistry, installed: string): ArchiveInfo {
@@ -161,11 +159,12 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   const dumps = existsSync(kmDir) ? readdirSync(kmDir).filter((d) => statSync(join(kmDir, d)).isDirectory() && readdirSync(join(kmDir, d)).some((f) => f.endsWith('.gz'))) : [];
   if (!dumps.length) refuse('no_dump', 'В архиве нет дампа БД Komodo (km/<время>/*.gz).');
   const conf = join(src, 'files/komodo.config');
-  let env: string;
+  let env: string, compose: string;
   try {
     env = readFileSync(join(conf, 'compose.env'), 'utf8');
+    compose = readFileSync(join(conf, 'ferretdb.compose.yaml'), 'utf8');
   } catch {
-    return refuse('no_komodo_config', 'В архиве нет compose.env Komodo.');
+    return refuse('no_komodo_config', 'В архиве нет compose.env или ferretdb.compose.yaml Komodo.');
   }
   for (const s of ['db-password', 'jwt-secret', 'webhook-secret']) {
     if (!existsSync(join(conf, 'secrets', s))) refuse('no_komodo_secrets', `В архиве нет секрета Komodo ${s}: копия сделана старой версией Orbit, восстановление невозможно.`);
@@ -173,9 +172,11 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   const dbFile = join(src, 'files/orbit.data/orbit.db');
   if (!existsSync(dbFile)) refuse('no_orbit_db', 'В архиве нет снимка хранилища Orbit (orbit.db).');
   if (!existsSync(join(src, 'files/orbit.secrets'))) refuse('no_orbit_secrets', 'В архиве нет секретов Orbit.');
-  const version = envValue(env, 'COMPOSE_KOMODO_IMAGE_TAG');
-  if (!version) return refuse('no_version', 'В compose.env архива нет версии Komodo.');
+  const version = compose.match(/^\s*image:\s*\S*\/komodo-core:v?(\d+\.\d+\.\d+)/m)?.[1];
+  if (!version) return refuse('no_version', 'В compose архива нет версии Komodo.');
   if (version !== installed) refuse('komodo_version', `Версия Komodo в архиве (${version}) не совпадает с установленной (${installed}). Установите контроллер той версии Orbit, которой сделана копия.`);
+  // без encryption.key Core не запустится: секреты в БД Komodo зашифрованы этим ключом
+  if (!existsSync(join(src, 'volumes/komodo.keys/encryption.key'))) refuse('no_komodo_keys', 'В архиве нет ключа шифрования Komodo (том keys, encryption.key): прочитать базу Komodo из копии нельзя.');
   let kmImage: string;
   try {
     kmImage = requireKomodoCliImage(version);
@@ -184,8 +185,6 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   }
 
   const warnings: string[] = [];
-  const hasKeys = nonEmptyDir(join(src, 'volumes/komodo.keys'));
-  if (!hasKeys) warnings.push('В архиве нет ключей Komodo (том keys): серверы придётся подключить заново, после восстановления интерфейс покажет команду для каждого.');
   const host = new URL(config.komodoPublicUrl).host;
   const komodoHostMatches = (envValue(env, 'KOMODO_HOST') ?? '').replace(/^https?:\/\//, '') === host;
   if (!komodoHostMatches) warnings.push(`Домен Komodo в архиве (${envValue(env, 'KOMODO_HOST') ?? 'не указан'}) отличается от установленного (${host}): агенты серверов не найдут Core, пока домен не совпадёт.`);
@@ -217,13 +216,12 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   const kmExpect = km.counts;
   if (km.unparsed.length) warnings.push(`В manifest.json не удалось разобрать строки счётчиков km (${km.unparsed.length}): сверка по ним не выполняется.`);
   if (!kmExpect.length) warnings.push('В manifest.json нет счётчиков km: сверка числа восстановленных записей невозможна, проверяется только вывод km на ошибки.');
-  return { file, komodoVersion: version, kmImage, hasKeys, hasCa: existsSync(join(src, 'files/orbit.ca')), entries, kmExpect, komodoHostMatches, warnings };
+  return { file, komodoVersion: version, kmImage, hasCa: existsSync(join(src, 'files/orbit.ca')), entries, kmExpect, komodoHostMatches, warnings };
 }
 
 export interface RestorePlan {
   file: string;
   komodoVersion: string;
-  hasKeys: boolean;
   /** Что будет заменено на этом контроллере. */
   replaced: string[];
   warnings: string[];
@@ -235,10 +233,9 @@ export function buildPlan(info: ArchiveInfo): RestorePlan {
   return {
     file: info.file,
     komodoVersion: info.komodoVersion,
-    hasKeys: info.hasKeys,
     replaced: [
       'БД Komodo: все данные установщика удаляются (docker compose down -v), загружается дамп из архива',
-      info.hasKeys ? 'Ключи Core и periphery (том keys): серверы переподключатся сами' : 'Ключи Komodo не возвращаются: создадутся новые, серверы подключаются заново',
+      'Ключи Core и periphery (том keys): серверы переподключатся сами',
       'Окружение и секреты Komodo (compose.env, secrets): пароли и ключ входа заменяются прежними',
       'Хранилище Orbit (orbit.db) и секреты Orbit (в том числе ключ бэкапов): Orbit перезапустится, вход прежней учётной записью',
       ...(names('ingress').length ? [`Ingress: ${names('ingress').join(', ')} (ingress установщика останавливается)`] : []),
@@ -299,13 +296,13 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
   await copyFile(SCRIPT, join(dir, 'controller-restore.sh'));
   await chmod(join(dir, 'controller-restore.sh'), 0o700);
   const w = (name: string, data: string) => writeFile(join(dir, name), data, { mode: 0o600 });
-  await w('restore.env', `KM_IMAGE='${info.kmImage}'\nHAS_KEYS=${info.hasKeys ? 1 : 0}\n`);
+  await w('restore.env', `KM_IMAGE='${info.kmImage}'\n`);
   await w('km-expect.txt', info.kmExpect.map((c) => `${c.name}\t${c.count}\n`).join(''));
   await w('entries.tsv', info.entries.map((e) => `${e.role}\t${e.path}\t${e.name}\n`).join(''));
   const now = new Date().toISOString();
   await w('result.json', JSON.stringify({ state: 'running', started: now, updated: now, steps: [], error: null, file: info.file } satisfies RestoreResult));
   await chmod(join(dir, 'result.json'), 0o644);
-  // отдельный юнит: переживает остановку Core, periphery и Orbit (стенд S7)
+  // отдельный юнит: переживает остановку Core, periphery и Orbit
   const script = [
     `systemctl is-active --quiet ${RESTORE_UNIT} && { echo "юнит ${RESTORE_UNIT} уже работает"; exit 0; }`,
     'set -e',
@@ -319,7 +316,7 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
   try {
     r = await client.executeTerminal(config.controller.serverName, hostCommand(script, true), 'orbit-restore', 60_000);
   } catch (e) {
-    // обрыв потока (fetch: TypeError): скрипт уже остановил Core, через который шёл ответ (стенд A12). result.json running уже лежит,
+    // обрыв потока (fetch: TypeError): скрипт уже остановил Core, через который шёл ответ. result.json running уже лежит,
     // исход решает сверка: юнит работает, пишет итог или исчез (finalizeRestore)
     if (e instanceof TypeError) return;
     throw e;
@@ -329,7 +326,7 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
 
 /**
  * Активен ли юнит восстановления на хосте (пауза перед перезапуском, activating, тоже работа): true/false или null, если узнать нельзя (терминал недоступен, исход неизвестен).
- * Тот же путь, что запуск (терминал агента + nsenter). Не проверено на стенде: вывод маркеров через nsenter в терминале Komodo.
+ * Тот же путь, что запуск (терминал агента + nsenter). Не проверено: вывод маркеров через nsenter в терминале Komodo.
  */
 export async function unitActive(client: TerminalClient, server: string): Promise<boolean | null> {
   try {
@@ -354,7 +351,6 @@ export interface LastRestore {
   state: 'ok' | 'failed' | 'unknown';
   error: string | null;
   steps: RestoreResult['steps'];
-  hasKeys: boolean;
   warnings?: string[];
   recovery?: RestoreResult['recovery'];
 }
@@ -369,7 +365,7 @@ const setSetting = (db: Db, key: string, value: string) => db.prepare('INSERT IN
  * uptimeMs: время работы Orbit; простой выключенного сервера молчанием скрипта не считается (иначе архив удалился бы до продолжения).
  * Возвращает true, пока восстановление ещё выполняется.
  */
-export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, o: { hasKeys?: boolean; unitActive?: () => Promise<boolean | null>; now?: number; uptimeMs?: number } = {}): Promise<boolean> {
+export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, o: { unitActive?: () => Promise<boolean | null>; now?: number; uptimeMs?: number } = {}): Promise<boolean> {
   const dir = restoreDir(config);
   if (!existsSync(dir)) return false;
   const now = o.now ?? Date.now();
@@ -390,19 +386,17 @@ export async function finalizeRestore(db: Db, config: Pick<Config, 'dataDir'>, o
     const fresh = await readResult(config);
     if (fresh && fresh.state !== 'running') return finalizeRestore(db, config, o);
     r = { ...r, state: 'failed', error: 'Исход восстановления неизвестен: юнит на хосте больше не работает или давно не отвечает. Проверьте контроллер: journalctl -u orbit-restore; состояние Komodo и Orbit могло измениться частично.' };
-    return finishRestore(db, config, r, 'unknown', o.hasKeys);
+    return finishRestore(db, config, r, 'unknown');
   }
-  return finishRestore(db, config, r, r.state, o.hasKeys);
+  return finishRestore(db, config, r, r.state);
 }
 
-async function finishRestore(db: Db, config: Pick<Config, 'dataDir'>, r: RestoreResult, state: LastRestore['state'], hasKeys?: boolean): Promise<false> {
+async function finishRestore(db: Db, config: Pick<Config, 'dataDir'>, r: RestoreResult, state: LastRestore['state']): Promise<false> {
   prepared = null; // каталог будет удалён: повторный apply без новой проверки невозможен
-  const env = await readFile(join(restoreDir(config), 'restore.env'), 'utf8').catch(() => '');
-  const keys = hasKeys ?? /^HAS_KEYS=1$/m.test(env);
-  const id = startProcedure(db, 'controller.restore', 'setup', { steps: r.steps, has_keys: keys });
+  const id = startProcedure(db, 'controller.restore', 'setup', { steps: r.steps });
   finishProcedure(db, id, state === 'ok' ? 'succeeded' : 'failed', r.error ?? undefined);
   addRevision(db, 'setup', state === 'ok' ? 'Контроллер восстановлен из бэкапа' : state === 'unknown' ? 'Исход восстановления контроллера неизвестен' : 'Восстановление контроллера из бэкапа не удалось', { state, error: r.error });
-  setSetting(db, 'restore.last', JSON.stringify({ at: r.updated, state, error: r.error, steps: r.steps, hasKeys: keys, warnings: r.warnings ?? [], recovery: r.recovery ?? null } satisfies LastRestore));
+  setSetting(db, 'restore.last', JSON.stringify({ at: r.updated, state, error: r.error, steps: r.steps, warnings: r.warnings ?? [], recovery: r.recovery ?? null } satisfies LastRestore));
   await cleanupRestore(config);
   return false;
 }
@@ -521,14 +515,10 @@ export function registerControllerRestore(app: FastifyInstance, d: RestoreRouteD
     return reply.headers(noStore).send({ prepared: !!prepared, result: await readResult(d.config), last: raw ? (JSON.parse(raw) as LastRestore) : null });
   });
 
-  // после входа: итог последнего восстановления и серверы, которым нужна команда переподключения (нет ключей)
+  // после входа: итог последнего восстановления
   app.get('/api/restore/last', async (_request, reply) => {
     const raw = getSetting(d.db, 'restore.last');
-    if (!raw) return reply.send({ last: null });
-    const last = JSON.parse(raw) as LastRestore;
-    const t = appliedTopology(d.db);
-    const servers = last.hasKeys || !t ? [] : t.servers.filter((s) => !s.roles.includes('controller')).map((s) => s.id);
-    return reply.send({ last, reconnect: servers });
+    return reply.send({ last: raw ? (JSON.parse(raw) as LastRestore) : null });
   });
   app.delete('/api/restore/last', async (_request, reply) => {
     d.db.prepare("DELETE FROM settings WHERE key = 'restore.last'").run();

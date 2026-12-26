@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { applyLock, loadRoleSecrets, readHealth, readOrbitStacks, runApply, type ApplyEvent } from '../apply/apply.ts';
+import { applyLock, loadRoleSecrets, readHealth, readOrbitStacks, readUnfinished, runApply, type ApplyEvent } from '../apply/apply.ts';
 import { anyUpdating } from '../updates/module-update.ts';
 import { isUpgrading } from '../updates/controller.ts';
 import type { ClientFactory } from '../servers.ts';
@@ -38,12 +38,12 @@ export interface PlanOptions {
 }
 
 
-/** Хук options отдаёт списки во всю панель (имена пользователей): предел выше общего 1 МБ (аудит п. 2). */
+/** Хук options отдаёт списки во всю панель (имена пользователей): предел выше общего 1 МБ. */
 const OPTIONS_MAX_OUTPUT = 16_000_000;
 
 type ModuleManifest = NonNullable<ReturnType<ModuleRegistry['get']>>;
 
-/** CR-18: хук options со списком допустимых значений; контекст роли берётся из переданной топологии. Его же зовёт импорт (CR-44). */
+/** Хук options со списком допустимых значений; контекст роли берётся из переданной топологии. Его же зовёт импорт. */
 export async function runOptionsHook(d: { db: Db; registry: ModuleRegistry; makeClient: ClientFactory; opts: PlanOptions }, topology: Topology | null, manifest: ModuleManifest, rel: string, role: string, server: string, jwt: string) {
   const { db, registry, makeClient, opts } = d;
   // роли ещё может не быть в топологии (форма открыта до размещения): тогда контекст любой уже размещённой роли модуля
@@ -86,7 +86,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         const unreachable = Object.fromEntries(servers.filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
         const komodo = await fetchKomodoState(client, orbitStackNames(topology, applied, registry, [...orbitStacks, ...adoptedStacks.map((s) => s.stack)]));
         const volumes = await collectVolumes({ topology, registry, komodo, unreachable, client });
-        return buildPlan({ topology, applied, registry, unreachable, volumes, komodo, servers: servers.flatMap((x) => [x.name, x.id]), orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db) });
+        return buildPlan({ topology, applied, registry, unreachable, volumes, komodo, servers: servers.flatMap((x) => [x.name, x.id]), orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), unfinished: readUnfinished(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
@@ -112,7 +112,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     { schema: { body: { type: 'object', required: ['name', 'value'], additionalProperties: false, properties: { name: { type: 'string' }, value: { type: 'string', minLength: 1, maxLength: 4096 } } } } },
     async (request, reply) => {
       const { name, value } = request.body;
-      // K4: Komodo не принимает управляющие символы
+      // Komodo не принимает управляющие символы
       // eslint-disable-next-line no-control-regex
       if (/[\u0000-\u001f\u007f]/.test(value)) return reply.code(400).send({ error: 'secret_invalid', message: 'Значение содержит управляющие символы (например, перевод строки)' });
       const r = await computePlan(request.session!.jwt);
@@ -240,8 +240,8 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     runOptionsHook({ db, registry, makeClient, opts }, readTopology('topology'), manifest, rel, role, server, jwt);
 
   /**
-   * CR-18: «перед применением значение проверяется снова». Отказ только для значения, выбранного после прошлого применения;
-   * уже применённое значение, которого нет в списке (панель перенесена и ещё пуста, A11), и недоступный хук дают предупреждение.
+   * «перед применением значение проверяется снова». Отказ только для значения, выбранного после прошлого применения;
+   * уже применённое значение, которого нет в списке (панель перенесена и ещё пуста), и недоступный хук дают предупреждение.
    */
   async function checkOptions(topology: Topology, applied: Topology | null, jwt: string): Promise<{ errors: string[]; warnings: string[] }> {
     const errors: string[] = [];
@@ -272,7 +272,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     return { errors, warnings };
   }
 
-  // Экран Каскады (CR-28 п. 5): имена пользователей панели для links[].service_user; хук options роли с link_options (по манифесту)
+  // Экран Каскады: имена пользователей панели для links[].service_user; хук options роли с link_options (по манифесту)
   app.get('/api/links/service-user-options', async (request, reply) => {
     const topology = readTopology('topology');
     const panel = topology ? placedRoles(topology, registry).find((p) => p.role.link_options && p.moduleId && registry.get(p.moduleId)?.hooks?.options) : undefined;

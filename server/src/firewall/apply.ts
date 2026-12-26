@@ -1,4 +1,4 @@
-// Применение шага firewall.apply (ADR 0005): скрипт с таймером отката, затем подтверждение связи с повторами.
+// Применение шага firewall.apply: скрипт с таймером отката, затем подтверждение связи с повторами.
 import { randomUUID } from 'node:crypto';
 import { PlanError, type Step } from '../plan/plan.ts';
 import { isUnknownOutcome, type StackApi } from '../komodo/client.ts';

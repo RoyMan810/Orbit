@@ -26,6 +26,32 @@ describe('захват контроллера', () => {
   });
 });
 
+describe('ingress: прошлый запуск или перезагрузка не завершились', () => {
+  // проект поднят установщиком: файлы уже записаны, Komodo стек не деплоил
+  const again = (unfinished: string[]) => {
+    const steps = plan().steps.filter((s) => s.stack === 'main-ingress');
+    const files = steps.filter((s) => s.kind === 'file.write').map((s) => ({ path: s.data!.path as string, contents: s.data!.contents as string }));
+    const stack = { config: steps.find((s) => s.kind === 'stack.create')!.data!.config as never, info: { remote_contents: files, deployed_contents: null }, running: true };
+    return buildPlan({ topology: singleServer(), applied: null, registry: fixtureRegistry(), unfinished, komodo: { stacks: { 'main-ingress': stack }, variables: [] } }).steps.filter((s) => s.stack === 'main-ingress');
+  };
+  it('повтор снова развёртывает и перезагружает, хотя файлы совпадают', () => {
+    const steps = again(['main-ingress']);
+    expect(steps.map((s) => s.kind)).toEqual(['stack.deploy', 'reload']);
+    expect(steps[0]).toMatchObject({ dangerous: false, data: { force: true }, summary: expect.stringContaining('прошлый запуск не завершился') });
+  });
+  it('первый запуск стека сорвался, часть служб работает: план снова развёртывает', () => {
+    const own = plan().steps.filter((s) => s.stack === 'main-test-panel');
+    const files = own.filter((s) => s.kind === 'file.write').map((s) => ({ path: s.data!.path as string, contents: s.data!.contents as string }));
+    const stack = { config: own.find((s) => s.kind === 'stack.create')!.data!.config as never, info: { remote_contents: files, deployed_contents: null }, running: true };
+    const kinds = (unfinished: string[]) => buildPlan({ topology: singleServer(), applied: null, registry: fixtureRegistry(), unfinished, komodo: { stacks: { 'main-test-panel': stack }, variables: [] } }).steps.filter((s) => s.stack === 'main-test-panel').map((s) => s.kind);
+    expect(kinds([])).not.toContain('stack.deploy');
+    expect(kinds(['main-test-panel'])).toContain('stack.deploy');
+  });
+  it('без незавершённого запуска план ingress пуст', () => {
+    expect(again([])).toEqual([]);
+  });
+});
+
 describe('порядок ingress и хуков', () => {
   it('wire/health ролей сервера идут после шагов ingress этого сервера', () => {
     const ids = plan().steps.map((s) => s.id);
@@ -98,7 +124,7 @@ describe('секреты от администратора (writeOnly)', () => {
   });
 });
 
-describe('D1: параметры роли, которые читает только хук', () => {
+describe('параметры роли, которые читает только хук', () => {
   const topo = (profile: string) => {
     const t = singleServer();
     t.servers[0].roles.push('dummy-web');

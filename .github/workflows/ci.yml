@@ -23,7 +23,7 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      # браузерный тест на заглушке Komodo (ТЗ 19); trace не выгружается, причина падения видна в логе
+      # браузерный тест на заглушке Komodo; trace не выгружается, причина падения видна в логе
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e
       # расхождение исходников пробы и бэкапа с закреплённым образом это предупреждение; images.ts здесь тот же, что в images.yml

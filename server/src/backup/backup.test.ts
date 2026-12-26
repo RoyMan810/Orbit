@@ -73,13 +73,13 @@ describe('размещение has-backup', () => {
     delete t.modules['test-backup'];
     expect(autoRoles(t, registry, 'main')).toEqual([]);
   });
-  it('T1 (всё на одном): роль на единственном сервере, стек рендерится', () => {
+  it('всё на одном: роль на единственном сервере, стек рендерится', () => {
     const one = singleServer();
     const t = { ...one, servers: [{ ...one.servers[0], roles: [...one.servers[0].roles, 'bpanel'] }], modules: { 'test-bpanel': {}, 'test-backup': {} } };
     expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
     expect(renderRole(t, registry, 'main', 'backup')?.files[0].contents).toContain('orbit-backup:');
   });
-  it('T2: контроллер получает роль всегда (бэкап ctl), сервер без данных нет', () => {
+  it('контроллер получает роль всегда (бэкап ctl), сервер без данных нет', () => {
     const t = { ...twoServers(), modules: { 'test-backup': {} } };
     expect(autoRoles(t, registry, 'main')).toEqual(['backup']);
     expect(autoRoles(t, registry, 'sub')).toEqual([]);
@@ -116,7 +116,7 @@ describe('сборка задания', () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
     expect(() => buildJob(db, topo(), registry, 'main', 'daily')).toThrow(/нет ключа бэкапов/);
   });
-  it('CR-55: копия сервисов открывается главным и служебным ключом, копия контроллера только главным', async () => {
+  it('копия сервисов открывается главным и служебным ключом, копия контроллера только главным', async () => {
     const main = (await createAndConfirm(db, dir)).privateKey;
     const service = (await readPrivateKey(dir))!;
     const opens = async (recipients: string[], identity: string) => {
@@ -136,7 +136,7 @@ describe('сборка задания', () => {
     expect(validateJob({ ...job, age_recipients: ctl })).toBe(false);
     expect(validateJob({ ...job, scope: 'ctl' })).toBe(false);
   });
-  it('единственный ключ до CR-55: ключа нет, бэкап не запускается', async () => {
+  it('единственный ключ прежней схемы: ключа нет, бэкап не запускается', async () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_service_public'").run();
     expect(hasKey(db)).toBe(false);
     expect(() => buildJob(db, topo(), registry, 'main', 'daily')).toThrow(/нет ключа бэкапов/);

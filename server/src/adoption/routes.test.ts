@@ -1,4 +1,4 @@
-// Маршруты мастера принятия с настоящими модулями: вывод скрипта чтения со стенда -> записи топологии -> черновик -> план.
+// Маршруты мастера принятия с настоящими модулями: записанный вывод скрипта чтения -> записи топологии -> черновик -> план.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -42,7 +42,7 @@ beforeEach(async () => {
   db = openDb(':memory:');
   secretsDir = mkdtempSync(join(tmpdir(), 'orbit-adopt-'));
   const komodo = komodoStub();
-  const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), adminAllow: ['198.51.100.7'], modulesDir: resolve(import.meta.dirname, '../../../modules'), secretsDir };
+  const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: resolve(import.meta.dirname, '../../../modules'), secretsDir };
   app = await buildApp(config, db, komodo as never, () => k.api as never);
   cookie = await loginCookie(app);
 });

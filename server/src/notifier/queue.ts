@@ -1,4 +1,4 @@
-// Очередь уведомлений Telegram (ТЗ 12.2): таблица notify_queue, цикл раз в 1 с.
+// Очередь уведомлений Telegram: таблица notify_queue, цикл раз в 1 с.
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';

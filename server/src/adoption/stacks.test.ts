@@ -1,5 +1,5 @@
 // Принятие и снятие с управления через API Orbit. Подделка Komodo повторяет опасное поведение 2.3.4:
-// DeleteStack привязанного к серверу стека выполняет compose down, деплой пересоздаёт контейнеры (docs/m7/stand-results.md).
+// DeleteStack привязанного к серверу стека выполняет compose down, деплой пересоздаёт контейнеры.
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
@@ -20,7 +20,7 @@ const VAR = 'TEST_PANEL_APP_SECRET';
 const RECORD: AdoptedStack = { stack: STACK, server: 'ext', project: 'remnawave', run_directory: '/srv/panel', roles: ['test-panel'] };
 const config = {
   ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }),
-  dataDir: ':memory:', consoleDir: process.cwd(), adminAllow: ['198.51.100.7'],
+  dataDir: ':memory:', consoleDir: process.cwd(),
   modulesDir: resolve(import.meta.dirname, '../../test/fixtures/modules'),
 };
 

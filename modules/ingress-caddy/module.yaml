@@ -1,4 +1,4 @@
-# Модуль ingress-caddy: альтернатива ingress-nginx, один ingress на сервер (R3, R4). Документация и отклонения: README.md
+# Модуль ingress-caddy: альтернатива ingress-nginx, один ingress на сервер. Документация и отклонения: README.md
 id: ingress-caddy
 title: Caddy
 version: 0.1.0
@@ -20,7 +20,7 @@ roles:
       files:
         - {template: templates/compose.yaml.hbs, path: compose.yaml, compose: true}
         - {template: templates/Caddyfile.hbs, path: conf/Caddyfile, on_change: reload}
-      # validate перед reload обязателен: без grace_period reload с ошибочной конфигурацией виснет (стенд C10); --force нужен
+      # validate перед reload обязателен: без grace_period reload с ошибочной конфигурацией виснет; --force нужен
       # после смены только файлов сертификатов. scheduled_reload не задан: Caddy продлевает ACME-сертификаты сам, без перезагрузки.
       reload:
         host_command: >-
@@ -38,7 +38,7 @@ roles:
         {{/if}}{{/each}}true
 hooks:
   firewall: hooks/firewall.ts
-# Caddy обновляется процедурой модуля (ТЗ 13). Не проверено на стенде: теги Docker Hub caddy:X.Y.Z совпадают с релизами caddyserver/caddy (vX.Y.Z).
+# Caddy обновляется процедурой модуля. Не проверено: теги Docker Hub caddy:X.Y.Z совпадают с релизами caddyserver/caddy (vX.Y.Z).
 images: images.lock
 updates:
   sources:

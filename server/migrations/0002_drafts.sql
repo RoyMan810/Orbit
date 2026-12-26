@@ -1,4 +1,4 @@
--- Черновики настроек (id "topology"); секретов нет (ТЗ 17).
+-- Черновики настроек (id "topology"); секретов нет.
 CREATE TABLE drafts (
   id         TEXT PRIMARY KEY,
   body       TEXT NOT NULL,

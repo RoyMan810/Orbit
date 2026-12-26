@@ -1,5 +1,5 @@
-// План (ТЗ 5): желаемое состояние (рендер черновика) против применённого и фактического состояния Komodo.
-// План нигде не хранится: считается по запросу, подтверждение передаёт его хеш (ADR 0003).
+// План: желаемое состояние (рендер черновика) против применённого и фактического состояния Komodo.
+// План нигде не хранится: считается по запросу, подтверждение передаёт его хеш.
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -79,17 +79,19 @@ export interface PlanInput {
   discovered?: Record<string, DiscoveredServer>;
   /** Последний результат хука health по имени стека; не ok = в плане повторная проверка. */
   health?: Record<string, { status: string; message?: string | null }>;
+  /** Стеки, прошлый запуск или перезагрузка которых не завершились (readUnfinished). */
+  unfinished?: string[];
   /** Файрвол серверов с manage (собирается до buildPlan: чтение серверов и хуки асинхронны). */
   firewall?: Record<string, FirewallInfo>;
-  /** Мониторинг (T6a): каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
+  /** Мониторинг: каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
   monitoring?: MonitoringInfo | null;
-  /** Файлы секретов ролей, которые нужно (пере)записать (CR-30); независимо от точек мониторинга. */
+  /** Файлы секретов ролей, которые нужно (пере)записать; независимо от точек мониторинга. */
   roleSecrets?: string[];
   /** Пометки перевыпуска ключей после восстановления панели (roles.regrant): grant как будто Variable нет, перезапуск потребителей. */
   regrant?: Regrant[];
   /** Токен бота для модуля backup (шаг записи Variable без значения). Нет: роли backup с core_secret токена нет. */
   backupToken?: BackupTokenInfo | null;
-  /** Права группы orbit-service (CR-29 п. 2); нет: шаг не нужен. */
+  /** Права группы orbit-service; нет: шаг не нужен. */
   servicePermissions?: ServicePermissions;
   /** Закреплённые версии образов (image_pins); подменяют строки из images.lock. */
   pins?: ImagePin[];
@@ -123,7 +125,7 @@ export async function fetchKomodoState(client: StackApi, names: string[]): Promi
   const stacks: Record<string, KomodoStack> = {};
   for (const n of names) {
     const item = existing.get(n);
-    if (item) stacks[n] = { ...(await client.getStack(n)), state: item.info?.state, running: item.info?.state === 'running' && item.info.project_missing === false };
+    if (item) stacks[n] = { ...(await client.getStack(n)), state: item.info?.state, running: ['running', 'unhealthy'].includes(item.info?.state ?? '') && item.info?.project_missing === false };
   }
   return { stacks, variables: (await client.listVariables()).map((v) => v.name) };
 }
@@ -159,7 +161,7 @@ function orderStacks(stacks: RenderedStack[], registry: ModuleRegistry): Rendere
     deps(s).forEach(visit);
     out.push(s);
   };
-  // стеки бэкапа первыми: им не нужны другие роли, а восстановление нужно и тогда, когда health роли не проходит на пустой БД (A11)
+  // стеки бэкапа первыми: им не нужны другие роли, а восстановление нужно и тогда, когда health роли не проходит на пустой БД
   [...stacks.filter((s) => s.role === 'backup'), ...stacks].forEach(visit);
   return out;
 }
@@ -177,7 +179,7 @@ function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>, 
       .map<StackConfig['config_files'][number]>((f) => ({
         path: f.path,
         services: f.on_change === 'restart' ? (f.services ?? []) : [],
-        // "None" Komodo принимает и хранит как значение по умолчанию (docs/m2/stand-results.md)
+        // "None" Komodo принимает и хранит как значение по умолчанию
         requires: f.on_change === 'restart' ? 'Restart' : f.on_change === 'reload' ? 'None' : 'Redeploy',
       }))
       // requires "None" у файла без перезапуска: Gatus сам перечитывает каталог
@@ -231,7 +233,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   const steps: Step[] = [];
   // Variable общая на модуль: её создаёт первая по порядку роль, объявившая секрет
   // Секреты writeOnly вносит администратор в форме модуля: Variable создана при сохранении, install и variable.create не нужны
-  // CR-22: секреты потребителя возможности выдаёт хук grant поставщика: тоже без install и variable.create
+  // секреты потребителя возможности выдаёт хук grant поставщика: тоже без install и variable.create
   const adminSecrets = adminSecretNames(input.topology, st.module, registry);
   const needs = grantNeeds(registry, st.module, role);
   const regrant = new Map((input.regrant ?? []).map((x) => [x.variable, x.phase]));
@@ -292,7 +294,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
       );
       changed = true;
       if (fields.some((f) => f !== 'config_files' && f !== 'pre_deploy')) force = restartAll = true;
-      // pre_deploy не меняет compose и .env: контейнер не пересоздаётся (K6), нужен деплой для запуска команды и reload
+      // pre_deploy не меняет compose и .env: контейнер не пересоздаётся, нужен деплой для запуска команды и reload
       if (fields.includes('pre_deploy')) {
         force = true;
         if (spec.reload) needReload = true;
@@ -300,7 +302,7 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     }
   }
 
-  // K1: смену значения секретной Variable по файлам не видно; сменился rev маркера = принудительный перезапуск
+  // смену значения секретной Variable по файлам не видно; сменился rev маркера = принудительный перезапуск
   const wasRevs = markerRevs(input.applied, registry);
   const nowRevs = markerRevs(input.topology, registry);
   // модуль ещё ни разу не применён успешно: это первый деплой, а не смена секрета
@@ -312,14 +314,14 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   // смена core-секрета (цели пробы, секрет приёмника) шагом мониторинга: Variable по файлам не видна, контейнер читает env только при старте
   const monRedeploy = exists && !!(input.monitoring?.redeploy.includes(st.name) || input.backupToken?.redeploy.includes(st.name));
   if (monRedeploy) force = restartAll = changed = true;
-  // D1: параметры роли и модуля, которые читает только хук (например, config_profile ноды), меняют роль без правки стека: шаги wire и health без перезапуска
+  // параметры роли и модуля, которые читает только хук (например, config_profile ноды), меняют роль без правки стека: шаги wire и health без перезапуска
   const wasServer = input.applied?.servers.find((x) => x.id === st.server);
   if (exists && wasServer) {
     const nowServer = input.topology.servers.find((x) => x.id === st.server);
     const same = isDeepStrictEqual(nowServer?.role_config?.[st.role] ?? {}, wasServer.role_config?.[st.role] ?? {}) && isDeepStrictEqual(input.topology.modules[st.module]?.config ?? {}, input.applied!.modules[st.module]?.config ?? {});
     if (!same) changed = true;
   }
-  // секреты формы в pre_deploy (stack.admin_secrets): команда перезапишет файлы, контейнер не пересоздаётся (K6): деплой и reload
+  // секреты формы в pre_deploy (stack.admin_secrets): команда перезапишет файлы, контейнер не пересоздаётся: деплой и reload
   const rotatedForm = spec.admin_secrets ? [...adminSecrets].filter((s) => nowRevs.has(`${st.module}/${s}`) && nowRevs.get(`${st.module}/${s}`) !== wasRevs.get(`${st.module}/${s}`)) : [];
   if (exists && rotatedForm.length) {
     force = changed = true;
@@ -348,17 +350,17 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     else if (mode !== 'none') restartAll = true;
   }
 
-  // I2: файл записан, а деплой упал: remote совпадает с желаемым, но deployed_contents отстаёт (null: стек не деплоили).
+  // файл записан, а деплой упал: remote совпадает с желаемым, но deployed_contents отстаёт (null: стек не деплоили).
   // Файлы с on_change: reload не сравниваем: reload не обновляет deployed_contents, план никогда не стал бы пустым.
-  // TODO(не проверено на стенде): deployed_contents у не деплоенного стека (ожидается null)
+  // не проверено: deployed_contents у не деплоенного стека (ожидается null)
   const deployed = have?.info?.deployed_contents;
   if (exists && deployed !== undefined && !restartAll && !restartSvc.size && !force) {
     // deployed null и проект уже запущен (принятая установка, например ingress контроллера): файлы совпадают, деплой не нужен
     const stale = deployed === null ? [] : st.files.map((f) => ({ f, file: spec.files.find((x) => x.path === f.path)! })).filter(({ f, file }) =>
       !(f.path !== st.compose_path && file.on_change === 'reload')
       && deployed.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents !== f.contents);
-    // не деплоенному стеку перезапускать нечего: первый запуск не опасен
-    if (deployed === null && !have.running) force = changed = true;
+    // не деплоенному стеку перезапускать нечего: первый запуск не опасен. Сорванный первый запуск оставляет часть служб работающими
+    if (deployed === null && (!have.running || input.unfinished?.includes(st.name))) force = changed = true;
     for (const { f, file } of stale) {
       changed = true;
       if (f.path !== st.compose_path && file.on_change === 'restart' && file.services?.length) file.services.forEach((s) => restartSvc.add(s));
@@ -366,12 +368,16 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     }
   }
 
+  // прошлый запуск или перезагрузка сорвались, а файлы на диске уже совпадают: сверка выше этого не видит (on_change: reload, deployed_contents null)
+  const again = exists && !!spec.reload && !!input.unfinished?.includes(st.name);
+  if (again) force = changed = needReload = true;
+
   // ingress на сервере контроллера: проект там уже поднят установщиком (захват). compose up его не пересоздаёт, новые сайты включает reload
   const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
   if (changed && (force || restartAll || restartSvc.size || !exists)) {
     const restarts = !exists || stopped ? [] : restartAll ? [st.name] : [...restartSvc];
     steps.push(
-      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} ${regranted.every((s) => rotate.has(variableName(st.module, s))) ? 'перевыпущен по запросу' : 'перевыпускается после восстановления панели'})` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (на стенде контейнеры не пересоздавались)` : `Запустить стек ${st.name}`, {
+      mk('stack.deploy', '', exists ? `Применить изменения стека ${st.name}${stopped ? ' (стек не запущен (down): файлы записываются заново, стек перезапускается)' : again ? ' (повтор: прошлый запуск не завершился)' : ''}${rotated.length ? ` (перезапуск: сменился секрет ${rotated.join(', ')})` : regranted.length ? ` (перезапуск: ключ ${regranted.join(', ')} ${regranted.every((s) => rotate.has(variableName(st.module, s))) ? 'перевыпущен по запросу' : 'перевыпускается после восстановления панели'})` : monRedeploy ? ' (перезапуск: сменились секреты мониторинга)' : ''}` : adopting ? `Запустить стек ${st.name}: проект уже работает на контроллере (захват), Komodo выполнит compose up и pre/post_deploy на работающем ingress (контейнеры при этом обычно не пересоздаются)` : `Запустить стек ${st.name}`, {
         restarts,
         dangerous: ((restarts.length > 0 || adopting) && !!role.restart_dangerous) || afterSwitch,
         // compose up не перезапускает контейнер из-за нового содержимого смонтированного файла
@@ -491,8 +497,8 @@ function canonical(x: unknown): string {
 
 /**
  * Топология для записи в applied: пропущенные (недоступные) серверы остаются как были в прежнем applied (нет там, нет и здесь),
- * а модули, стоящие на них в черновике или в прежнем applied, берутся из прежнего applied целиком, чтобы K1/D1/I3 и remove вернулись в план, когда сервер ответит.
- * shortcut: модуль общий для серверов, поэтому его остальные стеки при следующем плане получат лишний K1/D1 (идемпотентно).
+ * а модули, стоящие на них в черновике или в прежнем applied, берутся из прежнего applied целиком, чтобы смена секрета, параметров хука или модуля стека и remove вернулись в план, когда сервер ответит.
+ * shortcut: модуль общий для серверов, поэтому его остальные стеки при следующем плане получат лишний перезапуск или wire/health (идемпотентно).
  */
 export function appliedAfter(topology: Topology, prev: Topology | null, skipped: string[], registry: ModuleRegistry): Topology {
   if (!skipped.length) return topology;
@@ -518,7 +524,7 @@ export function buildPlan(input: PlanInput): Plan {
   const isLate = (x: Step) => x.kind === 'hook' && (x.data?.hook === 'wire' || x.data?.hook === 'health');
   const done = new Set<string>();
   const stepsOf = (st: RenderedStack): Step[] => {
-    // I3: имя стека не зависит от модуля; при смене модуля старый стек удаляется, новый создаётся (оба опасны)
+    // имя стека не зависит от модуля; при смене модуля старый стек удаляется, новый создаётся (оба опасны)
     const old = appliedStacks.find((a) => a.name === st.name && a.module !== st.module);
     if (old && komodo.stacks[st.name]) {
       const have = komodo.stacks[st.name];
@@ -526,7 +532,7 @@ export function buildPlan(input: PlanInput): Plan {
       // смена типа ingress: каталог и проект у модулей разные, стек Komodo один; если конфигурация уже новая, переключение выполнено
       if (st.role === 'ingress') {
         // applied обновляется только после успеха процедуры, поэтому «старый ingress в applied + новая конфигурация в Komodo» значит прерванную смену:
-        // признака «деплоился ли новый проект» в клиенте Komodo нет (deployed_project_name не читается, TODO: проверить на стенде), деплой форсируем всегда
+        // признака «деплоился ли новый проект» в клиенте Komodo нет (deployed_project_name не читается, не проверено), деплой форсируем всегда
         if (!configDiff(cfg, have.config).some((f) => f === 'run_directory' || f === 'project_name')) return stackSteps(st, input, scheduled, true);
         const ingressOf = (t: Topology | null) => t?.servers.find((x) => x.id === st.server)?.ingress ?? old.module;
         // после переключения стек в Komodo уже с новой конфигурацией, но без файлов и деплоя: дальше обычные шаги
@@ -578,7 +584,7 @@ export function buildPlan(input: PlanInput): Plan {
   // роль убрана из топологии: удаляем только стеки, которые Orbit сам применял и которые ещё есть в Komodo
   const gone = appliedStacks.filter((s) => !wanted.has(s.name) && komodo.stacks[s.name]);
   steps.push(...gone.reverse().flatMap((s) => removeSteps(s, registry)));
-  // I8: стеки, созданные частичным применением, но не попавшие в applied; роли о них ядро не знает, хука remove нет
+  // стеки, созданные частичным применением, но не попавшие в applied; роли о них ядро не знает, хука remove нет
   const known = new Set([...wanted, ...appliedStacks.map((s) => s.name)]);
   // сервер Orbit по имени стека `<сервер>-<роль>`: id сервера из топологии или применённой топологии (длинные id первыми)
   // сервер уже убран из топологии и не попал в applied: отрезаем известную роль, а не показываем id Komodo

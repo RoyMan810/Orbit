@@ -1,4 +1,4 @@
-// Топология контроллера: Orbit, Komodo, их ingress nginx (модуль ingress-nginx) и Gatus контроллера (модуль monitoring-gatus) (ТЗ 4.1, CR-28 п. 8).
+// Топология контроллера: Orbit, Komodo, их ingress nginx (модуль ingress-nginx) и Gatus контроллера (модуль monitoring-gatus).
 // Одна функция для CLI установщика и для черновика Orbit, чтобы файлы совпадали байт в байт.
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
@@ -10,7 +10,7 @@ export interface ControllerOptions {
   serverName: string;
   orbitDomain: string;
   komodoDomain: string;
-  adminAllow: string[];
+  adminAllow?: string[];
   certMode: 'acme_http01' | 'custom';
   acmeEmail?: string;
   acmeServer?: 'letsencrypt' | 'letsencrypt_test';
@@ -37,8 +37,8 @@ export function controllerTopology(o: ControllerOptions): Topology {
   return t;
 }
 
-/** Параметры из окружения Orbit (задаёт установщик) и актуальные адреса администратора; null: ingress установщиком не ставился. */
-export function controllerOptions(config: Config, adminAllow: string[]): ControllerOptions | null {
+/** Параметры из окружения Orbit (задаёт установщик) и адреса администратора, если заданы; null: ingress установщиком не ставился. */
+export function controllerOptions(config: Config, adminAllow?: string[]): ControllerOptions | null {
   if (!config.controller || !config.orbitDomain) return null;
   return { ...config.controller, orbitDomain: config.orbitDomain, komodoDomain: new URL(config.komodoPublicUrl).hostname, adminAllow };
 }

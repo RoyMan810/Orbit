@@ -1,4 +1,4 @@
-// Сбор данных мониторинга для плана (ADR 0006): каталог Gatus точек, секреты приёмников, цели пробы, alerter Komodo.
+// Сбор данных мониторинга для плана: каталог Gatus точек, секреты приёмников, цели пробы, alerter Komodo.
 // Асинхронная часть (хуки, Komodo, SQLite); сборка файлов чистая и живёт в gatus.ts.
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';

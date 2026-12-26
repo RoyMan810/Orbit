@@ -67,7 +67,7 @@ describe('POST /api/servers', () => {
     expect(command).toContain('komodo/v2.3.4/config/periphery.config.toml');
     expect(command).toContain('--core-address https://pub.test --connect-as n1 --onboarding-key ' + SECRET);
     // сервер прежнего контроллера: настройки агента и ключ старого Core отставляются до установки
-    expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeGreaterThan(0);
+    expect(command).toContain('/etc/komodo/keys/core.pub /etc/komodo/keys/core.pq;');
     expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeLessThan(command.indexOf('setup-periphery.py'));
     expect(expiresAt).toBeGreaterThan(Date.now());
     expect(api.createOnboardingKey.mock.calls[0][0].name).toBe('orbit-n1');
@@ -77,6 +77,13 @@ describe('POST /api/servers', () => {
   });
   it('плохое имя -> 400', async () => {
     expect((await send('POST', '/api/servers', { name: 'Bad_Name' })).statusCode).toBe(400);
+  });
+  it('вход старше 15 минут (Komodo 2.4) -> просьба войти заново', async () => {
+    api.createOnboardingKey.mockRejectedValue(new KomodoError('/write/CreateOnboardingKey', 403, '{"error":"Reauthentication required"}'));
+    const res = await send('POST', '/api/servers', { name: 'n1' });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ error: 'relogin_required', message: expect.stringContaining('войдите снова') });
+    expect(listJournal(db).procedures[0]).toMatchObject({ status: 'failed', error: expect.stringContaining('войдите снова') });
   });
   it('таймаут -> процедура unknown', async () => {
     api.createOnboardingKey.mockRejectedValue(new Error('The operation was aborted due to timeout'));

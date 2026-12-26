@@ -1,4 +1,4 @@
-// API экрана Обновления (ТЗ 13). Все маршруты под /api/*: нужна сессия администратора (хук registerAuth).
+// API экрана Обновления. Все маршруты под /api/*: нужна сессия администратора (хук registerAuth).
 import type { FastifyInstance } from 'fastify';
 import { addRevision } from '../journal.ts';
 import { changedSnapshot } from './pins.ts';
@@ -128,7 +128,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
     return planOrRun(request, reply, { module: pin.module, image: pin.image }, { confirm: q.confirm === 'true', hash: q.hash, confirm_dangerous: q.confirm_dangerous === 'true' });
   });
 
-  // Опасное действие «прежний digest и восстановление pre_update» (ADR 0007). Порядок, гарантирующий, что образ с миграциями
+  // Опасное действие «прежний digest и восстановление pre_update». Порядок, гарантирующий, что образ с миграциями
   // не стартует на восстановленной БД:
   //   1) проверки и план восстановления (ключ, замок сервера, копия, роли): при отказе ничего не меняется, pin остаётся;
   //   2) pre_restore (try), остановка контейнеров приложения ролей модуля, pg_restore, тома и каталоги данных, приложение НЕ запускается (no_start);

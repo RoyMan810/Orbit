@@ -243,7 +243,7 @@ describe('процедура обновления', () => {
     expect(windows()).toBe(0);
     expect(notified('update.result')[0]).toMatchObject({ result: 'rolled_back' });
   });
-  it('роль с migrates_on_start: сбой health = needs_restore, откат не выполняется, окно остаётся до решения (ADR 0007)', async () => {
+  it('роль с migrates_on_start: сбой health = needs_restore, откат не выполняется, окно остаётся до решения', async () => {
     terminal((cmd) => cmd.includes("'core'"));
     const backup = vi.fn(async () => ({ ok: true, backupId: 42 }) as BackupOutcome);
     const { id, result } = await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 }, { backup });
@@ -343,7 +343,7 @@ describe('процедура обновления', () => {
     expect(() => startUpdate(d, plan, 'admin')).toThrow(/уже обновляется/);
     await a.done;
   });
-  it('аудит п. 1: применение, закончившееся во время обновления, не затирается снимком обновления', async () => {
+  it('применение, закончившееся во время обновления, не затирается снимком обновления', async () => {
     const revisions = () => db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE 'Применено%'").get();
     const before = revisions();
     const t1 = topo();
@@ -360,7 +360,7 @@ describe('процедура обновления', () => {
     expect(revisions()).toEqual(before);
     expect(notified('config.applied')).toEqual([]);
   });
-  it('аудит п. 1: обновление не начинается во время применения, применение во время обновления 409', async () => {
+  it('обновление не начинается во время применения, применение во время обновления 409', async () => {
     const d = deps();
     const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
     applyLock.running = true;
@@ -654,7 +654,7 @@ describe('закрепление после частичного успеха (�
   });
 });
 
-describe('модули контроллера в процедуре обновления (ТЗ 13)', () => {
+describe('модули контроллера в процедуре обновления', () => {
   const real = loadModules(resolve(import.meta.dirname, '../../../modules'));
   const modules = resolve(import.meta.dirname, '../../../modules');
   it.each([['monitoring-gatus', 'ghcr.io/twin/gatus'], ['ingress-nginx', 'nginx'], ['ingress-caddy', 'caddy']])('%s: источник версий объявлен, образ из images.lock есть в шаблонах по тому же тегу и digest', (id, image) => {
@@ -680,7 +680,8 @@ describe('модули контроллера в процедуре обновл
 
 describe('релиз Komodo для контроллера', () => {
   const list = (items: object[]) => (async () => new Response(JSON.stringify(items))) as never;
-  const rel = [{ tag_name: 'v2.4.0' }, { tag_name: 'v2.3.4' }, { tag_name: 'v2.3.3' }];
+  let rel: { tag_name: string }[];
+  beforeEach(() => { rel = [{ tag_name: 'v2.4.0' }, { tag_name: 'v2.3.4' }, { tag_name: 'v2.3.3' }]; });
   it('своя minor: патч новее текущего; иначе самый новый релиз; prerelease, draft и чужие теги пропускаются', async () => {
     expect(await latestControllerRelease(list(rel), 'o/r', '2.3.3')).toBe('v2.3.4');
     expect(await latestControllerRelease(list(rel), 'o/r', '2.3.4')).toBe('v2.4.0');
@@ -691,19 +692,20 @@ describe('релиз Komodo для контроллера', () => {
   it('current не вида X.Y.Z: самый новый релиз, без NaN', async () => {
     for (const cur of ['2.3', '2.3.4-rc1', 'abc', '']) expect(await latestControllerRelease(list(rel), 'o/r', cur)).toBe('v2.4.0');
   });
-  it('checkController: 2.3.3 -> доступна проверенная 2.3.4; 2.3.4 -> 2.4.0 не проверена; сеть = ошибка', async () => {
+  it('checkController: предлагается проверенная версия, а не самый свежий релиз; проверенных новее нет: последний релиз; сеть = ошибка', async () => {
     const f = (async (url: string) => {
       if (url.includes('/releases?')) return new Response(JSON.stringify(rel));
       if (url.includes('/token')) return new Response(JSON.stringify({ token: 'T' }));
       return new Response('', { headers: { 'docker-content-digest': D1 } });
     }) as never;
     const row = () => db.prepare("SELECT available_tag, verified, error FROM versions WHERE module = 'controller'").get();
-    await checkController({ db, registry, log }, '2.3.3', f);
-    expect(row()).toEqual({ available_tag: '2.3.4', verified: 1, error: null });
+    rel.unshift({ tag_name: 'v2.4.1' });
     await checkController({ db, registry, log }, '2.3.4', f);
-    expect(row()).toEqual({ available_tag: '2.4.0', verified: 0, error: null });
-    expect(await checkController({ db, registry, log }, '2.3.4', (async () => { throw new Error('down'); }) as never)).toEqual({ error: true });
-    expect(row()).toMatchObject({ available_tag: '2.4.0', error: expect.stringContaining('down') });
+    expect(row()).toEqual({ available_tag: '2.4.0', verified: 1, error: null });
+    await checkController({ db, registry, log }, '2.4.0', f);
+    expect(row()).toEqual({ available_tag: '2.4.1', verified: 0, error: null });
+    expect(await checkController({ db, registry, log }, '2.4.0', (async () => { throw new Error('down'); }) as never)).toEqual({ error: true });
+    expect(row()).toMatchObject({ available_tag: '2.4.1', error: expect.stringContaining('down') });
   });
   it('checkVersions: текущая версия из GetVersion (Komodo обновлён не через Orbit); не ответил — записанная', async () => {
     const f = (async (url: string) => {
@@ -713,9 +715,9 @@ describe('релиз Komodo для контроллера', () => {
     }) as never;
     const row = () => db.prepare("SELECT current_tag, available_tag FROM versions WHERE module = 'controller'").get();
     await checkVersions({ db, registry, log, fetch: f, komodoVersion: async () => 'v2.3.3' });
-    expect(row()).toEqual({ current_tag: '2.3.3', available_tag: '2.3.4' });
+    expect(row()).toEqual({ current_tag: '2.3.3', available_tag: '2.4.0' });
     await checkVersions({ db, registry, log, fetch: f, komodoVersion: async () => { throw new Error('down'); } });
-    expect(row()).toEqual({ current_tag: '2.3.4', available_tag: '2.4.0' });
+    expect(row()).toEqual({ current_tag: '2.3.3', available_tag: '2.4.0' });
   });
 });
 

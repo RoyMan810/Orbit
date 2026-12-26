@@ -1,4 +1,4 @@
-# Модуль ingress-nginx: один ingress на сервер (R3, R4). Документация и отклонения: README.md
+# Модуль ingress-nginx: один ingress на сервер. Документация и отклонения: README.md
 id: ingress-nginx
 title: nginx
 version: 0.1.0
@@ -26,11 +26,11 @@ roles:
       # и перезапуска ingress контроллера. Изменение conf/ и certs.sh перезагружает nginx тем же скриптом.
       reload:
         host_command: sh ./certs.sh reload
-      # Суточный проход планировщика: повтор первого выпуска и перезагрузка nginx, если acme.sh продлил сертификат (ADR 0003)
+      # Суточный проход планировщика: повтор первого выпуска и перезагрузка nginx, если acme.sh продлил сертификат
       scheduled_reload:
         host_command: "{ sh ./certs.sh issue-missing || echo issue-failed; } && sh ./certs.sh reload-if-renewed"
       # Курица и яйцо ACME: самоподписанная пара на 1 день для доменов без сертификата (prepare), затем выпуск (issue)
-      # Свой сертификат из формы (custom_certs): fullchain base64 в команде, ключ из секретной Variable (K3: подстановка [[...]] в pre_deploy, в логах маскируется).
+      # Свой сертификат из формы (custom_certs): fullchain base64 в команде, ключ из секретной Variable (подстановка [[...]] в pre_deploy, в логах маскируется).
       # Подкоманды в скобках с umask 077; пара пишется во временные файлы и переименовывается только после успеха обоих декодирований (при сбое действующие файлы не тронуты).
       # Домены без ключа (маркера нет) схема не пропускает; файлы доменов Orbit и Komodo кладёт установщик и в custom_certs их нет.
       admin_secrets: true
@@ -44,8 +44,8 @@ roles:
       post_deploy: sh ./certs.sh issue
 hooks:
   firewall: hooks/firewall.ts
-# nginx обновляется процедурой модуля (ТЗ 13). Образ acme.sh (плавающий latest по digest) в источники не входит: меняется релизом Orbit.
-# Не проверено на стенде: релизы nginx/nginx на GitHub с тегом release-X.Y.Z и соответствие тегов Docker Hub nginx:X.Y.Z (по Context7 и официальным страницам не сверялось).
+# nginx обновляется процедурой модуля. Образ acme.sh (плавающий latest по digest) в источники не входит: меняется релизом Orbit.
+# Не проверено: релизы nginx/nginx на GitHub с тегом release-X.Y.Z и соответствие тегов Docker Hub nginx:X.Y.Z.
 images: images.lock
 updates:
   sources:

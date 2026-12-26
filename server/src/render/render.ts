@@ -12,7 +12,7 @@ export interface RenderedFile {
   contents: string;
 }
 
-/** Стек Komodo: имя `<serverId>-<role>`, файлы на хосте в run_directory (ADR 0003). */
+/** Стек Komodo: имя `<serverId>-<role>`, файлы на хосте в run_directory. */
 export interface RenderedStack {
   name: string;
   server: string;

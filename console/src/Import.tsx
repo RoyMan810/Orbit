@@ -20,7 +20,7 @@ export function openGitImport() {
   navigate('/import');
 }
 
-/** Экран импорта конфигурации (CR-44): /import. Незавершённый импорт хранит сервер, поэтому переживает перезагрузку. */
+/** Экран импорта конфигурации: /import. Незавершённый импорт хранит сервер, поэтому переживает перезагрузку. */
 export function Import() {
   const [view, setView] = useState<ImportView | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);

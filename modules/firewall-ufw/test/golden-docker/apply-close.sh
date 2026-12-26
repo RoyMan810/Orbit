@@ -1,4 +1,4 @@
-# Применение правил UFW (ADR 0005): копия состояния, юниты отката, правила, включение. Сначала add, потом remove.
+# Применение правил UFW: копия состояния, юниты отката, правила, включение. Сначала add, потом remove.
 set -eu
 # идёт окно отката прошлого неподтверждённого применения: копию (точку возврата) не затираем
 [ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" = infinity ] || { echo "идёт окно отката прошлого применения: подтвердите или дождитесь отката"; exit 3; }
@@ -7,7 +7,7 @@ set -eu
 iptables -S FORWARD | grep -q -- '-j DOCKER-USER' || { echo "Docker не направляет трафик в DOCKER-USER (iptables выключен в настройках Docker?): порты так не закрыть"; exit 3; }
 B=/var/lib/orbit/ufw-backup
 rm -rf $B; mkdir -p $B
-# живая цепочка: файлы её не заменяют, ufw disable правил DOCKER-USER не снимает (стенд M4, U6)
+# живая цепочка: файлы её не заменяют, ufw disable правил DOCKER-USER не снимает
 for t in iptables ip6tables; do $t-save -t filter 2>/dev/null | grep -E '^(\*filter|COMMIT|:DOCKER-USER |-A DOCKER-USER )' > $B/$t.docker || :; done
 cp -a /etc/ufw/*.rules /etc/ufw/ufw.conf $B/
 cp -a /etc/default/ufw $B/default-ufw
@@ -46,7 +46,7 @@ WantedBy=timers.target
 ORBIT_UNIT_EOF
 systemctl daemon-reload
 systemctl enable orbit-ufw-rollback.timer
-# restart, не enable --now: уже сработавший или активный в памяти таймер enable не перевзводит (стенд U2)
+# restart, не enable --now: уже сработавший или активный в памяти таймер enable не перевзводит
 systemctl restart orbit-ufw-rollback.timer
 [ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" != infinity ] || { echo "таймер отката не взведён, правила не тронуты"; exit 3; }
 # метка для ядра: дальше ненулевой код значит «правила могли измениться, вернёт таймер»; id нужен confirm.sh

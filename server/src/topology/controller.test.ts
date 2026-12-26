@@ -16,13 +16,14 @@ import { validateTopology } from './validate.ts';
 import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const modulesDir = resolve(import.meta.dirname, '../../../modules');
-const opts: ControllerOptions = { serverName: 'orbit-ctl', orbitDomain: 'orbit.lab.internal', komodoDomain: 'komodo.lab.internal', adminAllow: ['203.0.113.5', '10.0.0.0/8'], certMode: 'acme_http01', acmeEmail: 'a@example.com', acmeServer: 'letsencrypt_test' };
+const registry = loadModules(modulesDir);
+const opts: ControllerOptions = { serverName: 'orbit-ctl', orbitDomain: 'orbit.lab.internal', komodoDomain: 'komodo.lab.internal', certMode: 'acme_http01', acmeEmail: 'a@example.com', acmeServer: 'letsencrypt_test' };
 
 describe('топология контроллера', () => {
-  const registry = loadModules(modulesDir);
+
 
   it('проходит проверку с настоящим модулем ingress-nginx; admin_allow_from попадает в allow сайтов', () => {
-    const t = controllerTopology(opts);
+    const t = controllerTopology({ ...opts, adminAllow: ['203.0.113.5', '10.0.0.0/8'] });
     expect(validateTopology(t, registry).filter((i) => i.severity === 'error')).toEqual([]);
     const sites = renderTopology(t, registry).servers['orbit-ctl'].stacks[0].files.find((f) => f.path === 'conf/conf.d/sites.conf')!.contents;
     expect(sites).toContain('allow 203.0.113.5;');
@@ -32,10 +33,10 @@ describe('топология контроллера', () => {
   it('ipv6: false: CLI --no-ipv6 и топология дают один sites.conf без [::]', () => {
     const out = mkdtempSync(join(tmpdir(), 'orbit-cli6-'));
     renderControllerIngress(
-      ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--admin-allow', '203.0.113.5', '--cert-mode', 'custom', '--server-name', 'orbit-ctl', '--no-ipv6'],
+      ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--cert-mode', 'custom', '--server-name', 'orbit-ctl', '--no-ipv6'],
       modulesDir,
     );
-    const file = renderTopology(controllerTopology({ ...opts, adminAllow: ['203.0.113.5'], certMode: 'custom', ipv6: false }), registry).servers['orbit-ctl'].stacks[0].files.find((f) => f.path === 'conf/conf.d/sites.conf')!.contents;
+    const file = renderTopology(controllerTopology({ ...opts, certMode: 'custom', ipv6: false }), registry).servers['orbit-ctl'].stacks[0].files.find((f) => f.path === 'conf/conf.d/sites.conf')!.contents;
     expect(file).not.toContain('[::]');
     expect(readFileSync(join(out, 'conf/conf.d/sites.conf'), 'utf8')).toBe(file);
   });
@@ -43,7 +44,7 @@ describe('топология контроллера', () => {
   it('CLI пишет те же файлы, что рендер Orbit (содержимое совпадает байт в байт)', () => {
     const out = mkdtempSync(join(tmpdir(), 'orbit-cli-'));
     const written = renderControllerIngress(
-      ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--admin-allow', opts.adminAllow.join(','), '--cert-mode', 'acme_http01', '--acme-email', 'a@example.com', '--acme-server', 'letsencrypt_test', '--server-name', 'orbit-ctl'],
+      ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--cert-mode', 'acme_http01', '--acme-email', 'a@example.com', '--acme-server', 'letsencrypt_test', '--server-name', 'orbit-ctl'],
       modulesDir,
     );
     const stack = renderTopology(controllerTopology(opts), registry).servers['orbit-ctl'].stacks[0];
@@ -55,13 +56,13 @@ describe('топология контроллера', () => {
   it('CLI: нет обязательного аргумента или режим неверен — ошибка, файлов нет', () => {
     const out = mkdtempSync(join(tmpdir(), 'orbit-cli-'));
     expect(() => renderControllerIngress(['--out', out], modulesDir)).toThrow('--orbit-domain');
-    expect(() => renderControllerIngress(['--out', out, '--orbit-domain', 'a.example.com', '--komodo-domain', 'b.example.com', '--admin-allow', '1.1.1.1', '--cert-mode', 'x', '--server-name', 's'], modulesDir)).toThrow('--cert-mode');
+    expect(() => renderControllerIngress(['--out', out, '--orbit-domain', 'a.example.com', '--komodo-domain', 'b.example.com', '--cert-mode', 'x', '--server-name', 's'], modulesDir)).toThrow('--cert-mode');
     expect(existsSync(join(out, 'compose.yaml'))).toBe(false);
   });
 
   it('Gatus контроллера: CLI пишет файлы стека monitoring и .env с секретом; в .env нет [[...]], цели пусты', () => {
     const out = mkdtempSync(join(tmpdir(), 'orbit-cli-gatus-'));
-    const args = ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--admin-allow', opts.adminAllow.join(','), '--server-name', 'orbit-ctl'];
+    const args = ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--server-name', 'orbit-ctl'];
     const hook = 'a'.repeat(16) + 'B-c_d';
     const written = renderControllerGatus(args, { ORBIT_HOOK_GATUS: hook }, modulesDir);
     const stack = renderTopology(controllerTopology(opts), registry).servers['orbit-ctl'].stacks.find((s) => s.role === 'monitoring')!;
@@ -74,7 +75,7 @@ describe('топология контроллера', () => {
 
   it('Gatus контроллера: без секрета или с негодным секретом ошибка, файлов нет', () => {
     const out = mkdtempSync(join(tmpdir(), 'orbit-cli-gatus-'));
-    const args = ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--admin-allow', '1.1.1.1', '--server-name', 'orbit-ctl'];
+    const args = ['--out', out, '--orbit-domain', opts.orbitDomain, '--komodo-domain', opts.komodoDomain, '--server-name', 'orbit-ctl'];
     expect(() => renderControllerGatus(args, {}, modulesDir)).toThrow('ORBIT_HOOK_GATUS');
     expect(() => renderControllerGatus(args, { ORBIT_HOOK_GATUS: 'short' }, modulesDir)).toThrow('ORBIT_HOOK_GATUS');
     expect(() => renderControllerGatus(['--out', out], { ORBIT_HOOK_GATUS: 'x'.repeat(20) }, modulesDir)).toThrow('--orbit-domain');
@@ -111,8 +112,8 @@ describe('черновик контроллера', () => {
     expect(ensureControllerDraft(db2, opts)).toBe(false);
   });
 
-  it('GET /api/draft при первом обращении отдаёт топологию контроллера с адресами администратора', async () => {
-    const config = { ...loadConfig(env), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir, adminAllow: ['198.51.100.7'] };
+  it('GET /api/draft при первом обращении отдаёт топологию контроллера без адресов администратора', async () => {
+    const config = { ...loadConfig(env), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir };
     const komodo = komodoStub();
     const app = await buildApp(config, openDb(':memory:'), komodo as never, () => ({}) as never);
     const login = await loginCookie(app, 'admin', { origin: 'https://orbit.lab.internal' });
@@ -121,9 +122,31 @@ describe('черновик контроллера', () => {
     expect(r.json().topology).toMatchObject({
       servers: [{ id: 'orbit-ctl', roles: ['controller', 'ingress', 'monitoring'], ingress: 'nginx' }],
       domains: { controller: 'orbit.lab.internal', komodo: 'komodo.lab.internal' },
-      firewall: { admin_allow_from: ['198.51.100.7'] },
+      firewall: { admin_allow_from: [] },
       modules: { 'ingress-nginx': { config: { cert_mode: 'custom' } }, 'monitoring-gatus': {} },
     });
     await app.close();
+  });
+});
+
+describe('веб Gatus без своего входа', () => {
+  it.each(['nginx', 'caddy'] as const)('%s: при пустом списке закрыт, Orbit открыт; предупреждение о закрытом сайте', (type) => {
+    const t = controllerTopology({ ...opts, certMode: 'custom' });
+    t.servers[0].roles.push('monitoring-ui');
+    t.domains.monitoring = 'status.lab.internal';
+    if (type === 'caddy') {
+      t.servers[0].ingress = 'caddy';
+      delete t.modules['ingress-nginx'];
+      t.modules['ingress-caddy'] = { config: { cert_mode: 'custom' } };
+    }
+    const issues = validateTopology(t, registry);
+    expect(issues.filter((i) => i.severity === 'error')).toEqual([]);
+    expect(issues).toMatchObject([{ rule: 'R6', severity: 'warning', path: 'domains.monitoring' }]);
+    const sites = renderTopology(t, registry).servers['orbit-ctl'].stacks.find((s) => s.role === 'ingress')!.files.find((f) => /sites\.conf|Caddyfile/.test(f.path))!.contents;
+    const of = (d: string) => (type === 'nginx' ? sites.split('\nserver {').find((b) => b.includes(`server_name ${d};`))! : sites.slice(sites.indexOf(`\n${d} {`)).split('\n}\n')[0]);
+    const closed = type === 'nginx' ? 'deny all;' : 'respond 403';
+    expect(of('status.lab.internal')).toContain(closed);
+    expect(of('status.lab.internal')).not.toMatch(/^\s*allow /m);
+    expect(of('orbit.lab.internal')).not.toContain(closed);
   });
 });

@@ -42,7 +42,7 @@ Orbit does not do what is configured in the Remnawave panel itself: users, profi
 | Telegram | a bot and a private chat (optional, but without them no notifications arrive) |
 | Scale | up to 10 servers and up to 5 cascades per controller |
 
-Component versions that Orbit has checked: Komodo 2.3.4, Remnawave panel 3.4.11, node 3.4.6, Subscription Page 8.0.1, Bedolaga bot v5.3.0, cabinet 1.83.0. The list is in `installer/compat.yaml` and in the `compat.yaml` files of the modules. Orbit does not move to newer versions without your decision: updates are started with a button, and automatic updates are off by default.
+Component versions that Orbit has checked: Komodo 2.4.0, Remnawave panel 3.4.11, node 3.4.6, Subscription Page 8.0.1, Bedolaga bot v5.4.0, cabinet 1.84.0. The list is in `installer/compat.yaml` and in the `compat.yaml` files of the modules. Orbit does not move to newer versions without your decision: updates are started with a button, and automatic updates are off by default.
 
 ## Installation
 
@@ -58,11 +58,10 @@ You can pass the parameters at once. Without a terminal (for example, from cloud
 curl -fsSL https://github.com/RoyMan810/Orbit/releases/latest/download/get.sh | sudo bash -s -- \
   --orbit-domain orbit.example.com \
   --komodo-domain komodo.example.com \
-  --admin-allow 203.0.113.5,198.51.100.0/24 \
   --acme-email admin@example.com
 ```
 
-- `--admin-allow` is a comma-separated list of administrator addresses. The Orbit and Komodo interfaces are open only to them.
+- You do not need to give an administrator address: the Orbit site is open from any address and protected by a password and a two-factor code, and the Komodo interface is closed from outside. If your address is static, you can restrict access on the "Топология" (Topology) screen.
 - Without `--acme-email` and without your own `--tls-cert` and `--tls-key`, the installer asks how to get a certificate.
 - The installer asks for any missing parameter in the terminal.
 - At the end the installer prints the wizard address, for example `https://orbit.example.com/setup#code=…`. The code is after `#`, so it does not appear in the nginx access log.
@@ -110,7 +109,7 @@ Make changes in the interface, not in files on the servers. A terminal is needed
 
 ## Updates
 
-- **Orbit.** Once a day Orbit checks GitHub releases and shows "update available". The update starts only with the button in the "Updates" section. Before the update Orbit makes a copy of the controller; without the copy the update does not start. Orbit installs only a release with a valid signature.
+- **Orbit.** Once a day Orbit checks GitHub releases and shows "update available". The update starts only with the button in the "Updates" section. Before the update Orbit makes a copy of the controller; without the copy the update does not start, so first turn on the "Бэкапы" (Backups) module and apply the plan. Orbit installs only a release with a valid signature.
 - **Komodo.** The Komodo version is changed in the same section. Orbit updates Komodo only to a version that it has checked in `installer/compat.yaml`.
 - **Panel, node, bot, cabinet.** These are updated with a button or by the schedule of automatic updates, which is off by default. Before each update a copy is made; after it a health check runs; on failure the update is rolled back. The `latest` tag is allowed only with an explicit flag.
 - **Server agents (Periphery).** The agent on each server is updated with a separate button, one server at a time.
@@ -133,7 +132,7 @@ The full list with workarounds is in [docs/limitations.md](docs/limitations.md) 
 
 ## Security
 
-- The controller has full access to all servers. That is why login requires a two-factor code, the interfaces are open only to the administrator's addresses, and there is one administrator.
+- The controller has full access to all servers. That is why login requires a two-factor code, there is one administrator, and the Komodo interface is closed from outside. If your address is static, restrict access to Orbit too on the "Топология" (Topology) screen.
 - Secrets are stored in Komodo secrets and in the controller's secrets directory. They do not go to Git, the journal or the logs.
 - Images are pinned by digest. Modules are accepted only after review.
 - How to report a vulnerability, and what to do if you suspect a compromise: [SECURITY.md](SECURITY.md). Secret rotation procedures: [docs/secrets.md](docs/secrets.md) (in Russian).
@@ -154,7 +153,7 @@ npm run dev:console  # development console (in a second terminal)
 npm start            # start the server
 ```
 
-Work is done in branches; changes reach main only through a pull request. Secrets go only into `.env` (an example is in `.env.example`) and into Komodo secrets.
+Work is done in branches; changes reach main only through a pull request. Secrets go only into `.env` and into Komodo secrets.
 
 Modules (Remnawave, Bedolaga, ingress, monitoring, backup, firewall) are added without changes to the core. For module authors: [docs/modules.md](docs/modules.md) (in Russian).
 
@@ -166,7 +165,7 @@ console/       Orbit Console (React, RJSF forms)
 modules/       remnawave, bedolaga, ingress-nginx, ingress-caddy, monitoring-gatus, firewall-ufw, backup
 installer/     controller installation
 examples/      example module (not included in the release image)
-docs/          technical specification, progress, ADRs, stage reports, stand
+docs/          limitations, secrets, module author guide, release procedure
 ```
 
 ## Documents
@@ -176,8 +175,6 @@ Most documents are in Russian.
 - [Limitations](docs/limitations.md) and [secrets: rotation](docs/secrets.md)
 - [Controller installer](installer/README.md)
 - [Modules](modules/README.md) and [module author guide](docs/modules.md)
-- [Technical specification](docs/specification.md) and [change requests](docs/spec-change-requests.md)
-- [Progress](docs/progress.md), [ADRs](docs/adr/) and stage reports in `docs/m*/`
 - [Security](SECURITY.md) and [changelog](CHANGELOG.md)
 
 ## Not included in version 1.0

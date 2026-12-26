@@ -169,7 +169,7 @@ describe.skipIf(noGit)(`отправка в локальный bare-репози
     const secretsDir = join(dir, 'secrets');
     const s = createExport({
       db, registry, log: { warn: () => undefined },
-      config: { secretsDir, dataDir: join(dir, 'data'), adminAllow: [] } as unknown as Config,
+      config: { secretsDir, dataDir: join(dir, 'data') } as unknown as Config,
       now: () => new Date(clock),
       fetch: (async () => new Response('', { status: visibility, headers: { 'content-type': 'application/x-git-upload-pack-advertisement' } })) as typeof fetch,
       komodo: async () => komodo,

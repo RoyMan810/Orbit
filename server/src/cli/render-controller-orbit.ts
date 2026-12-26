@@ -1,5 +1,5 @@
 // CLI: compose.yaml службы Orbit по шаблону installer/templates/orbit.compose.yaml, печатает в stdout. Общий для установщика и обновления контроллера.
-// Установка: node server/src/cli/render-controller-orbit.ts --image <образ> --orbit-domain o.example.com --komodo-domain k.example.com --admin-allow 203.0.113.5 --server-name ctl --cert-mode custom [--ca] [--no-ipv6] [--acme-email a@b.c --acme-server letsencrypt]
+// Установка: node server/src/cli/render-controller-orbit.ts --image <образ> --orbit-domain o.example.com --komodo-domain k.example.com --server-name ctl --cert-mode custom [--ca] [--no-ipv6] [--acme-email a@b.c --acme-server letsencrypt]
 // Обновление: node server/src/cli/render-controller-orbit.ts --from /in/compose.yaml --image <новый образ>: все значения берутся из действующего файла.
 // Добавленные администратором extra_hosts и environment переносятся; другие поля и тома сверх шаблона это отказ с названием поля.
 // Значения, заданные самим шаблоном (порт, адрес Komodo, user и т. п.), берутся из нового шаблона. Каждое такое отличие печатается в stderr строкой
@@ -18,7 +18,6 @@ const RULES = {
   ORBIT_IMAGE: /^[A-Za-z0-9./:_@-]+$/,
   ORBIT_DOMAIN: DOMAIN,
   KOMODO_DOMAIN: DOMAIN,
-  ADMIN_ALLOW: /^[0-9a-fA-F:./,]+$/,
   SERVER_NAME: /^[a-z0-9-]*$/,
   CERT_MODE: /^(acme_http01|custom)?$/,
   ACME_EMAIL: /^[^"\\\s]*$/,
@@ -64,12 +63,16 @@ function fromExisting(file: string, image: string, template: string, warn: (line
   const old = doc?.services?.orbit;
   const env = old?.environment;
   if (!old || !env || Array.isArray(env)) throw new Error(`${file}: нет services.orbit с environment в виде «КЛЮЧ: значение»`);
+  // убранный параметр прежней установки: иначе переехал бы в новый файл как добавленный администратором
+  if (env.ORBIT_ADMIN_ALLOW !== undefined) {
+    warn(`services.orbit.environment.ORBIT_ADMIN_ALLOW: ${JSON.stringify(env.ORBIT_ADMIN_ALLOW)} → null`);
+    delete env.ORBIT_ADMIN_ALLOW;
+  }
   const get = (k: string, fallback = '') => String(env[k] ?? fallback);
   const out = render({
     ORBIT_IMAGE: image,
     ORBIT_DOMAIN: get('ORBIT_DOMAIN'),
     KOMODO_DOMAIN: get('KOMODO_PUBLIC_URL').replace(/^https:\/\//, ''),
-    ADMIN_ALLOW: get('ORBIT_ADMIN_ALLOW'),
     SERVER_NAME: get('ORBIT_CONTROLLER_SERVER'),
     CERT_MODE: get('ORBIT_CERT_MODE'),
     ACME_EMAIL: get('ORBIT_ACME_EMAIL'),
@@ -102,7 +105,7 @@ export function renderControllerOrbit(argv: string[], templateFile = TEMPLATE, w
   const { values: v } = parseArgs({
     args: argv,
     options: {
-      from: { type: 'string' }, image: { type: 'string' }, 'orbit-domain': { type: 'string' }, 'komodo-domain': { type: 'string' }, 'admin-allow': { type: 'string' },
+      from: { type: 'string' }, image: { type: 'string' }, 'orbit-domain': { type: 'string' }, 'komodo-domain': { type: 'string' },
       'server-name': { type: 'string' }, 'cert-mode': { type: 'string' }, 'acme-email': { type: 'string' }, 'acme-server': { type: 'string' }, ca: { type: 'boolean' }, 'no-ipv6': { type: 'boolean' },
     },
   });
@@ -113,12 +116,11 @@ export function renderControllerOrbit(argv: string[], templateFile = TEMPLATE, w
     if (extra.length) throw new Error(`с --from задаётся только --image, лишнее: --${extra.join(', --')}`);
     return fromExisting(v.from, v.image, template, warn);
   }
-  for (const k of ['orbit-domain', 'komodo-domain', 'admin-allow', 'server-name'] as const) if (!v[k]) throw new Error(`не задан --${k}`);
+  for (const k of ['orbit-domain', 'komodo-domain', 'server-name'] as const) if (!v[k]) throw new Error(`не задан --${k}`);
   return render({
     ORBIT_IMAGE: v.image,
     ORBIT_DOMAIN: v['orbit-domain']!,
     KOMODO_DOMAIN: v['komodo-domain']!,
-    ADMIN_ALLOW: v['admin-allow']!,
     SERVER_NAME: v['server-name']!,
     CERT_MODE: v['cert-mode'] ?? '',
     ACME_EMAIL: v['acme-email'] ?? '',

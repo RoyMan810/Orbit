@@ -24,7 +24,7 @@ describe('порядок шагов на настоящих модулях', () 
   }
 });
 
-describe('панель на сервере, который в топологии идёт позже (перенос A11)', () => {
+describe('панель на сервере, который в топологии идёт позже (перенос)', () => {
   it('стеки страницы подписки и ноды на первом сервере идут после запуска панели', () => {
     const t = t1(true);
     t.servers[0].roles = t.servers[0].roles.filter((r) => r !== 'panel');
@@ -33,7 +33,7 @@ describe('панель на сервере, который в топологии
     const ids = idsOf(t).map((s) => s.id);
     const deploy = ids.indexOf('zz-panel:stack.deploy');
     expect(deploy).toBeGreaterThanOrEqual(0);
-    // стек бэкапа раньше хуков ролей с данными: восстановление нужно и тогда, когда health роли не проходит на пустой БД (A11)
+    // стек бэкапа раньше хуков ролей с данными: восстановление нужно и тогда, когда health роли не проходит на пустой БД
     const backup = ids.indexOf('zz-backup:stack.deploy');
     expect(backup).toBeGreaterThanOrEqual(0);
     expect(backup).toBeLessThan(ids.indexOf('zz-panel:hook:health'));

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-interface Plan { file: string; komodoVersion: string; hasKeys: boolean; replaced: string[]; warnings: string[]; dangerous: string }
+interface Plan { file: string; komodoVersion: string; replaced: string[]; warnings: string[]; dangerous: string }
 interface Step { step: string; ok: boolean; error?: string }
 interface Result { state: 'running' | 'ok' | 'failed' | 'unknown'; steps: Step[]; error: string | null; warnings?: string[]; recovery?: 'installer_restored' | 'installer_broken' | null }
 type Json = Record<string, unknown>;
@@ -11,7 +11,7 @@ const STEP_TITLES: Record<string, string> = {
 };
 const msg = (d: Json) => (typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : 'Ошибка');
 
-// Мастер, путь «Восстановить из бэкапа» (ТЗ 14.2, A12): файл копии контроллера, ключ age, проверка, план, подтверждение, ход.
+// Мастер, путь «Восстановить из бэкапа»: файл копии контроллера, ключ age, проверка, план, подтверждение, ход.
 export function SetupRestore({ onBack }: { onBack: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [key, setKey] = useState('');

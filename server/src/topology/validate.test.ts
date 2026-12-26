@@ -69,8 +69,8 @@ describe('validateTopology: expose.routes', () => {
 });
 
 describe('validateTopology: допустимые топологии', () => {
-  it('T1: всё на одном сервере', () => expect(check(singleServer())).toEqual([]));
-  it('T2: контроллер отдельно, main с panel+sub+ingress, две ноды', () => expect(check(twoServers())).toEqual([]));
+  it('всё на одном сервере', () => expect(check(singleServer())).toEqual([]));
+  it('контроллер отдельно, main с panel+sub+ingress, две ноды', () => expect(check(twoServers())).toEqual([]));
   it('10 серверов по тем же правилам', () => {
     const t = twoServers();
     for (let i = 0; i < 6; i++) t.servers.push({ id: `n${i}`, roles: ['test-node'] });
@@ -85,7 +85,7 @@ describe('validateTopology: допустимые топологии', () => {
   });
 });
 
-describe('validateTopology: сценарии A15', () => {
+describe('validateTopology: сценарии ошибок', () => {
   it('дубль домена', () => {
     const t = singleServer();
     t.domains.subscription = 'PANEL.example.com';
@@ -277,15 +277,15 @@ describe('validateTopology: ingress, модули, домены, порты', ()
   });
 });
 
-describe('validateTopology: B1', () => {
-  it('пустой admin_allow_from при роли controller: ошибка R6', () => {
+describe('validateTopology: пустой список администратора', () => {
+  it('пустой admin_allow_from допустим', () => {
     const t = singleServer();
     t.firewall.admin_allow_from = [];
-    expect(check(t)).toMatchObject([{ rule: 'R6', severity: 'error', path: 'firewall.admin_allow_from' }]);
+    expect(check(t)).toEqual([]);
   });
 });
 
-describe('validateTopology: управление файрволом (CR-25)', () => {
+describe('validateTopology: управление файрволом', () => {
   const managed = () => {
     const t = twoServers();
     t.firewall.admin_allow_from = ['198.51.100.7'];
@@ -305,9 +305,14 @@ describe('validateTopology: управление файрволом (CR-25)', ()
   it('нет источников SSH', () => {
     const t = managed();
     t.firewall.admin_allow_from = [];
-    expect(check(t).map((i) => i.path)).toEqual(['firewall.admin_allow_from', 'firewall.per_server.ru1.ssh.allow_from']);
+    expect(check(t)).toMatchObject([{ severity: 'error', path: 'firewall.per_server.ru1.ssh.allow_from' }]);
     t.firewall.per_server!.ru1.ssh = { allow_from: ['192.0.2.1'] };
-    expect(check(t).map((i) => i.path)).toEqual(['firewall.admin_allow_from']);
+    expect(check(t)).toEqual([]);
+  });
+  it('SSH с любого адреса: только предупреждение', () => {
+    const t = managed();
+    t.firewall.per_server!.ru1.ssh = { allow_from: ['0.0.0.0/0'] };
+    expect(check(t)).toMatchObject([{ severity: 'warning', path: 'firewall.per_server.ru1.ssh.allow_from' }]);
   });
   it('порт SSH вне диапазона', () => {
     const t = managed();
@@ -338,7 +343,7 @@ describe('validateTopology: управление файрволом (CR-25)', ()
   });
 });
 
-describe('M5: link-from, мониторинг, схема', () => {
+describe('link-from, мониторинг, схема', () => {
   const regLf = () => {
     const r = fixtureRegistry();
     r.roleOwner('test-node')!.role.placement = 'link-from';
@@ -434,7 +439,7 @@ describe('validateTopology: расписание бэкапов и тексты 
   });
 });
 
-/** Пример ТЗ 6: сервер ext1 с внешним ingress и принятой панелью. */
+/** Пример: сервер ext1 с внешним ingress и принятой панелью. */
 function adoptedTopology(patch: Partial<AdoptedProject> = {}): Topology {
   const t = singleServer();
   t.servers.push({
@@ -448,7 +453,7 @@ function adoptedTopology(patch: Partial<AdoptedProject> = {}): Topology {
   return t;
 }
 
-describe('validateTopology: обязательные параметры принятых ролей (стенд M7)', () => {
+describe('validateTopology: обязательные параметры принятых ролей', () => {
   const real = loadModules(join(import.meta.dirname, '../../../modules'));
   const topology = (): Topology => {
     const t = singleServer();
@@ -475,7 +480,7 @@ describe('validateTopology: обязательные параметры прин
   });
 });
 
-describe('validateTopology: CR-34', () => {
+describe('validateTopology: роли без контейнера', () => {
   const paths = (t: Topology) => check(t).map((i) => `${i.rule}:${i.path}`);
   const bridge = (patch: Partial<Topology['links'][number]> = {}) => {
     const t = adoptedTopology();
@@ -522,7 +527,7 @@ describe('validateTopology: CR-34', () => {
 describe('validateTopology: принятые установки', () => {
   const paths = (t: Topology) => check(t).map((i) => `${i.rule}:${i.path}`);
 
-  it('пример ТЗ проходит', () => {
+  it('пример топологии проходит', () => {
     const t = singleServer();
     t.servers = [{ id: 'ext1', address: '203.0.113.30', roles: ['test-panel'], ingress: 'external', adopted: [{ project: 'remnawave', run_directory: '/opt/remnawave', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-panel': { containers: ['remnawave', 'remnawave-db', 'remnawave-redis'] } } }] }];
     t.modules = { 'test-panel': {} };

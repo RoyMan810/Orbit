@@ -1,4 +1,4 @@
-// Проверка портов снаружи (ТЗ 11): с сервера мониторинга пробуем порты серверов с manage и сверяем с ожиданием.
+// Проверка портов снаружи: с сервера мониторинга пробуем порты серверов с manage и сверяем с ожиданием.
 import type { Db } from '../db/index.ts';
 import { isIP } from 'node:net';
 import type { StackApi } from '../komodo/client.ts';
@@ -80,7 +80,7 @@ interface CheckDeps { db: Db; client: Pick<StackApi, 'executeTerminal'>; registr
 const OUTSIDE_MAX_AGE_MS = 10 * 60_000;
 
 /**
- * Проверка снаружи из Gatus (ADR 0006): endpoint `outside.<сервер>.<порт>-<proto>` точки, которая стоит не на этом сервере.
+ * Проверка снаружи из Gatus: endpoint `outside.<сервер>.<порт>-<proto>` точки, которая стоит не на этом сервере.
  * Условие `[CONNECTED] == false`: успех = порт закрыт. null: результата нет, нужен запасной путь (check.sh).
  * Несколько точек: открытым порт считается, если его видит хоть одна.
  */

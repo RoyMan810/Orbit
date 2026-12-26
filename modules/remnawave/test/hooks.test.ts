@@ -347,7 +347,7 @@ describe('subscription-page', () => {
     expect(panel.calls.slice(before).filter((c) => c.path.endsWith('/json'))).toHaveLength(1);
   });
 
-  it('health: 200 с заглушками не ok (ТЗ 8.4)', async () => {
+  it('health: 200 с заглушками не ok', async () => {
     const { panel, i } = await withMonitor();
     panel.state.sub.body = JSON.stringify([{ outbounds: [{ settings: { vnext: [{ address: '0.0.0.0', port: 1 }] } }] }]);
     expect(out(await run(health, panel, i))).toMatchObject({ status: 'degraded', message: expect.stringContaining('нод в панели пока нет') });
@@ -414,7 +414,7 @@ describe('вспомогательное', () => {
   });
 });
 
-describe('adopt (ADR 0008)', () => {
+describe('adopt', () => {
   const ALL = ['system:read', 'nodes:read', 'config-profiles:read', 'users:read'];
   const panelWith = (scopes: string[]) => {
     const p = fakePanel();
@@ -454,7 +454,7 @@ describe('adopt (ADR 0008)', () => {
   });
 });
 
-describe('grant (CR-22)', () => {
+describe('grant', () => {
   const g = (consumer: { module: string; role: string }, scopes: string[]): HookInput => ({
     ...input('grant', 'panel', 'main', t1(), { ADMIN_PASSWORD: 'Pw-1' }),
     grant: { capability: 'remnawave.api', scopes, consumer: { ...consumer, server: 'main' } },
@@ -580,7 +580,7 @@ describe('firewall', () => {
       { port: 8445, proto: 'udp', from: 'server:edge2' },
     ]);
   });
-  it('bridge-inbound в профиле ноды-выхода всем не открывается, только ноде-входу (стенд M5)', async () => {
+  it('bridge-inbound в профиле ноды-выхода всем не открывается, только ноде-входу', async () => {
     const t = t1();
     t.links = [{ kind: 'cascade' as const, to: 'main', expected_exit_ip: '203.0.113.9', id: 'a', from: 'edge1', outbound: 'vless', bridge_port: 10444 }];
     const r = await rulesOf([{ protocol: 'vless', port: 443 }, { protocol: 'vless', port: 10444 }], t);

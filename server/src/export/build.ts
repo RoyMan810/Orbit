@@ -1,4 +1,4 @@
-// Файлы экспорта (CR-43, ADR 0009): topology.yaml и settings.yaml, version: 1. Чистые функции: те же форматы читает импорт.
+// Файлы экспорта: topology.yaml и settings.yaml, version: 1. Чистые функции: те же форматы читает импорт.
 // Секреты не выгружаются: writeOnly-поле остаётся маркером {$secret: set, rev}, deadman_url отметкой {$secret: set}.
 import { stringify } from 'yaml';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -15,7 +15,6 @@ export interface ExportSettings {
   /** Только окна администратора. */
   windows: { title: string; starts_at: string; duration_minutes: number; repeat: string; scope: string[] }[];
   /** Справочно: импорт их не применяет. */
-  admin_allow: string[];
   age_public: string | null;
 }
 

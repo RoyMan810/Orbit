@@ -1,4 +1,4 @@
-// Перевыпуск токенов (CR-48): хук grant удаляет только uuid, выпущенные этим контроллером, и не трогает чужие и ручные.
+// Перевыпуск токенов: хук grant удаляет только uuid, выпущенные этим контроллером, и не трогает чужие и ручные.
 import { describe, expect, it } from 'vitest';
 import { buildContext } from '../../../server/src/render/context.ts';
 import type { GrantInput, HookInput, HookOutput } from '../../../server/src/hooks/runner.ts';

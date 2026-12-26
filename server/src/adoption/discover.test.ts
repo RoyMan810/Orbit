@@ -1,5 +1,5 @@
-// Разбор вывода чтения и распознавание ролей настоящими хуками модулей (ADR 0008, «Тесты»).
-// fixtures/*.txt: прототип скрипта чтения со стенда (что составлено руками, сказано в начале файла). Остальные случаи составлены здесь.
+// Разбор вывода чтения и распознавание ролей настоящими хуками модулей.
+// fixtures/*.txt: образцы вывода скрипта чтения (что составлено руками, сказано в начале файла). Остальные случаи составлены здесь.
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -68,7 +68,7 @@ const bot = (project = 'bot'): Spec[] => [
 const project = (d: Discovery, name: string): ProjectResult => d.projects.find((p) => p.project === name)!;
 const statuses = (d: Discovery) => Object.fromEntries(d.projects.map((p) => [p.project ?? p.containers[0], p.status]));
 
-describe('стенд', () => {
+describe('записанный вывод сервера', () => {
   it('официальная схема: панель, бот, Subscription Page, посторонние проекты', async () => {
     const d = await run(fixture('stand-main.txt'));
     expect(statuses(d)).toEqual({ nginx: 'unrecognized', remnawave: 'recognized', 'remnawave-bedolaga-telegram-bot': 'recognized', subscription: 'recognized', 'su-stack-0': 'unrecognized' });

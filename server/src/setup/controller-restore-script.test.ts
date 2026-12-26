@@ -45,7 +45,7 @@ function setup() {
   put(join(b, 'files/orbit.secrets/bootstrap-admin'), 'old');
   put(join(b, 'files/ingress-caddy.ingress/Caddyfile'), 'caddy');
   put(join(b, 'files/monitoring-gatus.monitoring/compose.yaml'), 'gatus');
-  put(join(work, 'restore.env'), "KM_IMAGE='km:img'\nHAS_KEYS=1\n");
+  put(join(work, 'restore.env'), "KM_IMAGE='km:img'\n");
   put(join(work, 'km-expect.txt'), 'Server\t12\n');
   const ingress = posix(join(root, 'ingress-caddy')), gatus = posix(join(root, 'gatus'));
   put(join(work, 'entries.tsv'), `ingress\t${ingress}\tingress-caddy.ingress\nmonitoring\t${gatus}\tmonitoring-gatus.monitoring\n`);
@@ -78,7 +78,7 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
 
   it('синтаксис bash -n', () => expect(spawnSync('bash', ['-n', posix(SCRIPT)]).status).toBe(0));
 
-  it('успех: девять шагов по порядку S4, данные возвращены, итог ok', () => {
+  it('успех: девять шагов по порядку, данные возвращены, итог ok', () => {
     const { r, result, log } = run();
     expect(r.status, r.stderr).toBe(0);
     expect(result).toMatchObject({ state: 'ok', error: null });
@@ -88,7 +88,7 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(log).toContain('-v ' + posix(join(work, 'backup/km')) + ':/backups:ro');
-    expect(log).toContain('KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017'); // цель restore, не KOMODO_DATABASE_* (стенд A12)
+    expect(log).toContain('KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017'); // цель restore, не KOMODO_DATABASE_*
     expect(log).toContain('orbit-ingress down'); // nginx установщика снят до запуска восстановленного
     expect(log).toContain('-p orbit-ingress-caddy up -d');
     expect(log).toContain('-p orbit-gatus up -d');
@@ -181,14 +181,12 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     expect(log).not.toContain('km database restore');
   });
 
-  it('без keys: ключи не копируются; повтор после сбоя проходит с начала', () => {
-    writeFileSync(join(work, 'restore.env'), "KM_IMAGE='km:img'\nHAS_KEYS=0\n");
+  it('повтор после сбоя проходит с начала', () => {
     expect(run({ STUB_FAIL: 'up -d core' }).result.state).toBe('failed');
     rmSync(join(dir, 'docker.log'));
     const { result, log } = run();
     expect(result.state).toBe('ok');
-    expect(log).not.toContain('docker cp');
-    expect(log).not.toMatch(/^cp /m);
+    expect(log).toMatch(/^cp /m);
     // повтор: шаги начинаются заново, прежние записи не накапливаются
     expect(stepNames(result)).toHaveLength(9);
   });

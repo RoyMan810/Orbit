@@ -1,13 +1,13 @@
-// Ключ шифрования бэкапов (ADR 0007, CR-29 п. 1): X25519 через typage (npm age-encryption, версия закреплена).
-// Ключей два (CR-55, ТЗ 14.1). Главный показывается администратору один раз, его закрытая часть в Orbit не сохраняется.
+// Ключ шифрования бэкапов: X25519 через typage (npm age-encryption, версия закреплена).
+// Ключей два. Главный показывается администратору один раз, его закрытая часть в Orbit не сохраняется.
 // Служебный лежит в secrets/backup-service.key (600) для проверки и восстановления; прежние служебные остаются как backup-service.key.<UTC>.
 // Новая пара действует только после подтверждения, что главный ключ сохранён; до этого она кандидат (backup-service.key.next и pending).
-// Файлы backup-age.key* (единственный ключ до CR-55) не читаются и не меняются: тот ключ открывал и копии контроллера.
+// Файлы backup-age.key* (единственный ключ прежней схемы) не читаются и не меняются: тот ключ открывал и копии контроллера.
 // Копии сервисов шифруются на оба, копия контроллера только на главный. В SQLite, журнал и логи идут только публичные части.
 import { constants } from 'node:fs';
 import { chmod, copyFile, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Decrypter, Encrypter, generateIdentity, identityToRecipient } from 'age-encryption';
+import { Decrypter, Encrypter, generateX25519Identity, identityToRecipient } from 'age-encryption';
 import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
@@ -24,9 +24,9 @@ export interface BackupKey {
   publicKey: string;
 }
 
-/** Создаёт ключ X25519 (generateIdentity, не hybrid: offen принимает только X25519) и проверяет его шифрованием и расшифровкой. */
+/** Создаёт ключ X25519 (короткий публичный ключ; постквантовый в тысячи знаков неудобно хранить и сверять) и проверяет его шифрованием и расшифровкой. */
 export async function createKey(): Promise<BackupKey> {
-  const privateKey = await generateIdentity();
+  const privateKey = await generateX25519Identity();
   const publicKey = await identityToRecipient(privateKey);
   if (!SECRET_RE.test(privateKey) || !RECIPIENT_RE.test(publicKey)) throw new Error('Библиотека age вернула ключ неожиданного формата');
   const e = new Encrypter();
@@ -157,7 +157,7 @@ export function confirmKey(db: Db, secretsDir: string, publicKey: string, now: (
   });
 }
 
-/** Публичные части обоих ключей; null, если известны не обе (в том числе единственный ключ до CR-55). */
+/** Публичные части обоих ключей; null, если известны не обе (в том числе единственный ключ прежней схемы). */
 export function publicKeys(db: Db): { main: string; service: string } | null {
   const main = getSetting(db, 'backup.age_public');
   const service = getSetting(db, SERVICE_PUBLIC);

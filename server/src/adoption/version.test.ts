@@ -1,4 +1,4 @@
-// Закрепление, обновление и откат принятых ролей. Сервер подделан по записанному выводу стенда:
+// Закрепление, обновление и откат принятых ролей. Сервер подделан по записанному выводу сервера:
 // деплой применяет файл закрепления, как compose, остальное (манифесты, хуки discover, разбор) настоящее.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,7 +24,7 @@ const PANEL = 'remnawave/backend';
 const BOT = 'ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot';
 const BOT_DIR = '/opt/remnawave-bedolaga-telegram-bot';
 const RUNNING = 'sha256:84019d2af92918b923b37ee5f4d68930be444ae7624f8bb0efa44466eef3f1ac';
-const BOT_DIGEST = 'sha256:5b2eeee7ec2e742dbd1b20d66e5a6fb2ee76b3bb6b45d2d2def9644c340b9b7d';
+const BOT_DIGEST = 'sha256:285c5d38b277a58afd7ef6c513e1fdcf3655fdeae175e055a16c78e73e04c961';
 const NEW = `sha256:${'d'.repeat(64)}`;
 const S = { panel: adoptedStackName('main', 'remnawave'), bot: adoptedStackName('main', 'remnawave-bedolaga-telegram-bot') };
 
@@ -163,13 +163,14 @@ describe('закрепление', { timeout: 60_000 }, () => {
   });
 
   it('бот, собранный на сервере, переходит на опубликованный образ той же версии', async () => {
+    host = host.replaceAll('5.3.0', '5.4.0'); // версия из images.lock: digest берётся оттуда, без обращения к реестру
     const r = await run(pinBot);
     expect(r.result, r.error ?? '').toBe('succeeded');
-    expect(r.plan).toMatchObject({ from: { tag: '5.3.0 (собран на сервере)' }, to: { tag: 'v5.3.0', digest: BOT_DIGEST }, verified: true });
+    expect(r.plan).toMatchObject({ from: { tag: '5.4.0 (собран на сервере)' }, to: { tag: 'v5.4.0', digest: BOT_DIGEST }, verified: true });
     expect(r.plan.steps[0]).toMatchObject({ dangerous: true, summary: expect.stringContaining('опубликованным той же версии') });
     expect(r.plan.notes.join()).toContain('docker compose -f docker-compose.local.yml -f docker-compose.override.yml up -d');
     expect(files.get(BOT_DIR)).toContain('build: !reset null');
-    expect(image('remnawave_bot')).toBe(`${BOT}:v5.3.0@${BOT_DIGEST}`);
+    expect(image('remnawave_bot')).toBe(`${BOT}:v5.4.0@${BOT_DIGEST}`);
   });
 
   it.each([

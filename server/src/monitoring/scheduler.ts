@@ -1,4 +1,4 @@
-// Планировщик мониторинга (ADR 0006, «Сверка»): раз в monitoring.interval_seconds и при старте
+// Планировщик мониторинга: раз в monitoring.interval_seconds и при старте
 // (а) statuses Gatus каждой точки -> reconcileGatus, (б) ListAlerts + ListStacks -> reconcileKomodo,
 // (в) хук checks модулей -> сигналы Orbit, (г) tick (окна, уведомления). Недоступный источник даёт «неизвестно», а не «ок».
 import { readFile } from 'node:fs/promises';
@@ -12,7 +12,7 @@ import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { appliedTopology, type Topology } from '../topology/types.ts';
-import { MASKED, readRoleSecrets } from './role-secrets.ts';
+import { isMasked, readRoleSecrets } from './role-secrets.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { PROBE_SKIPPED } from './state.ts';
 import { fetchStatuses, setPointStatuses } from './statuses.ts';
@@ -99,7 +99,7 @@ async function hookSignals(c: MonitorClient, o: MonitoringOptions, t: Topology) 
         continue;
       }
       // служебный пользователь видит секреты маской: хук с ней получил бы 401 и выдал ложный отказ
-      if (Object.values(secrets).includes(MASKED)) {
+      if (Object.values(secrets).some(isMasked)) {
         complete = false;
         o.log.warn({ module: m.id, role: p.name }, 'мониторинг: хук checks пропущен, секрет роли недоступен служебному пользователю (маска)');
         continue;

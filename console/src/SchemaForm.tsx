@@ -7,7 +7,7 @@ import { applyOptions, dropSecretErrors, hideMarkers, restoreMarkers, secretUiSc
 import { text } from './text.ts';
 
 /**
- * Форма параметров по JSON Schema (RJSF). Перед показом запрашивает хук options (CR-18) и подставляет значения как enum/oneOf.
+ * Форма параметров по JSON Schema (RJSF). Перед показом запрашивает хук options и подставляет значения как enum/oneOf.
  * Ошибка хука показывается текстом, форма остаётся доступной.
  */
 // Кнопки темы core рисуют значки без текста (шрифта значков в Console нет), поэтому кнопка пустая: подписываем словами

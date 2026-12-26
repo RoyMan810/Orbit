@@ -12,7 +12,7 @@ const find = (p: { steps: { kind: string }[] }) => p.steps.filter((s) => s.kind 
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe('шаг service.permissions (CR-29 п. 2)', () => {
+describe('шаг service.permissions', () => {
   it('Write уже есть (строкой или объектом): шага нет', async () => {
     expect(find(await planFor(clientWith([group({ Stack: 'Write' })])))).toHaveLength(0);
     expect(find(await planFor(clientWith([group({ Stack: { level: 'Write', specific: [] } })])))).toHaveLength(0);

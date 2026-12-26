@@ -69,7 +69,7 @@ describe('задание контроллера', () => {
     const v = loadControllerCompat().verified.find((x) => String(x.komodo) === core[1])!;
     expect(v.images?.core).toBe(core[2]);
     expect(v.images?.periphery).toBe(/komodo-periphery:[^@\s]+@(sha256:[0-9a-f]{64})/.exec(compose)![1]);
-    expect(requireKomodoCliImage(core[1])).toMatch(/komodo-cli:2\.3\.4@sha256:921c88/);
+    expect(requireKomodoCliImage(core[1])).toMatch(/komodo-cli:2\.4\.0@sha256:6e58a2/);
   });
   it('белый список путей', () => {
     expect(assertHostPath('/opt/orbit/komodo')).toBe('/opt/orbit/komodo');

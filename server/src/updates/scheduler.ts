@@ -1,4 +1,4 @@
-// Ежесуточная проверка версий и автообновление (ТЗ 13, A9): та же процедура, от имени служебного пользователя Komodo.
+// Ежесуточная проверка версий и автообновление: та же процедура, от имени служебного пользователя Komodo.
 import { appliedTopology, serviceClient } from '../backup/run.ts';
 import { addRevision } from '../journal.ts';
 import { enqueue } from '../notifier/queue.ts';

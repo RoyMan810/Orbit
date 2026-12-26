@@ -1,4 +1,4 @@
-// Бэкап контроллера (scope ctl; ТЗ 14.1, ADR 0007 «Поправки», стенд M6 S3 и S4): состав задания, шаг pre с km, снимок SQLite.
+// Бэкап контроллера (scope ctl): состав задания, шаг pre с km, снимок SQLite.
 import { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Db } from '../db/index.ts';
@@ -33,7 +33,7 @@ export function assertHostPath(p: string): string {
 /**
  * Шаг pre: km database backup разовым контейнером без тома. Дамп остаётся в слое контейнера (пароль БД из compose.env через tmpfs-файл),
  * `docker cp` кладёт его в /backup/km внутри контейнера бэкапа; контейнер и файл с паролем удаляются всегда.
- * Каталог /backups создаёт сам km (стенд S3: «каталог создаётся»); запуск без -v не проверен на стенде.
+ * Каталог /backups создаёт сам km; запуск без -v не проверен.
  */
 /** kmImage: komodo-cli той же версии, что работающий Core (compat.yaml, km-image.ts). */
 export const kmBackupCommand = (kmImage: string): string => [

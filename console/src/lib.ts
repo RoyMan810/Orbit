@@ -64,7 +64,7 @@ export function parseDiff(diff: string): DiffLine[] {
 type Option = string | number | boolean | { const: unknown; title?: string };
 
 /**
- * Подставляет допустимые значения хука options (ТЗ 7, CR-18) в свойства схемы верхнего уровня:
+ * Подставляет допустимые значения хука options в свойства схемы верхнего уровня:
  * скаляры -> enum, {const,title} (формат хука, как oneOf JSON Schema) -> oneOf. Ключи $schema/$id убираются: ajv формы их не разбирает.
  * shortcut: формат зафиксирован в server/src/render/README.md; ключ = имя свойства верхнего уровня, вложенные поля не поддержаны.
  */
@@ -83,7 +83,7 @@ export function applyOptions(schema: Record<string, unknown>, options: Record<st
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
-/** Маркер секрета в черновике (writeOnly-поля, ADR 0004): значения секретов Console не получает. */
+/** Маркер секрета в черновике (writeOnly-поля): значения секретов Console не получает. */
 export const isSecretMarker = (x: unknown): boolean => isObj(x) && x.$secret === 'set';
 
 /** Копия значения без маркеров секретов: в форме поле пустое, а не объект там, где схема ждёт строку. */
@@ -154,7 +154,7 @@ export function setRole(t: Topology, serverId: string, role: string, on: boolean
   };
 }
 
-// Принятие существующих установок (ТЗ 15)
+// Принятие существующих установок
 export const adoptedProject = (s: TServer | undefined, role: string): string | undefined => s?.adopted?.find((a) => Object.hasOwn(a.roles, role))?.project ?? s?.adopted_static?.find((a) => a.role === role)?.root;
 const ownerOf = (modules: ModuleInfo[], role: string) => modules.find((m) => m.roles.some((r) => r.name === role));
 
@@ -233,7 +233,7 @@ export function manageRefusal(a: AdoptedEntry, found: DiscoveredProject | undefi
 export function domainKeys(t: Topology, modules: ModuleInfo[]): string[] {
   const keys = new Set(Object.keys(t.domains));
   const placed = new Set(t.servers.flatMap((s) => s.roles));
-  if (placed.has('controller')) ['controller', 'komodo'].forEach((k) => keys.add(k)); // встроенная роль ядра, ТЗ 7
+  if (placed.has('controller')) ['controller', 'komodo'].forEach((k) => keys.add(k)); // встроенная роль ядра
   for (const m of modules)
     for (const r of m.roles) {
       if (!placed.has(r.name)) continue;
@@ -259,7 +259,7 @@ export function groupSteps<T extends StepLike>(steps: T[]): { server: string; st
   return out;
 }
 
-// Экран Файрвол: типы ответа GET /api/firewall (контракт T4) и чистые функции показа.
+// Экран Файрвол: типы ответа GET /api/firewall и чистые функции показа.
 export type FwPort = number | [number, number];
 export interface FirewallRuleLine { port: FwPort; proto: 'tcp' | 'udp'; from: string | null; tag: string }
 export interface ObservedRule { port: FwPort; proto: 'tcp' | 'udp' | 'any'; from: string | null; comment: string | null; v6: boolean | null; raw: string }
@@ -342,6 +342,16 @@ export function setFwPerServer(t: Topology, id: string, patch: FwPerServer): Top
   const per = (t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {};
   return { ...t, firewall: { ...t.firewall, per_server: { ...per, [id]: { ...per[id], ...patch } } } };
 }
+/** Откуда разрешён SSH сервера: выбор сервера, иначе общий, иначе адреса администратора. mode null: ещё не выбрано. */
+export function sshChoice(t: Topology, id: string): { mode: 'list' | 'any' | null; list: string[]; inherited: boolean } {
+  const own = (fwPerServer(t, id).ssh as { allow_from?: string[] } | undefined)?.allow_from;
+  const list = own ?? (t.firewall.ssh as { allow_from?: string[] } | undefined)?.allow_from ?? t.firewall.admin_allow_from;
+  const mode = list.some((a) => /\/0+$/.test(a)) ? 'any' : own || list.length ? 'list' : null;
+  return { mode, list, inherited: !own && list.length > 0 };
+}
+export function setSshAllow(t: Topology, id: string, allow: string[]): Topology {
+  return setFwPerServer(t, id, { ssh: { ...(fwPerServer(t, id).ssh as object | undefined), allow_from: allow } });
+}
 /** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик) и точка из monitoring.points. Связи не трогаются: их правят на экране Каскады. */
 export function removeServer(t: Topology, id: string): Topology {
   const per = { ...((t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {}) };
@@ -372,7 +382,7 @@ export function telegramFormError(token: string, chat: string, ...topics: string
 /** Включает/снимает отметку «удалить» у чужого правила. */
 export const toggleForeign = (list: string[] | undefined, raw: string, on: boolean): string[] => [...(list ?? []).filter((x) => x !== raw), ...(on ? [raw] : [])];
 
-// ---- Инциденты, Каскады, Настройки (M5)
+// ---- Инциденты, Каскады, Настройки
 
 /** Длительность словами: «45 с», «5 мин», «2 ч 5 мин», «3 д 1 ч». Отрицательная и нечисловая даёт «—». */
 export function fmtDuration(ms: number): string {
@@ -408,7 +418,7 @@ export function normalizeWindow(f: WindowForm): { title: string; starts_at: stri
 export type LinkState = 'ok' | 'fail' | 'skipped' | 'unknown';
 export interface LinkSummary { link: string; checks: { kind: 'c1' | 'c2' | 'c3'; check_id: string; title: string; points: { point: string; state: LinkState; message: string; at: string | null }[] }[] }
 
-/** Топология без связи. Итоги связи исчезнут после применения плана (сервер, T6a). */
+/** Топология без связи. Итоги связи исчезнут после применения плана (делает сервер). */
 export const removeLink = (t: Topology, index: number): Topology => ({ ...t, links: t.links.filter((_, n) => n !== index) });
 
 /** Копия связи с правкой; пустые необязательные поля убираются, а не остаются пустой строкой/объектом (иначе схема отвергнет черновик). */
@@ -444,7 +454,7 @@ export function setDeadman(t: Topology, url: string): Topology {
 /** Предупреждения R8 из валидации для блока на Обзоре. */
 export const r8Issues = (issues: Issue[]): Issue[] => issues.filter((i) => i.rule === 'R8');
 
-// --- Бэкапы и обновления (M6) ---
+// --- Бэкапы и обновления ---
 export interface BackupCopy {
   id: number; server: string; scope: 'service' | 'controller'; level: string; file: string; created_at: string; bytes: number | null;
   telegram_status: string | null; verify_detail?: string | null; verify: 'ok' | 'failed' | 'stale' | 'never'; unverified: boolean;
@@ -582,7 +592,7 @@ export interface Candidate {
   warnings: string[];
 }
 
-// --- Экспорт в Git и импорт (CR-43, CR-44) ---
+// --- Экспорт в Git и импорт ---
 export type ExportStatus = 'off' | 'no_key' | 'no_host_key' | 'not_confirmed' | 'hold' | 'occupied' | 'public' | 'error' | 'unknown' | 'waiting_apply' | 'pending' | 'ok';
 export interface HostKey { type: string; fingerprint: string }
 /** Ответ GET /api/export. */
@@ -771,7 +781,7 @@ export function rotateSuccess(body: unknown, lost: string): RotateOutcome {
 /** Заголовок исхода перед сообщением, если сообщение само с него не начинается; в конце всегда точка. */
 export const labelled = (label: string, message: string): string => (message.startsWith(label) ? message : `${label}. ${message}`).replace(/[^.!?]$/, '$&.');
 
-// ---------------------------------------------------------------- обновление самого Orbit (ADR 0009)
+// ---------------------------------------------------------------- обновление самого Orbit
 export interface OrbitState {
   image: string | null; version: string; status: 'current' | 'update_available' | 'unknown'; checked_at: string | null; error: string | null;
   available: null | { version: string; prerelease: boolean; signed: boolean; commit: string | null; image: string | null; modules: string[]; url: string };

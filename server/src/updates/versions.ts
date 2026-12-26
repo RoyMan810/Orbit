@@ -1,6 +1,6 @@
-// Проверка новых версий образов модулей (ТЗ 13): GitHub Releases задают последний тег, HEAD манифеста в реестре даёт его digest.
+// Проверка новых версий образов модулей: GitHub Releases задают последний тег, HEAD манифеста в реестре даёт его digest.
 // Формы запросов по документации GitHub REST (releases/latest) и Docker Registry HTTP API v2; живым реестрам и GitHub из Orbit
-// ещё не предъявлялись (TODO: сверить на стенде при первой проверке). Источники объявляет манифест модуля (updates.sources).
+// ещё не предъявлялись. Источники объявляет манифест модуля (updates.sources).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -9,6 +9,7 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { knownVersions } from '../adoption/version.ts';
 import { appliedTopology } from '../backup/run.ts';
+import { setSetting } from '../setup/index.ts';
 import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, loadControllerCompat } from './controller-compat.ts';
 import { stacksUsing } from './module-update.ts';
 import { currentOf, readLock } from './pins.ts';
@@ -229,6 +230,7 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
   if (!sum.rate_limited) {
     // Komodo могли обновить не через Orbit: записанная версия тогда устарела бы и предложила не тот релиз
     const live = d.komodoVersion ? await d.komodoVersion().then(stripV, () => null) : null;
+    if (live) setSetting(d.db, 'controller.komodo_tag', live); // новый Orbit знает лишь версию своего установщика, а Core мог остаться прежним
     if ((await checkController(d, live ?? controllerKomodoTag(d.db), f)).error) sum.errors++;
   }
   return sum;
@@ -258,7 +260,9 @@ export async function checkController(d: VersionDeps, current: string, f: Fetch 
   let digest: string | null;
   let error: string | null = null;
   try {
-    tag = stripV(await latestControllerRelease(f, c.sources.komodo.github, current));
+    // проверенная версия новее текущей предлагается раньше самого свежего релиза: для непроверенной нет km, и копии контроллера перестали бы делаться
+    const verified = c.verified.map((v) => stripV(String(v.komodo))).filter((v) => isOlder(current, v)).sort(newestFirst)[0];
+    tag = verified ?? stripV(await latestControllerRelease(f, c.sources.komodo.github, current));
     if (isOlder(tag, current)) tag = current;
     digest = tag === current ? '' : await fetchDigest(f, image, tag);
   } catch (e) {

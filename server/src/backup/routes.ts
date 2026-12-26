@@ -1,4 +1,4 @@
-// API экрана Бэкапы (ADR 0007). Все маршруты под /api/*: нужна сессия администратора (хук registerAuth).
+// API экрана Бэкапы. Все маршруты под /api/*: нужна сессия администратора (хук registerAuth).
 import type { FastifyInstance } from 'fastify';
 import { addRevision } from '../journal.ts';
 import { hasKey } from './key.ts';

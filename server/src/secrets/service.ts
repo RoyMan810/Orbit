@@ -1,4 +1,4 @@
-// Ротация секретов (CR-48, ADR 0009). Правило: новый ключ выпускается и проверяется раньше, чем отзывается прежний.
+// Ротация секретов. Правило: новый ключ выпускается и проверяется раньше, чем отзывается прежний.
 // Ключи контейнеров меняет обычный план (пометки roles.regrant и секрета Gatus), остальное перевыпускается сразу.
 // Значения секретов не попадают в ответы, логи, тексты ошибок, процедуры и SQLite.
 import { randomBytes } from 'node:crypto';
@@ -13,9 +13,9 @@ import { KEY_FILE as EXPORT_KEY_FILE } from '../export/service.ts';
 import { HookError, hookRunOptions, HookUnknownError, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { dropPreviousHookSecrets, hasPreviousHookSecrets, keepPreviousHookSecret, setHookSecret } from '../incidents/routes.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
-import { isUnknownOutcome, KomodoClient, KomodoError, type StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, KomodoClient, KomodoError, needsRelogin, RELOGIN, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { markRotate, MASKED, readRegrant, replaceRoleSecret, writeSecretJson } from '../monitoring/role-secrets.ts';
+import { isMasked, markRotate, readRegrant, replaceRoleSecret, writeSecretJson } from '../monitoring/role-secrets.ts';
 import { KOMODO_HOOK_VARIABLE } from '../monitoring/collect.ts';
 import { buildContext, capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
 import { getSetting, SERVICE_USER } from '../setup/index.ts';
@@ -307,7 +307,7 @@ async function startRotation(d: SecretsDeps, id: string, jwt: string, author: st
   } catch (e) {
     const unknown = e instanceof SecretError ? e.error === 'outcome_unknown' : !(e instanceof HookError) && (e instanceof HookUnknownError || isUnknownOutcome(e));
     // тело ответа Komodo может повторять запрос со значением: наружу идёт только статус
-    const text = scrub(e instanceof KomodoError ? `Komodo ответил HTTP ${e.status}` : msg(e));
+    const text = needsRelogin(e) ? RELOGIN : scrub(e instanceof KomodoError ? `Komodo ответил HTTP ${e.status}` : msg(e));
     const message = unknown && !(e instanceof SecretError) ? `Исход неизвестен, прежний ключ не отзывался; повторите перевыпуск. ${text}` : text;
     finishProcedure(d.db, procedure, unknown ? 'unknown' : 'failed', message);
     throw new SecretError(e instanceof SecretError ? e.code : 502, unknown ? 'outcome_unknown' : e instanceof SecretError ? e.error : 'rotate_failed', message);
@@ -356,7 +356,7 @@ async function rotateKomodoHook(d: SecretsDeps, client: SecretsClient, hidden: S
   // сверка: запись могла примениться без ответа
   const now = await client.getVariable(KOMODO_HOOK_VARIABLE).then((v) => v.value, () => undefined);
   if (now === undefined) throw new SecretError(502, 'outcome_unknown', 'Исход неизвестен: записано ли новое значение, проверить не удалось. Принимаются оба значения; повторите перевыпуск или примените план');
-  if (now !== MASKED) {
+  if (!isMasked(now)) {
     hidden.add(now);
     setHookSecret(d.db, 'komodo', now);
     dropPreviousHookSecrets(d.db, 'komodo');

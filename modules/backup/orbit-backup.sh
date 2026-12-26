@@ -1,5 +1,5 @@
 #!/bin/sh
-# Обёртка бэкапа Orbit (ADR 0007): orbit-backup <run|verify|restore|put|get> <задание base64 JSON>.
+# Обёртка бэкапа Orbit: orbit-backup <run|verify|restore|put|get> <задание base64 JSON>.
 # Контракт задания и итога: job.schema.json. Последняя непустая строка stdout: JSON итога (выше бывают пустые строки, см. heartbeat). Код выхода 0, если ok.
 # Приватный ключ age (verify, restore) забирается curl по одноразовой ссылке key_url сразу в /dev/shm: терминал Komodo это TTY, ключ в stdin и в команду не кладётся.
 set -u
@@ -45,7 +45,7 @@ emit() { # $1 ok(true|false) $2 JSON-объект с остальными пол
 }
 die() { emit false "$(jq -nc --arg e "$1" '{error:$e}')"; exit 1; }
 
-# Ключ age по одноразовой ссылке контроллера (key_url) во временный файл (600) только в tmpfs: на диск сервера ключ не пишется (ТЗ 14.1); удаляется в trap.
+# Ключ age по одноразовой ссылке контроллера (key_url) во временный файл (600) только в tmpfs: на диск сервера ключ не пишется; удаляется в trap.
 # Ссылку и ключ в сообщения не выводим: stderr curl отброшен.
 read_key() {
   url=$(jget '.key_url // empty')
@@ -62,7 +62,7 @@ unpack() {
   [ -n "$file" ] && [ -f "$ARCHIVE/$file" ] || die "копия не найдена в /archive"
   mkdir -p "$tmp/x"
   age -d -i "$key" "$ARCHIVE/$file" 2>/dev/null | tar -xz -C "$tmp/x" 2>/dev/null || die "не удалось расшифровать или распаковать копию"
-  # offen кладёт содержимое /backup в каталог backup/ архива (стенд S1): путь фиксированный
+  # offen кладёт содержимое /backup в каталог backup/ архива: путь фиксированный
   root=$tmp/x/backup
   [ -f "$root/manifest.json" ] || die "в копии нет backup/manifest.json"
 }
@@ -157,7 +157,7 @@ do_run() {
   rcp=$(jget '.age_recipients | join(",")')
   rm -rf $BDIR/dumps $BDIR/km $BDIR/pre.log $BDIR/manifest.json; mkdir -p $BDIR/dumps
   : >$BDIR/pre.log
-  # команда pre многострочная: каждая целиком в одном sh -c (построчный read разрывал её, стенд M6)
+  # команда pre многострочная: каждая целиком в одном sh -c (построчный read разрывал её)
   npre=$(jget '.pre // [] | length'); i=0
   while [ "$i" -lt "$npre" ]; do
     sh -c "$(printf %s "$job" | jq -r ".pre[$i]")" >>$BDIR/pre.log 2>&1 </dev/null || {
@@ -172,7 +172,7 @@ do_run() {
       docker exec "$ct" pg_dump -U "$user" -d "$db" -Fc >"$BDIR/dumps/$name.dump" || exit 1
     done
   } || die "pg_dump завершился с ошибкой"
-  # число строк проверяемых таблиц на момент копии: пустая тогда таблица не считается сбоем проверки (пустой бот на стенде M6)
+  # число строк проверяемых таблиц на момент копии: пустая тогда таблица не считается сбоем проверки
   rowsat='{}'
   printf %s "$job" | jq -c '.postgres[] | select((.verify_tables // []) | length > 0)' >"$tmp/vt.list"
   while IFS= read -r pg; do
@@ -330,7 +330,7 @@ do_restore() {
   # no_start: приложение остаётся остановленным и при сбое, и при успехе; его поднимет выкатка стека с нужным образом (откат обновления)
   no_start=$(jget '.no_start // false'); [ "$no_start" = true ] && stopped=
   # Docker выдаёт при запуске наименьший свободный адрес сети: контейнеры с общей сетью запускаются по возрастанию прежних адресов,
-  # иначе они меняются адресами, а чужой nginx в контейнере помнит старый и отвечает 502 (стенд M7)
+  # иначе они меняются адресами, а чужой nginx в контейнере помнит старый и отвечает 502
   : >"$tmp/ip.before"
   # shellcheck disable=SC2086
   if [ -n "$stopped" ]; then
@@ -349,7 +349,7 @@ do_restore() {
   done <"$tmp/pg.tsv"
   for v in $(jget '.volumes[]?'); do restore_dir "$root/volumes/$v" "$BDIR/volumes/$v" || die "не удалось восстановить том $v"; done
   for f in $(jget '.files[]?'); do restore_dir "$root/files/$f" "$BDIR/files/$f" || die "не удалось восстановить $f"; done
-  # .env и прочие compare_files не перезаписываются (секреты живут в Komodo, ТЗ 14.2): сравнение по хешу, значения не выводятся
+  # .env и прочие compare_files не перезаписываются (секреты живут в Komodo): сравнение по хешу, значения не выводятся
   diff='[]'
   for f in $(jget '.compare_files[]?'); do
     a=$(sha256sum <"$root/files/$f" 2>/dev/null | cut -d' ' -f1); b=$(sha256sum <"$BDIR/files/$f" 2>/dev/null | cut -d' ' -f1)

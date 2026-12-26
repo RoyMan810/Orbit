@@ -1,4 +1,4 @@
-// API импорта конфигурации (CR-44, ADR 0009). Все маршруты под /api/*: нужна сессия администратора.
+// API импорта конфигурации. Все маршруты под /api/*: нужна сессия администратора.
 // Состояние (GET /api/import): {active: false} | {active: true, source: files|export|git, started_at, has_settings, choices}
 // POST   /api/import           {topology, settings?} | {export: <JSON «Скачать экспорт»>} | {git: true}  начать -> состояние
 //        409 import_active|busy; 422 bad_yaml|bad_topology (issues)|bad_settings|too_large; 502 git_failed
@@ -59,11 +59,9 @@ export function registerImport(app: FastifyInstance, d: ImportDeps) {
     return s ? { active: true, source: s.source, started_at: s.started_at, has_settings: !!s.settings, choices: s.choices } : { active: false };
   };
   const draft = (): Topology => {
-    const saved = getSetting(db, 'admin.allow');
-    const allow = saved ? (JSON.parse(saved) as string[]) : config.adminAllow;
     // на чистом контроллере черновика ещё нет, а кандидату нужен сервер контроллера
-    ensureControllerDraft(db, controllerOptions(config, allow));
-    return storedTopology(db, 'topology') ?? emptyTopology(allow);
+    ensureControllerDraft(db, controllerOptions(config));
+    return storedTopology(db, 'topology') ?? emptyTopology();
   };
 
   /** Ответ на ожидаемые ошибки; маршруты идут по одному под замком экспорта. */

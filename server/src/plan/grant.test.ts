@@ -1,4 +1,4 @@
-// CR-22: шаг grant в плане, проверка R6 и применение (Variable потребителя, секрет вне логов).
+// шаг grant в плане, проверка R6 и применение (Variable потребителя, секрет вне логов).
 import { describe, expect, it } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';

@@ -1,4 +1,4 @@
-// Восстановление панели перевыпускает ключи потребителей (решение заказчика): фон ставит пометку, Variable не пишется.
+// Восстановление панели перевыпускает ключи потребителей: фон ставит пометку, Variable не пишется.
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,7 +63,7 @@ describe('пометка перевыпуска ключей потребите�
     expect(commands[0]).toMatch(/ 'my-panel' 'my-db'$/);
   });
 
-  it('CR-48: свой токен модуля тоже перевыпускается, отозванные до копии снова числятся неотозванными', async () => {
+  it('свой токен модуля тоже перевыпускается, отозванные до копии снова числятся неотозванными', async () => {
     const registry = fixtureRegistry();
     const role = registry.get('test-panel')!.roles['test-panel'];
     role.requires = [{ capability: 'test.api' }];

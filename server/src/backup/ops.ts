@@ -1,4 +1,4 @@
-// Операции контейнера бэкапа кроме run (T4a): verify, restore, put, get. Общая сборка задания, проверка образа и запуск через терминал.
+// Операции контейнера бэкапа кроме run: verify, restore, put, get. Общая сборка задания, проверка образа и запуск через терминал.
 import type { Config } from '../config.ts';
 import { placedRoles } from '../render/context.ts';
 import { backupCommand, buildJob, BackupError, labelCommand, validateJob, type BackupJob, type BuiltBackup } from './job.ts';

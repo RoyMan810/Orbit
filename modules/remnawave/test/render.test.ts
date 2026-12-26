@@ -30,7 +30,7 @@ describe('remnawave golden', () => {
   }
 });
 
-describe('remnawave: требования ТЗ и официальной документации', () => {
+describe('remnawave: требования официальной документации', () => {
   it('образы в шаблонах совпадают с images.lock и закреплены по digest', () => {
     const lock = parse(readFileSync(join(modDir, 'images.lock'), 'utf8')) as { images: { image: string; tag: string; digest: string }[] };
     const wanted = new Set(lock.images.map((i) => `${i.image}:${i.tag}@${i.digest}`));

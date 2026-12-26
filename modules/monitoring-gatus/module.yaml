@@ -1,4 +1,4 @@
-# Модуль monitoring-gatus: Gatus, проба каскада, точки наблюдения (ADR 0006). Документация и отклонения: README.md
+# Модуль monitoring-gatus: Gatus, проба каскада, точки наблюдения. Документация и отклонения: README.md
 id: monitoring-gatus
 title: Мониторинг Gatus
 version: 0.1.0
@@ -19,7 +19,7 @@ roles:
     ports:
       - {config_key: probe_port, default: 8082, proto: tcp}
       - {config_key: ip_port, default: 8083, proto: tcp}
-    # Сервис IP: адрес клиента видят ноды-выходы каскадов (ТЗ 11, CR-28 п. 4)
+    # Сервис IP: адрес клиента видят ноды-выходы каскадов
     firewall:
       - {config_key: ip_port, default: 8083, proto: tcp, from: link-exit}
     # Адрес точки нужен только для C2 (нода-выход должна дойти до сервиса IP): без него проба отвечает skipped, а топология контроллера остаётся валидной
@@ -61,8 +61,8 @@ roles:
       env_template: templates/cascade-probe.env.hbs
       files:
         - {template: templates/cascade-probe.compose.yaml.hbs, path: compose.yaml, compose: true}
-# Образ Gatus обновляется процедурой модуля (ТЗ 13): окно, копия контроллера, проверка Docker, автооткат на прежний digest.
-# Не проверено на стенде: формы тегов релизов TwiN/gatus (v5.x.y) и ghcr.io/twin/gatus; закреплённый тег stable плавающий, обновление идёт на версионный тег.
+# Образ Gatus обновляется процедурой модуля: окно, копия контроллера, проверка Docker, автооткат на прежний digest.
+# Не проверено: формы тегов релизов TwiN/gatus (v5.x.y) и ghcr.io/twin/gatus; закреплённый тег stable плавающий, обновление идёт на версионный тег.
 images: images.lock
 updates:
   sources:

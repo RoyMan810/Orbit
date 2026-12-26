@@ -1,4 +1,4 @@
-// API настроек уведомлений (ТЗ 12.2, 16.1). Токен наружу не отдаётся.
+// API настроек уведомлений. Токен наружу не отдаётся.
 import type { FastifyInstance } from 'fastify';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';

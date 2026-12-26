@@ -166,7 +166,7 @@ describe('хук checks', () => {
     await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: 'x' }) }));
     expect(sig('c3.l1', '')).toBe('ok');
   });
-  it('проверка, о которой полный успешный цикл хуков не сообщил, удаляется; при сбое хука остаётся (стенд: смена протокола связи)', async () => {
+  it('проверка, о которой полный успешный цикл хуков не сообщил, удаляется; при сбое хука остаётся (смена протокола связи)', async () => {
     const run = (secrets: Record<string, string>) => monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => secrets }));
     db.prepare("INSERT INTO checks (id, source, object, depends, title, location, updated_at) VALUES ('c3.gone', 'orbit', 'link:l1', '[]', 'старая', '', 'x')").run();
     await run({ DUMMY_TOKEN: '#########' }); // хук пропущен: цикл неполный

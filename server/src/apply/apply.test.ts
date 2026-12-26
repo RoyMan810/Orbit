@@ -4,7 +4,7 @@ import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { openDb } from '../db/index.ts';
 import { KomodoError, UpdateFailedError } from '../komodo/client.ts';
 import type { Plan, Step } from '../plan/plan.ts';
-import { reloadCommand, runApply, type ApplyEvent } from './apply.ts';
+import { readUnfinished, reloadCommand, runApply, type ApplyEvent } from './apply.ts';
 
 const write = (path: string, contents: string, previous: string | null): Step => ({
   id: `x:file.write:${path}`, server: 'main', stack: 'x', kind: 'file.write', summary: path, restarts: [], dangerous: false, data: { path, contents, previous },
@@ -132,6 +132,24 @@ describe('откат файлов', () => {
   });
 });
 
+describe('unfinished_stacks', () => {
+  it('перезагрузка отказала: стек остаётся незавершённым, успешный повтор снимает пометку', async () => {
+    const { k, run, db } = setup([write('a', 'new-a', null), reload], {});
+    k.api.executeTerminal.mockResolvedValueOnce({ lines: ['nginx: bad'], exitCode: 1 });
+    expect(await run()).toBe('failed');
+    expect(readUnfinished(db)).toEqual(['x']);
+    expect(await run()).toBe('succeeded');
+    expect(readUnfinished(db)).toEqual([]);
+  });
+  it('пометка стоит до выполнения шага: падение Orbit посреди перезагрузки её не теряет', async () => {
+    const { k, run, db } = setup([reload], {});
+    let during: string[] = [];
+    k.api.executeTerminal.mockImplementationOnce(async () => { during = readUnfinished(db); return { lines: [], exitCode: 0 }; });
+    expect(await run()).toBe('succeeded');
+    expect(during).toEqual(['x']);
+  });
+});
+
 describe('topology.save', () => {
   it('единственный шаг: applied записан, ревизия создана, серверы не тронуты', async () => {
     const step: Step = { id: 'orbit:topology.save', server: 'main', stack: 'orbit', kind: 'topology.save', summary: 'Сохранить настройки Orbit: modules.x', restarts: [], dangerous: false };
@@ -161,9 +179,9 @@ describe('недоступный сервер и applied', () => {
   });
 });
 
-describe('K12: агент переподключается к Core', () => {
+describe('агент переподключается к Core', () => {
   const step: Step = { id: 'x:stack.remove', server: 'main', stack: 'x', kind: 'stack.remove', summary: 'remove', restarts: [], dangerous: true };
-  const refused = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Cannot send command when Server is unreachable or disabled' }] } as never);
+  const refused = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: "ERROR: Cannot send command: Server 'main' is not reachable" }] } as never);
   it('отклонённая команда повторяется', async () => {
     const { k, run } = setup([step], {});
     k.api.destroyStack.mockRejectedValueOnce(refused()).mockRejectedValueOnce(refused());
@@ -184,7 +202,7 @@ describe('K12: агент переподключается к Core', () => {
   });
 });
 
-describe('K10: агент не ответил Core вовремя', () => {
+describe('агент не ответил Core вовремя', () => {
   const step: Step = { id: 'x:stack.deploy', server: 'main', stack: 'x', kind: 'stack.deploy', summary: 'deploy', restarts: [], dangerous: false };
   const late = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Timed out waiting for message.' }] } as never);
   it('деплой повторяется и завершается успехом', async () => {

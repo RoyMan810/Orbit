@@ -1,4 +1,4 @@
-// Желаемые правила файрвола и различия с наблюдаемыми (CR-25). Чистые функции: UFW и сеть здесь не нужны.
+// Желаемые правила файрвола и различия с наблюдаемыми. Чистые функции: UFW и сеть здесь не нужны.
 import { isIP } from 'node:net';
 import type { FirewallFrom, HookFirewallRule, ObservedRule, PortOrRange } from '../hooks/runner.ts';
 import { resolvePort, type ModuleRegistry } from '../modules/registry.ts';

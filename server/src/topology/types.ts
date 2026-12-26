@@ -1,5 +1,5 @@
 import type { Db } from '../db/index.ts';
-// Модель топологии (ТЗ 6). Секретов здесь нет: токены и пароли живут в секретах Komodo.
+// Модель топологии. Секретов здесь нет: токены и пароли живут в секретах Komodo.
 
 /** Значение servers[].ingress: на сервере работает чужой ingress (контейнер или служба хоста). */
 export const EXTERNAL_INGRESS = 'external';
@@ -22,7 +22,7 @@ export interface AdoptedRole {
   paths?: Record<string, string>;
 }
 
-/** Роль, установленная готовыми файлами без контейнера (CR-34): только наблюдение по домену. */
+/** Роль, установленная готовыми файлами без контейнера: только наблюдение по домену. */
 export interface AdoptedStatic {
   role: string;
   /** Каталог, который раздаёт внешний ingress. */
@@ -35,7 +35,7 @@ export interface TopologyServer {
   roles: string[];
   /** Тип ingress (nginx, caddy): модуль ingress-<тип> должен быть в реестре (R4). EXTERNAL_INGRESS: чужой ingress, Orbit его не меняет. */
   ingress?: string;
-  /** Принятые установки (ADR 0008). */
+  /** Принятые установки. */
   adopted?: AdoptedProject[];
   adopted_static?: AdoptedStatic[];
   /** Параметры экземпляра роли на этом сервере (профиль конфигурации ноды, порт и т. п.); форма: config_schema роли. */
@@ -69,7 +69,7 @@ export interface SshFirewall {
 
 export interface ServerFirewall {
   ssh?: SshFirewall;
-  /** Orbit управляет UFW этого сервера (CR-25); по умолчанию нет. */
+  /** Orbit управляет UFW этого сервера; по умолчанию нет. */
   manage?: boolean;
   /** Строки raw чужих правил (без метки orbit:), которые администратор разрешил удалить. */
   delete_foreign?: string[];
@@ -121,7 +121,7 @@ export interface Issue {
   hint: string;
 }
 
-/** Разбор сохранённой топологии: убирает устаревшие modules.<id>.version (не читалось), maintenance.windows (окна в таблице maintenance_windows) и notifications.telegram (чат в настройках Orbit, CR-28 п. 11), иначе схема отвергла бы старый черновик. */
+/** Разбор сохранённой топологии: убирает устаревшие modules.<id>.version (не читалось), maintenance.windows (окна в таблице maintenance_windows) и notifications.telegram (чат в настройках Orbit), иначе схема отвергла бы старый черновик. */
 export function parseStoredTopology(body: string): Topology {
   const t = JSON.parse(body) as Topology;
   if (t.maintenance) delete (t.maintenance as { windows?: unknown }).windows;

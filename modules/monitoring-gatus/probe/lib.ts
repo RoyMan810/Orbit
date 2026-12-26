@@ -1,4 +1,4 @@
-// Проба каскада Orbit (ADR 0006, CR-28 п. 7). Node без зависимостей, Xray берётся из образа.
+// Проба каскада Orbit. Node без зависимостей, Xray берётся из образа.
 // Режимы: point (C2 и сервис IP на точке наблюдения) и entry (C1 на ноде-входе связи).
 // Ни URL подписки, ни ключи Xray не попадают в лог и в ответ: сообщения собираются здесь из кодов ошибок.
 import { spawn } from 'node:child_process';
@@ -219,7 +219,7 @@ export function socksGet(socksPort: number, host: string, port: number, path: st
   });
 }
 
-/** Частные и служебные IPv4: freedom Xray такие адреса блокирует (стенд, X3). */
+/** Частные и служебные IPv4: freedom Xray такие адреса блокирует. */
 export function isPrivateIPv4(a: string): boolean {
   if (isIP(a) !== 4) return false;
   const [x, y] = a.split('.').map(Number);
@@ -332,7 +332,7 @@ export async function checkC2(t: Target, o: ProbeOptions): Promise<CheckResult> 
   if (!url.pathname.endsWith('/json')) url.pathname = `${url.pathname.replace(/\/$/, '')}/json`;
   let sub: unknown;
   try {
-    // UA Xray-core: без него панель отдаёт не JSON-форму (стенд, X2)
+    // UA Xray-core: без него панель отдаёт не JSON-форму
     const res = await fetch(url, { headers: { 'user-agent': 'Xray-core' }, signal: AbortSignal.timeout(10_000) });
     if (!res.ok) return result('fail', `подписка недоступна: HTTP ${res.status}`);
     sub = await res.json();

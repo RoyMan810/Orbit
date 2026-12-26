@@ -5,7 +5,7 @@ services:
     # Orbit: закреплён по digest (тег 2.11.9)
     image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     restart: unless-stopped
-    # Orbit: host-сеть, один ingress на сервер (R3); службы за ним только на 127.0.0.1
+    # Orbit: host-сеть, один ingress на сервер; службы за ним только на 127.0.0.1
     network_mode: host
     volumes:
       # Сертификаты ACME и состояние: по документации образа сохраняются обязательно

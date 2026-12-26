@@ -84,7 +84,7 @@ describe('смена типа ingress', () => {
     ]);
   });
 
-  it('контроллер: после смены ждём переподключения агентов Komodo (K12)', async () => {
+  it('контроллер: после смены ждём переподключения агентов Komodo', async () => {
     const { k, run } = await setup();
     // до смены Ok, затем обрыв и переподключение
     const states = ['Ok', 'NotOk', 'Ok', 'Ok'];
@@ -127,14 +127,14 @@ describe('смена типа ingress', () => {
   });
 
   const late = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Timed out waiting for message.' }] } as never);
-  it('K10: остановка старого ingress повторяется', async () => {
+  it('остановка старого ingress повторяется', async () => {
     const { k, run } = await setup();
     k.api.destroyStack.mockRejectedValueOnce(late());
     expect(await run()).toBe('succeeded');
     expect(k.api.destroyStack).toHaveBeenCalledTimes(2);
   });
 
-  it('K10: повторы деплоя нового ingress получили определённый отказ: возвращается прежний', async () => {
+  it('повторы деплоя нового ingress получили определённый отказ: возвращается прежний', async () => {
     const { k, run, oldConfig } = await setup();
     const deploy = k.api.deployStack.getMockImplementation()!;
     k.api.deployStack.mockRejectedValueOnce(late());
@@ -144,7 +144,7 @@ describe('смена типа ingress', () => {
     expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
   });
 
-  it('K10: повторы остановки старого ingress получили определённый отказ: возвращается прежний', async () => {
+  it('повторы остановки старого ingress получили определённый отказ: возвращается прежний', async () => {
     const { k, run, oldConfig } = await setup();
     k.api.destroyStack.mockRejectedValueOnce(late());
     for (let i = 0; i < 3; i++) k.api.destroyStack.mockRejectedValueOnce(new UpdateFailedError({ success: false } as never));
@@ -161,7 +161,7 @@ describe('смена типа ingress', () => {
   });
 
   const refused = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'Cannot send command when Server is unreachable or disabled' }] } as never);
-  it('K12: новый ingress мог подняться, а остановка при откате отклонена: unknown, «возвращён» не пишем', async () => {
+  it('новый ingress мог подняться, а остановка при откате отклонена: unknown, «возвращён» не пишем', async () => {
     const { k, run } = await setup();
     k.api.deployStack.mockRejectedValueOnce(late());
     for (let i = 0; i < 3; i++) k.api.deployStack.mockRejectedValueOnce(new UpdateFailedError({ success: false } as never));
@@ -181,7 +181,7 @@ describe('смена типа ingress', () => {
     expect(k.calls.at(-1)).toBe('deployStack:main-ingress');
   });
 
-  it('K12: повтор шага смены не запоминает новую конфигурацию вместо прежней', async () => {
+  it('повтор шага смены не запоминает новую конфигурацию вместо прежней', async () => {
     const { k, run, oldConfig } = await setup();
     const update = k.api.updateStack.getMockImplementation()!;
     k.api.updateStack.mockImplementationOnce(async (...x: Parameters<typeof update>) => { await update(...x); throw refused(); });
@@ -190,7 +190,7 @@ describe('смена типа ingress', () => {
     expect(k.stacks.get('main-ingress')!.config).toMatchObject({ run_directory: oldConfig.run_directory });
   });
 
-  it('K10: при откате остановка нового ingress не подтверждена: unknown', async () => {
+  it('при откате остановка нового ingress не подтверждена: unknown', async () => {
     const { k, run } = await setup();
     const destroy = k.api.destroyStack.getMockImplementation()!;
     k.api.destroyStack.mockImplementationOnce(destroy);
@@ -269,7 +269,7 @@ describe('смена ingress: определённый сбой после switc
     expect(probe).toHaveBeenCalledTimes(2);
   });
 
-  it('повтор после прерванного switch на контроллере: агенты не вернулись, предупреждение без отказа (аудит п. 22)', async () => {
+  it('повтор после прерванного switch на контроллере: агенты не вернулись, предупреждение без отказа', async () => {
     const { k, run } = await setup();
     k.api.writeStackFileContents.mockRejectedValueOnce(new Error('обрыв'));
     expect(await run()).toBe('unknown');
