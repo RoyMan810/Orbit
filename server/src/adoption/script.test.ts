@@ -1,5 +1,5 @@
 // read.sh с заглушками docker, ss и git: вывод разбирается, значения секретов в него не попадают.
-// Шаблоны docker inspect заглушка не исполняет: настоящий docker проверяется только на стенде.
+// Шаблоны docker inspect заглушка не исполняет: настоящий docker здесь не проверяется.
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

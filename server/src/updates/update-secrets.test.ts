@@ -1,4 +1,4 @@
-// CR-30: секреты хуков обновления в фоне берутся из файла роли; без файла автообновление отказывается до любых изменений.
+// секреты хуков обновления в фоне берутся из файла роли; без файла автообновление отказывается до любых изменений.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

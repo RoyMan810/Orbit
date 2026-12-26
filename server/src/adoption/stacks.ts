@@ -1,6 +1,6 @@
-// Стеки Komodo принятых установок (ADR 0008): шаги плана, принятие и снятие с управления.
+// Стеки Komodo принятых установок: шаги плана, принятие и снятие с управления.
 // Главное требование: контейнеры администратора не перезапускаются. Поэтому здесь нет ни деплоя, ни записи файлов,
-// а стек перед удалением отвязывается от сервера: DeleteStack работающего стека сначала выполняет `compose down` (docs/m7/stand-results.md).
+// а стек перед удалением отвязывается от сервера: DeleteStack работающего стека сначала выполняет `compose down`.
 import { randomBytes } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import { runScript } from '../firewall/host.ts';
@@ -82,7 +82,7 @@ export function writeAdoptedEnv(db: Db, stack: string, set: Record<string, strin
   setSetting(db, ENV, JSON.stringify(set ? { ...rest, [stack]: { ...have, ...set } } : rest));
 }
 
-/** Что показать перед принятием (ТЗ 15, шаг 6): отличия, что остаётся вне управления, открытые порты. */
+/** Что показать перед принятием: отличия, что остаётся вне управления, открытые порты. */
 function discoveryWarnings(adopting: { server: string; project: string }[], all: AdoptedStack[], found: Record<string, DiscoveredServer>): string[] {
   return [...new Set(adopting.map((x) => x.server))].flatMap((server) => {
     const d = found[server];
@@ -254,7 +254,7 @@ export function adoptionSteps(input: PlanInput, want: RenderedStack[], applied: 
       warnings.push(`Стек ${w.name} займёт проект или каталог установки ${a.project}, которую Orbit раньше снял с управления (${a.run_directory} на сервере ${a.server}): если она ещё работает, её файлы и контейнеры будут заменены`);
     }
   }
-  // решение заказчика 24.12.2026: новую роль рядом с «Наблюдением» добавлять можно, но с явным предупреждением
+  // новую роль рядом с «Наблюдением» добавлять можно, но с явным предупреждением
   const placed = placedRoles(topology, registry);
   for (const w of want.filter((x) => !komodo.stacks[x.name])) {
     const m = registry.get(w.module)!;

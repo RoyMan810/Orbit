@@ -1,4 +1,4 @@
-// Настройки бэкапов (CR-29 п. 1, ADR 0007): ключ шифрования (создать или заменить, показ один раз) и сообщение об успехе.
+// Настройки бэкапов: ключ шифрования (создать или заменить, показ один раз) и сообщение об успехе.
 import type { FastifyInstance } from 'fastify';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
@@ -11,7 +11,7 @@ export const KEY_MISMATCH = { error: 'key_mismatch', message: 'Этот ключ
 
 export function registerBackupSettings(app: FastifyInstance, config: Pick<Config, 'secretsDir'>, db: Db) {
   app.get('/api/settings/backup', async () => ({
-    // без обоих ключей (в том числе с единственным ключом до CR-55) ключа нет: интерфейс предлагает создать
+    // без обоих ключей (в том числе с единственным ключом прежней схемы) ключа нет: интерфейс предлагает создать
     age_public: hasKey(db) ? getSetting(db, 'backup.age_public') : null,
     age_created_at: hasKey(db) ? getSetting(db, 'backup.age_created_at') : null,
     notify_success: getSetting(db, 'backup.notify_success') === '1',
@@ -20,7 +20,7 @@ export function registerBackupSettings(app: FastifyInstance, config: Pick<Config
   // Приватный главный ключ возвращается только этим ответом. Действовать пара начнёт после confirm, поэтому создание ничего не заменяет.
   app.post('/api/settings/backup-key', async (request, reply) => {
     try {
-      // previous: ключ уже был (в том числе единственный до CR-55), он нужен для старых копий
+      // previous: ключ уже был (в том числе единственный прежней схемы), он нужен для старых копий
       const previous = !!getSetting(db, 'backup.age_public');
       const key = await createCandidate(db, config.secretsDir);
       return { privateKey: key.privateKey, publicKey: key.publicKey, previous, filename: 'age-key.txt' };

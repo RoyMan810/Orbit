@@ -1,9 +1,9 @@
-// Обновление контроллера (ТЗ 13, A13, A18; ADR 0007): Komodo Core и periphery контроллера, затем Orbit; periphery серверов отдельным шагом.
+// Обновление контроллера: Komodo Core и periphery контроллера, затем Orbit; periphery серверов отдельным шагом.
 // Orbit не переживает собственный перезапуск, поэтому работу делает скрипт controller-upgrade.sh отдельным юнитом systemd на хосте
 // (как controller-restore.ts: запуск через терминал Komodo и nsenter, итог result.json, чтение итога Orbit при старте).
 // Gatus и ingress контроллера сюда не входят: они обновляются процедурой модуля (updates.sources, module-update.ts) с копией контроллера
 // перед обновлением. Образы пробы и бэкапа задаёт релиз Orbit: обычный план.
-// Orbit обновляется из подписанного релиза (образ по digest, orbit-release.ts) или из файла образа; compose и скрипт берутся из НОВОГО образа (ADR 0009).
+// Orbit обновляется из подписанного релиза (образ по digest, orbit-release.ts) или из файла образа; compose и скрипт берутся из НОВОГО образа.
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
@@ -97,7 +97,7 @@ export interface ControllerDeps extends BackupDeps {
 const upgradeDir = (c: Pick<Config, 'dataDir'>) => join(c.dataDir, UPGRADE_SUBDIR);
 const imagesDir = (c: Pick<Config, 'dataDir'>) => join(c.dataDir, IMAGES_SUBDIR);
 
-// ---------------------------------------------------------------- образы Orbit (загрузка файлом, CR-29 п. 3)
+// ---------------------------------------------------------------- образы Orbit (загрузка файлом)
 export interface OrbitImage {
   id: string; tag: string; image_id: string; bytes: number; loaded_at: string;
   /** Из package.json внутри образа, а не из тега. */
@@ -245,7 +245,7 @@ export async function uploadOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
     loading = locked = true;
     if (readImages(d.db).some((i) => i.tag === tag)) throw new BackupError(`Образ с тегом ${tag} уже загружен: сначала удалите его из списка`);
     // тот же тег, что у работающего образа: docker load перетёр бы его, прежний образ остался бы без тега и откат стал бы невозможен
-    // работающий образ читается из контейнера orbit (старая установка без ORBIT_IMAGE в окружении тоже защищена); не проверено на стенде: метки compose
+    // работающий образ читается из контейнера orbit (старая установка без ORBIT_IMAGE в окружении тоже защищена); не проверено: метки compose
     const probe = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(RUNNING_PROBE, true), 'orbit-image-load', 60_000).catch(() => null);
     const seen = probe?.exitCode === 0 ? /ORBIT_RUNNING=(\S+) (sha256:[0-9a-f]{64})/.exec(probe.lines.join('\n')) : null;
     const running = seen?.[1] ?? d.config.orbitImage ?? null;
@@ -491,7 +491,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил, версия Core неизвестна: ${msg(e)}`);
     }
     if (from === tag) throw new ControllerRefusal('same_version', `Core уже версии ${tag}.`);
-    // откат Komodo на младший патч официально не подтверждён (решение заказчика 23.12.2026)
+    // откат Komodo на младший патч официально не подтверждён
     if (isOlder(tag, from)) throw new ControllerRefusal('downgrade', `Core версии ${from}: вернуться на более раннюю ${tag} нельзя.`);
     // дамп и откат БД идут утилитой km версии работающего Core (from), а не новой
     let kmImage: string;
@@ -501,7 +501,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
       throw new ControllerRefusal('compat_unknown', msg(e));
     }
     const verified = isKomodoVerified(tag);
-    // другая minor (например 2.4: меняет шифрование БД и ключей, ADR 0007) не подтверждается флагом: только после проверки на стенде и записи в compat.yaml
+    // другая minor (например 2.4: меняет шифрование БД и ключей) не подтверждается флагом: только после проверки и записи в compat.yaml
     if (!verified && !isKomodoSameMinor(tag)) throw new ControllerRefusal('incompatible', `Версия Komodo ${tag} несовместима: её minor отличается от проверенных в installer/compat.yaml, подтвердить установку нельзя.`);
     if (!verified && !req.confirm_unverified) throw new ControllerRefusal('unverified', `Версия Komodo ${tag} не проверена Orbit (нет в installer/compat.yaml). Для установки нужен confirm_unverified.`);
     const c = loadControllerCompat().sources.komodo.images;
@@ -707,7 +707,7 @@ export function startUpgradeWatcher(db: Db, config: Pick<Config, 'dataDir'>, log
 export interface ServerOutcome { server: string; state: 'updated' | 'current' | 'skipped' | 'failed' | 'unknown'; detail?: string }
 let serversRunning = false;
 
-/** Официальный скрипт установки periphery нужной версии (docs/m6/research-komodo.md, раздел 3; на стенде не проверено). */
+/** Официальный скрипт установки periphery нужной версии (не проверено). */
 export const peripheryCommand = (tag: string) =>
   `S=; [ "$(id -u)" = 0 ] || S=sudo; curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py | $S python3 - --version v${tag}`;
 

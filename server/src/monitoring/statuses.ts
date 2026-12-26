@@ -1,4 +1,4 @@
-// Чтение statuses Gatus точки через терминал Komodo (ADR 0006, «Сверка») и кэш последних ответов.
+// Чтение statuses Gatus точки через терминал Komodo и кэш последних ответов.
 import type { KomodoClient } from '../komodo/client.ts';
 import { resolvePort, type ModuleRegistry } from '../modules/registry.ts';
 import type { Topology } from '../topology/types.ts';
@@ -12,7 +12,7 @@ export interface GatusResult {
 }
 export interface GatusEndpointStatus { key: string; name?: string; results?: GatusResult[] }
 
-/** Свой терминал на сервер: параллельный вызов в терминал firewall/ingress оборвал бы их команду (стенд U11). */
+/** Свой терминал на сервер: параллельный вызов в терминал firewall/ingress оборвал бы их команду. */
 export const MONITOR_TERMINAL = 'orbit-monitor';
 const BEGIN = 'ORBIT_STATUSES_BEGIN';
 const END = 'ORBIT_STATUSES_END';
@@ -28,7 +28,7 @@ export function gatusPort(t: Topology, server: string, registry: ModuleRegistry)
   return resolvePort({ config_key: m.monitoring!.web_port_key ?? 'gatus_port', default: 8081 }, rc, t.modules[m.id]?.config);
 }
 
-/** Скрипт чтения. pageSize: результатов на endpoint (по умолчанию в Gatus 50), хватает для порогов; не проверено на стенде. */
+/** Скрипт чтения. pageSize: результатов на endpoint (по умолчанию в Gatus 50), хватает для порогов; не проверено. */
 export const statusesScript = (port: number): string =>
   `echo ${BEGIN}\ncurl -fs --max-time 10 'http://127.0.0.1:${port}/api/v1/endpoints/statuses?pageSize=20' || exit 1\necho\necho ${END}\n`;
 

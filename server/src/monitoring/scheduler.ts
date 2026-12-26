@@ -1,4 +1,4 @@
-// Планировщик мониторинга (ADR 0006, «Сверка»): раз в monitoring.interval_seconds и при старте
+// Планировщик мониторинга: раз в monitoring.interval_seconds и при старте
 // (а) statuses Gatus каждой точки -> reconcileGatus, (б) ListAlerts + ListStacks -> reconcileKomodo,
 // (в) хук checks модулей -> сигналы Orbit, (г) tick (окна, уведомления). Недоступный источник даёт «неизвестно», а не «ок».
 import { readFile } from 'node:fs/promises';

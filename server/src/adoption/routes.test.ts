@@ -1,4 +1,4 @@
-// Маршруты мастера принятия с настоящими модулями: вывод скрипта чтения со стенда -> записи топологии -> черновик -> план.
+// Маршруты мастера принятия с настоящими модулями: записанный вывод скрипта чтения -> записи топологии -> черновик -> план.
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

@@ -57,7 +57,7 @@ describe('golden', () => {
     });
   }
 
-  it('шаблоны одни, T1 и T2 различаются только адресами', () => {
+  it('шаблоны одни, топологии из одного и двух серверов различаются только адресами', () => {
     const t1 = file(singleServer(), 'main', 'test-sub', 'docker-compose.yml');
     const t2 = file(twoServers(), 'sub', 'test-sub', 'docker-compose.yml');
     expect(t1).not.toBe(t2);

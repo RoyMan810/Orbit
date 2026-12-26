@@ -1,4 +1,4 @@
-// Отправка экспорта в Git (CR-43, ADR 0009): настройки, состояние, фоновый цикл. Очереди нет: сравнивается номер
+// Отправка экспорта в Git: настройки, состояние, фоновый цикл. Очереди нет: сравнивается номер
 // последней ревизии с отправленным, поэтому накопившиеся ревизии уходят одним коммитом.
 import { existsSync, rmSync } from 'node:fs';
 import { publicKeys } from '../backup/key.ts';
@@ -253,7 +253,7 @@ export function createExport(d: ExportDeps) {
     });
   }
 
-  /** Файлы настроенной ветки для импорта (CR-44); вызывать под lock. */
+  /** Файлы настроенной ветки для импорта; вызывать под lock. */
   async function readBranch(names: string[], maxBytes: number): Promise<(string | null)[]> {
     const c = readConfig();
     const missing = blocker(c);

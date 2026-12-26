@@ -1,4 +1,4 @@
-// API экспорта в Git (CR-43). Все маршруты под /api/*: нужна сессия администратора, изменяющие проверяются по Origin.
+// API экспорта в Git. Все маршруты под /api/*: нужна сессия администратора, изменяющие проверяются по Origin.
 // Ответ большинства маршрутов это состояние (GET /api/export):
 //   { status: off|no_key|no_host_key|not_confirmed|hold|occupied|public|error|unknown|waiting_apply|pending|ok,
 //     address, branch, private_confirmed, public_key|null, host_key|null: {type, fingerprint}, host_key_pending|null,

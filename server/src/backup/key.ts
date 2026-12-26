@@ -1,8 +1,8 @@
-// Ключ шифрования бэкапов (ADR 0007, CR-29 п. 1): X25519 через typage (npm age-encryption, версия закреплена).
-// Ключей два (CR-55, ТЗ 14.1). Главный показывается администратору один раз, его закрытая часть в Orbit не сохраняется.
+// Ключ шифрования бэкапов: X25519 через typage (npm age-encryption, версия закреплена).
+// Ключей два. Главный показывается администратору один раз, его закрытая часть в Orbit не сохраняется.
 // Служебный лежит в secrets/backup-service.key (600) для проверки и восстановления; прежние служебные остаются как backup-service.key.<UTC>.
 // Новая пара действует только после подтверждения, что главный ключ сохранён; до этого она кандидат (backup-service.key.next и pending).
-// Файлы backup-age.key* (единственный ключ до CR-55) не читаются и не меняются: тот ключ открывал и копии контроллера.
+// Файлы backup-age.key* (единственный ключ прежней схемы) не читаются и не меняются: тот ключ открывал и копии контроллера.
 // Копии сервисов шифруются на оба, копия контроллера только на главный. В SQLite, журнал и логи идут только публичные части.
 import { constants } from 'node:fs';
 import { chmod, copyFile, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -157,7 +157,7 @@ export function confirmKey(db: Db, secretsDir: string, publicKey: string, now: (
   });
 }
 
-/** Публичные части обоих ключей; null, если известны не обе (в том числе единственный ключ до CR-55). */
+/** Публичные части обоих ключей; null, если известны не обе (в том числе единственный ключ прежней схемы). */
 export function publicKeys(db: Db): { main: string; service: string } | null {
   const main = getSetting(db, 'backup.age_public');
   const service = getSetting(db, SERVICE_PUBLIC);

@@ -1,4 +1,4 @@
--- Копии бэкапов (ADR 0007). Процедуры бэкапа, восстановления и обновлений пишутся в общую таблицу procedures (журнал).
+-- Копии бэкапов. Процедуры бэкапа, восстановления и обновлений пишутся в общую таблицу procedures (журнал).
 CREATE TABLE backups (
   id              INTEGER PRIMARY KEY AUTOINCREMENT,
   server          TEXT NOT NULL,

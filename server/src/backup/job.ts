@@ -1,4 +1,4 @@
-// Сборка задания бэкапа (ADR 0007, modules/backup/job.schema.json) и команды терминала для сервера.
+// Сборка задания бэкапа (modules/backup/job.schema.json) и команды терминала для сервера.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ValidateFunction } from 'ajv';
@@ -48,7 +48,7 @@ export interface BackupJob {
   stop?: string[];
   /** restore: остановленные контейнеры не запускать (их поднимет выкатка стека, откат обновления). */
   no_start?: boolean;
-  /** Только задание контроллера (задача T4): команды до архивации. Модули сюда ничего не кладут. */
+  /** Только задание контроллера: команды до архивации. Модули сюда ничего не кладут. */
   pre?: string[];
   telegram: { enabled: boolean; chat_id?: string; thread_id?: number };
   /** verify, restore: одноразовая ссылка на ключ age. put, get: ссылка переноса копии. */
@@ -158,7 +158,7 @@ export function buildJob(db: Db, t: Topology, registry: ModuleRegistry, server: 
   return { job, mounts, runDirectory: own.role.stack.run_directory, project: own.role.stack.project_name, localDir, expect, onController: !!t.servers.find((s) => s.id === server)?.roles.includes('controller') };
 }
 
-/** Полная команда терминала. Без пайпа после неё: код выхода должен дойти до маркера Komodo (стенд S1). */
+/** Полная команда терминала. Без пайпа после неё: код выхода должен дойти до маркера Komodo. */
 export function backupCommand(b: BuiltBackup): string {
   const v = b.mounts.map((m) => `-v ${q(m)}`).join(' ');
   const payload = Buffer.from(JSON.stringify(b.job), 'utf8').toString('base64');

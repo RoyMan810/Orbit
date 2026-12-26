@@ -1,4 +1,4 @@
-// Ротация секретов (CR-48): порядок «создать, проверить, переключить, отозвать», сбои, повтор, принятая установка, без значений.
+// Ротация секретов: порядок «создать, проверить, переключить, отозвать», сбои, повтор, принятая установка, без значений.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

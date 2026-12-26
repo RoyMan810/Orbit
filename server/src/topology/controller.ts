@@ -1,4 +1,4 @@
-// Топология контроллера: Orbit, Komodo, их ingress nginx (модуль ingress-nginx) и Gatus контроллера (модуль monitoring-gatus) (ТЗ 4.1, CR-28 п. 8).
+// Топология контроллера: Orbit, Komodo, их ingress nginx (модуль ingress-nginx) и Gatus контроллера (модуль monitoring-gatus).
 // Одна функция для CLI установщика и для черновика Orbit, чтобы файлы совпадали байт в байт.
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';

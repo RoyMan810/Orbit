@@ -1,4 +1,4 @@
-// Секреты ролей для хука checks в фоне (CR-28 п. 1): служебный пользователь Komodo видит секретные Variables маской,
+// Секреты ролей для хука checks в фоне: служебный пользователь Komodo видит секретные Variables маской,
 // поэтому при применении (сессия администратора) Orbit кладёт их в каталог секретов контроллера: roles/<сервер>.<модуль>.<роль>.json, 600.
 // В файл попадают только секреты, объявленные у роли в checks_secrets. Не в SQLite, не в журнал, не в лог, не в план.
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -28,7 +28,7 @@ export async function readRoleSecrets(secretsDir: string, server: string, module
   try {
     const v = JSON.parse(text) as unknown;
     if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
-    // файл роли общий для checks и обновления (CR-30): каждый хук видит только свои объявленные ключи
+    // файл роли общий для checks и обновления: каждый хук видит только свои объявленные ключи
     return only ? (Object.fromEntries(Object.entries(v).filter(([k]) => only.includes(k))) as Record<string, string>) : (v as Record<string, string>);
   } catch {
     return null;
@@ -77,7 +77,7 @@ export async function writeSecretJson(path: string, value: unknown): Promise<voi
   await rename(tmp, path);
 }
 
-/** Роли топологии, которым нужен файл: со стеком и хуком checks или с update_secrets (CR-30). В файл идёт объединение checks_secrets и update_secrets. */
+/** Роли топологии, которым нужен файл: со стеком и хуком checks или с update_secrets. В файл идёт объединение checks_secrets и update_secrets. */
 function wanted(registry: ModuleRegistry, topology: Topology) {
   return placedRoles(topology, registry)
     .filter((p) => p.moduleId && p.role.stack && (registry.get(p.moduleId)?.hooks?.checks || p.role.update_secrets?.length))
@@ -165,7 +165,7 @@ export async function collectRoleSecrets(d: { db: Db; client: Pick<StackApi, 'li
 }
 
 /**
- * Перевыпуск ключа потребителя после восстановления копии панели (A13): фон только ставит пометку, Variable пишет сеанс администратора.
+ * Перевыпуск ключа потребителя после восстановления копии панели: фон только ставит пометку, Variable пишет сеанс администратора.
  * grant: план ставит шаг grant, как будто Variable нет; deploy: ключ уже в Variable, осталось перезапустить потребителей.
  * Пометка снимается, когда деплой стеков всех потребителей Variable прошёл успешно.
  */
@@ -173,7 +173,7 @@ export interface Regrant {
   variable: string;
   /** revoke: потребители передеплоены на новый ключ, осталось отозвать прежний (только при rotate). */
   phase: 'grant' | 'deploy' | 'revoke';
-  /** Перевыпуск кнопкой (CR-48): id выпуска. Прежний ключ живёт, пока потребители не проверены на новом. */
+  /** Перевыпуск кнопкой: id выпуска. Прежний ключ живёт, пока потребители не проверены на новом. */
   rotate?: string;
 }
 const REGRANT = 'roles.regrant';

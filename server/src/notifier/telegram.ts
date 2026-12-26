@@ -1,4 +1,4 @@
-// Клиент Telegram Bot API (ТЗ 12.2). Токен в URL: он вырезается из любого текста ошибки и никогда не логируется.
+// Клиент Telegram Bot API. Токен в URL: он вырезается из любого текста ошибки и никогда не логируется.
 export interface TelegramFetch {
   (url: string, init: RequestInit): Promise<Response>;
 }

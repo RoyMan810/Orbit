@@ -122,7 +122,7 @@ describe('проверка архива контроллера', () => {
 
 describe('счётчики km', () => {
   it.each([
-    ['реальная строка Backed up (стенд 2.3.4)', ['2026-12-17T16:46:45.976576Z  INFO [Server]: Backed up 6 items'], [{ name: 'Server', count: 6 }], 0],
+    ['реальная строка Backed up (Komodo 2.3.4)', ['2026-12-17T16:46:45.976576Z  INFO [Server]: Backed up 6 items'], [{ name: 'Server', count: 6 }], 0],
     ['реальная строка Restored, ANSI снят', ['\x1b[32m2026-12-17T16:47:04.178162Z\x1b[0m  INFO [Stack]: Restored 3 items'], [{ name: 'Stack', count: 3 }], 0],
     ['имя после числа (запасной вид)', ['Restored 1 item [X]'], [{ name: 'X', count: 1 }], 0],
     ['шум без счётчиков', ['INFO Backing up to "/backups/x"...', 'Finished restoring database ✅', 'No backups to prune'], [], 0],

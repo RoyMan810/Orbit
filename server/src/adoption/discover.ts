@@ -1,4 +1,4 @@
-// Обнаружение существующей установки (ADR 0008, ТЗ 15): скрипт read.sh на сервере, разбор, хуки discover модулей, итог по проектам.
+// Обнаружение существующей установки: скрипт read.sh на сервере, разбор, хуки discover модулей, итог по проектам.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { firewallProvider, runScript } from '../firewall/host.ts';

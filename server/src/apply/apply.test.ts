@@ -179,7 +179,7 @@ describe('недоступный сервер и applied', () => {
   });
 });
 
-describe('K12: агент переподключается к Core', () => {
+describe('агент переподключается к Core', () => {
   const step: Step = { id: 'x:stack.remove', server: 'main', stack: 'x', kind: 'stack.remove', summary: 'remove', restarts: [], dangerous: true };
   const refused = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Cannot send command when Server is unreachable or disabled' }] } as never);
   it('отклонённая команда повторяется', async () => {
@@ -202,7 +202,7 @@ describe('K12: агент переподключается к Core', () => {
   });
 });
 
-describe('K10: агент не ответил Core вовремя', () => {
+describe('агент не ответил Core вовремя', () => {
   const step: Step = { id: 'x:stack.deploy', server: 'main', stack: 'x', kind: 'stack.deploy', summary: 'deploy', restarts: [], dangerous: false };
   const late = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Timed out waiting for message.' }] } as never);
   it('деплой повторяется и завершается успехом', async () => {

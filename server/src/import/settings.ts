@@ -1,4 +1,4 @@
-// Настройки из settings.yaml (CR-44): различия и их применение отдельным подтверждённым запросом до плана.
+// Настройки из settings.yaml: различия и их применение отдельным подтверждённым запросом до плана.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Db } from '../db/index.ts';

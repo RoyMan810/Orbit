@@ -180,7 +180,7 @@ describe('защита /api/*', () => {
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
   });
 
-  it('Komodo перезапускается (getUser бросает): запрос не проходит, но сессия остаётся (аудит п. 10)', async () => {
+  it('Komodo перезапускается (getUser бросает): запрос не проходит, но сессия остаётся', async () => {
     const cookies = await session();
     vi.advanceTimersByTime(31_000);
     komodo.getUser.mockRejectedValueOnce(new KomodoError('/user', 502, 'Bad Gateway'));

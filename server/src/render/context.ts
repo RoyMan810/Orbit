@@ -25,7 +25,7 @@ export interface IngressSite {
   module: string;
   /** Адреса, которым разрешён доступ (allow/deny); null: без ограничения в nginx. */
   allow: string[] | null;
-  /** Сайт контроллера (ТЗ 17): шаблон обязан закрыть его `deny all` даже при пустом allow. */
+  /** Сайт контроллера: шаблон обязан закрыть его `deny all` даже при пустом allow. */
   restricted: boolean;
   /** Маршруты по путям из expose.routes (длинные пути раньше); пусто, если их нет. */
   routes: { path: string; upstream: string; strip_prefix: boolean }[];
@@ -62,7 +62,7 @@ export interface RenderContext {
   admin_allow_from: string[];
   /** Адреса всех серверов топологии (id -> адрес или null): хукам нужен адрес сервера-источника и выхода связи. */
   server_addresses: Record<string, string | null>;
-  /** Связи топологии как есть (хук firewall читает каскады, ТЗ 8.5). */
+  /** Связи топологии как есть (хук firewall читает каскады). */
   links: TopologyLink[];
 }
 
@@ -82,7 +82,7 @@ export function variableName(moduleId: string, secret: string): string {
 }
 
 /**
- * Данные принятой роли: контейнеры, БД и пути найдены на сервере (ADR 0008), из манифеста берётся только их состав.
+ * Данные принятой роли: контейнеры, БД и пути найдены на сервере, из манифеста берётся только их состав.
  * undefined: БД или тома роли не определены; копия без них выглядела бы полной, поэтому роль не бэкапится совсем.
  * shortcut: одна БД на роль и без томов Docker, как у remnawave и bedolaga; расширить, когда появится модуль с ними.
  */
@@ -123,7 +123,7 @@ export const missingDataWarnings = (t: Topology, registry: ModuleRegistry): stri
 /** Порядок ключей в параметрах формы ничего не значит: иначе экспорт (ключи отсортированы) и импорт меняли бы файлы и команды стеков. */
 const sortKeys = <T>(x: T): T => (Array.isArray(x) ? x.map(sortKeys) : x && typeof x === 'object' ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, sortKeys(v)])) : x) as T;
 
-/** Роль данных для бэкапа: непустой раздел backup в манифесте роли (ADR 0007). */
+/** Роль данных для бэкапа: непустой раздел backup в манифесте роли. */
 const hasBackupData = (r: RoleSpec | undefined) => !!r?.backup && !!(r.backup.postgres?.length || r.backup.volumes?.length || r.backup.files?.length);
 
 /** У сервера есть роль включённого модуля с данными для бэкапа сервисов (scope svc). */
@@ -169,7 +169,7 @@ export function placedRoles(t: Topology, registry: ModuleRegistry): PlacedRole[]
   return out;
 }
 
-/** CR-22: требования роли с `secret` (роли и модуля): значение секрета потребителя выдаёт хук grant поставщика. */
+/** Требования роли с `secret` (роли и модуля): значение секрета потребителя выдаёт хук grant поставщика. */
 export function grantNeeds(registry: ModuleRegistry, moduleId: string, role: RoleSpec): { capability: string; secret: string; scopes: string[] }[] {
   const out: { capability: string; secret: string; scopes: string[] }[] = [];
   for (const r of [...(role.requires ?? []), ...(registry.get(moduleId)?.requires ?? [])]) {
@@ -195,7 +195,7 @@ export function capabilityProvider(placed: PlacedRole[], registry: ModuleRegistr
   );
 }
 
-/** ТЗ 17: allow-список сайтов контроллера: адреса администратора и IP серверов топологии (имена хостов пропускаются), без дублей. */
+/** Allow-список сайтов контроллера: адреса администратора и IP серверов топологии (имена хостов пропускаются), без дублей. */
 export function controllerAllow(t: Topology): string[] {
   return [...new Set([...t.firewall.admin_allow_from, ...t.servers.flatMap((s) => (s.address && isIP(s.address) ? [s.address] : []))])];
 }
@@ -261,7 +261,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
       for (const e of asList(p.role.expose)) {
         const domain = e.domain_key ? domains[e.domain_key] : undefined;
         if (!e.domain_key || !domain) continue;
-        // ТЗ 17: интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
+        // интерфейсы контроллера (Orbit, Komodo) только с адресов администратора
         const restricted = p.moduleId === null || !!e.admin_only;
         const allow = restricted ? controllerAllow(topology) : null;
         const routes = (e.routes ?? []).flatMap((r) => {

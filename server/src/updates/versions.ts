@@ -1,6 +1,6 @@
-// Проверка новых версий образов модулей (ТЗ 13): GitHub Releases задают последний тег, HEAD манифеста в реестре даёт его digest.
+// Проверка новых версий образов модулей: GitHub Releases задают последний тег, HEAD манифеста в реестре даёт его digest.
 // Формы запросов по документации GitHub REST (releases/latest) и Docker Registry HTTP API v2; живым реестрам и GitHub из Orbit
-// ещё не предъявлялись (TODO: сверить на стенде при первой проверке). Источники объявляет манифест модуля (updates.sources).
+// ещё не предъявлялись. Источники объявляет манифест модуля (updates.sources).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';

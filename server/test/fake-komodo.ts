@@ -1,11 +1,11 @@
-// Состояние Komodo в памяти для тестов плана и применения: повторяет формы ответов, проверенные на стенде M2.
+// Состояние Komodo в памяти для тестов плана и применения: повторяет формы ответов Komodo 2.3.4.
 import { vi } from 'vitest';
 import { KomodoError, UpdateFailedError } from '../src/komodo/client.ts';
 
 interface FakeStack {
   config: Record<string, unknown>;
   files: Map<string, string>;
-  /** Файлы на момент последнего деплоя; null: стек не деплоили (как info.deployed_contents на стенде). */
+  /** Файлы на момент последнего деплоя; null: стек не деплоили (как info.deployed_contents). */
   deployed?: Map<string, string> | null;
   /** Проект compose запущен вне Komodo (принятая установка): ListStacks отдаёт state running. */
   running?: boolean;
@@ -40,7 +40,7 @@ export function fakeKomodo() {
       },
     })),
     createStack: rec('createStack', (name: string, config: object) => {
-      // Komodo хранит environment с переводом строки в конце (стенд M2)
+      // Komodo хранит environment с переводом строки в конце
       stacks.set(name, { config: { ...config, environment: `${(config as { environment: string }).environment}\n` }, files: new Map() });
     }),
     updateStack: rec('updateStack', (id: string, config: object) => {

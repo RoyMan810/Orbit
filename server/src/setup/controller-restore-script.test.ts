@@ -78,7 +78,7 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
 
   it('синтаксис bash -n', () => expect(spawnSync('bash', ['-n', posix(SCRIPT)]).status).toBe(0));
 
-  it('успех: девять шагов по порядку S4, данные возвращены, итог ok', () => {
+  it('успех: девять шагов по порядку, данные возвращены, итог ok', () => {
     const { r, result, log } = run();
     expect(r.status, r.stderr).toBe(0);
     expect(result).toMatchObject({ state: 'ok', error: null });
@@ -88,7 +88,7 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     expect(order.every((i) => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(log).toContain('-v ' + posix(join(work, 'backup/km')) + ':/backups:ro');
-    expect(log).toContain('KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017'); // цель restore, не KOMODO_DATABASE_* (стенд A12)
+    expect(log).toContain('KOMODO_CLI_DATABASE_TARGET_ADDRESS=ferretdb:27017'); // цель restore, не KOMODO_DATABASE_*
     expect(log).toContain('orbit-ingress down'); // nginx установщика снят до запуска восстановленного
     expect(log).toContain('-p orbit-ingress-caddy up -d');
     expect(log).toContain('-p orbit-gatus up -d');

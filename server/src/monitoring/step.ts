@@ -1,4 +1,4 @@
-// Шаги плана мониторинга (ADR 0006): секреты приёмников и целей пробы, alerter Komodo; запись каталога checks после применения.
+// Шаги плана мониторинга: секреты приёмников и целей пробы, alerter Komodo; запись каталога checks после применения.
 import { createHash, randomBytes } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import type { StackApi } from '../komodo/client.ts';

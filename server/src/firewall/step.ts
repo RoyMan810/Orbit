@@ -1,4 +1,4 @@
-// Шаг плана firewall.apply одного сервера (ADR 0005): что добавить, что удалить, опасность, проверка значений до шаблона.
+// Шаг плана firewall.apply одного сервера: что добавить, что удалить, опасность, проверка значений до шаблона.
 import { isIP } from 'node:net';
 import type { PortOrRange } from '../hooks/runner.ts';
 import type { Step } from '../plan/plan.ts';
@@ -49,7 +49,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
   const partial = !!f.skip;
   if (partial && !(s.enabled && s.defaults?.incoming === 'deny')) return { warnings: [`шаг файрвола сервера ${server} пропущен: ${f.skip}`] };
   const warnings: string[] = partial ? [`файрвол сервера ${server}: ${f.skip}. Известны не все правила: план может только добавить их, ничего не удаляя; после применения постройте план ещё раз`] : [];
-  // ТЗ 11, CR-52: с FORWARD DROP от UFW контейнеры теряют выход в сеть (стенд M8, E6)
+  // с FORWARD DROP от UFW контейнеры теряют выход в сеть
   // Docker дописывает суффикс (nftables+firewalld)
   if (s.docker?.backend?.startsWith('nftables')) return { warnings, refused: `Docker на сервере ${server} работает с бэкендом nftables: при включённом UFW контейнеры теряют выход в сеть. Уберите "firewall-backend": "nftables" из /etc/docker/daemon.json, перезагрузите сервер и постройте план заново, либо выключите управление файрволом этого сервера` };
   if (s.rollback_armed) return { warnings: [`на сервере ${server} взведён откат UFW; дождитесь его (до 2 мин) и постройте план заново`] };

@@ -1,4 +1,4 @@
-// Закрепление, обновление и откат принятых ролей. Сервер подделан по записанному выводу стенда:
+// Закрепление, обновление и откат принятых ролей. Сервер подделан по записанному выводу сервера:
 // деплой применяет файл закрепления, как compose, остальное (манифесты, хуки discover, разбор) настоящее.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

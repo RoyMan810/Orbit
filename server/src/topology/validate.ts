@@ -62,7 +62,7 @@ function schemaIssues(t: unknown): Issue[] {
   });
 }
 
-/** Чистая проверка топологии по объявлениям модулей (ТЗ 6, R1-R7). Без БД и сети. */
+/** Чистая проверка топологии по объявлениям модулей (R1-R7). Без БД и сети. */
 const SYSTEM_DIR = /^\/(?:(?:bin|boot|dev|etc|home|lib\w*|media|mnt|opt|proc|root|run|sbin|srv|sys|tmp|usr|var)\/)?$/;
 
 export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[] {
@@ -86,7 +86,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   const bySi: Placed[][] = t.servers.map(() => []);
   const seenIds = new Set<string>();
 
-  // обязательные поля нужны, чтобы развернуть роль; принятую роль администратор развернул сам (стенд M7)
+  // обязательные поля нужны, чтобы развернуть роль; принятую роль администратор развернул сам
   const notRequired = (e: { keyword: string }) => e.keyword !== 'required' && e.keyword !== 'if';
   const onlyAdopted = (id: string) => {
     const own = t.servers.flatMap((s) => s.roles.filter((r) => registry.roleOwner(r)?.module.id === id).map((r) => isAdopted(s, r)));
@@ -264,7 +264,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
           : 'Смените порт одной из ролей (для каскада: bridge_port) или вынесите одну из них на другой сервер.';
         add('R5', `servers[${si}].roles`, `Порт ${key} на сервере "${s.id}" занимают сразу роли ${owners}.`, hint);
       } else if (external && key === '443/tcp' && t.links.some((l) => users[0].role === `каскад ${l.id}`)) {
-        // CR-34: каскад приходит на 443 внешнего ingress, тот сам передаёт его Xray
+        // каскад приходит на 443 внешнего ingress, тот сам передаёт его Xray
         continue;
       } else if (WEB_PORTS.has(key) && users[0].role !== INGRESS_ROLE) {
         const knob = users[0].configKey ? ` (параметр ${knobPath(users[0], si)})` : '';
@@ -273,7 +273,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
   });
 
-  // ---- принятые установки (ADR 0008)
+  // ---- принятые установки
   t.servers.forEach((s, si) => {
     const roles = new Set<string>();
     const projects = new Set<string>();
@@ -316,7 +316,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     });
   });
 
-  // ---- роли, установленные готовыми файлами (CR-34)
+  // ---- роли, установленные готовыми файлами
   t.servers.forEach((s, si) => {
     const taken = new Set((s.adopted ?? []).flatMap((a) => Object.keys(a.roles)));
     s.adopted_static?.forEach((a, ai) => {
@@ -363,7 +363,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
   }
 
-  // ТЗ 17: сайты контроллера открыты только с адресов администратора; пустой список закрыл бы их для всех, а в шаблоне без этой проверки открыл бы
+  // сайты контроллера открыты только с адресов администратора; пустой список закрыл бы их для всех, а в шаблоне без этой проверки открыл бы
   if (t.servers.some((s) => s.roles.includes('controller')) && t.firewall.admin_allow_from.length === 0) {
     add('R6', 'firewall.admin_allow_from', 'Список адресов администратора пуст, а сайты Orbit и Komodo доступны только с них.', 'Укажите хотя бы один адрес или подсеть администратора (ТЗ 17).');
   }
@@ -395,7 +395,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     if (!seenIds.has(id)) add('R6', `firewall.per_server.${id}`, `Правила файрвола заданы для несуществующего сервера "${id}".`, 'Выберите сервер из списка серверов топологии или удалите запись.');
   }
 
-  // CR-25: сервер под управлением UFW
+  // сервер под управлением UFW
   t.servers.forEach((s) => {
     const fw = t.firewall.per_server?.[s.id];
     const path = `firewall.per_server.${s.id}`;
@@ -442,7 +442,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   const activeModules = new Set(placed.flatMap((p) => (p.moduleId ? [p.moduleId] : [])));
   for (const p of placed) for (const c of p.role.provides ?? []) provided.add(c.capability);
   for (const id of activeModules) for (const c of registry.get(id)?.provides ?? []) provided.add(c.capability);
-  // shortcut: сравниваются только имена возможностей, min-версии не проверяются; до M3, когда появится compat.yaml
+  // shortcut: сравниваются только имена возможностей, min-версии не проверяются; пока нет compat.yaml
   const needs: { cap: string; who: string; path: string }[] = [];
   for (const p of placed) {
     for (const r of p.role.requires ?? []) needs.push({ cap: r.capability, who: `роли "${p.name}"`, path: `servers[${p.si}].roles[${p.ri}]` });
@@ -461,7 +461,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
   }
 
-  // CR-22: секрет потребителя выдаёт хук grant поставщика; без хука значение взять негде
+  // секрет потребителя выдаёт хук grant поставщика; без хука значение взять негде
   const all = placedRoles(t, registry);
   const grantSeen = new Set<string>();
   for (const p of placed) {
@@ -475,7 +475,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
     }
   }
 
-  // ---- R8: точки наблюдения (ТЗ 6)
+  // ---- R8: точки наблюдения
   // пустой список: точки по умолчанию, серверы с ролью monitoring (как в движке инцидентов)
   const explicit = t.monitoring?.points ?? [];
   const points = explicit.length ? explicit : t.servers.filter((_, si) => bySi[si].some((p) => p.name === 'monitoring')).map((s) => s.id);

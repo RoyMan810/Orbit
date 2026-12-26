@@ -1,4 +1,4 @@
-// Восстановление контроллера из бэкапа через мастер (ТЗ 14.2, 16.1, A12; порядок проверен на стенде M6, S4 и S7).
+// Восстановление контроллера из бэкапа через мастер.
 // Orbit проверяет архив, строит план и по подтверждению запускает на хосте скрипт controller-restore.sh отдельным юнитом systemd.
 // Приватный ключ age живёт только в памяти процесса на время расшифровки: не в логах, не в журнале, не в файлах и не в ответах.
 // Расшифрованный архив содержит открытые секреты: каталог 700, файлы 600, удаляется в любом исходе.
@@ -64,7 +64,7 @@ export const restoreDir = (config: Pick<Config, 'dataDir'>) => join(config.dataD
 // ---------------------------------------------------------------- счётчики km
 export interface KmCount { name: string; count: number }
 /**
- * Строки km после снятия ANSI (стенд, komodo-cli 2.3.4): «2026-12-17T16:46:45Z  INFO [Server]: Backed up 6 items» и «… [Server]: Restored 6 items».
+ * Строки km после снятия ANSI (komodo-cli 2.3.4): «2026-12-17T16:46:45Z  INFO [Server]: Backed up 6 items» и «… [Server]: Restored 6 items».
  * Имя коллекции в скобках стоит перед числом; если скобок перед числом нет, берётся последняя скобка после. Строка с «Backed up»/«Restored»,
  * которую не удалось разобрать (нет числа или имени), попадает в unparsed: это предупреждение, а не сбой. Тот же разбор делает awk в
  * controller-restore.sh; общая таблица вариантов в тестах.
@@ -305,7 +305,7 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
   const now = new Date().toISOString();
   await w('result.json', JSON.stringify({ state: 'running', started: now, updated: now, steps: [], error: null, file: info.file } satisfies RestoreResult));
   await chmod(join(dir, 'result.json'), 0o644);
-  // отдельный юнит: переживает остановку Core, periphery и Orbit (стенд S7)
+  // отдельный юнит: переживает остановку Core, periphery и Orbit
   const script = [
     `systemctl is-active --quiet ${RESTORE_UNIT} && { echo "юнит ${RESTORE_UNIT} уже работает"; exit 0; }`,
     'set -e',
@@ -319,7 +319,7 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
   try {
     r = await client.executeTerminal(config.controller.serverName, hostCommand(script, true), 'orbit-restore', 60_000);
   } catch (e) {
-    // обрыв потока (fetch: TypeError): скрипт уже остановил Core, через который шёл ответ (стенд A12). result.json running уже лежит,
+    // обрыв потока (fetch: TypeError): скрипт уже остановил Core, через который шёл ответ. result.json running уже лежит,
     // исход решает сверка: юнит работает, пишет итог или исчез (finalizeRestore)
     if (e instanceof TypeError) return;
     throw e;
@@ -329,7 +329,7 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
 
 /**
  * Активен ли юнит восстановления на хосте (пауза перед перезапуском, activating, тоже работа): true/false или null, если узнать нельзя (терминал недоступен, исход неизвестен).
- * Тот же путь, что запуск (терминал агента + nsenter). Не проверено на стенде: вывод маркеров через nsenter в терминале Komodo.
+ * Тот же путь, что запуск (терминал агента + nsenter). Не проверено: вывод маркеров через nsenter в терминале Komodo.
  */
 export async function unitActive(client: TerminalClient, server: string): Promise<boolean | null> {
   try {

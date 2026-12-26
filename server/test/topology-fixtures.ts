@@ -4,7 +4,7 @@ import { emptyTopology, type Topology } from '../src/topology/types.ts';
 
 export const fixtureRegistry = () => loadModules(resolve(import.meta.dirname, 'fixtures/modules'));
 
-/** Топология T1 из фикстур: всё на одном сервере. */
+/** Топология из фикстур: всё на одном сервере. */
 export function singleServer(): Topology {
   return {
     ...emptyTopology(['198.51.100.7']),
@@ -16,7 +16,7 @@ export function singleServer(): Topology {
 
 const domains = { controller: 'orbit.example.com', komodo: 'komodo.example.com', panel: 'panel.example.com', subscription: 'sub.example.com' };
 
-/** T2: контроллер с панелью и отдельный сервер подписок. */
+/** Контроллер с панелью и отдельный сервер подписок. */
 export function twoServers(): Topology {
   return {
     ...emptyTopology(['198.51.100.7']),

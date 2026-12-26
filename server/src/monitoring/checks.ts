@@ -1,4 +1,4 @@
-// Рендер файлов checks ролей (ADR 0006, CR-28 п. 6): шаблон Handlebars -> YAML-список проверок Gatus.
+// Рендер файлов checks ролей: шаблон Handlebars -> YAML-список проверок Gatus.
 // Только рендер и разбор: сборку каталога Gatus, пороги и запись файлов делает другой код.
 import { join } from 'node:path';
 import { parse } from 'yaml';

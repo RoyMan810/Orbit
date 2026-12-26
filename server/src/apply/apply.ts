@@ -1,4 +1,4 @@
-// Применение плана (ТЗ 5): шаги по порядку, процедура журнала, ход выполнения в события.
+// Применение плана: шаги по порядку, процедура журнала, ход выполнения в события.
 import { request } from 'node:https';
 import { join, posix } from 'node:path';
 import type { Db } from '../db/index.ts';
@@ -50,11 +50,11 @@ export interface ApplyDeps {
   probeSite?: (address: string, domain: string) => Promise<boolean>;
   /** Ожидание подтверждения связи после применения UFW; подменяется в тестах. */
   firewallConfirm?: FirewallApplyDeps['confirm'];
-  /** Мониторинг (T6a): значения секретов целей пробы (только в памяти) и каталог проверок для записи после успеха. */
+  /** Мониторинг: значения секретов целей пробы (только в памяти) и каталог проверок для записи после успеха. */
   monitoring?: MonitoringInfo | null;
-  /** Каталог секретов контроллера: сюда пишутся секреты ролей для хука checks в фоне (CR-28 п. 1). */
+  /** Каталог секретов контроллера: сюда пишутся секреты ролей для хука checks в фоне. */
   secretsDir?: string;
-  /** Фон (автообновление, CR-30): секреты хуков берутся из файла роли в этом каталоге, а не из Variables Komodo (служебному пользователю они приходят маской). */
+  /** Фон (автообновление): секреты хуков берутся из файла роли в этом каталоге, а не из Variables Komodo (служебному пользователю они приходят маской). */
   roleSecretsDir?: string;
   /** false: applied не пишется и config.applied не отправляется (служебный прогон хуков, например после восстановления). По умолчанию true. */
   recordApplied?: boolean;
@@ -63,7 +63,7 @@ export interface ApplyDeps {
 /**
  * Сайт отвечает: любой HTTP-ответ по TLS с SNI домена (сертификат не проверяется, как curl -k).
  * Проверяет процесс Orbit, а не терминал Komodo: periphery по официальному compose в мостовой сети,
- * 127.0.0.1:443 хоста из неё недоступен (стенд M3).
+ * 127.0.0.1:443 хоста из неё недоступен.
  */
 export function probeSite(address: string, domain: string, timeoutMs = 10_000, port = 443): Promise<boolean> {
   return new Promise((resolve) => {
@@ -77,12 +77,12 @@ export function probeSite(address: string, domain: string, timeoutMs = 10_000, p
   });
 }
 
-/** Повторов операции со стеком, если агент не ответил Core вовремя (K10). */
+/** Повторов операции со стеком, если агент не ответил Core вовремя. */
 const LATE_RETRIES = 3;
 /** Скачивание образа нового ingress перед сменой: медленный канал и 5 попыток. */
 const PULL_TIMEOUT_MS = 30 * 60_000;
 
-/** Шаги, исход которых проверяется повторным планом (на стенде UpdateStack и DeleteStack применялись при ответе 504). */
+/** Шаги, исход которых проверяется повторным планом (UpdateStack и DeleteStack применяются и при ответе 504). */
 const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions', 'backup.token']);
 
 // до ~2 мин при интервале 3 с: ACME Caddy выпускает сертификат после старта, до выпуска рукопожатие не проходит
@@ -94,13 +94,13 @@ export function reloadCommand(d: { run_directory: string; project_name: string; 
   return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service!)} sh -c ${q(d.command!)}`;
 }
 
-/** K8: отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет». */
+/** Отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет». */
 const missingVariable = (e: unknown) => e instanceof KomodoError && e.body.includes('no variable found');
 
 /**
  * Секреты роли для хука: только объявленные в stack.secrets и hook_secrets; значения по getVariable от имени администратора.
- * background (CR-30): значения из файла роли, только update_secrets. Значение-маска Komodo хуку не отдаётся никогда.
- * fresh (сеанс администратора): ключи с пометкой rotated берутся из файла роли, Variable в Komodo ещё старая (токен после восстановления, A11).
+ * background: значения из файла роли, только update_secrets. Значение-маска Komodo хуку не отдаётся никогда.
+ * fresh (сеанс администратора): ключи с пометкой rotated берутся из файла роли, Variable в Komodo ещё старая (токен после восстановления).
  */
 export async function loadRoleSecrets(client: StackApi, registry: ModuleRegistry, moduleId: string, role: string, background?: { secretsDir: string; server: string }, fresh?: { db: Db; secretsDir: string }): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
@@ -142,7 +142,7 @@ function revokeWaits(db: Db, registry: ModuleRegistry, topology: Topology, varia
   return bad.length ? `проверка не пройдена: ${bad.join(', ')}` : null;
 }
 
-/** I8: имена стеков, созданных Orbit (drafts.orbit_stacks, JSON-массив): учёт сирот при частичном применении. */
+/** Имена стеков, созданных Orbit (drafts.orbit_stacks, JSON-массив): учёт сирот при частичном применении. */
 export function readOrbitStacks(db: Db): string[] {
   const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get('orbit_stacks') as { body: string } | undefined;
   return row ? (JSON.parse(row.body) as string[]) : [];
@@ -182,18 +182,18 @@ export async function saveVariable(client: StackApi, name: string, value: string
   else await client.createVariable({ name, value, is_secret: true });
 }
 
-/** Идёт применение черновика (/api/apply): обновление модуля в это время не начинается, и наоборот (аудит п. 1). */
+/** Идёт применение черновика (/api/apply): обновление модуля в это время не начинается, и наоборот. */
 export const applyLock = { running: false };
 
 export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | 'unknown'> {
   const { db, client, registry, plan } = d;
   const produced = new Map<string, string>(); // значения секретов от install, только в памяти
-  // I6: все значения секретов, известные процедуре; в тексты ошибок, события, журнал они не попадают
+  // все значения секретов, известные процедуре; в тексты ошибок, события, журнал они не попадают
   const known = new Set<string>();
   const scrub = (t: string) => [...known].reduce((acc, v) => (v ? acc.split(v).join('***') : acc), t);
   const emit = (e: ApplyEvent) =>
     d.emit(e.type === 'step' && e.message ? { ...e, message: scrub(e.message) } : e.type === 'done' && e.error ? { ...e, error: scrub(e.error) } : e);
-  // I1: записанные в этой процедуре файлы с прежним содержимым (null: файла не было)
+  // записанные в этой процедуре файлы с прежним содержимым (null: файла не было)
   const written: { stack: string; path: string; previous: string | null; contents: string }[] = [];
   let status: 'succeeded' | 'failed' | 'unknown' = 'succeeded';
   let error: string | undefined;
@@ -208,7 +208,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
   const restarted = new Set<string>();
 
   /**
-   * K10: Core ждёт сообщения агента около 10 с, а занятый сервер молчит дольше; операция при этом идёт и заканчивается.
+   * Core ждёт сообщения агента около 10 с, а занятый сервер молчит дольше; операция при этом идёт и заканчивается.
    * compose up, down и restart повторять безопасно: ждём и просим снова. После тайм-аута отказ повтора ничего не говорит о первом
    * запуске (Komodo мог ответить «занято»), поэтому исход неизвестен: иначе откат вернул бы старые файлы под работающим новым стеком.
    * definite: смена ingress. Сайты лежат, поэтому определённый отказ последнего повтора остаётся отказом и ведёт к возврату прежнего.
@@ -250,7 +250,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
 
   /**
    * Агенты Komodo держат соединение с ядром через ingress контроллера: после его смены они переподключаются,
-   * и команда на другой сервер в это время падает «Server is unreachable» (стенд M3, K12). Ждём все серверы топологии
+   * и команда на другой сервер в это время падает «Server is unreachable». Ждём все серверы топологии
    * в состоянии Ok два опроса подряд; не дождались: сбой смены, обычный откат.
    */
   /** Серверы, чьи агенты были в сети перед сменой ingress контроллера: ждём только их (выключенная нода смену не откатывает). */
@@ -310,7 +310,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     clearRotated(db, synced);
     return hidden;
   };
-  // принятие и снятие (ADR 0008): контейнеры проектов до первого шага процедуры, сверяются после каждого своего шага
+  // принятие и снятие: контейнеры проектов до первого шага процедуры, сверяются после каждого своего шага
   let snapshots: Map<string, Snapshot | null> | undefined;
   const takeSnapshots = async (): Promise<void> => {
     const out = new Map<string, Snapshot | null>();
@@ -470,10 +470,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
             server,
             context: buildContext(topo, registry, server, role),
             secrets: roleSecrets,
-            // CR-22: хук grant работает на роли-поставщике, потребитель передаётся отдельно
+            // хук grant работает на роли-поставщике, потребитель передаётся отдельно
             ...(data.hook === 'grant' ? { grant: {
               capability: data.capability as string, scopes: data.scopes as string[], consumer: data.consumer as never, secret: data.secret as string,
-              // CR-48, только модулям с grant_rotation: перевыпуск и uuid, которые можно отозвать
+              // только модулям с grant_rotation: перевыпуск и uuid, которые можно отозвать
               ...(data.rotate ? { rotate: { action: data.revoke ? 'revoke' as const : 'issue' as const, id: data.rotate as string } } : {}),
               ...(registry.get(moduleId)!.grant_rotation && (data.revoke || !data.rotate) ? tokenCleanup(db, data.variable as string, data.revoke ? 'rest' : 'all') : {}),
             } } : {}),
@@ -534,13 +534,13 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
   };
 
-  // учёт стеков Orbit (I8): после каждого подтверждённого create/remove, а не в конце процедуры
+  // учёт стеков Orbit: после каждого подтверждённого create/remove, а не в конце процедуры
   const track = (s: Step) => {
     if (s.kind === 'stack.create') writeOrbitStacks(db, d.author, [...readOrbitStacks(db), s.stack]);
     if (s.kind === 'stack.remove') writeOrbitStacks(db, d.author, readOrbitStacks(db).filter((n) => n !== s.stack));
   };
 
-  /** I1: после отказа проверки конфигурации (или deploy) возвращает файлы стека к содержимому из плана; новые файлы остаются. */
+  /** После отказа проверки конфигурации (или deploy) возвращает файлы стека к содержимому из плана; новые файлы остаются. */
   const rollback = async (stack: string): Promise<string> => {
     const mine = written.filter((w) => w.stack === stack);
     const restored: string[] = [];
@@ -596,7 +596,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     if (PUTS_IN_WORK.has(s.kind)) db.prepare('INSERT OR IGNORE INTO unfinished_stacks (stack) VALUES (?)').run(s.stack);
     try {
       const note = await whenConnected(() => exec(s), d.poll?.intervalMs, () => emit({ type: 'step', id: s.id, summary: s.summary, state: 'start', message: 'Агент сервера переподключается к Komodo, повторяю' }));
-      // только принудительный деплой перезапускает контейнер с новым значением Variable (K1); обычный деплой пометку regrant не снимает
+      // только принудительный деплой перезапускает контейнер с новым значением Variable; обычный деплой пометку regrant не снимает
       if (s.kind === 'stack.deploy' && s.data?.force) deployedOk.add(s.stack);
       track(s);
       if (PUTS_IN_WORK.has(s.kind) && !plan.steps.slice(i + 1).some((x) => x.stack === s.stack && PUTS_IN_WORK.has(x.kind))) db.prepare('DELETE FROM unfinished_stacks WHERE stack = ?').run(s.stack);

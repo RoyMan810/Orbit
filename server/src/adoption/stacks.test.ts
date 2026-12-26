@@ -1,5 +1,5 @@
 // Принятие и снятие с управления через API Orbit. Подделка Komodo повторяет опасное поведение 2.3.4:
-// DeleteStack привязанного к серверу стека выполняет compose down, деплой пересоздаёт контейнеры (docs/m7/stand-results.md).
+// DeleteStack привязанного к серверу стека выполняет compose down, деплой пересоздаёт контейнеры.
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';

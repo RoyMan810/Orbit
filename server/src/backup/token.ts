@@ -1,4 +1,4 @@
-// Токен бота для модуля backup (T1/T2): роль объявляет secret и core_secret TELEGRAM_BOT_TOKEN, значение пишет ядро.
+// Токен бота для модуля backup: роль объявляет secret и core_secret TELEGRAM_BOT_TOKEN, значение пишет ядро.
 // Источник значения: файл токена Orbit в каталоге секретов (служебный пользователь Komodo видит секретные Variables только маской).
 // Значение не попадает в план, журнал, логи и ответы API: в плане только имя Variable и действие, сравнение по хешу.
 import { createHash } from 'node:crypto';
@@ -49,7 +49,7 @@ export async function collectBackupToken(d: { db: Db; client: Pick<StackApi, 'ge
     try {
       cur = (await d.client.getVariable(variable)).value;
     } catch (err) {
-      // K8: отсутствующая Variable отвечает ошибкой с этим текстом; прочие ошибки не значат «нет»
+      // отсутствующая Variable отвечает ошибкой с этим текстом; прочие ошибки не значат «нет»
       if (!(err instanceof KomodoError && err.body.includes('no variable found'))) throw err;
     }
     e.stacks.filter((s) => pending.has(s)).forEach((s) => redeploy.add(s));

@@ -16,7 +16,7 @@ const manage = (t: Topology, ...ids: string[]) => {
   t.firewall.per_server = Object.fromEntries(ids.map((id) => [id, { manage: true }]));
   return t;
 };
-/** T2 из ТЗ: ctl (controller, monitoring), main (панель, ingress), две ноды. */
+/** ctl (controller, monitoring), main (панель, ingress), две ноды. */
 function t2(): Topology {
   const t = singleServer();
   t.servers = [
@@ -31,7 +31,7 @@ function t2(): Topology {
 const line = (port: number, from: string | null, tag: string, proto: 'tcp' | 'udp' = 'tcp'): RuleLine => ({ port, proto, from, tag });
 
 describe('desiredRules', () => {
-  it('только серверы с manage; T1: SSH по admin_allow_from', () => {
+  it('только серверы с manage; SSH по admin_allow_from', () => {
     const t = singleServer();
     expect(desiredRules(t, fixtureRegistry())).toEqual({});
     t.firewall.admin_allow_from = ['198.51.100.7', '2001:db8::/32'];
@@ -48,7 +48,7 @@ describe('desiredRules', () => {
     expect(desiredRules(t, fixtureRegistry()).main.rules).toEqual([line(2201, '192.0.2.2', 'ssh')]);
   });
 
-  it('T2: any, admin, role:, managed, server:, config_key порта', () => {
+  it('any, admin, role:, managed, server:, config_key порта', () => {
     const reg = registryWith({
       'test-node': [
         { config_key: 'node_port', default: 2222, proto: 'tcp', from: 'role:test-panel' },

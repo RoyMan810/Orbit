@@ -1,4 +1,4 @@
-// Состояние ротации секретов (CR-48) в settings: когда перевыпущен, какие токены выпустил этот контроллер и ждущая смена секрета Gatus. Значений секретов здесь нет.
+// Состояние ротации секретов в settings: когда перевыпущен, какие токены выпустил этот контроллер и ждущая смена секрета Gatus. Значений секретов здесь нет.
 import type { Db } from '../db/index.ts';
 import type { GrantInput, TokenRef } from '../hooks/runner.ts';
 import { addRevision } from '../journal.ts';

@@ -1,4 +1,4 @@
-// Секреты, которые вводит администратор: поля config_schema модуля с `writeOnly: true` (ADR 0004).
+// Секреты, которые вводит администратор: поля config_schema модуля с `writeOnly: true`.
 // Значение уходит в секретную Variable Komodo при сохранении черновика, в топологии остаётся маркер.
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { variableName } from '../render/context.ts';
@@ -143,7 +143,7 @@ export function collectSecretWrites(topology: Topology, prev: Topology | null, r
       if (typeof f.value === 'string' && f.value !== '') {
         const b64 = f.schema.contentEncoding === 'base64';
         const where = `поле ${f.path.join('.')} модуля ${id}`;
-        // K4: Komodo отвечает 400 на управляющие символы в значении Variable
+        // Komodo отвечает 400 на управляющие символы в значении Variable
         // eslint-disable-next-line no-control-regex
         if (!b64 && /[\u0000-\u001f\u007f]/.test(f.value)) {
           errors.push(`Секрет (${where}) содержит управляющие символы (например, перевод строки); Komodo такие значения не принимает.`);

@@ -1,4 +1,4 @@
--- Передача копий через контроллер (T4a): каталог data/transfer, запись на каждый файл; автоочистка старше 24 часов.
+-- Передача копий через контроллер: каталог data/transfer, запись на каждый файл; автоочистка старше 24 часов.
 CREATE TABLE transfers (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   file       TEXT NOT NULL UNIQUE,

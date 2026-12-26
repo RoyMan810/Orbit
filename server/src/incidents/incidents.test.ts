@@ -30,7 +30,7 @@ beforeEach(() => {
   check('link.1', 'gatus', 'link:l1', ['server:n1']);
 });
 
-describe('A7: проба и точка', () => {
+describe('проба и точка', () => {
   const stackDown = (c: Ctx, server: string, stack: string, to: string) =>
     recordKomodo(db, c, { _id: { $oid: `${stack}${to}` }, ts: c.now.getTime(), resolved: to === 'running', data: { type: 'StackStateChange', data: { name: stack, server_name: server, from: 'running', to } } });
 
@@ -85,7 +85,7 @@ describe('кворум по точкам проверки (checks.points)', () =
 /** n результатов-отказов, последний в момент at(min). */
 const fresh = (min: number, n: number) => Array.from({ length: n }, (_, i) => ({ success: false, timestamp: new Date(T0 + min * 60_000 - (n - 1 - i) * 1000).toISOString() }));
 
-describe('A7: остановлен сервер', () => {
+describe('остановлен сервер', () => {
   it('цепочка из трёх уровней закрывается целиком', () => {
     check('site.1', 'gatus', 'service:n1:app.site', ['service:n1:app.web']);
     for (const id of ['site.1', 'svc.a']) for (const p of ['p1', 'p2']) gatus(at(0), id, 'TRIGGERED', p);
@@ -156,7 +156,7 @@ describe('A7: остановлен сервер', () => {
     expect(db.prepare("SELECT check_id FROM incident_signals WHERE role = 'skipped'").all()).toEqual([{ check_id: 'site.1' }]);
   });
 
-  it('закрытие родителя: отказы потомков, накопленные при лежащем родителе, не засчитываются (стенд A7, шаг 5)', () => {
+  it('закрытие родителя: отказы потомков, накопленные при лежащем родителе, не засчитываются', () => {
     db.prepare("UPDATE checks SET gatus_key = 'g_a' WHERE id = 'svc.a'").run();
     down(at(0), 'n1', false);
     down(at(2), 'n1', true); // кратко поднялся: сигналы сброшены
@@ -205,7 +205,7 @@ describe('A7: остановлен сервер', () => {
   });
 });
 
-describe('A8: связи и точки', () => {
+describe('связи и точки', () => {
   it('C1 и C2 из двух точек: один инцидент', () => {
     check('link.2', 'gatus', 'link:l1');
     for (const id of ['link.1', 'link.2']) for (const p of ['p1', 'p2']) gatus(at(0), id, 'TRIGGERED', p);
@@ -266,7 +266,7 @@ describe('окна, дребезг, дубли', () => {
     expect(queue().map((x) => x.kind)).toContain('incident.reopen');
   });
 
-  it('дребезг: другая причина на том же объекте даёт новый инцидент (стенд A7: срок cascade, затем bridge-порт)', () => {
+  it('дребезг: другая причина на том же объекте даёт новый инцидент (срок cascade, затем bridge-порт)', () => {
     check('link.2', 'gatus', 'link:l1', ['server:n1']);
     gatus(at(0), 'link.1', 'TRIGGERED', 'p1'); gatus(at(0), 'link.1', 'TRIGGERED', 'p2');
     gatus(at(1), 'link.1', 'RESOLVED', 'p1'); gatus(at(1), 'link.1', 'RESOLVED', 'p2');

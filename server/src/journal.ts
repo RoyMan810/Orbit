@@ -31,7 +31,7 @@ export interface Procedure {
 
 const now = () => new Date().toISOString();
 
-/** deadman_url это секрет (ADR 0009): в снимок не попадает, откат берёт его из черновика. */
+/** deadman_url это секрет: в снимок не попадает, откат берёт его из черновика. */
 function withoutSecrets(t: Topology): Topology {
   if (!t.notifications?.deadman_url) return t;
   const notifications = { ...t.notifications };
@@ -63,7 +63,7 @@ export function finishProcedure(db: Db, id: number, status: 'succeeded' | 'faile
   return Number(r.changes) > 0;
 }
 
-// Процедура, прерванная остановкой Orbit, имеет неизвестный исход (ТЗ 5): требуется сверка.
+// Процедура, прерванная остановкой Orbit, имеет неизвестный исход: требуется сверка.
 export function markInterruptedProcedures(db: Db): number {
   // у прерванного восстановления не выполнился finally: его окно обслуживания глушило бы инциденты дальше
   db.prepare("DELETE FROM maintenance_windows WHERE id IN (SELECT json_extract(details, '$.window_id') FROM procedures WHERE kind = 'backup.restore' AND status = 'running')").run();

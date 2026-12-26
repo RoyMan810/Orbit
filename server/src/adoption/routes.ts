@@ -1,4 +1,4 @@
-// API мастера принятия (ADR 0008, ТЗ 15): обнаружение, секрет модуля, проверка доступа. Серверы и панель только читаются.
+// API мастера принятия: обнаружение, секрет модуля, проверка доступа. Серверы и панель только читаются.
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { ajvText, createAjv } from '../ajv.ts';

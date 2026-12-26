@@ -37,7 +37,7 @@ const withHook = (file = hook) => {
   return r;
 };
 
-/** Фикстура T3: ctl (контроллер и точка), main, node1 -> node2, mon (точка), связь link-1. */
+/** Фикстура: ctl (контроллер и точка), main, node1 -> node2, mon (точка), связь link-1. */
 function t3(): Topology {
   return {
     ...emptyTopology(['198.51.100.7']),
@@ -425,9 +425,9 @@ describe('секреты ролей для фоновых хуков', () => {
   });
 });
 
-// Контракт модулей и ядра: шаблоны checks настоящих модулей проходят проверку каталога (на стенде M5 interval в шаблонах remnawave и bedolaga отклонялся планом)
+// Контракт модулей и ядра: шаблоны checks настоящих модулей проходят проверку каталога (interval в шаблонах remnawave и bedolaga отклонялся планом)
 describe('checks настоящих модулей', () => {
-  it('топология стенда T3 со всеми модулями: каталог без ошибок', () => {
+  it('многосерверная топология со всеми модулями: каталог без ошибок', () => {
     const real = loadModules(resolve(import.meta.dirname, '../../../modules'));
     const t: Topology = {
       ...t3(),

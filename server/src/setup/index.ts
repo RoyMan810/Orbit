@@ -1,4 +1,4 @@
-// Мастер первого запуска M1 (ТЗ 16.1): адреса администратора, администратор с 2FA, Telegram.
+// Мастер первого запуска: адреса администратора, администратор с 2FA, Telegram.
 // Пароли, JWT, токен бота и ключи живут только в памяти процесса и в файлах секретов, не в SQLite и не в логах.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -195,7 +195,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
       const s = sess(request);
       const { username, password } = request.body;
       if (getSetting(db, 'setup.step2') === '1') return err(reply, 409, 'already_done', 'Администратор уже создан.');
-      // Komodo блокирует учётную запись после серии неудачных входов (стенд: «You have N attempts remaining»), а повтор шага
+      // Komodo блокирует учётную запись после серии неудачных входов («You have N attempts remaining»), а повтор шага
       // может дать до двух неудачных пробных входов: ограничиваем повторы до обращения к Komodo
       const limitKey = `admin:${request.ip}`;
       const wait = blockedFor(limitKey);
@@ -205,7 +205,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
       if (!bootPassword) return err(reply, 409, 'bootstrap_missing', 'Нет файла bootstrap-admin: временная учётная запись уже стала администратором. Войдите заново.');
       let step = 'вход временной учётной записью';
       try {
-        // Временная учётная запись (init admin Komodo) суперадмин: её нельзя ни отключить (стенд: UpdateUserBasePermissions 500),
+        // Временная учётная запись (init admin Komodo) суперадмин: её нельзя ни отключить (UpdateUserBasePermissions отвечает 500),
         // ни удалить (docs.rs DeleteUser). Поэтому она сама становится администратором: сначала новое имя, потом пароль.
         // Повтор после сбоя: имя могло уже смениться при временном пароле, или сменились оба.
         const tryLogin = (name: string, pass: string) => deps.loginLocalUser(url, name, pass).catch((e: unknown) => {
@@ -283,19 +283,19 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         const users = await c.listUsers();
         const existing = users.find((u) => u.username === SERVICE_USER);
         const svc = existing ?? (await c.createServiceUser({ username: SERVICE_USER, description: 'Orbit' }));
-        // ТЗ 17: права служебного пользователя через группу на тип ресурса (стенд M2): терминал на любом сервере и чтение стеков; изменения идут от администратора
+        // права служебного пользователя через группу на тип ресурса: терминал на любом сервере и чтение стеков; изменения идут от администратора
         step = 'права служебного пользователя';
         let group = (await c.listUserGroups()).find((g) => g.name === SERVICE_GROUP);
         if (!group) {
           await c.createUserGroup(SERVICE_GROUP);
-          // UpdatePermissionOnResourceType проверен на стенде только по _id группы (имя принимают AddUserToUserGroup и UpdatePermissionOnTarget)
+          // UpdatePermissionOnResourceType проверен только по _id группы (имя принимают AddUserToUserGroup и UpdatePermissionOnTarget)
           group = (await c.listUserGroups()).find((g) => g.name === SERVICE_GROUP);
           if (!group) throw new Error('группа orbit-service не найдена после создания');
         }
         const groupId = group._id.$oid;
         if (!group.users?.includes(svc._id.$oid)) await c.addUserToUserGroup({ user_group: SERVICE_GROUP, user: SERVICE_USER });
         await c.updatePermissionOnResourceType({ group: groupId, resource_type: 'Server', level: 'Read', specific: ['Terminal'] });
-        // CR-29 п. 2: Write на стеки, чтобы автообновление и бэкапы деплоили без сессии администратора (стенд M6, S6)
+        // Write на стеки, чтобы автообновление и бэкапы деплоили без сессии администратора
         await c.updatePermissionOnResourceType({ group: groupId, resource_type: 'Stack', level: 'Write' });
         // готовность ключа: валидный JSON с key и secret; иначе (в т.ч. оборванный файл) выпускаем заново
         if (!(await readKey())) {
@@ -320,7 +320,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         // не ответ Komodo (сеть, таймаут): запрос мог дойти, исход неизвестен
         if (!(e instanceof KomodoError)) return err(reply, 502, 'outcome_unknown', `Исход неизвестен (${step}). Войдите заново (relogin) и повторите.`);
         if (!s.totpDone) {
-          // Komodo сбрасывает подключение после первого же неверного кода (стенд: верный код следом получает 401): сразу начинаем новое
+          // Komodo сбрасывает подключение после первого же неверного кода (верный код следом получает 401): сразу начинаем новое
           s.enrollCookie = undefined;
           const totp = await deps.beginTotpEnrollment(url, s.adminJwt).catch(() => null);
           if (!totp) return err(reply, 409, 'no_admin_step', 'Код не принят, подключение TOTP сброшено: введите имя и пароль ещё раз.');
@@ -420,7 +420,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     if (!s.telegram) return err(reply, 409, 'no_test', 'Сначала отправьте тестовое сообщение.');
     if (!s.adminJwt) return err(reply, 409, 'admin_session_lost', 'Нужен повторный вход администратора.');
     const { token, chat_id, topic_id } = s.telegram;
-    await writeToken(config.secretsDir, token); // файл токена для Notifier (CR-28 п. 1)
+    await writeToken(config.secretsDir, token); // файл токена для Notifier
     const c = deps.client(url, s.adminJwt);
     const name = 'ORBIT_TELEGRAM_BOT_TOKEN';
     try {
@@ -431,7 +431,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
         // повтор: переменная уже есть. Не секретную не трогаем: токен попал бы в открытую переменную.
         const v = await c.getVariable(name).catch(() => null);
         if (!v) throw e;
-        // TODO: смена is_secret у существующей переменной через API не подтверждена, поэтому только ошибка
+        // не проверено: смена is_secret у существующей переменной через API, поэтому только ошибка
         if (!v.is_secret) return err(reply, 409, 'variable_not_secret', `Переменная ${name} в Komodo уже есть и не секретная: удалите её или отметьте секретной и повторите.`);
         await c.updateVariableValue({ name, value: token });
       }
@@ -447,7 +447,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     return { ok: true };
   });
 
-  // Шаг 3 можно пропустить (CR-53): с сервера бывает недоступен Telegram; «Обзор» напоминает, пока чат не задан
+  // Шаг 3 можно пропустить: с сервера бывает недоступен Telegram; «Обзор» напоминает, пока чат не задан
   app.post('/api/setup/telegram/skip', async (_request, reply) => {
     if (getSetting(db, 'setup.step2') !== '1') return err(reply, 409, 'no_admin_step', 'Сначала создайте администратора.');
     if (getSetting(db, 'setup.step3') !== '1') {
@@ -485,7 +485,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     return { ok: true };
   });
 
-  // Восстановление контроллера из бэкапа (ТЗ 14.2): те же ворота, что у остальных /api/setup (мастер не пройден, сессия по коду)
+  // Восстановление контроллера из бэкапа: те же ворота, что у остальных /api/setup (мастер не пройден, сессия по коду)
   if (registry) {
     registerControllerRestore(app, {
       config, db, registry,
@@ -505,7 +505,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
     const state = ['setup.step1', 'setup.step2', 'setup.step3', 'setup.step4'].map((k) => getSetting(db, k) === '1');
     if (!state.every(Boolean)) return err(reply, 409, 'steps_incomplete', 'Пройдены не все шаги.');
     setSetting(db, 'setup.completed', 'true');
-    // адреса администратора из мастера попадают в firewall.admin_allow_from черновика контроллера (отложено из M1)
+    // адреса администратора из мастера попадают в firewall.admin_allow_from черновика контроллера
     ensureControllerDraft(db, controllerOptions(config, allowList()));
     await rm(codeFile, { force: true });
     addRevision(db, 'setup', 'Мастер первого запуска завершён');

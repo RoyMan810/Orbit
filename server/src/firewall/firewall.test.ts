@@ -106,7 +106,7 @@ describe('шаг firewall.apply в плане', () => {
     expect(fwStep(b)).toBeUndefined();
     expect(b.warnings).toEqual(['шаг файрвола сервера main пропущен: хук упал']);
   });
-  // новая нода на сервере с включённым UFW: в панели её ещё нет, а порт управления нужен до health (стенд M8)
+  // новая нода на сервере с включённым UFW: в панели её ещё нет, а порт управления нужен до health
   it('skip при включённом UFW: шаг только добавляет известные правила, удаления отложены', () => {
     const node: RuleLine = { port: 2222, proto: 'tcp', from: '10.10.0.11', tag: 'remnawave.node' };
     const own = { ...enabled.rules[0], port: 8443, raw: 'ufw allow 8443/tcp', comment: 'orbit:remnawave.node', delete_argv: ['allow', '8443/tcp'] };
@@ -180,7 +180,7 @@ describe('шаг firewall.apply в плане', () => {
     expect(fwStep(p)).toMatchObject({ dangerous: true, summary: expect.stringContaining('default deny incoming') });
     expect(p.warnings).toContain('IPv6 в UFW выключен (IPV6=no) на сервере main: v6 не фильтруется, правила с источником IPv6 пропущены');
   });
-  it('исходящие не allow: шаг не опасный, в сводке; nftables: план отклонён (CR-52)', () => {
+  it('исходящие не allow: шаг не опасный, в сводке; nftables: план отклонён', () => {
     const st = { ...state(), rules: [], enabled: true, defaults: { incoming: 'deny', outgoing: 'deny', routed: 'deny' }, docker: { backend: 'iptables', ip_forward: true, published: [] } };
     const p = plan({ main: info({ state: st, desired: [] }) });
     expect(fwStep(p)).toMatchObject({ dangerous: false, summary: expect.stringContaining('default allow outgoing') });

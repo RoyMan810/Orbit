@@ -116,7 +116,7 @@ describe('секреты от администратора (writeOnly)', () => {
   });
 });
 
-describe('D1: параметры роли, которые читает только хук', () => {
+describe('параметры роли, которые читает только хук', () => {
   const topo = (profile: string) => {
     const t = singleServer();
     t.servers[0].roles.push('dummy-web');

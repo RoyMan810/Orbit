@@ -243,7 +243,7 @@ describe('процедура обновления', () => {
     expect(windows()).toBe(0);
     expect(notified('update.result')[0]).toMatchObject({ result: 'rolled_back' });
   });
-  it('роль с migrates_on_start: сбой health = needs_restore, откат не выполняется, окно остаётся до решения (ADR 0007)', async () => {
+  it('роль с migrates_on_start: сбой health = needs_restore, откат не выполняется, окно остаётся до решения', async () => {
     terminal((cmd) => cmd.includes("'core'"));
     const backup = vi.fn(async () => ({ ok: true, backupId: 42 }) as BackupOutcome);
     const { id, result } = await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 }, { backup });
@@ -343,7 +343,7 @@ describe('процедура обновления', () => {
     expect(() => startUpdate(d, plan, 'admin')).toThrow(/уже обновляется/);
     await a.done;
   });
-  it('аудит п. 1: применение, закончившееся во время обновления, не затирается снимком обновления', async () => {
+  it('применение, закончившееся во время обновления, не затирается снимком обновления', async () => {
     const revisions = () => db.prepare("SELECT COUNT(*) AS n FROM revisions WHERE summary LIKE 'Применено%'").get();
     const before = revisions();
     const t1 = topo();
@@ -360,7 +360,7 @@ describe('процедура обновления', () => {
     expect(revisions()).toEqual(before);
     expect(notified('config.applied')).toEqual([]);
   });
-  it('аудит п. 1: обновление не начинается во время применения, применение во время обновления 409', async () => {
+  it('обновление не начинается во время применения, применение во время обновления 409', async () => {
     const d = deps();
     const plan = await planUpdate(d, { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
     applyLock.running = true;
@@ -654,7 +654,7 @@ describe('закрепление после частичного успеха (�
   });
 });
 
-describe('модули контроллера в процедуре обновления (ТЗ 13)', () => {
+describe('модули контроллера в процедуре обновления', () => {
   const real = loadModules(resolve(import.meta.dirname, '../../../modules'));
   const modules = resolve(import.meta.dirname, '../../../modules');
   it.each([['monitoring-gatus', 'ghcr.io/twin/gatus'], ['ingress-nginx', 'nginx'], ['ingress-caddy', 'caddy']])('%s: источник версий объявлен, образ из images.lock есть в шаблонах по тому же тегу и digest', (id, image) => {

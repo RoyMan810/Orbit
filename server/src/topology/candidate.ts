@@ -1,4 +1,4 @@
-// Кандидат отката и импорта (ADR 0009): что получится из целевой топологии при нынешних секретах, принятых установках и доступе администратора.
+// Кандидат отката и импорта: что получится из целевой топологии при нынешних секретах, принятых установках и доступе администратора.
 // Чистая функция: ничего не читает и не пишет, черновик сохраняет только PUT /api/draft.
 import { isDeepStrictEqual } from 'node:util';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -132,7 +132,7 @@ export function buildCandidate(input: CandidateInput): Candidate {
     }
   }
 
-  // адреса интерфейсов контроллера остаются нынешними (ТЗ 16.3): старый домен закрыл бы вход в Orbit
+  // адреса интерфейсов контроллера остаются нынешними: старый домен закрыл бы вход в Orbit
   const ctl = draft.servers.find((s) => s.roles.includes('controller'));
   for (const role of ctl?.roles ?? []) {
     for (const e of [(BUILTIN_ROLES[role] ?? registry.roleOwner(role)?.role)?.expose ?? []].flat()) {

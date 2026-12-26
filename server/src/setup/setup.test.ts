@@ -150,7 +150,7 @@ describe('шаг 2', () => {
     const again = await post('/api/setup/admin/totp', { code: '123456' });
     expect(again.json().recoveryCodes).toEqual(['rc1', 'rc2']);
     expect(wiz.confirmTotpEnrollment).toHaveBeenCalledTimes(1);
-    // cookie подключения из BeginTotpEnrollment передаётся в подтверждение (без неё Komodo отвечает 401, стенд)
+    // cookie подключения из BeginTotpEnrollment передаётся в подтверждение (без неё Komodo отвечает 401)
     expect(wiz.confirmTotpEnrollment.mock.calls[0][2]).toBe('enroll');
     expect(client.createApiKeyForServiceUser).toHaveBeenCalledTimes(1);
   });
@@ -295,14 +295,14 @@ describe('шаг 2: сбои и повторы', () => {
   });
 });
 
-describe('права служебного пользователя (ТЗ 17)', () => {
+describe('права служебного пользователя', () => {
   const finish = async () => {
     await start();
     await post('/api/setup/admin', { username: 'root', password: PASSWORD });
     return post('/api/setup/admin/totp', { code: '123456' });
   };
 
-  it('группа orbit-service: создана, пользователь добавлен, права на тип Server (Read+Terminal) и Stack (Write, CR-29)', async () => {
+  it('группа orbit-service: создана, пользователь добавлен, права на тип Server (Read+Terminal) и Stack (Write)', async () => {
     expect((await finish()).statusCode).toBe(200);
     expect(client.createUserGroup).toHaveBeenCalledWith('orbit-service');
     expect(client.updatePermissionOnResourceType.mock.calls.every((c) => c[0].group === 'g1')).toBe(true); // _id, а не имя

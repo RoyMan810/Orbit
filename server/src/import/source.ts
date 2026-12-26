@@ -1,4 +1,4 @@
-// Разбор файлов импорта (CR-44, ADR 0009). Всё входящее недоверенное: YAML без тегов и alias, схема, R1-R8.
+// Разбор файлов импорта. Всё входящее недоверенное: YAML без тегов и alias, схема, R1-R8.
 // Секреты из файлов не сохраняются: в writeOnly-полях остаётся только метка «был задан».
 import { isAlias, isNode, isScalar, parseDocument, visit } from 'yaml';
 import { createAjv } from '../ajv.ts';

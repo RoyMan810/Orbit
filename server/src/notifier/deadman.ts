@@ -1,4 +1,4 @@
-// «Мёртвый человек» (ТЗ 12.2): раз в 60 с GET на notifications.deadman_url из применённой топологии.
+// «Мёртвый человек»: раз в 60 с GET на notifications.deadman_url из применённой топологии.
 import type { Db } from '../db/index.ts';
 import { appliedTopology } from '../topology/types.ts';
 

@@ -1,4 +1,4 @@
-// Процедура обновления модуля (ТЗ 13, A9, ADR 0007): одна для кнопки и автообновления.
+// Процедура обновления модуля: одна для кнопки и автообновления.
 // совместимость -> окно обслуживания -> бэкап pre_update -> upgrade_pre -> закрепление и выкатка -> health (хук и Docker) -> upgrade_post -> окно закрыто.
 import { createHash } from 'node:crypto';
 import { changeOf, changeVersion, foreignRefusal, inspect, installsOf, keepAddresses, manualCommand, overrideFile, tagOf, versionToPin, type AdoptedChange, type Addresses, type ChangeResult, type LiveInstall } from '../adoption/version.ts';
@@ -34,7 +34,7 @@ export interface UpdateDeps extends BackupDeps {
   /** Клиент Komodo: служебного пользователя (автообновление, права Stack Write и Execute) или администратора (кнопка). */
   client: StackApi;
   hook?: RunOptions;
-  /** Фон (автообновление): хуки берут секреты из файлов ролей каталога секретов, а не из Variables (CR-30). */
+  /** Фон (автообновление): хуки берут секреты из файлов ролей каталога секретов, а не из Variables. */
   background?: boolean;
   poll?: { intervalMs?: number; timeoutMs?: number };
   /** Ожидание перед вторым замером RestartCount (по умолчанию 60 с). */
@@ -64,7 +64,7 @@ export interface UpdateRequest {
   digest?: string;
   /** Принятый стек: закрепить версию, которая на нём сейчас работает (tag и digest не передаются). */
   stack?: string;
-  /** Вместе со stack: не закрепить работающую версию, а вернуть закреплённую (расхождение, ТЗ 15). */
+  /** Вместе со stack: не закрепить работающую версию, а вернуть закреплённую (расхождение). */
   restore?: boolean;
   confirm_unverified?: boolean;
   /** Автообновление: непроверенные версии не ставит никогда. */
@@ -125,7 +125,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   const unpin = req.tag === undefined && !pinning;
   // возврат к images.lock относится только к стекам Orbit
   const installs = unpin ? [] : installsOf(t, d.registry, req.module, req.image).filter((i) => !pinning || i.stack === req.stack);
-  // ТЗ 15: изменения принятых установок только по подтверждению администратора
+  // изменения принятых установок только по подтверждению администратора
   const adopted = req.auto ? installs.map((i): LiveInstall => ({ ...i, refusal: 'автообновление принятые установки не меняет: обновите её на экране «Обновления»', foreign: null, foreign_changed: false, pin: null, drifted: false, before: null, live: null, recorded: null, file: null })) : await inspect({ db: d.db, client: d.client, registry: d.registry, hook: d.hook }, t, installs);
   // до первого изменения чужой установки нужна копия: роль с данными, которые Orbit скопировать не может, не меняется
   for (const i of adopted) if (!i.refusal && d.registry.get(req.module)!.roles[i.role].backup && !placedRoles(t, d.registry).some((p) => p.server.id === i.server && p.name === i.role && p.role.backup)) i.refusal = 'Orbit не может сделать копию её данных: база не определена';
@@ -401,7 +401,7 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
     error = `исход неизвестен: ${msg(e)}`;
     d.log.error({ module: p.module, err: msg(e) }, 'обновление: непредвиденный сбой');
   }
-  // ADR 0007: при сбое с миграцией окно остаётся до решения администратора (откат через /rollback или удаление окна на экране окон).
+  // при сбое с миграцией окно остаётся до решения администратора (откат через /rollback или удаление окна на экране окон).
   // Длительность максимальная по схеме окон (10080 мин = 7 суток): окно не «закрывается само» раньше решения, но и не вечное
   if (result === 'needs_restore' && windowId !== null) {
     d.db.prepare('UPDATE maintenance_windows SET duration_minutes = 10080 WHERE id = ?').run(windowId);
@@ -551,7 +551,7 @@ async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks
     if (!plan.steps.length) return 'succeeded' as const;
     const t = appliedTopology(d.db)!;
     const procedure = startProcedure(d.db, 'update.deploy', author, { stack: st.stack, parent });
-    // топологию обновление не меняет: applied не пишется, иначе снимок t затрёт применение, закончившееся раньше (аудит п. 1)
+    // топологию обновление не меняет: applied не пишется, иначе снимок t затрёт применение, закончившееся раньше
     return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, recordApplied: false, emit: () => {}, hookOptions: d.hook, poll: d.poll, ...(d.background ? { roleSecretsDir: d.config.secretsDir } : {}) });
   };
   let plan: Plan;
@@ -577,7 +577,7 @@ async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks
 const lastError = (db: Db, stack: string): string =>
   ((db.prepare("SELECT error FROM procedures WHERE kind = 'update.deploy' AND json_extract(details, '$.stack') = ? ORDER BY id DESC LIMIT 1").get(stack) as { error: string | null } | undefined)?.error) ?? 'выкатка не удалась';
 
-/** containers: только эти контейнеры (в принятом проекте могут стоять посторонние остановленные). Контейнеры стека running и RestartCount не растёт за healthWatchMs: бот в цикле падений тоже «running» (стенд S5). */
+/** containers: только эти контейнеры (в принятом проекте могут стоять посторонние остановленные). Контейнеры стека running и RestartCount не растёт за healthWatchMs: бот в цикле падений тоже «running». */
 export async function dockerHealth(d: Pick<UpdateDeps, 'healthWatchMs' | 'sleep'> & { client: Pick<StackApi, 'executeTerminal'>; terminal?: string }, server: string, project: string, containers?: string[]): Promise<{ ok: boolean; detail: string }> {
   const cmd = `docker inspect -f '{{.Name}} {{.State.Status}} {{.RestartCount}}' ${containers ? containers.map(q).join(' ') : `$(docker compose -p ${q(project)} ps -a -q)`}`;
   const snap = async () => {

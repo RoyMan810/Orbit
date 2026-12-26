@@ -1,4 +1,4 @@
-// API ротации секретов (CR-48). Все маршруты под /api/*: нужна сессия администратора, изменяющие проверяются по Origin.
+// API ротации секретов. Все маршруты под /api/*: нужна сессия администратора, изменяющие проверяются по Origin.
 // GET  /api/secrets                -> {secrets: [{id, title, what, used_by, method: button|procedure,
 //                                     apply?: now|plan, action?: {method, path, body}, rotated_at|null, available, reason|null, pending|null}]}
 // apply только у перевыпуска кнопкой (не у ключа экспорта Git): секрет сменится сразу или после применения плана.

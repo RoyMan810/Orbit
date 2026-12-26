@@ -22,16 +22,16 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
   };
 
   app.get('/api/draft', async () => {
-    // ТЗ 4.1: ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
+    // ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
     ensureControllerDraft(db, controllerOptions(config, adminAllow()));
     const topology = storedTopology(db, DRAFT_ID) ?? emptyTopology(adminAllow());
     return { topology, issues: validateTopology(topology, registry) };
   });
 
-  // ошибки отклоняются при сохранении (ТЗ 6); ревизия появится при применении
-  // shortcut: последний пишущий побеждает (один администратор, ТЗ 17); ETag по ревизии, когда появятся роли пользователей
+  // ошибки отклоняются при сохранении; ревизия появится при применении
+  // shortcut: последний пишущий побеждает (один администратор); ETag по ревизии, когда появятся роли пользователей
   app.put('/api/draft', async (request, reply) => {
-    // writeOnly-поля модулей: значения не попадают в БД, уходят в секретные Variables Komodo (ADR 0004)
+    // writeOnly-поля модулей: значения не попадают в БД, уходят в секретные Variables Komodo
     const prev = storedTopology(db, DRAFT_ID);
     const { merged, writes, errors } = collectSecretWrites(request.body as Topology, prev, registry);
     if (errors.length) return reply.code(400).send({ error: 'secret_invalid', message: errors.join(' ') });

@@ -17,7 +17,7 @@ export interface ControllerCompat {
 
 export const loadControllerCompat = (file = COMPAT_FILE): ControllerCompat => parse(readFileSync(file, 'utf8')) as ControllerCompat;
 
-/** Версия Komodo проверена (стенд): есть в verified. Непроверенная ставится только явным флагом. */
+/** Версия Komodo проверена: есть в verified. Непроверенная ставится только явным флагом. */
 export const isKomodoVerified = (tag: string, c = loadControllerCompat()): boolean => c.verified.some((v) => v.komodo !== undefined && stripV(String(v.komodo)) === stripV(tag));
 
 /** Та же major.minor, что у какой-либо проверенной версии: только такую непроверенную версию можно поставить с подтверждением. */
@@ -46,7 +46,7 @@ export function requireKomodoCliImage(version: string, c = loadControllerCompat(
 export const controllerKomodoTag = (db: Db): string => getSetting(db, 'controller.komodo_tag') ?? installerKomodoTag();
 
 /**
- * Образ km под фактическую версию Core: GetVersion служебным ключом; если запрос не удался (права ключа на GetVersion на стенде не проверены) —
+ * Образ km под фактическую версию Core: GetVersion служебным ключом; если запрос не удался (права ключа на GetVersion не проверены) —
  * записанная версия. Версии нет в compat — Error с причиной.
  */
 export async function resolveKmImage(db: Db, client: { getVersion(): Promise<{ version: string }> }): Promise<{ image: string; version: string; source: 'api' | 'recorded' }> {

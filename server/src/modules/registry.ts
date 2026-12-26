@@ -26,7 +26,7 @@ export interface ExposeSpec {
   routes?: { path: string; role: string; strip_prefix?: boolean }[];
   /** Пути без allow/deny (например, приёмники /hooks/); в журнале доступа остаток пути после префикса маскируется. */
   open_paths?: string[];
-  /** Сайт только с адресов администратора и серверов топологии (allow-список ТЗ 17), как интерфейсы контроллера. */
+  /** Сайт только с адресов администратора и серверов топологии (allow-список), как интерфейсы контроллера. */
   admin_only?: boolean;
   /** Тело запроса без предела ingress и без буферизации (копии бэкапов в сотни МБ); предел проверяет само приложение. */
   large_uploads?: boolean;
@@ -42,7 +42,7 @@ export function resolvePort(port: ExposePort, roleConfig?: Record<string, unknow
   const v = typeof own === 'number' ? own : moduleConfig?.[port.config_key];
   return typeof v === 'number' ? v : port.default;
 }
-/** Статическое правило файрвола роли (CR-25): порт, протокол и допустимые источники. */
+/** Статическое правило файрвола роли: порт, протокол и допустимые источники. */
 export type FirewallDecl = ({ port: number } | { config_key: string; default: number }) & { proto: 'tcp' | 'udp'; from: FirewallFrom; skip_without_address?: boolean };
 export interface PortSpec {
   port: number;
@@ -53,9 +53,9 @@ export type RolePortSpec = PortSpec | { config_key: string; default: number; pro
 export interface Requirement {
   capability: string;
   min?: string | number;
-  /** CR-22: имя секрета потребителя; значение выдаёт хук grant поставщика. */
+  /** Имя секрета потребителя; значение выдаёт хук grant поставщика. */
   secret?: string;
-  /** CR-22: права для хука grant (ядро их не толкует). */
+  /** Права для хука grant (ядро их не толкует). */
   scopes?: string[];
 }
 export interface Provision {
@@ -102,26 +102,26 @@ export interface RoleSpec {
   requires_address?: boolean;
   /** Роль требует на том же сервере другую роль (R1). */
   requires_role?: string;
-  /** Правила файрвола роли (CR-25); сервер с manage получает их автоматически. */
+  /** Правила файрвола роли; сервер с manage получает их автоматически. */
   firewall?: FirewallDecl[];
   /** link-from: ядро ставит роль на серверы, стоящие `from` связи links[], если модуль включён; вручную роль не назначается.
-   *  has-backup (ADR 0007): на серверы, где есть роль с непустым backup, и на контроллер. */
+   *  has-backup: на серверы, где есть роль с непустым backup, и на контроллер. */
   placement?: 'link-from' | 'has-backup';
-  /** Что бэкапить у роли (ADR 0007, modules/backup/job.schema.json). Имена контейнеров и томов из шаблонов модуля. */
+  /** Что бэкапить у роли (modules/backup/job.schema.json). Имена контейнеров и томов из шаблонов модуля. */
   backup?: RoleBackup;
-  /** Тома с данными и секреты, привязанные к ним: без секрета существующий том не прочитать (ADR 0009). */
+  /** Тома с данными и секреты, привязанные к ним: без секрета существующий том не прочитать. */
   data?: RoleData;
-  /** Роль мигрирует БД при старте: откат образа без восстановления БД невозможен (ADR 0007, этап 0 S5). */
+  /** Роль мигрирует БД при старте: откат образа без восстановления БД невозможен. */
   migrates_on_start?: boolean;
   /** Роль, чей сбой должен быть видимым: сервер с ней не стоит делать точкой наблюдения (R8, предупреждение). */
   avoid_monitoring_point?: boolean;
-  /** Хук options роли отдаёт options.service_user для экрана Каскады (CR-28 п. 5). */
+  /** Хук options роли отдаёт options.service_user для экрана Каскады. */
   link_options?: boolean;
   /** Секреты, которые хук checks получает в фоне из файла секретов контроллера. */
   checks_secrets?: string[];
-  /** CR-48: названия токенов роли (из stack.secrets, hook_secrets или requires[].secret) для экрана «Секреты». Секреты из hook_secrets перевыпускаются сразу. */
+  /** Названия токенов роли (из stack.secrets, hook_secrets или requires[].secret) для экрана «Секреты». Секреты из hook_secrets перевыпускаются сразу. */
   tokens?: Record<string, { title: string; what: string; used_by?: string }>;
-  /** Секреты, которые хуки обновления получают в фоне из файла секретов контроллера (CR-30); подмножество secrets и hook_secrets. */
+  /** Секреты, которые хуки обновления получают в фоне из файла секретов контроллера; подмножество secrets и hook_secrets. */
   update_secrets?: string[];
   /** Шаблон Handlebars проверок мониторинга роли (рендерит и вызывает хук checks другая задача). */
   checks?: string;
@@ -147,7 +147,7 @@ export interface RoleBackup {
   paths?: Record<string, string>;
 }
 export interface EnvParam { name: string; title: string; /** Регулярное выражение всего значения. */ pattern: string; /** Выбор вместо ввода. */ values?: string[]; secret?: boolean; /** О чём предупредить в форме и в плане. */ note?: string }
-/** Признаки роли для принятия существующей установки (ADR 0008). */
+/** Признаки роли для принятия существующей установки. */
 export interface DetectRole {
   /** Репозитории образа главного контейнера, без тега, docker.io и library. */
   images: string[];
@@ -158,7 +158,7 @@ export interface DetectRole {
   companions?: { images: string[]; kind: 'postgres' | 'other'; required: boolean }[];
   /** Каталоги данных: имя из backup.files роли -> куда каталог смонтирован в главном контейнере. */
   paths?: Record<string, string>;
-  /** Параметры .env принятой установки, которые Orbit может менять на уровне «Управление» (ТЗ 15). secret: имя из secrets роли, наружу не показывается. */
+  /** Параметры .env принятой установки, которые Orbit может менять на уровне «Управление». secret: имя из secrets роли, наружу не показывается. */
   env?: EnvParam[];
   /** Файлы, по которым узнаётся статика роли, раздаваемая своим веб-сервером (нужны все). */
   static_files?: string[];
@@ -183,14 +183,14 @@ export interface ModuleManifest {
   checks?: string;
   detect?: DetectSpec;
   hooks?: Partial<Record<HookName, string>>;
-  /** CR-48: хук grant модуля понимает перевыпуск (grant.rotate, revoke) и возвращает uuid токенов. Без этого кнопки нет. */
+  /** Хук grant модуля понимает перевыпуск (grant.rotate, revoke) и возвращает uuid токенов. Без этого кнопки нет. */
   grant_rotation?: boolean;
   /** Таймаут хука модуля, секунды (по умолчанию в runHook 60). */
   hooks_timeout_s?: number;
   monitoring?: { hook_secret?: string; probe_targets?: string[]; web_role?: string; web_port_key?: string };
   images?: string;
   compatibility?: string;
-  /** Источники новых версий образов (ТЗ 13): ядро не знает имён проектов, всё объявляет модуль. */
+  /** Источники новых версий образов: ядро не знает имён проектов, всё объявляет модуль. */
   updates?: { sources: { image: string; github: string; tag_prefix?: string; release_prefix?: string; version_from?: 'releases' | 'tags'; compat_key?: string }[] };
 }
 

@@ -1,4 +1,4 @@
-// Наблюдаемое и желаемое состояние файрвола серверов (ADR 0005): чтение через скрипт поставщика, правила ролей через хуки firewall.
+// Наблюдаемое и желаемое состояние файрвола серверов: чтение через скрипт поставщика, правила ролей через хуки firewall.
 import { join } from 'node:path';
 import { loadRoleSecrets } from '../apply/apply.ts';
 import { hookRunOptions, runHook, type FirewallState, type HookFirewallRule, type RunOptions } from '../hooks/runner.ts';

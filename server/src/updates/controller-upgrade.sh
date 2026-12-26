@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Обновление контроллера (ТЗ 13, A13, ADR 0007): Komodo Core и periphery контроллера, затем Orbit.
+# Обновление контроллера: Komodo Core и periphery контроллера, затем Orbit.
 # Работает на хосте контроллера отдельным юнитом orbit-upgrade.service: юнит переживает перезапуск Core, periphery и Orbit, а после kill или
 # перезагрузки systemd запускает скрипт снова, и он продолжает с места обрыва (метка <каталог>/started, снимки в upgrade-tmp). Запускает Orbit: server/src/updates/controller.ts кладёт скрипт и upgrade.env в <каталог>.
 # Использование: controller-upgrade.sh <каталог>.
@@ -13,7 +13,7 @@
 #                              по умолчанию пусто: в прежнем compose меняются только строки образа (так делали версии до 1.0)
 # Итог по шагам: <каталог>/result.json (тот же формат, что у controller-restore.sh). Шаги: dump, komodo, orbit.
 # Сбой шага возвращает прежний compose ТОЛЬКО этого шага; прежние успешные шаги остаются. Повтор безопасен: уже обновлённый шаг только проверяется.
-# Официальной страницы обновления Komodo 2.3.4 нет: процедура = смена image в compose, pull и up -d (docs/m6/research-komodo.md, раздел 3).
+# Официальной страницы обновления Komodo 2.3.4 нет: процедура = смена image в compose, pull и up -d.
 set -uo pipefail
 
 DIR=${1:?каталог обновления}
@@ -29,7 +29,7 @@ STABLE=${STABLE_SECS:-15}
 umask 077
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 STEPS=""
-# дамп БД Komodo (открытым текстом, ТЗ 14.1) и снимок базы Orbit удаляются вместе с записью итога (write_result), а при обрыве остаются:
+# дамп БД Komodo (открытым текстом) и снимок базы Orbit удаляются вместе с записью итога (write_result), а при обрыве остаются:
 # по ним продолжение делает откат. Снимки лежат вне каталога Orbit: он (uid 10001) не смог бы удалить каталог root
 SNAP=$ROOT/upgrade-tmp
 RESUME=0
@@ -77,7 +77,7 @@ oc() { docker compose -p orbit -f "$OC" "$@"; }
 # образ сравнивается целиком: orbit:1.0.0 это подстрока orbit:1.0.0-rc1
 has_image() { awk -v img="$1" '$1 == "image:" && $2 == img { f = 1 } END { exit !f }' "$2"; } # has_image образ файл
 
-# Core: неавторизованный GET /version на 127.0.0.1:9120 (стенд, Komodo 2.3.4: 200, text/plain, тело ровно «2.3.4» без v) отдаёт версию,
+# Core: неавторизованный GET /version на 127.0.0.1:9120 (Komodo 2.3.4: 200, text/plain, тело ровно «2.3.4» без v) отдаёт версию,
 # равную ожидаемой (без v), контейнеры core и periphery running и не перезапускаются STABLE секунд. Связь periphery и GetVersion проверяет Orbit после старта.
 containers_state() { docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$@" 2>/dev/null; }
 wait_komodo() { # wait_komodo ожидаемая_версия
@@ -106,7 +106,7 @@ wait_orbit() {
   done
   return 1
 }
-# km с образом той же версии, что Core (стенд S3/S4: код выхода сбоя не отражает, разбираем вывод)
+# km с образом той же версии, что Core (код выхода сбоя не отражает, разбираем вывод)
 km() { # km backup|restore
   local envf log rc
   envf=$(mktemp -p "$SHM") || return 1
@@ -121,7 +121,7 @@ km() { # km backup|restore
   rm -f "$envf"
   # лог читается напрямую: в канале ранний выход grep убивал sed, и под pipefail ERROR в большом логе считался успехом
   [ "$rc" -eq 0 ] && ! grep -q 'ERROR' "$log" || return 1
-  # restore возвращает rc 0 и при испорченной коллекции (стенд): успех только когда Restored N совпадает с Backed up N по каждой коллекции
+  # restore возвращает rc 0 и при испорченной коллекции: успех только когда Restored N совпадает с Backed up N по каждой коллекции
   [ "$1" = backup ] || { local b; b=$(kmcounts "$SNAP/km-backup.log" 'Backed up'); [ -n "$b" ] && [ "$b" = "$(kmcounts "$log" Restored)" ]; }
 }
 # Счётчики km: «INFO [Коллекция]: Backed up N items» / «Restored N items» -> «Коллекция<TAB>N», только N > 0 (коллекции с 0 в выводе может не быть)

@@ -1,4 +1,4 @@
-// Исполнитель хуков модулей (ТЗ 7): исполняемый файл, JSON на stdin и stdout, код выхода 0 / 10 / иное.
+// Исполнитель хуков модулей: исполняемый файл, JSON на stdin и stdout, код выхода 0 / 10 / иное.
 import { spawn } from 'node:child_process';
 import type { Inventory } from '../adoption/inventory.ts';
 import type { FoundRole } from '../adoption/match.ts';
@@ -6,7 +6,7 @@ import type { DetectSpec } from '../modules/registry.ts';
 import type { RenderContext } from '../render/context.ts';
 import type { LockImage } from '../updates/pins.ts';
 
-/** Источник правила файрвола (CR-25): any, admin, managed (все серверы), role:<роль>, server:<id>. */
+/** Источник правила файрвола: any, admin, managed (все серверы), role:<роль>, server:<id>. */
 export type FirewallFrom = 'any' | 'admin' | 'managed' | 'link-exit' | `role:${string}` | `server:${string}`;
 export type PortOrRange = number | [number, number];
 export interface HookFirewallRule {
@@ -58,9 +58,9 @@ export interface HookInput {
   secrets: Record<string, string>;
   /** Только хук discover поставщика firewall: сырой вывод скрипта чтения состояния. */
   observed?: string;
-  /** Только хук discover остальных модулей (ADR 0008): прочитанное на сервере, detect модуля и его images.lock. */
+  /** Только хук discover остальных модулей: прочитанное на сервере, detect модуля и его images.lock. */
   discover?: { inventory: Inventory; detect: DetectSpec; images: LockImage[] };
-  /** Только хук grant (CR-22): возможность, права и потребитель. */
+  /** Только хук grant: возможность, права и потребитель. */
   grant?: GrantInput;
 }
 
@@ -73,7 +73,7 @@ export interface GrantInput {
   consumer: { module: string; role: string; server: string };
   /** Имя секрета потребителя из манифеста. */
   secret?: string;
-  /** Поля ниже получают только модули с grant_rotation (CR-48). uuid прежних выпусков этого контроллера: только их можно удалять. */
+  /** Поля ниже получают только модули с grant_rotation. uuid прежних выпусков этого контроллера: только их можно удалять. */
   revoke?: string[];
   /** uuid действующего токена: если его в панели нет, а прежние есть, отзывать нельзя. */
   keep?: string;
@@ -115,7 +115,7 @@ export interface HookChecks {
 const isTokenRef = (x: unknown) => !!x && typeof x === 'object' && str((x as TokenRef).id) && str((x as TokenRef).name);
 /** Секрет уходит в Variable Komodo и .env стека: перевод строки добавил бы чужую переменную, а [[ИМЯ]] подставило бы чужой секрет. */
 const validSecret = (x: unknown) => typeof x === 'string' && /^[\x20-\x7e]*$/.test(x) && !x.includes('[[');
-/** Поля выхода grant, install и wire (CR-48): проверяются до того, как ядро начнёт их записывать. */
+/** Поля выхода grant, install и wire: проверяются до того, как ядро начнёт их записывать. */
 const validTokens = (o: HookOutput): boolean =>
   (o.secret === undefined || validSecret(o.secret)) &&
   (o.secrets === undefined || (!!o.secrets && typeof o.secrets === 'object' && Object.values(o.secrets).every(validSecret))) &&
@@ -189,7 +189,7 @@ export function runHook(file: string, input: HookInput, { timeoutMs = 60_000, ma
 
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { env: hookEnv(), stdio: ['pipe', 'pipe', 'pipe'] });
-    // буфер целиком: буква UTF-8 на границе блока, декодированная по частям, превратилась бы в «�» (аудит п. 3)
+    // буфер целиком: буква UTF-8 на границе блока, декодированная по частям, превратилась бы в «�»
     const out: Buffer[] = [];
     let err = '';
     let size = 0;

@@ -87,7 +87,7 @@ describe('renderChecks', () => {
     expect(r.errors[0].message).toContain('повторяется на сервере s1');
   });
 
-  it('две точки мониторинга (ctl и mon) на топологии стенда: id связи совпадают, ошибок нет', () => {
+  it('две точки мониторинга (ctl и mon) на многосерверной топологии: id связи совпадают, ошибок нет', () => {
     const root = mkdtempSync(join(tmpdir(), 'orbit-checks-'));
     mkdirSync(join(root, 'pt'));
     writeFileSync(join(root, 'pt/module.yaml'), 'id: pt\nversion: 0.1.0\nroles:\n  point:\n    checks: p.hbs\n');

@@ -1,5 +1,5 @@
-// Каталог конфигурации Gatus точек наблюдения (ADR 0006, CR-28 п. 2, 6): файлы `config/<модуль>.yaml` и `config/outside.yaml`.
-// Чистая сборка без ввода-вывода: хуки, Komodo и SQLite читает collect.ts. Невалидный файл останавливает в Gatus и проверки, и веб (стенд M5, G5),
+// Каталог конфигурации Gatus точек наблюдения: файлы `config/<модуль>.yaml` и `config/outside.yaml`.
+// Чистая сборка без ввода-вывода: хуки, Komodo и SQLite читает collect.ts. Невалидный файл останавливает в Gatus и проверки, и веб,
 // поэтому всё проверяется до выдачи.
 import { isIP } from 'node:net';
 import { parse, stringify } from 'yaml';
@@ -61,7 +61,7 @@ export function monitoringPoints(t: Topology, registry: ModuleRegistry): string[
   return set?.length ? set : t.servers.filter((s) => effectiveRoles(t, registry, s).includes('monitoring')).map((s) => s.id);
 }
 
-/** Ключ в `GET /api/v1/endpoints/statuses`: `<group>_<name>`, символы `/ _ . , пробел # + &` заменяются на `-` (G config/key/key.go, docs/m5/research-gatus-komodo-telegram.md). */
+/** Ключ в `GET /api/v1/endpoints/statuses`: `<group>_<name>`, символы `/ _ . , пробел # + &` заменяются на `-` (config/key/key.go в Gatus). */
 export function gatusKey(group: string, name: string): string {
   const clean = (s: string) => s.trim().toLowerCase().replace(/[/_., #+&]/g, '-');
   return `${clean(group)}_${clean(name)}`;
@@ -159,7 +159,7 @@ export function buildCatalog(input: CatalogInput): Catalog {
   for (const point of points) {
     const here = t.servers.find((s) => s.id === point);
     const list = Object.entries(byModule).map(([mod, eps]) => fileOf(`config/${mod}.yaml`, eps.filter((e) => { const w = where.get(String(e.name)); return !w || w.includes(point); }), errors));
-    // TCP-порты, которые должны быть закрыты снаружи (ADR 0005, 0006): без алертов, результат читает экран Файрвол
+    // TCP-порты, которые должны быть закрыты снаружи: без алертов, результат читает экран Файрвол
     const outside: Endpoint[] = [];
     for (const [sid, info] of Object.entries(input.firewall ?? {})) {
       const addr = t.servers.find((s) => s.id === sid)?.address;

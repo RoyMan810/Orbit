@@ -1,4 +1,4 @@
-// Токен бота: файл telegram-bot-token (600) в каталоге секретов (CR-28 п. 1). Читается при каждой отправке.
+// Токен бота: файл telegram-bot-token (600) в каталоге секретов. Читается при каждой отправке.
 import { readFile, rename, writeFile, chmod } from 'node:fs/promises';
 import { join } from 'node:path';
 

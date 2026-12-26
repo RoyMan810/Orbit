@@ -1,4 +1,4 @@
-// Общий тест контракта модулей (ADR 0009, A17): каждый каталог modules/* и examples/modules/*.
+// Общий тест контракта модулей: каждый каталог modules/* и examples/modules/*.
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

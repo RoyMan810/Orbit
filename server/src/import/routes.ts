@@ -1,4 +1,4 @@
-// API импорта конфигурации (CR-44, ADR 0009). Все маршруты под /api/*: нужна сессия администратора.
+// API импорта конфигурации. Все маршруты под /api/*: нужна сессия администратора.
 // Состояние (GET /api/import): {active: false} | {active: true, source: files|export|git, started_at, has_settings, choices}
 // POST   /api/import           {topology, settings?} | {export: <JSON «Скачать экспорт»>} | {git: true}  начать -> состояние
 //        409 import_active|busy; 422 bad_yaml|bad_topology (issues)|bad_settings|too_large; 502 git_failed

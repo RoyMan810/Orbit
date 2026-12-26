@@ -1,4 +1,4 @@
--- В БД Orbit нет секретов: токены и пароли лежат в секретах Komodo / .env (ТЗ 17).
+-- В БД Orbit нет секретов: токены и пароли лежат в секретах Komodo / .env.
 -- Даты хранятся как ISO-строки UTC, JSON как текст.
 CREATE TABLE settings (
   key        TEXT PRIMARY KEY,

@@ -17,7 +17,7 @@ export const defaultKomodo: KomodoDeps = {
   getUser,
 };
 
-const TOTP_TTL_MS = 180_000; // ТЗ 17: cookie Komodo в сессии не дольше 180 с
+const TOTP_TTL_MS = 180_000; // cookie Komodo в сессии не дольше 180 с
 const MAX_FAILS = 5;
 const FAIL_WINDOW_MS = 15 * 60_000;
 // Кэш проверки через GET /user: иначе каждый запрос консоли ходил бы в Komodo.
@@ -26,7 +26,7 @@ const CHECK_TTL_MS = 30_000;
 const cookieOpts = { httpOnly: true, secure: true, sameSite: 'strict', path: '/' } as const;
 
 // shortcut: сессии и счётчики неудач в памяти процесса, теряются при перезапуске Orbit
-// (JWT Komodo нельзя писать в SQLite и логи, ТЗ 17); счётчики чистятся таймером раз в минуту.
+// (JWT Komodo нельзя писать в SQLite и логи); счётчики чистятся таймером раз в минуту.
 /** Сессия без запросов дольше суток удаляется: JWT Komodo живёт сутки. */
 const SESSION_IDLE_MS = 86_400_000;
 export interface Session { username: string; jwt: string; checkedAt: number }
@@ -41,7 +41,7 @@ declare module 'fastify' {
 
 /** Открытые без сессии маршруты (шаблоны Fastify, не сырой URL: путь раскодируется роутером). */
 const PUBLIC_ROUTES = new Set(['/api/health', '/api/auth/login', '/api/auth/totp', '/api/auth/logout', '/api/auth/me']);
-/** Одноразовые ссылки бэкапов (T4a): без сессии, но только по действующему токену из пути (server/src/backup/tokens.ts). */
+/** Одноразовые ссылки бэкапов: без сессии, но только по действующему токену из пути (server/src/backup/tokens.ts). */
 const TOKEN_ROUTES = new Set(['/api/backup/key/:token', '/api/backup/upload/:token', '/api/backup/transfer/:token', '/api/backup/download/:token']);
 const SETUP_ROUTES = new Set([
   '/api/setup/start', '/api/setup/state', '/api/setup/addresses', '/api/setup/admin', '/api/setup/admin/totp',
@@ -118,7 +118,7 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     reply.setCookie('orbit_session', id, cookieOpts).clearCookie('orbit_login', { path: '/' });
   };
 
-  /** В Orbit пускают только включённого администратора Komodo (ТЗ 17). */
+  /** В Orbit пускают только включённого администратора Komodo. */
   const isAdmin = (user: KomodoUser) => user.admin === true && user.enabled !== false;
 
   /** Сессия запроса или null; сессия, не прошедшая getUser или потерявшая права администратора, удаляется. */
@@ -197,7 +197,7 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
         }
         const id = newId();
         pendings.set(id, { cookie: res.cookie, username, expires: Date.now() + TOTP_TTL_MS });
-        setTimeout(() => pendings.delete(id), TOTP_TTL_MS).unref(); // ТЗ 17: cookie Komodo не дольше 180 с
+        setTimeout(() => pendings.delete(id), TOTP_TTL_MS).unref(); // cookie Komodo не дольше 180 с
         reply.setCookie('orbit_login', id, { ...cookieOpts, maxAge: TOTP_TTL_MS / 1000 });
         return { totp: true };
       } catch (e) {

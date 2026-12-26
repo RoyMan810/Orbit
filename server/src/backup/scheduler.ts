@@ -1,4 +1,4 @@
-// Планировщик бэкапов (ADR 0007): по cron из topology.backups.schedule запускает бэкап на каждом сервере с ролью backup.
+// Планировщик бэкапов: по cron из topology.backups.schedule запускает бэкап на каждом сервере с ролью backup.
 import { hasServiceBackup, placedRoles } from '../render/context.ts';
 import { BackupError, levelFor } from './job.ts';
 import { DEFAULT_SCHEDULE, parseCron } from './cron.ts';

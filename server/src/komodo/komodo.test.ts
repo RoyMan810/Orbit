@@ -67,7 +67,7 @@ describe('KomodoClient', () => {
     expect((await b).exitCode).toBe(0);
   });
 
-  it('executeTerminal: длинная команда уходит короткими строками без потерь (стенд M7)', async () => {
+  it('executeTerminal: длинная команда уходит короткими строками без потерь', async () => {
     const f = mockFetch(new Response('__KOMODO_EXIT_CODE:0\n'));
     const command = `echo 'я${'x'.repeat(20_000)}' | wc -c`;
     await keyClient.executeTerminal('srv', command);
@@ -99,7 +99,7 @@ describe('KomodoClient', () => {
   });
 });
 
-describe('getUser (аудит п. 10)', () => {
+describe('getUser', () => {
   it('200: пользователь; 401 и 500: null; 502, 503, 504: ошибка', async () => {
     for (const [status, want] of [[200, 'user'], [401, null], [500, null], [502, 'throw'], [503, 'throw'], [504, 'throw']] as const) {
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(status === 200 ? '{"username":"a"}' : 'x', { status })));
@@ -177,7 +177,7 @@ describe('auth', () => {
     await expect(loginLocalUser(base, 'u', 'p')).rejects.toThrow(/cookie/);
   });
   it('CompleteTotpLogin шлёт Cookie: id=… и код', async () => {
-    // форма ответа со стенда (Komodo 2.3.4): {jwt}
+    // форма ответа Komodo 2.3.4: {jwt}
     const f = mockFetch(new Response('{"jwt":"j2"}'));
     expect(await completeTotpLogin(base, 'C', '123456')).toBe('j2');
     expect(f.mock.calls[0][1].headers).toMatchObject({ Cookie: 'id=C' });

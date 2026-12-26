@@ -1,4 +1,4 @@
-// Клиент API Komodo 2.3.4 на встроенном fetch (ADR 0002: npm-пакет komodo_client не используем, он под GPL).
+// Клиент API Komodo 2.3.4 на встроенном fetch (npm-пакет komodo_client не используем, он под GPL).
 // Справочник запросов: https://docs.rs/komodo_client/latest/komodo_client/api/index.html
 import { msg } from '../util.ts';
 
@@ -27,7 +27,7 @@ export class KomodoError extends Error {
   }
 }
 
-/** ТЗ 17: Komodo только по HTTPS (иначе ключи и пароль уйдут открытым текстом); http допустим только на loopback (контроллер, мимо ingress). */
+/** Komodo только по HTTPS (иначе ключи и пароль уйдут открытым текстом); http допустим только на loopback (контроллер, мимо ingress). */
 export function assertHttps(baseUrl: string): void {
   const u = new URL(baseUrl);
   if (u.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname)) return;
@@ -71,7 +71,7 @@ export function parseTerminalStream(text: string): { lines: string[]; exitCode: 
 export interface KomodoServerItem {
   id: string;
   name: string;
-  // Поля подтверждены на стенде M1 (docs/m1/stand-results.md); в info есть и другие, они не нужны.
+  // В info есть и другие, они не нужны.
   info: { state?: string; version?: string; err?: string | null; address?: string };
 }
 
@@ -107,7 +107,7 @@ const LOG_MAX = 4000;
 
 /** Update завершился с success:false: отказ определённый, не «исход неизвестен». */
 export class UpdateFailedError extends Error {
-  /** K10: Core не дождался ответа Periphery («Timed out waiting for message»), а операция на сервере продолжается: исход неизвестен. */
+  /** Core не дождался ответа Periphery («Timed out waiting for message»), а операция на сервере продолжается: исход неизвестен. */
   readonly timedOut: boolean;
   constructor(update: KomodoUpdate) {
     const last = update.logs?.at(-1);
@@ -127,17 +127,17 @@ export interface StackConfig {
   project_name: string;
   config_files: { path: string; services: string[]; requires: 'None' | 'Redeploy' | 'Restart' }[];
   environment: string;
-  /** Команда на хосте в run_directory перед compose up (стенд M2: shell_mode true, Komodo дописывает перевод строки). */
+  /** Команда на хосте в run_directory перед compose up (shell_mode true, Komodo дописывает перевод строки). */
   pre_deploy?: { path: string; command: string; shell_mode: boolean };
-  /** То же после compose up (стенд M2: этап «Post Deploy», рабочий каталог run_directory). */
+  /** То же после compose up (этап «Post Deploy», рабочий каталог run_directory). */
   post_deploy?: { path: string; command: string; shell_mode: boolean };
-  /** Только у принятых стеков (ADR 0008): pull перед compose up (в Komodo по умолчанию true), сборка и автообновление. */
+  /** Только у принятых стеков: pull перед compose up (в Komodo по умолчанию true), сборка и автообновление. */
   auto_pull?: boolean;
   run_build?: boolean;
   auto_update?: boolean;
 }
 
-/** Нужные Orbit поля GetStack (стенд M2): config и info.remote_contents. */
+/** Нужные Orbit поля GetStack: config и info.remote_contents. */
 export interface KomodoStack {
   name?: string;
   /** Из ListStacks (info.state === 'running' и project_missing false): проект compose запущен, даже если Komodo его не деплоил. */
@@ -154,7 +154,7 @@ export interface KomodoStack {
 }
 
 /**
- * K12: nginx контроллера после reload через 60 с (worker_shutdown_timeout) рвёт соединения агентов. Агент возвращается сразу,
+ * nginx контроллера после reload через 60 с (worker_shutdown_timeout) рвёт соединения агентов. Агент возвращается сразу,
  * но Core до следующего опроса считает сервер недоступным и отказывает, не отправив команду: повторить безопасно. Всего ждём 30 интервалов.
  */
 export async function whenConnected<T>(run: () => Promise<T>, intervalMs = 1000, onRetry?: () => void): Promise<T> {
@@ -180,7 +180,7 @@ const terminalQueue = new Map<string, Promise<void>>();
 
 /**
  * Komodo пишет команду в терминал, не дожидаясь готовности bash. Пока он запускается, ядро обрезает строку до 4095 символов:
- * конец команды теряется, и запрос висит до таймаута (стенд M7). Поэтому длинная команда идёт короткими строками base64.
+ * конец команды теряется, и запрос висит до таймаута. Поэтому длинная команда идёт короткими строками base64.
  */
 export function shortLines(command: string): string {
   if (Buffer.byteLength(command) <= 3000) return command;
@@ -225,7 +225,7 @@ export class KomodoClient {
     return this.call('write', 'DeleteServer', { id });
   }
 
-  /** expires: абсолютное unix-время в мс, 0 = без срока (стенд M1). */
+  /** expires: абсолютное unix-время в мс, 0 = без срока. */
   createOnboardingKey(p: { name: string; expires?: number }) {
     return this.call<{ private_key: string; created: OnboardingKey }>('write', 'CreateOnboardingKey', p);
   }
@@ -238,7 +238,7 @@ export class KomodoClient {
     return this.call('write', 'DeleteOnboardingKey', { public_key: publicKey });
   }
 
-  // TODO(не подтверждено): полный набор полей CreateServiceUser (на стенде: username, description).
+  // TODO(не подтверждено): полный набор полей CreateServiceUser (используются username, description).
   createServiceUser(p: { username: string; description?: string }) {
     return this.call<KomodoUser>('write', 'CreateServiceUser', p);
   }
@@ -257,29 +257,29 @@ export class KomodoClient {
     return this.call('write', 'CreateVariable', p);
   }
 
-  /** Администратор видит значение секретной Variable, служебный пользователь видит `#########` (стенд M2). */
+  /** Администратор видит значение секретной Variable, служебный пользователь видит `#########`. */
   getVariable(name: string) {
     return this.call<{ name: string; value: string; is_secret?: boolean }>('read', 'GetVariable', { name });
   }
 
-  // ListVariables: [{name, value, is_secret}], значения секретных администратор видит открытым текстом (docs/m2/stand-results.md): читает их только сверка файлов ролей.
+  // ListVariables: [{name, value, is_secret}], значения секретных администратор видит открытым текстом: читает их только сверка файлов ролей.
   listVariables() {
     return this.call<{ name: string; value?: string; is_secret?: boolean }[]>('read', 'ListVariables');
   }
 
-  /** TOML только для истории экспорта (ADR 0009, стенд M8 E1); порядок ресурсов повторяет targets. Variables не выгружаются. */
+  /** TOML только для истории экспорта; порядок ресурсов повторяет targets. Variables не выгружаются. */
   exportResourcesToToml(targets: { type: 'Server' | 'Stack'; id: string }[]) {
     return this.call<{ toml: string }>('read', 'ExportResourcesToToml', { targets, user_groups: [], include_variables: false });
   }
 
-  // Стеки (T5). Формы запросов: docs/m2/stand-results.md.
-  // ListStacks без параметров: [{id, name, info:{server_id, state, project_missing, ...}}] (docs/m2/stand-results.md).
-  // TODO(стенд): значение info.state === 'running' у работающего проекта не подтверждено.
+  // Стеки.
+  // ListStacks без параметров: [{id, name, info:{server_id, state, project_missing, ...}}].
+  // TODO: значение info.state === 'running' у работающего проекта не подтверждено.
   listStacks() {
     return this.call<{ id: string; name: string; info?: { state?: string; project_missing?: boolean; server_name?: string } }[]>('read', 'ListStacks');
   }
 
-  /** Постранично по 100 без limit; `query: {resolved: false}` фильтрует (стенд M5, K4: список; форма `{alerts, next_page}` по исследованию 2.3). */
+  /** Постранично по 100 без limit; `query: {resolved: false}` фильтрует (форма ответа `{alerts, next_page}`). */
   listAlerts(query: object = {}, page = 0) {
     return this.call<{ alerts: unknown[]; next_page?: number | null }>('read', 'ListAlerts', { query, page });
   }
@@ -292,7 +292,7 @@ export class KomodoClient {
     return this.call('write', 'CreateStack', { name, config });
   }
 
-  /** На стенде отвечал 504 через nginx, хотя применился: 502/503/504 = исход неизвестен. */
+  /** Через nginx может ответить 504, хотя применился: 502/503/504 = исход неизвестен. */
   updateStack(id: string, config: Partial<StackConfig>) {
     return this.call('write', 'UpdateStack', { id, config });
   }
@@ -310,7 +310,7 @@ export class KomodoClient {
     return this.call<KomodoUpdate>('execute', 'DeployStack', { stack });
   }
 
-  // DeployStackIfChanged не используется: _id нет в ответе и при запущенном деплое, его итог узнать нельзя (стенд 23.12.2026, исходники 2.3.4)
+  // DeployStackIfChanged не используется: _id нет в ответе и при запущенном деплое, его итог узнать нельзя (исходники 2.3.4)
   restartStack(stack: string, services: string[]) {
     return this.call<KomodoUpdate>('execute', 'RestartStack', { stack, services });
   }
@@ -324,7 +324,7 @@ export class KomodoClient {
   }
 
   /**
-   * execute/* отвечает сразу Update со status InProgress (стенд M2): ждём Complete опросом GetUpdate.
+   * execute/* отвечает сразу Update со status InProgress: ждём Complete опросом GetUpdate.
    * success:false -> UpdateFailedError (отказ определённый); таймаут и сетевой сбой -> обычная Error (исход неизвестен).
    */
   async waitUpdate(update: KomodoUpdate | undefined, { intervalMs = 1000, timeoutMs = 10 * 60_000 } = {}): Promise<KomodoUpdate | undefined> {
@@ -347,7 +347,7 @@ export class KomodoClient {
     return u;
   }
 
-  // Права через группу (стенд M2, docs/m2/stand-results.md): имена группы и пользователя принимаются вместо id.
+  // Права через группу: имена группы и пользователя принимаются вместо id.
   listUserGroups() {
     return this.call<{ _id: { $oid: string }; name: string; users?: string[]; all?: Record<string, unknown> }[]>('read', 'ListUserGroups');
   }
@@ -360,17 +360,17 @@ export class KomodoClient {
     return this.call('write', 'AddUserToUserGroup', p);
   }
 
-  /** Права группы на все ресурсы типа, в том числе будущие. `group`: _id группы (по _id действует, docs/m2 и m6 stand-results.md). */
+  /** Права группы на все ресурсы типа, в том числе будущие. `group`: _id группы (по _id действует). */
   updatePermissionOnResourceType(p: { group: string; resource_type: 'Server' | 'Stack'; level: 'Read' | 'Write'; specific?: string[] }) {
     return this.call('write', 'UpdatePermissionOnResourceType', {
       user_target: { type: 'UserGroup', id: p.group },
       resource_type: p.resource_type,
-      // Write передаётся строкой (стенд M6, S6); Read с набором specific, как в мастере (стенд M2)
+      // Write передаётся строкой; Read с набором specific, как в мастере
       permission: p.level === 'Write' ? 'Write' : { level: p.level, specific: p.specific ?? [] },
     });
   }
 
-  // Запросы мастера (T6), проверены на стенде в T8 (docs/m1/stand-results.md).
+  // Запросы мастера.
   listUsers() {
     return this.call<KomodoUser[]>('read', 'ListUsers');
   }
@@ -384,7 +384,7 @@ export class KomodoClient {
     return this.call('write', 'DeleteVariable', { name });
   }
 
-  // Alerters (T6a). Формы запросов из исходников Komodo 2.3.4 (docs/m5/research-gatus-komodo-telegram.md, 2.1); List, Get и Create проверены на стенде (A7, docs/m5/stand-results.md).
+  // Alerters. Формы запросов из исходников Komodo 2.3.4.
   // ListAlerters без параметров отвечает [{id, name, ...}].
   listAlerters() {
     return this.call<{ id: string; name: string }[]>('read', 'ListAlerters');
@@ -400,7 +400,7 @@ export class KomodoClient {
     return this.call('write', 'CreateAlerter', { name, config });
   }
 
-  // TODO(не проверено на стенде): UpdateAlerter {id, config} принимает имя вместо id (как DeleteAlerter).
+  // не проверено: UpdateAlerter {id, config} принимает имя вместо id (как DeleteAlerter).
   updateAlerter(id: string, config: AlerterConfig) {
     return this.call('write', 'UpdateAlerter', { id, config });
   }
@@ -422,7 +422,7 @@ export class KomodoClient {
       init: { command: 'bash', recreate: 'Always' },
     }, timeoutMs);
     const res = await send().catch(async (e: unknown) => {
-      // K12: соединение агента оборвалось до отправки команды (Core сначала создаёт терминал): повтор безопасен
+      // соединение агента оборвалось до отправки команды (Core сначала создаёт терминал): повтор безопасен
       if (!(e instanceof KomodoError && e.message.includes('Failed to create Server Terminal on Periphery'))) throw e;
       await new Promise((r) => setTimeout(r, 2000));
       return send();

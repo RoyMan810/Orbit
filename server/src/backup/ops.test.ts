@@ -341,7 +341,7 @@ describe('восстановление', () => {
     await expect(planRestore(deps(), { kind: 'backup', id: moved }, 'sub')).rejects.toMatchObject({ code: 'roles_missing' });
     await expect(planRestore(deps(), { kind: 'backup', id }, 'bare')).rejects.toMatchObject({ code: 'no_backup_role' });
   });
-  it('файл, забранный в Orbit с сервера без ролей (перенос A11): роли из записи копии', async () => {
+  it('файл, забранный в Orbit с сервера без ролей (перенос): роли из записи копии', async () => {
     const file = 'gone-svc-daily-20261217T030000Z.tar.gz.age';
     addCopy({ server: 'gone', file, roles: ['test-bpanel.bpanel'] });
     const tid = Number(db.prepare("INSERT INTO transfers (file, scope, source, sha256, bytes, created_at) VALUES (?, 'service', 'gone', 'x', 1, ?)").run(file, new Date().toISOString()).lastInsertRowid);

@@ -17,7 +17,7 @@ export interface Config {
   orbitDomain: string;
   /** Адреса администратора, переданные установщиком. */
   adminAllow: string[];
-  /** Сведения об ingress контроллера, поставленном установщиком (ТЗ 4.1); null: установщик свой nginx не ставил. */
+  /** Сведения об ingress контроллера, поставленном установщиком; null: установщик свой nginx не ставил. */
   controller: { serverName: string; certMode: 'acme_http01' | 'custom'; acmeEmail?: string; acmeServer?: 'letsencrypt' | 'letsencrypt_test'; ipv6?: boolean } | null;
   /** Полное имя образа Orbit (ORBIT_IMAGE из compose установщика); null: установка старше этой переменной. */
   orbitImage: string | null;

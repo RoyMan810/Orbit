@@ -1,4 +1,4 @@
-// Бэкап, восстановление и мониторинг по данным принятой установки (ADR 0008, работа 4), на настоящих манифестах модулей.
+// Бэкап, восстановление и мониторинг по данным принятой установки, на настоящих манифестах модулей.
 import { spawnSync } from 'node:child_process';
 import { createAndConfirm } from '../../test/backup-key.ts';
 import { mkdtempSync, rmSync } from 'node:fs';

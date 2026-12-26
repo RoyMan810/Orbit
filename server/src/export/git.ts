@@ -1,4 +1,4 @@
-// Работа с git и ssh для экспорта (ADR 0009, стенд E2). Команды без shell, аргументы массивом.
+// Работа с git и ssh для экспорта. Команды без shell, аргументы массивом.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rename, rm } from 'node:fs/promises';
@@ -32,7 +32,7 @@ export const scrub = (s: string): string =>
     .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, '')
     .trim().slice(-1000);
 
-/** Частые отказы ssh и git словами: исходный текст английский и советует команды терминала (стенд, работа 12). */
+/** Частые отказы ssh и git словами: исходный текст английский и советует команды терминала. */
 const REASONS: [RegExp, string][] = [
   [/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/, 'Ключ сервера Git изменился. Если сервер меняли вы, получите ключ заново, сверьте отпечаток и подтвердите; если нет, соединение могли подменить.'],
   [/denied for writing|marked as read only/i, 'У ключа Orbit нет права записи в репозиторий.'],
@@ -65,7 +65,7 @@ export function run(cmd: string, args: string[], o: { env?: NodeJS.ProcessEnv; i
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      // вся группа: SIGTERM одному git оставляет ssh работать (стенд E2)
+      // вся группа: SIGTERM одному git оставляет ssh работать
       if (posix && child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch { /* уже завершилась */ }
       child.kill('SIGKILL');
     }, o.timeoutMs ?? NET_TIMEOUT_MS);
@@ -150,7 +150,7 @@ export async function openRepo(dir: string, remote: Remote, ssh: SshFiles) {
       const tmp = await mkdtemp(join(dir, 'tmp-'));
       try {
         const index = { GIT_INDEX_FILE: join(tmp, 'index') };
-        // удаление из индекса в bare-репозитории требует пустого рабочего каталога (стенд E2)
+        // удаление из индекса в bare-репозитории требует пустого рабочего каталога
         const wt = { ...index, GIT_WORK_TREE: join(tmp, 'wt') };
         await mkdir(wt.GIT_WORK_TREE);
         await git(['read-tree', tip ?? '--empty'], { env: index });
@@ -222,7 +222,7 @@ export async function scanHostKey(a: Address): Promise<HostKey> {
 
 export type Visibility = 'public' | 'private' | 'unknown';
 
-/** SSH на порту 443 живёт на отдельном имени, а HTTPS на основном. altssh.gitlab.com: не проверено (в исследовании M8 только ssh.github.com). */
+/** SSH на порту 443 живёт на отдельном имени, а HTTPS на основном. Не проверено: altssh.gitlab.com (подтверждён только ssh.github.com). */
 const WEB_HOSTS: Record<string, string> = { 'ssh.github.com': 'github.com', 'altssh.gitlab.com': 'gitlab.com' };
 
 /**

@@ -1,4 +1,4 @@
-// Кандидат импорта (CR-44, ADR 0009): топология из файла подгоняется под этот контроллер, дальше та же buildCandidate, что у отката.
+// Кандидат импорта: топология из файла подгоняется под этот контроллер, дальше та же buildCandidate, что у отката.
 // Ничего не пишет; черновик меняет только PUT /api/draft.
 import { isDeepStrictEqual } from 'node:util';
 import type { ModuleRegistry, RoleSpec } from '../modules/registry.ts';

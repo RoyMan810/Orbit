@@ -1,4 +1,4 @@
--- M5: мониторинг, инциденты, окна обслуживания, очередь уведомлений (ADR 0006).
+-- Мониторинг, инциденты, окна обслуживания, очередь уведомлений.
 
 -- Каталог проверок: что Orbit знает о каждой проверке. Пишет сборка конфигурации мониторинга.
 -- id: [a-z0-9.-]; у проверок Gatus он же description алерта. Проверки Komodo: komodo.server.<имя>,
@@ -72,7 +72,7 @@ CREATE TABLE events (
   processed_at TEXT
 );
 
--- Окна обслуживания (ТЗ 12.2, 16.2): действуют сразу, без плана; изменение пишется в журнал ревизий.
+-- Окна обслуживания: действуют сразу, без плана; изменение пишется в журнал ревизий.
 CREATE TABLE maintenance_windows (
   id INTEGER PRIMARY KEY,
   title TEXT NOT NULL DEFAULT '',
@@ -98,7 +98,7 @@ CREATE TABLE notify_queue (
 );
 CREATE INDEX notify_queue_pending ON notify_queue(sent_at, next_at);
 
--- Секреты приёмников событий: значение в секрете Komodo, здесь только sha256 (CR-28 п. 1).
+-- Секреты приёмников событий: значение в секрете Komodo, здесь только sha256.
 CREATE TABLE hook_secrets (
   source TEXT PRIMARY KEY CHECK (source IN ('gatus', 'komodo')),
   sha256 TEXT NOT NULL,

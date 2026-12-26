@@ -1,4 +1,4 @@
-// Заглушка хука options (CR-18): допустимые значения поля config_schema.
+// Заглушка хука options: допустимые значения поля config_schema.
 // server === 'degraded-srv': ответ degraded с сообщением (проверка маршрута).
 let input = '';
 process.stdin.setEncoding('utf8');

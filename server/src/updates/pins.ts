@@ -1,4 +1,4 @@
-// Закрепления версий образов (таблица image_pins, ТЗ 13) и текущая версия по images.lock.
+// Закрепления версий образов (таблица image_pins) и текущая версия по images.lock.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -42,7 +42,7 @@ export function currentOf(db: Db, registry: ModuleRegistry, moduleId: string, im
   return pin ? { image, tag: pin.tag, digest: pin.digest, role: pin.role, pinId: pin.id } : lock;
 }
 
-/** Версии образов в ревизии (ADR 0009): модуль → образ → версия Orbit; принятые установки: стек → закреплённая версия. */
+/** Версии образов в ревизии: модуль → образ → версия Orbit; принятые установки: стек → закреплённая версия. */
 export interface RevisionVersions {
   modules: Record<string, Record<string, { tag: string; digest: string }>>;
   adopted: Record<string, { image: string; tag: string; digest: string }>;
