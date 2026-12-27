@@ -1,15 +1,28 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Button, Checkbox, FileInput, PasswordInput, Title } from '@mantine/core';
+import { text } from './text.ts';
+import { CopyBlock, Facts, Hint, Ic, Loading, Notice, Page, Stack, Status } from './ui/ui.tsx';
+import c from './Setup.module.css';
+
+const t = text.setupRestore;
 
 interface Plan { file: string; komodoVersion: string; replaced: string[]; warnings: string[]; dangerous: string }
 interface Step { step: string; ok: boolean; error?: string }
 interface Result { state: 'running' | 'ok' | 'failed' | 'unknown'; steps: Step[]; error: string | null; warnings?: string[]; recovery?: 'installer_restored' | 'installer_broken' | null }
 type Json = Record<string, unknown>;
 
-const STEP_TITLES: Record<string, string> = {
-  down: '1. Удаление БД установщика', env: '2. Окружение и секреты Komodo', db: '3. Запуск БД', km: '4. Восстановление БД Komodo (km)', keys: '5. Ключи Komodo',
-  up: '6. Запуск Core и periphery', orbit: '7. Хранилище и секреты Orbit', ingress: '8. Ingress', gatus: '9. Gatus',
-};
-const msg = (d: Json) => (typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : 'Ошибка');
+const msg = (d: Json) => (typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : t.error);
+
+/** Шаг мастера: пройденный, текущий или будущий. note: слово вместо обычного статуса. */
+export function Step({ n, title, state, note, children }: { n: number; title: string; state: 'done' | 'now' | 'next'; note?: ReactNode; children?: ReactNode }) {
+  return (
+    <li className={c.step} data-state={state} aria-current={state === 'now' ? 'step' : undefined}>
+      <span className={c.dot} aria-hidden>{n}</span>
+      <div className={c.head}><Title order={2}>{title}</Title>{note ?? (state === 'done' ? <Status kind="ok">{text.setup.done}</Status> : state === 'next' && <Hint>{text.setup.next}</Hint>)}</div>
+      {children && <div className={c.body}>{children}</div>}
+    </li>
+  );
+}
 
 // Мастер, путь «Восстановить из бэкапа»: файл копии контроллера, ключ age, проверка, план, подтверждение, ход.
 export function SetupRestore({ onBack }: { onBack: () => void }) {
@@ -26,8 +39,9 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
   const [reopened, setReopened] = useState(false);
   const [lost, setLost] = useState(0);
 
-  async function check() {
-    if (!file) return;
+  async function check(e: FormEvent) {
+    e.preventDefault();
+    if (!file || !key.trim() || busy) return;
     setBusy(true); setMessage(null);
     try {
       if (uploaded !== file.name) {
@@ -46,7 +60,7 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
       setKey(''); // ключ больше не нужен: расшифровка выполнена
       setPlan(d as unknown as Plan);
     } catch {
-      setMessage('Связь с Orbit прервана при загрузке. Повторите.');
+      setMessage(t.uploadLost);
     } finally {
       setBusy(false);
     }
@@ -60,7 +74,7 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
       if (r.status !== 202) return setMessage(msg(d));
       setStarted(true);
     } catch {
-      setMessage('Связь с Orbit прервана, исход запуска неизвестен. Подождите минуту и нажмите кнопку снова: если восстановление уже идёт, Orbit ответит об этом.');
+      setMessage(t.applyLost);
     } finally {
       setBusy(false);
     }
@@ -70,7 +84,7 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
   // 410 = мастер завершён в восстановленной базе: Orbit перезапущен с восстановленными данными; итог шагов 8-9 покажет RestoreNotice после входа.
   useEffect(() => {
     if (!started || done) return;
-    const t = setInterval(() => {
+    const timer = setInterval(() => {
       void fetch('/api/setup/restore/status').then(async (r) => {
         if (r.status === 410) { setReopened(true); return setDone(true); }
         if (r.status === 401) return setLost((n) => n + 1);
@@ -82,79 +96,84 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
         if (res?.state === 'ok') setDone(true);
       }, () => undefined);
     }, 3000);
-    return () => clearInterval(t);
+    return () => clearInterval(timer);
   }, [started, done]);
 
   if (done && result?.state !== 'failed') {
     return (
-      <main>
-        <h1>{reopened ? 'Orbit перезапущен с восстановленными данными' : 'Восстановление завершено'}</h1>
-        <p>{reopened ? 'Итог восстановления (в том числе ingress и Gatus) покажет главный экран после входа.' : 'Orbit перезапущен с восстановленным хранилищем.'} Войдите прежней учётной записью: итог процедуры и команды переподключения серверов (если нужны) будут на главном экране.</p>
-        <p><button onClick={() => { location.href = '/login'; }}>Перейти ко входу</button></p>
-      </main>
+      <Page title={reopened ? t.reopenedTitle : t.doneTitle}>
+        {/* после перезапуска итог последних шагов ещё неизвестен: успехом его не называем */}
+        <Notice kind={reopened ? 'info' : 'ok'} title={reopened ? t.reopenedText : t.doneText}>{t.loginHint}</Notice>
+        <Button variant="filled" onClick={() => { location.href = '/'; }}>{t.toLogin}</Button>
+      </Page>
     );
   }
 
+  const ended = result?.state === 'failed' || result?.state === 'unknown';
   return (
-    <main>
-      <h1>Восстановление контроллера из бэкапа</h1>
-      {message && <p role="alert">{message}</p>}
-      {!started && (
-        <>
-          <p><button onClick={onBack}>Назад к выбору</button></p>
-          {!plan && (
-            <section>
-              <p>Нужен файл копии контроллера <code>&lt;сервер&gt;-ctl-&lt;уровень&gt;-&lt;UTC&gt;.tar.gz.age</code> и главный ключ шифрования (<code>AGE-SECRET-KEY-1…</code>), действовавший, когда делалась копия.</p>
-              <p><small>Копия пришла в Telegram частями? Скачайте все части и склейте на своём компьютере: <code>cat файл.part.000 файл.part.001 … &gt; файл.tar.gz.age</code> (части названы <code>…part.000</code>, <code>.001</code> и т. д., порядок по номеру). Проверьте sha256 из подписи последней части.</small></p>
-              <p><input type="file" accept=".age" onChange={(e) => { setFile(e.target.files?.[0] ?? null); setUploaded(null); }} /></p>
-              <p><input type="password" placeholder="Главный ключ шифрования" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} size={70} /></p>
-              <p><small>Ключ используется только для расшифровки сейчас: он не записывается на диск и не показывается повторно.</small></p>
-              <p><button disabled={!file || !key.trim() || busy} onClick={() => void check()}>{busy ? 'Загрузка и проверка…' : 'Загрузить и проверить'}</button></p>
-            </section>
+    <Page title={t.title} actions={!started && <Button leftSection={<Ic name="undo" />} onClick={onBack}>{t.back}</Button>}>
+      {message && <Notice kind={message === t.applyLost ? 'unknown' : 'fail'}>{message}</Notice>}
+      <ol className={c.steps}>
+        <Step n={1} title={t.fileStep} state={plan || started ? 'done' : 'now'}>
+          {!plan && !started && (
+            <form className={c.gap} onSubmit={(e) => void check(e)}>
+              <p>{t.needBefore}<code>{t.fileMask}</code>{t.needAfter}</p>
+              <details className={c.parts}><summary>{t.partsTitle}</summary><p>{t.partsHint}</p><CopyBlock value={t.partsCommand} /></details>
+              <Stack>
+                <FileInput label={t.file} placeholder={t.filePick} leftSection={<Ic name="upload" />} accept=".age" value={file} onChange={(f) => { setFile(f); setUploaded(null); }} />
+                <PasswordInput label={t.key} description={t.keyHint} autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)} />
+                <Button type="submit" variant="filled" disabled={!file || !key.trim() || busy}>{busy ? t.checking : t.check}</Button>
+              </Stack>
+            </form>
           )}
-          {plan && (
-            <section>
-              <h2>План</h2>
-              <p>Копия: <code>{plan.file}</code>, Komodo {plan.komodoVersion}.</p>
-              <p>Будет заменено:</p>
-              <ul>{plan.replaced.map((r) => <li key={r}>{r}</li>)}</ul>
-              {plan.warnings.map((w) => <p key={w} role="alert">Внимание: {w}</p>)}
-              <p>После восстановления серверы переподключатся сами в течение двух минут (если ключи в копии есть). UFW хоста в копию не входит: его вернёт обычный план.</p>
-              <p><b>{plan.dangerous}</b></p>
-              <label><input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Я понимаю, что текущая установка будет заменена</label>
-              <p><button disabled={!confirm || busy} onClick={() => void apply()}>Заменить установку и восстановить</button></p>
-            </section>
+        </Step>
+        <Step n={2} title={t.planStep} state={started ? 'done' : plan ? 'now' : 'next'}>
+          {plan && !started && (
+            <div className={c.gap}>
+              <Facts items={[[t.planFile, <code key="file">{plan.file}</code>], [t.planKomodo, plan.komodoVersion]]} />
+              {plan.warnings.map((w) => <Notice key={w} kind="warn" title={t.attention}>{w}</Notice>)}
+              <div className={c.danger}>
+                <Status kind="danger">{t.danger}</Status>
+                <p><strong>{plan.dangerous}</strong></p>
+                <p>{t.replaced}</p>
+                <ul className={c.list}>{plan.replaced.map((r) => <li key={r}>{r}</li>)}</ul>
+              </div>
+              <p>{t.after}</p>
+              <Checkbox label={t.understand} checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />
+              <div><Button color="fail" leftSection={<Ic name="danger" />} disabled={!confirm || busy} onClick={() => void apply()}>{t.apply}</Button></div>
+            </div>
           )}
-        </>
-      )}
-      {started && (
-        <section>
-          <h2>Ход восстановления</h2>
-          <p>Процедура выполняется на хосте отдельным заданием и переживает перезапуск Orbit. Страница обновляется сама. Обычно 1-2 минуты.</p>
-          <ul>
-            {Object.entries(STEP_TITLES).map(([id, title]) => {
-              const s = result?.steps.find((x) => x.step === id);
-              return <li key={id}>{title}: {s ? (s.ok ? 'готово' : `ошибка: ${s.error ?? ''}`) : (result?.state === 'failed' || result?.state === 'unknown') ? 'не выполнялся' : '…'}</li>;
-            })}
-          </ul>
-          {result?.state === 'unknown' && <p role="alert">Исход восстановления неизвестен: {result.error}</p>}
-          {result?.warnings?.map((w) => <p key={w} role="alert">Внимание: {w}</p>)}
-          {result?.state === 'failed' && (
+        </Step>
+        <Step n={3} title={t.runStep} state={started ? 'now' : 'next'}>
+          {started && (
             <>
-              <p role="alert">Восстановление остановилось: {result.error}</p>
-              {result.recovery === 'installer_restored' && (
-                <>
-                  <p>Контроллер возвращён в состояние после установки, данные копии не применены. Распакованные данные удалены. Исправьте причину и повторите: загрузите файл и введите ключ заново.</p>
-                  <p><button onClick={() => { setStarted(false); setPlan(null); setResult(null); setUploaded(null); setConfirm(false); setFile(null); }}>Начать заново</button></p>
-                </>
-              )}
-              {result.recovery === 'installer_broken' && <p>Вернуть состояние установщика не удалось: из мастера повторить нельзя. Выполните шаги из раздела «Если восстановление прервалось» в installer/README.md (down -v и повторный install.sh).</p>}
-              {!result.recovery && <p>Данные Komodo уже заменены на данные копии, возврата к состоянию установщика нет и из мастера повторить нельзя. Распакованные данные удалены. Состояние хоста и порядок ручного завершения: installer/README.md, раздел «Если восстановление прервалось».</p>}
+              {!ended && <><p>{t.running}</p><Loading>{t.wait}</Loading></>}
+              {result?.state === 'unknown' && <Notice kind="unknown" title={t.unknown}>{result.error}</Notice>}
+              {result?.state === 'failed' && <Notice kind="fail" title={t.failed}>{result.error}</Notice>}
+              {result?.warnings?.map((w) => <Notice key={w} kind="warn" title={t.attention}>{w}</Notice>)}
+              <ol className={c.run}>
+                {Object.entries(t.steps).map(([id, title]) => {
+                  const s = result?.steps.find((x) => x.step === id);
+                  return (
+                    <li key={id}>
+                      <span>{title}</span>
+                      {s ? <Status kind={s.ok ? 'ok' : 'fail'}>{s.ok ? t.stepOk : t.stepFailed}</Status> : result?.state === 'failed' ? <Status kind="skipped">{t.stepNotRun}</Status> : result?.state === 'unknown' ? <Status kind="unknown">{t.stepUnknown}</Status> : <Hint>{t.stepWait}</Hint>}
+                      {s && !s.ok && s.error && <p>{s.error}</p>}
+                    </li>
+                  );
+                })}
+              </ol>
+              {result?.state === 'failed' && (result.recovery === 'installer_restored' ? (
+                <div className={c.gap}>
+                  <p>{t.restored}</p>
+                  <div><Button variant="filled" onClick={() => { setStarted(false); setPlan(null); setResult(null); setUploaded(null); setConfirm(false); setFile(null); }}>{t.again}</Button></div>
+                </div>
+              ) : <p>{result.recovery === 'installer_broken' ? t.broken : t.noWayBack}</p>)}
+              {lost >= 5 && <Notice kind="unknown">{t.sessionLost}</Notice>}
             </>
           )}
-          {lost >= 5 && <p role="alert">Сессия мастера потеряна (Orbit перезапущен). Если ход не обновляется, откройте адрес мастера с кодом установщика снова.</p>}
-        </section>
-      )}
-    </main>
+        </Step>
+      </ol>
+    </Page>
   );
 }

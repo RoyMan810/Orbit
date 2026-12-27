@@ -1,0 +1,9 @@
+.masked { -webkit-text-security: disc; }
+.fields { display: flex; flex-direction: column; gap: 14px; max-width: 640px; margin-top: 10px; }
+.fieldset { margin-top: 24px; }
+.submit { margin-top: 20px; }
+.list { margin: 8px 0 12px; border-top: 1px solid var(--rule); }
+.list li { padding: 8px 0; border-bottom: 1px solid var(--rule); overflow-wrap: anywhere; }
+.choices { display: flex; flex-direction: column; gap: 14px; margin: 12px 0; }
+.choice { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; }
+.radios { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 18px; }

@@ -8,6 +8,7 @@ it('saveDraft отдаёт topology сервера с маркерами, а н�
   const marker = { $secret: 'set', rev: 5 };
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ topology: { modules: { m: { config: { token: marker } } } }, issues: [] }) });
   vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal('dispatchEvent', vi.fn()); // в node нет window
   const sent = { modules: { m: { config: { token: 'plain-secret' } } } } as unknown as Topology;
   const d = await saveDraft(sent);
   expect(JSON.parse(fetchMock.mock.calls[0][1].body).modules.m.config.token).toBe('plain-secret');

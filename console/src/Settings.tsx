@@ -1,11 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { Button, Checkbox, Input, NumberInput, PasswordInput, TextInput } from '@mantine/core';
 import { api, ApiError, saveFile, useDraft } from './api.ts';
 import { ExportSettings } from './Export.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, type Topology, sourceRef } from './lib.ts';
-import { Link, navigate, setKeyShown, useDirty } from './nav.tsx';
+import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, when, type Topology, sourceRef } from './lib.ts';
+import { LinkButton, setKeyShown, useDirty } from './nav.tsx';
 import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { DraftBar } from './ui/Process.tsx';
+import { CopyBlock, Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack } from './ui/ui.tsx';
+import c from './Settings.module.css';
 
 const t = text.settings;
 const k = text.backupKey;
@@ -15,21 +20,20 @@ export interface ShownKey { privateKey: string; publicKey: string; previous: boo
 
 export function KeyReveal({ privateKey, previous, onDone }: ShownKey & { onDone: () => Promise<unknown> }) {
   const [saved, setSaved] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const done = () => { setBusy(true); void onDone().finally(() => setBusy(false)); };
   useEffect(() => { setKeyShown(true); return () => setKeyShown(false); }, []);
   const download = () => saveFile('age-key.txt', `${privateKey}\n`);
   return (
     <div>
-      <p role="alert">{k.warning}</p>
-      {previous && <p role="alert">{k.replaceWarning}</p>}
-      <pre>{privateKey}</pre>
-      <button onClick={() => void navigator.clipboard.writeText(privateKey).then(() => setCopied(true))}>{copied ? k.copied : k.copy}</button>{' '}
-      <button onClick={download}>{k.download}</button>
-      <p><label><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> {k.saved}</label></p>
-      <p><small>{k.activate}</small></p>
-      <button disabled={!saved || busy} onClick={done}>{k.done}</button>
+      <Notice kind="warn" title={k.shownOnce}>{k.warning}</Notice>
+      {previous && <Notice kind="warn" title={k.keepBoth}>{k.replaceWarning}</Notice>}
+      <CopyBlock value={privateKey} />
+      <Stack>
+        <Button leftSection={<Ic name="download" />} onClick={download}>{k.download}</Button>
+        <Checkbox label={k.saved} description={k.activate} checked={saved} onChange={(e) => setSaved(e.target.checked)} />
+        <Button variant="filled" disabled={!saved || busy} onClick={done}>{k.done}</Button>
+      </Stack>
     </div>
   );
 }
@@ -42,7 +46,7 @@ function BackupKey() {
   const load = () => api<NonNullable<typeof cfg>>('/api/settings/backup').then(setCfg, (e: Error) => setMsg(e.message));
   useEffect(() => void load(), []);
   const create = async (replace: boolean) => {
-    if (replace && !window.confirm(`${k.replaceConfirm}\n\n${k.replaceWarning}`)) return;
+    if (replace && !(await ask({ ...k.replaceAsk, what: <>{k.replaceAsk.what}<Notice kind="warn" quiet>{k.replaceWarning}</Notice></> }))) return;
     setMsg(null);
     setBusy(true);
     try {
@@ -66,25 +70,19 @@ function BackupKey() {
   };
   const notify = (on: boolean) => api('/api/settings/backup-notify', 'PUT', { notify_success: on }).then(load, (e: Error) => setMsg(e.message));
   return (
-    <>
-      <h3>{k.title}</h3>
+    <Section title={k.title}>
+      {!cfg && !shown && (msg ? <LoadError onRetry={() => { setMsg(null); void load(); }}>{msg}</LoadError> : <Loading />)}
+      {(cfg || shown) && msg && <Notice kind="fail">{msg}</Notice>}
       {shown ? <KeyReveal {...shown} onDone={() => confirm(shown.publicKey)} /> : cfg && (
         cfg.age_public ? (
           <>
-            <p>{k.publicKey}: <code>{cfg.age_public}</code>, {k.createdAt.toLowerCase()}: {cfg.age_created_at}</p>
-            <p><small>{k.replaceWarning}</small></p>
-            <button disabled={busy} onClick={() => void create(true)}>{k.replace}</button>
+            <Facts items={[[k.publicKey, <code key="key">{cfg.age_public}</code>], [k.createdAt, cfg.age_created_at ? when(cfg.age_created_at) : text.secrets.never]]} />
+            <Row><Button leftSection={<Ic name="refresh" />} disabled={busy} onClick={() => void create(true)}>{k.replace}</Button><Hint>{k.replaceWarning}</Hint></Row>
           </>
-        ) : (
-          <>
-            <p>{k.none}</p>
-            <button disabled={busy} onClick={() => void create(false)}>{k.create}</button>
-          </>
-        )
+        ) : <Notice kind="warn" action={<Button variant="filled" disabled={busy} onClick={() => void create(false)}>{k.create}</Button>}>{k.none}</Notice>
       )}
-      {cfg && <p><label><input type="checkbox" checked={cfg.notify_success} onChange={(e) => void notify(e.target.checked)} /> {k.notify}</label> <small>{k.notifyHint}</small></p>}
-      {msg && <p role="alert">{msg}</p>}
-    </>
+      {cfg && <Checkbox mt="md" label={k.notify} description={k.notifyHint} checked={cfg.notify_success} onChange={(e) => void notify(e.target.checked)} />}
+    </Section>
   );
 }
 // Токен в Orbit уже сохранён, а секрет Komodo не обновлён: предупреждение, не отказ
@@ -100,20 +98,21 @@ function Telegram() {
   const [chat, setChat] = useState('');
   const [topic, setTopic] = useState('');
   const [topics, setTopics] = useState(NO_TOPICS);
-  const [msg, setMsg] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(null);
+  const [msg, setMsg] = useState<{ kind: 'ok' | 'warn' | 'fail'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const load = () => api<NonNullable<typeof cfg>>('/api/settings/notifications').then((c) => {
     setCfg(c);
     setChat(c.chat_id ?? '');
     setTopic(c.topic_id ? String(c.topic_id) : '');
     setTopics({ incidents: String(c.topics.incidents ?? ''), backups: String(c.topics.backups ?? ''), updates: String(c.topics.updates ?? '') });
-  }, (e: Error) => setMsg({ kind: 'err', text: e.message }));
+  }, (e: Error) => setMsg({ kind: 'fail', text: e.message }));
   useEffect(() => void load(), []);
   useDirty('telegram', cfg !== null && (token !== '' || chat !== (cfg.chat_id ?? '') || topic !== String(cfg.topic_id ?? '') || TOPIC_KEYS.some((x) => topics[x] !== String(cfg.topics[x] ?? ''))));
 
-  const save = async () => {
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
     const bad = telegramFormError(token, chat.trim(), topic, ...Object.values(topics));
-    if (bad) return setMsg({ kind: 'err', text: bad });
+    if (bad) return setMsg({ kind: 'fail', text: bad });
     setBusy(true);
     setMsg(null);
     try {
@@ -126,96 +125,134 @@ function Telegram() {
       const schema = e instanceof ApiError && e.body.code === 'FST_ERR_VALIDATION';
       const saved = typeof code === 'string' && SAVED_WITH_WARNING.includes(code);
       if (saved) void load(); // при отказе введённые Chat ID и тема остаются в полях
-      setMsg({ kind: saved ? 'warn' : 'err', text: schema ? t.telegramRejected : (e as Error).message });
+      setMsg({ kind: saved ? 'warn' : 'fail', text: schema ? t.telegramRejected : (e as Error).message });
     } finally {
       setToken(''); // открытый токен не остаётся в состоянии
       setBusy(false);
     }
   };
   const failed = cfg ? [...(cfg.topic_id && cfg.failed_topics.includes(cfg.topic_id) ? [t.topicCommon] : []), ...TOPIC_KEYS.filter((x) => cfg.failed_topics.includes(cfg.topics[x] ?? 0)).map((x) => t.topics[x])] : [];
-  const colors = { ok: '#1b5e20', warn: '#8a6d00', err: '#b00020' } as const;
   return (
-    <>
-      <h3>{t.telegram}</h3>
-      <p>{t.telegramHint}</p>
-      <div><label>{t.token} <input type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} size={40} /></label> <em>{cfg?.token_set ? t.tokenSet : t.tokenNone}</em></div>
-      <div><label>{t.chatId} <input value={chat} onChange={(e) => setChat(e.target.value)} /></label>{' '}
-        <label>{t.topicId} <input type="number" min={1} value={topic} onChange={(e) => setTopic(e.target.value)} style={{ width: 90 }} /></label></div>
-      <p>{t.topicsHint}</p>
-      <div>{TOPIC_KEYS.map((x) => <label key={x}>{t.topics[x]} <input type="number" min={1} value={topics[x]} onChange={(e) => setTopics({ ...topics, [x]: e.target.value })} style={{ width: 90 }} />{' '}</label>)}</div>
-      {failed.length > 0 && <p role="alert" style={{ color: '#8a6d00' }}>{t.topicFailed(failed)}</p>}
-      <button disabled={busy || !chat.trim()} onClick={() => void save()}>{busy ? t.sending : t.saveTest}</button>
-      {msg && <p role={msg.kind === 'ok' ? 'status' : 'alert'} style={{ color: colors[msg.kind] }}>{msg.text}</p>}
-    </>
+    <Section title={t.telegram} hint={t.telegramHint}>
+      {/* без загруженных настроек пустые поля выдали бы себя за «не задано» */}
+      {!cfg ? (msg ? <LoadError onRetry={() => { setMsg(null); void load(); }}>{msg.text}</LoadError> : <Loading />) : (
+        <form onSubmit={(e) => void save(e)}>
+          {failed.length > 0 && <Notice kind="warn">{t.topicFailed(failed)}</Notice>}
+          <Stack>
+            <PasswordInput label={t.token} description={cfg.token_set ? t.tokenSet : t.tokenNone} autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} />
+            <TextInput label={t.chatId} value={chat} onChange={(e) => setChat(e.target.value)} />
+            <NumberInput allowNegative={false} allowDecimal={false} label={t.topicId} min={1} value={topic} onChange={(v) => setTopic(String(v))} />
+            <div>
+              <Hint>{t.topicsHint}</Hint>
+              <div className={c.topics}>{TOPIC_KEYS.map((x) => <NumberInput key={x} allowNegative={false} allowDecimal={false} label={t.topics[x]} min={1} value={topics[x]} onChange={(v) => setTopics({ ...topics, [x]: String(v) })} />)}</div>
+            </div>
+            <Button type="submit" variant="filled" disabled={busy || !chat.trim()}>{busy ? t.sending : t.saveTest}</Button>
+          </Stack>
+          {msg && <Notice kind={msg.kind}>{msg.text}</Notice>}
+        </form>
+      )}
+    </Section>
   );
 }
 
 /** Адрес «мёртвого человека» в черновике; общий с шагом мастера. */
 export function DeadmanField({ topology, onChange }: { topology: Topology; onChange: (t: Topology) => void }) {
   return (
-    <div>
-      <label>{t.deadman} <input value={topology.notifications?.deadman_url ?? ''} size={50} placeholder="https://" onChange={(e) => onChange(setDeadman(topology, e.target.value))} /></label>{' '}
-      <button onClick={() => onChange(setDeadman(topology, ''))}>{t.deadmanClear}</button>
-    </div>
+    <Row end>
+      <TextInput className={c.wide} label={t.deadman} value={topology.notifications?.deadman_url ?? ''} onChange={(e) => onChange(setDeadman(topology, e.target.value))} />
+      <Button onClick={() => onChange(setDeadman(topology, ''))}>{t.deadmanClear}</Button>
+    </Row>
   );
 }
 
-export function Settings() {
-  const d = useDraft();
-  const [keyRevision, setKeyRevision] = useState(0);
-  const top = d.topology;
+/** Разделы, которые правят черновик, вместе с его панелью: последними на экране. Общие с последними шагами мастера. */
+export function DraftZone({ d, children }: { d: ReturnType<typeof useDraft>; children: (top: Topology) => ReactNode }) {
+  if (d.error) return <Section title={text.ui.process.stops.draft}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
+  if (!d.topology) return <Loading />;
+  return <div className={c.zone} data-active={d.dirty || d.status !== null || undefined}>{children(d.topology)}<DraftBar d={d} /></div>;
+}
+
+/** Часть экрана, на которую ведёт ссылка оглавления. */
+const Part = ({ id, children }: { id: string; children: ReactNode }) => <div id={id} tabIndex={-1} className={c.part}>{children}</div>;
+
+function Contents() {
   // undefined: ещё загружается; '': получить не удалось
   const [version, setVersion] = useState<string>();
   useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version ?? ''), () => setVersion('')), []);
-  if (d.error) return <p role="alert">{d.error}</p>;
-  if (!top) return <p>{text.loading}</p>;
+  const links = (items: [id: string, title: string][]) => <ul>{items.map(([id, title]) => <li key={id}><a href={`#${id}`}>{title}</a></li>)}</ul>;
+  return (
+    <nav className={c.toc} aria-label={t.toc}>
+      <div><h2>{t.now}</h2>{links([['telegram', t.telegram], ['backup-key', k.title], ['secrets', text.secrets.title], ['export-git', text.export.title]])}</div>
+      <div><h2>{t.viaPlan}</h2>{links([['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep]])}</div>
+      <div>
+        <h2>{t.about}</h2>
+        {version === undefined ? text.loading : (
+          <ul>
+            <li>{version ? `Orbit ${version}` : t.versionUnknown}</li>
+            <li><a href={sourceRef(version).code} target="_blank" rel="noreferrer">{version ? t.sourceCode : t.repository}</a></li>
+            <li><a href={sourceRef(version).license} target="_blank" rel="noreferrer">{t.license}</a></li>
+          </ul>
+        )}
+      </div>
+    </nav>
+  );
+}
+
+function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology }) {
   const m = top.monitoring ?? {};
   const own = m.points ?? [];
   // кандидаты: серверы с ролью monitoring плюс уже выбранные (чтобы любую точку можно было убрать)
   const candidates = [...new Set([...top.servers.filter((s) => s.roles.includes('monitoring')).map((s) => s.id), ...own])];
   // пустой список = все серверы с ролью monitoring: флажки показывают то, что сохранится
   const chosen = effectivePoints(top, candidates);
-  const isDefault = own.length === 0;
   const edit = d.setTopology;
-  const num = (v: string) => numOrUndef(v);
+  const num = (v: string | number) => numOrUndef(String(v));
   return (
-    <>
-      <h2>{text.nav.settings}</h2>
-      <Telegram />
-      <BackupKey />
-      <Secrets revision={keyRevision} />
-      <h3>{t.monitoring}</h3>
-      <p>{t.monitoringHint}</p>
+    <Section title={t.monitoring} hint={t.monitoringHint}>
       <IssueList issues={d.issues} />
-      <div>{t.points}: {candidates.length === 0 && <em>{t.pointsEmpty}</em>}
-        {isDefault && candidates.length > 0 && <p><em>{t.pointsDefault}</em></p>}
-        {candidates.map((id) => (
-          <label key={id} style={{ marginRight: 12 }}>
-            <input type="checkbox" checked={chosen.includes(id)} disabled={chosen.length === 1 && chosen[0] === id} onChange={(e) => edit(patchMonitoring(top, { points: e.target.checked ? [...chosen, id] : chosen.filter((x) => x !== id) }))} /> {id}
-          </label>
-        ))}
+      <div className={c.points}>
+        {candidates.length === 0 ? <Input.Wrapper label={t.points} labelElement="div"><Empty action={<LinkButton href="/topology">{t.toTopology}</LinkButton>}>{t.pointsEmpty}</Empty></Input.Wrapper> : (
+          <Checkbox.Group label={t.points} description={own.length === 0 && t.pointsDefault} value={chosen} onChange={(points) => edit(patchMonitoring(top, { points }))}>
+            <div className={c.note}><Row>{candidates.map((id) => <Checkbox key={id} value={id} label={id} disabled={chosen.length === 1 && chosen[0] === id} />)}</Row></div>
+          </Checkbox.Group>
+        )}
         <FieldIssues issues={d.issues} path="monitoring.points" deep />
       </div>
-      <div>
-        <label>{t.interval} <input type="number" min={30} max={3600} style={{ width: 80 }} value={m.interval_seconds ?? ''} onChange={(e) => edit(patchMonitoring(top, { interval_seconds: num(e.target.value) }))} /></label>{' '}
-        <label>{t.failure} <input type="number" min={1} max={10} style={{ width: 60 }} value={m.thresholds?.failure ?? ''} onChange={(e) => edit(patchMonitoring(top, { thresholds: { ...m.thresholds, failure: num(e.target.value) } }))} /></label>{' '}
-        <label>{t.success} <input type="number" min={1} max={10} style={{ width: 60 }} value={m.thresholds?.success ?? ''} onChange={(e) => edit(patchMonitoring(top, { thresholds: { ...m.thresholds, success: num(e.target.value) } }))} /></label>
-        <FieldIssues issues={d.issues} path="monitoring" deep />
-      </div>
-      <DeadmanField topology={top} onChange={edit} />
-      <FieldIssues issues={d.issues} path="notifications" deep />
-      <p>
-        <button onClick={() => void d.validate(top)}>{text.validate}</button>{' '}
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{t.saveDraft}</button>{' '}
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button>{' '}
-        <Link href="/plan">{t.toPlan}</Link> {d.status}
-      </p>
+      <Row end>
+        <NumberInput allowNegative={false} allowDecimal={false} label={t.interval} value={m.interval_seconds ?? ''} onChange={(v) => edit(patchMonitoring(top, { interval_seconds: num(v) }))} />
+        <NumberInput allowNegative={false} allowDecimal={false} label={t.failure} value={m.thresholds?.failure ?? ''} onChange={(v) => edit(patchMonitoring(top, { thresholds: { ...m.thresholds, failure: num(v) } }))} />
+        <NumberInput allowNegative={false} allowDecimal={false} label={t.success} value={m.thresholds?.success ?? ''} onChange={(v) => edit(patchMonitoring(top, { thresholds: { ...m.thresholds, success: num(v) } }))} />
+      </Row>
+      <FieldIssues issues={d.issues} path="monitoring.interval_seconds" />
+      <FieldIssues issues={d.issues} path="monitoring.thresholds" deep />
+    </Section>
+  );
+}
+
+export function Settings() {
+  const d = useDraft();
+  const [keyRevision, setKeyRevision] = useState(0);
+  return (
+    <Page title={text.nav.settings}>
+      <Contents />
+      <Part id="telegram"><Telegram /></Part>
+      <Part id="backup-key"><BackupKey /></Part>
+      <Part id="secrets"><Secrets revision={keyRevision} /></Part>
       <ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} />
-      {version !== undefined && <p><small>
-        {version ? `Orbit ${version}` : t.versionUnknown}{' · '}
-        <a href={sourceRef(version).code} target="_blank" rel="noreferrer">{version ? t.sourceCode : t.repository}</a>{' · '}
-        <a href={sourceRef(version).license} target="_blank" rel="noreferrer">{t.license}</a>
-      </small></p>}
-    </>
+      <DraftZone d={d}>
+        {(top) => (
+          <>
+            <Notice kind="draft" quiet title={t.draftZone}>{t.draftZoneHint}</Notice>
+            <Part id="monitoring"><Monitoring d={d} top={top} /></Part>
+            <Part id="deadman">
+              <Section title={text.setup.deadmanStep} hint={text.setup.deadmanHint}>
+                <DeadmanField topology={top} onChange={d.setTopology} />
+                <FieldIssues issues={d.issues} path="notifications" deep />
+              </Section>
+            </Part>
+          </>
+        )}
+      </DraftZone>
+    </Page>
   );
 }

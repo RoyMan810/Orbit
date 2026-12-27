@@ -1,0 +1,9 @@
+.server { margin-bottom: 18px; }
+.h { margin: 14px 0 2px; font: 700 15px/20px var(--font-head); }
+.roles { margin-bottom: 14px; }
+.roles > li { padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.role { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.roles summary { cursor: pointer; width: max-content; color: var(--action); font-weight: 500; font-size: 13px; margin-top: 4px; }
+.roles details { padding: 0 0 6px; }
+.drop { margin-left: auto; }
+.domains { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px 20px; }

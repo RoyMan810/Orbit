@@ -1,130 +1,173 @@
 import { useEffect, useState } from 'react';
+import { Button, Checkbox, Fieldset, Radio, Table } from '@mantine/core';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setCloseAllow, setFwPerServer, setSshAllow, sshChoice, toggleForeign, type FirewallServer, type Topology } from './lib.ts';
-import { Link } from './nav.tsx';
+import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setCloseAllow, setFwPerServer, setSshAllow, sshChoice, toggleForeign, when, type FirewallServer, type FirewallState, type Issue, type Topology } from './lib.ts';
 import { text } from './text.ts';
 import { Lines } from './Topology.tsx';
+import { DraftBar, Process } from './ui/Process.tsx';
+import { Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Status } from './ui/ui.tsx';
+import c from './Config.module.css';
 
 const t = text.firewall;
-const red = { color: '#b00020' } as const;
-const warn = { color: '#8a6d00' } as const;
 /** boolean | null словами: null это «неизвестно», не «нет». */
 const yn = (v: boolean | null) => (v === null ? t.unknown : v ? t.yes : t.no);
 
-function Card({ s, top, edit, issues }: { s: FirewallServer; top: Topology; edit: (n: Topology) => void; issues: import('./lib.ts').Issue[] }) {
-  const o = s.observed;
-  const per = fwPerServer(top, s.id);
-  const manage = per.manage ?? false;
-  const marked = per.delete_foreign ?? [];
-  const base = `firewall.per_server.${s.id}`;
+type CardProps = { s: FirewallServer; top: Topology; edit: (n: Topology) => void };
+
+function Ufw({ o, manage }: { o: FirewallState | null; manage: boolean }) {
+  if (!o) return <Status kind="unknown">{t.stateUnknown}</Status>;
+  if (o.installed && o.enabled) return <Status kind="ok">{t.enabled}</Status>;
+  return <Status kind={manage ? 'warn' : 'disabled'}>{o.installed ? t.disabled : t.notInstalled}</Status>;
+}
+
+function Ssh({ s, top, edit }: CardProps) {
   const ssh = sshChoice(top, s.id);
   return (
-    <fieldset>
-      <legend>{s.id}{s.address && ` (${s.address})`}</legend>
-      <label><input type="checkbox" checked={manage} onChange={(e) => edit(setFwPerServer(top, s.id, { manage: e.target.checked }))} /> {t.manage}</label>
-      {manage && s.observed?.enabled !== true && <p style={warn}>{t.manageWarn}</p>}
-      <FieldIssues issues={issues} path={base} deep />
-      {manage && (
-        <fieldset>
-          <legend>{t.sshTitle}</legend>
-          <label><input type="radio" name={`ssh-${s.id}`} checked={ssh.mode === 'list'} onChange={() => edit(setSshAllow(top, s.id, ssh.mode === 'any' ? [] : ssh.list))} /> {t.sshList}</label>{' '}
-          <label><input type="radio" name={`ssh-${s.id}`} checked={ssh.mode === 'any'} onChange={() => edit(setSshAllow(top, s.id, ['0.0.0.0/0']))} /> {t.sshAny}</label>
-          {ssh.mode === 'list' && <div><label>{t.sshAddresses}<br /><Lines value={ssh.list} onChange={(v) => edit(setSshAllow(top, s.id, v))} /></label></div>}
-          {ssh.mode === 'any' && <p style={warn}>{t.sshAnyWarn}</p>}
-          {ssh.inherited && <p>{t.sshInherited(ssh.list.join(', '))}</p>}
-          {ssh.mode === null && <p style={warn}>{t.sshNone}</p>}
-        </fieldset>
-      )}
-      {s.observed_error && <p role="alert" style={red}>{t.readError}: {s.observed_error}</p>}
-      {o && (
-        <p>
-          {!o.installed ? t.notInstalled : o.enabled ? t.enabled : t.disabled}
-          {o.defaults && <>; {t.defaults}: {o.defaults.incoming}/{o.defaults.outgoing}/{o.defaults.routed}</>}
-          {o.ipv6 !== null && <>; {t.ipv6}: {yn(o.ipv6)}</>}
-          {o.rollback_armed && <strong style={red}> {t.rollbackArmed}</strong>}
-        </p>
-      )}
-      {(s.warnings.length > 0 || s.drift.length > 0) && <ul style={warn}>{[...s.warnings, ...s.drift].map((w, n) => <li key={n}>{w}</li>)}</ul>}
+    <>
+      <h2 className={c.h}>{t.sshTitle}</h2>
+      <Radio.Group aria-label={t.sshTitle} value={ssh.mode ?? ''} onChange={(v) => edit(setSshAllow(top, s.id, v === 'any' ? ['0.0.0.0/0'] : ssh.mode === 'any' ? [] : ssh.list))}>
+        <Row><Radio value="list" label={t.sshList} /><Radio value="any" label={t.sshAny} /></Row>
+      </Radio.Group>
+      {ssh.inherited && <p className={c.under}><Hint>{t.sshInherited(ssh.list.join(', '))}</Hint></p>}
+      {ssh.mode === 'list' && <div className={c.under}><Lines label={t.sshAddresses} value={ssh.list} onChange={(v) => edit(setSshAllow(top, s.id, v))} /></div>}
+      {ssh.mode === 'any' && <Notice kind="warn">{t.sshAnyWarn}</Notice>}
+      {ssh.mode === null && <Notice kind="warn">{t.sshNone}</Notice>}
+    </>
+  );
+}
 
-      {manage && (
-        <>
-          <h4>{t.desired}</h4>
-          <table><tbody>
+function Rules({ s }: { s: FirewallServer }) {
+  return (
+    <>
+      <h2 className={c.h}>{t.desired}</h2>
+      {s.desired.length > 0 && <Hint>{t.desiredHint}</Hint>}
+      {s.desired.length === 0 ? <Hint>{s.manage ? t.noDesired : t.desiredAfterSave}</Hint> : (
+        <Table mt={8}>
+          <Table.Thead><Table.Tr><Table.Th w="18%">{t.cols.port}</Table.Th><Table.Th w="32%">{t.cols.from}</Table.Th><Table.Th w="25%">{t.cols.tag}</Table.Th><Table.Th>{t.cols.onServer}</Table.Th></Table.Tr></Table.Thead>
+          <Table.Tbody>
             {s.desired.map((r, n) => (
-              <tr key={n}><td>{fmtPort(r.port)}/{r.proto}</td><td>{fmtFrom(r.from, t.all)}</td><td>{r.tag}</td><td>{!s.diff ? t.unknown : isPlannedAdd(s.diff, r) ? t.willAdd : t.present}</td></tr>
+              <Table.Tr key={n}>
+                <Table.Td>{fmtPort(r.port)}/{r.proto}</Table.Td><Table.Td>{fmtFrom(r.from, t.all)}</Table.Td><Table.Td>{r.tag}</Table.Td>
+                <Table.Td>{!s.diff ? <Status kind="unknown">{t.unknown}</Status> : isPlannedAdd(s.diff, r) ? <Status kind="draft">{t.willAdd}</Status> : <Status kind="ok">{t.present}</Status>}</Table.Td>
+              </Table.Tr>
             ))}
-          </tbody></table>
-          {s.diff && s.diff.remove.length > 0 && (
-            <><h4>{t.willRemove}</h4><ul>{s.diff.remove.map((r, n) => <li key={n}><code>{r.raw}</code></li>)}</ul></>
-          )}
-        </>
+          </Table.Tbody>
+        </Table>
       )}
+      {s.diff && s.diff.remove.length > 0 && <Notice kind="draft" quiet title={t.willRemove}><ul className={c.rules}>{s.diff.remove.map((r, n) => <li key={n}><code>{r.raw}</code></li>)}</ul></Notice>}
+    </>
+  );
+}
 
-      {s.foreign.length > 0 && (
-        <>
-          <h4>{t.foreign}</h4>
-          <p>{t.foreignHint}</p>
-          <table><tbody>
-            {s.foreign.map((r) => (
-              <tr key={r.raw}>
-                <td><code>{r.raw}</code></td>
-                <td><label><input type="checkbox" checked={marked.includes(r.raw)} onChange={(e) => edit(setFwPerServer(top, s.id, { delete_foreign: toggleForeign(per.delete_foreign, r.raw, e.target.checked) }))} /> {t.deleteForeign}</label></td>
-              </tr>
-            ))}
-          </tbody></table>
-        </>
-      )}
+function Foreign({ s, top, edit }: CardProps) {
+  const per = fwPerServer(top, s.id);
+  return (
+    <>
+      <h2 className={c.h}>{t.foreign}</h2>
+      <Hint>{t.foreignHint}</Hint>
+      <Table mt={8}>
+        <Table.Tbody>
+          {s.foreign.map((r) => (
+            <Table.Tr key={r.raw}>
+              <Table.Td w="50%"><code>{r.raw}</code></Table.Td>
+              <Table.Td><Checkbox label={t.deleteForeign} checked={(per.delete_foreign ?? []).includes(r.raw)} onChange={(e) => edit(setFwPerServer(top, s.id, { delete_foreign: toggleForeign(per.delete_foreign, r.raw, e.target.checked) }))} /></Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    </>
+  );
+}
 
-      {o?.docker && (
-        <>
-          <h4>{t.docker}</h4>
-          <p>{t.backend}: {o.docker.backend ?? '—'}; ip_forward: {yn(o.docker.ip_forward)}</p>
-          {o.docker.backend?.startsWith('nftables') && <p style={warn}>{t.nftables}</p>}
-          <ul>
-            {dockerPortRows(o, per.close_published).map((p) => {
+function Docker({ s, o, docker, top, edit }: CardProps & { o: FirewallState; docker: NonNullable<FirewallState['docker']> }) {
+  const per = fwPerServer(top, s.id);
+  const manage = per.manage ?? false;
+  const ports = dockerPortRows(o, per.close_published);
+  return (
+    <>
+      <h2 className={c.h}>{t.docker}</h2>
+      <Facts items={[[t.backend, docker.backend ?? t.unknown], [t.forward, yn(docker.ip_forward)]]} />
+      {docker.backend?.startsWith('nftables') && <Notice kind="warn">{t.nftables}</Notice>}
+      {ports.length === 0 ? <Hint>{t.noPorts}</Hint> : (
+        <Table>
+          <Table.Thead><Table.Tr><Table.Th w="11%">{t.cols.port}</Table.Th><Table.Th w="25%">{t.cols.published}</Table.Th><Table.Th w="20%">{t.cols.now}</Table.Th><Table.Th>{t.cols.access}</Table.Th></Table.Tr></Table.Thead>
+          <Table.Tbody>
+            {ports.map((p) => {
               const web = p.port === 80 || p.port === 443;
               // уже отмеченный порт всегда можно снять
-              const canToggle = manage && (p.entry !== undefined || (!web && o.docker?.backend === 'iptables'));
+              const canToggle = manage && (p.entry !== undefined || (!web && docker.backend === 'iptables'));
               return (
-                <li key={`${p.port}/${p.proto}`}>
-                  {p.publications.length ? p.publications.map((x) => t.published(p.port, p.proto, x.container, x.host_ip)).join('; ') : t.notPublished(p.port, p.proto)}
-                  {' '}<strong style={p.state === 'closed' ? undefined : warn}>{t.portState[p.state]}</strong>
-                  {canToggle && (
-                    <> <label><input type="checkbox" checked={p.entry !== undefined} onChange={(e) => edit(setFwPerServer(top, s.id, { close_published: toggleClose(per.close_published, p.port, p.proto, e.target.checked) }))} /> {p.entry?.allow_from ? t.closeExcept(p.entry.allow_from.join(', ')) : t.close}</label></>
-                  )}
-                  {manage && p.entry && <div><label>{t.closeAllow}<br /><Lines value={p.entry.allow_from ?? []} onChange={(v) => edit(setFwPerServer(top, s.id, { close_published: setCloseAllow(per.close_published, p.port, p.proto, v) }))} /></label></div>}
-                  {web && <> {t.webEntry}</>}
-                </li>
+                <Table.Tr key={`${p.port}/${p.proto}`}>
+                  <Table.Td>{p.port}/{p.proto}</Table.Td>
+                  <Table.Td>{p.publications.length ? p.publications.map((x, n) => <div key={n}>{t.publishedOn(x.container, x.host_ip)}</div>) : t.notPublished}</Table.Td>
+                  <Table.Td><Status kind={p.state === 'closed' ? 'ok' : p.state === 'open' ? 'warn' : 'unknown'}>{t.portState[p.state]}</Status></Table.Td>
+                  <Table.Td>
+                    {canToggle && <Checkbox label={p.entry?.allow_from ? t.closeExcept(p.entry.allow_from.join(', ')) : t.close} checked={p.entry !== undefined} onChange={(e) => edit(setFwPerServer(top, s.id, { close_published: toggleClose(per.close_published, p.port, p.proto, e.target.checked) }))} />}
+                    {manage && p.entry && <div className={c.under}><Lines label={t.closeAllow} description={t.closeAllowHint} value={p.entry.allow_from ?? []} onChange={(v) => edit(setFwPerServer(top, s.id, { close_published: setCloseAllow(per.close_published, p.port, p.proto, v) }))} /></div>}
+                    {web ? <Hint>{t.webEntry}</Hint> : !canToggle && (manage ? '—' : <Hint>{t.closeNeedsManage}</Hint>)}
+                  </Table.Td>
+                </Table.Tr>
               );
             })}
-          </ul>
-        </>
+          </Table.Tbody>
+        </Table>
       )}
+    </>
+  );
+}
 
-      {s.check && (
-        <>
-          <h4>{t.check} ({t.checkedAt} {s.check.at}{s.check.from_server && `, ${s.check.from_server}`})</h4>
-          {s.check.status === 'not-checked' && <p>{t.notChecked}: {s.check.reason}</p>}
-          {s.check.status === 'done' && (
-            <table>
-              <thead><tr><th>{t.cols.address}</th><th>{t.cols.port}</th><th>{t.cols.expect}</th><th>{t.cols.result}</th></tr></thead>
-              <tbody>
-                {s.check.results.map((c, n) => {
-                  const v = checkVerdict(c);
-                  return (
-                    <tr key={n} style={v === 'mismatch' ? red : v === 'unknown' ? warn : undefined}>
-                      <td>{c.address}</td><td>{c.port}/{c.proto}</td><td>{t.expect[c.expect]}</td>
-                      <td>{t.result[c.result]} ({t.verdict[v]})</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </>
+function Outside({ check }: { check: FirewallServer['check'] }) {
+  return (
+    <>
+      <h2 className={c.h}>{t.check}</h2>
+      <Hint>{check ? `${t.checkedAt} ${when(check.at)}${check.from_server ? `, ${t.fromServer(check.from_server)}` : ''}` : t.neverChecked}</Hint>
+      {check?.status === 'not-checked' && <Notice kind="unknown" title={t.notChecked}>{check.reason}</Notice>}
+      {check?.status === 'done' && (
+        <Table mt={8}>
+          <Table.Thead><Table.Tr><Table.Th w="30%">{t.cols.address}</Table.Th><Table.Th w="15%">{t.cols.port}</Table.Th><Table.Th w="15%">{t.cols.expect}</Table.Th><Table.Th w="20%">{t.cols.result}</Table.Th><Table.Th>{t.cols.verdict}</Table.Th></Table.Tr></Table.Thead>
+          <Table.Tbody>
+            {check.results.map((r, n) => {
+              const v = checkVerdict(r);
+              return (
+                <Table.Tr key={n}>
+                  <Table.Td>{r.address}</Table.Td><Table.Td>{r.port}/{r.proto}</Table.Td><Table.Td>{t.expect[r.expect]}</Table.Td><Table.Td>{t.result[r.result]}</Table.Td>
+                  <Table.Td><Status kind={v === 'mismatch' ? 'fail' : v}>{t.verdict[v]}</Status></Table.Td>
+                </Table.Tr>
+              );
+            })}
+          </Table.Tbody>
+        </Table>
       )}
-    </fieldset>
+    </>
+  );
+}
+
+function Card({ s, top, edit, issues }: CardProps & { issues: Issue[] }) {
+  const o = s.observed;
+  const manage = fwPerServer(top, s.id).manage ?? false;
+  const props = { s, top, edit };
+  return (
+    <Fieldset className={c.card} legend={<>{s.id}{s.address && <span className={c.version}> ({s.address})</span>}</>}>
+      <Facts items={[
+        [t.state, <Ufw o={o} manage={manage} />],
+        ...(o?.defaults ? [[t.defaults, t.policies(o.defaults)] as [string, string]] : []),
+        ...(o ? [[t.ipv6, yn(o.ipv6)] as [string, string]] : []),
+      ]} />
+      {s.observed_error && <Notice kind="fail" title={t.readError}>{s.observed_error}</Notice>}
+      {o?.rollback_armed && <Notice kind="fail">{t.rollbackArmed}</Notice>}
+      {s.warnings.length > 0 && <Notice kind="warn" title={text.warning}><ul>{s.warnings.map((w, n) => <li key={n}>{w}</li>)}</ul></Notice>}
+      {s.drift.length > 0 && <Notice kind="warn" title={t.drift}><ul>{s.drift.map((w, n) => <li key={n}>{w}</li>)}</ul></Notice>}
+
+      <Checkbox label={t.manage} checked={manage} onChange={(e) => edit(setFwPerServer(top, s.id, { manage: e.target.checked }))} />
+      {manage && o?.enabled !== true && <Notice kind="warn">{t.manageWarn}</Notice>}
+      <FieldIssues issues={issues} path={`firewall.per_server.${s.id}`} deep />
+      {manage && <Ssh {...props} />}
+      {manage && <Rules s={s} />}
+      {s.foreign.length > 0 && <Foreign {...props} />}
+      {o?.docker && <Docker {...props} o={o} docker={o.docker} />}
+      <Outside check={s.check} />
+    </Fieldset>
   );
 }
 
@@ -142,19 +185,19 @@ export function Firewall() {
   };
 
   const top = d.topology;
-  if (d.error || (err && !servers)) return <p role="alert">{d.error ?? err}</p>;
-  if (!top || !servers) return <p>{text.loading}</p>;
+  if (d.error || (err && !servers)) return <Page title={text.nav.firewall}><LoadError onRetry={() => (d.error ? location.reload() : void load())}>{d.error ?? err}</LoadError></Page>;
+  if (!top || !servers) return <Page title={text.nav.firewall}><Loading>{t.loading}</Loading></Page>;
+  // после сохранения правила и различия пересчитываются по новому черновику
+  const save = () => d.save(top, text.saved, text.saveRejected).then((ok) => { if (ok) void load(); return ok; });
   return (
-    <>
-      <h2>{text.nav.firewall}</h2>
-      {err && <p role="alert">{err}</p>}
+    <Page title={text.nav.firewall} intro={t.intro} actions={servers.length > 0 && <Button leftSection={<Ic name="check" />} loading={checking} onClick={runCheck}>{checking ? t.checking : t.checkRun}</Button>}>
+      <Process stage="draft" />
+      {err && <Notice kind="fail">{err}</Notice>}
+      {checking && <Loading>{t.checking}</Loading>}
       <IssueList issues={d.issues} />
-      <p>
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => { if (ok) void load(); })}>{text.save}</button>{' '}
-        <button disabled={checking} onClick={runCheck}>{checking ? t.checking : t.checkRun}</button>{' '}
-        <Link href="/plan">{t.toPlan}</Link> {d.status}
-      </p>
+      {servers.length === 0 && <Empty>{t.noServers}</Empty>}
       {servers.map((s) => <Card key={s.id} s={s} top={top} edit={d.setTopology} issues={d.issues} />)}
-    </>
+      <DraftBar d={d} save={save} />
+    </Page>
   );
 }

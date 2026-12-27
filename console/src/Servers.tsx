@@ -1,9 +1,17 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Button, Table, TextInput } from '@mantine/core';
 import { AdoptedList } from './Adopt.tsx';
+import { api } from './api.ts';
+import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { CopyBlock, Empty, Ic, Loading, LoadError, Notice, Page, Section, Status, type StatusKind } from './ui/ui.tsx';
+import c from './Servers.module.css';
+
+const t = text.servers;
 
 interface Server { id: string; name: string; status: 'online' | 'offline' | 'disabled' | 'unknown'; version: string | null; err: string | null }
 
-const label = { online: 'в сети', offline: 'недоступен', disabled: 'выключен', unknown: 'неизвестно' } as const;
+const serverKind: Record<Server['status'], StatusKind> = { online: 'ok', offline: 'fail', disabled: 'disabled', unknown: 'unknown' };
 
 export function Servers() {
   const [servers, setServers] = useState<Server[] | null>(null);
@@ -11,75 +19,77 @@ export function Servers() {
   const [name, setName] = useState('');
   const [added, setAdded] = useState<{ command: string; expiresAt: number } | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [removeError, setRemoveError] = useState<{ name: string; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  const load = useCallback(
-    () =>
-      fetch('/api/servers')
-        .then(async (r) => {
-          if (!r.ok) throw new Error(((await r.json().catch(() => ({}))) as { message?: string }).message ?? `HTTP ${r.status}`);
-          setServers((await r.json()) as Server[]);
-          setError(null);
-        })
-        .catch((e: Error) => setError(e.message)),
-    [],
-  );
+  const load = useCallback(() => api<Server[]>('/api/servers').then((r) => { setServers(r); setError(null); }, (e: Error) => setError(e.message)), []);
   useEffect(() => {
     void load();
-    const t = setInterval(() => void load(), 10_000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => void load(), 10_000);
+    return () => clearInterval(timer);
   }, [load]);
 
-  const add = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const add = async () => {
     setFormError(null);
-    const r = await fetch('/api/servers', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
-    const d = (await r.json().catch(() => ({}))) as { command?: string; expiresAt?: number; message?: string };
-    if (!r.ok || !d.command || !d.expiresAt) return setFormError(d.message ?? `Ошибка HTTP ${r.status}`);
-    setAdded({ command: d.command, expiresAt: d.expiresAt });
-    setName('');
+    setBusy(true);
+    try {
+      setAdded(await api<{ command: string; expiresAt: number }>('/api/servers', 'POST', { name }));
+      setName('');
+    } catch (e) {
+      setFormError((e as Error).message);
+    }
+    setBusy(false);
   };
 
   const remove = async (s: Server) => {
-    const confirm = window.prompt(`Удаление сервера необратимо. Введите имя сервера «${s.name}» для подтверждения:`);
-    if (confirm === null) return;
-    const r = await fetch(`/api/servers/${encodeURIComponent(s.id)}`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm }) });
-    if (!r.ok) window.alert(((await r.json().catch(() => ({}))) as { message?: string }).message ?? `Ошибка HTTP ${r.status}`);
+    setRemoveError(null);
+    if (!(await ask({ title: t.removeTitle(s.name), what: t.removeWhat, undo: t.removeUndo, ok: t.removeOk, danger: true, typed: { label: t.removeTyped(s.name), value: s.name } }))) return;
+    // диалог пропускает только точно введённое имя, поэтому оно же и уходит на сервер
+    await api(`/api/servers/${encodeURIComponent(s.id)}`, 'DELETE', { confirm: s.name }).catch((e: Error) => setRemoveError({ name: s.name, text: e.message }));
     void load();
   };
 
   return (
-    <>
-      <h2>Серверы</h2>
-      {error && <p role="alert">Не удалось получить список: {error}</p>}
-      {servers && (
-        <table>
-          <thead><tr><th>Имя</th><th>Статус</th><th>Версия агента</th><th>Ошибка</th><th /></tr></thead>
-          <tbody>
-            {servers.map((s) => (
-              <tr key={s.id}>
-                <td>{s.name}</td>
-                <td className={`status-${s.status}`}>{s.status === 'unknown' ? <em>{label.unknown}</em> : label[s.status]}</td>
-                <td>{s.version ?? ''}</td><td>{s.err ?? ''}</td>
-                <td><button onClick={() => void remove(s)}>Удалить</button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+    <Page title={text.nav.servers} intro={t.intro}>
+      <Section title={t.connected}>
+        {error && <LoadError onRetry={() => void load()}>{error}</LoadError>}
+        {removeError && <Notice kind="fail" title={t.removeFailed(removeError.name)}>{removeError.text}</Notice>}
+        {!servers && !error && <Loading />}
+        {servers?.length === 0 && !error && <Empty>{t.empty}</Empty>}
+        {!!servers?.length && (
+          <Table className={c.table}>
+            <Table.Thead><Table.Tr><Table.Th>{t.cols.name}</Table.Th><Table.Th>{t.cols.status}</Table.Th><Table.Th>{t.cols.version}</Table.Th><Table.Th>{t.cols.error}</Table.Th><Table.Th /></Table.Tr></Table.Thead>
+            <Table.Tbody>
+              {servers.map((s) => (
+                <Table.Tr key={s.id}>
+                  <Table.Td className={c.name}>{s.name}</Table.Td>
+                  {/* список не обновился: прежний статус не выдаётся за нынешний */}
+                  <Table.Td>{error ? <Status kind="stale">{t.stale(t.status[s.status])}</Status> : <Status kind={serverKind[s.status]}>{t.status[s.status]}</Status>}</Table.Td>
+                  <Table.Td>{s.version ?? '—'}</Table.Td>
+                  <Table.Td>{s.err ?? '—'}</Table.Td>
+                  <Table.Td className={c.act}><Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} aria-label={`${t.remove} ${s.name}`} onClick={() => void remove(s)}>{t.remove}</Button></Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        )}
+      </Section>
+
+      <Section title={t.add} hint={t.addHint}>
+        <form className={c.form} onSubmit={(e) => { e.preventDefault(); void add(); }}>
+          <TextInput label={t.name} description={t.nameHint} value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" title={t.nameHint} autoComplete="off" required />
+          <Button type="submit" variant="filled" leftSection={<Ic name="add" />} loading={busy}>{t.getCommand}</Button>
+        </form>
+        {formError && <Notice kind="fail" title={t.addFailed}>{formError}</Notice>}
+        {added && (
+          <Notice kind="info" title={t.commandTitle(new Date(added.expiresAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))}>
+            <strong>{t.commandSecret}</strong> {t.commandAppears}
+            <CopyBlock value={added.command} copyLabel={t.copyCommand} />
+            {t.commandOther} <code>/etc/komodo/*.orbit-old</code>.
+          </Notice>
+        )}
+      </Section>
       <AdoptedList />
-      <h3>Добавить сервер</h3>
-      <form onSubmit={(e) => void add(e)}>
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="имя (a-z, 0-9, -)" pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" required />
-        <button type="submit">Получить команду</button>
-      </form>
-      {formError && <p role="alert">{formError}</p>}
-      {added && (
-        <>
-          <p><strong>Команда содержит ключ подключения: не публикуйте её.</strong> Действует до {new Date(added.expiresAt).toLocaleTimeString()}. Выполните на новом сервере от root. Если на нём уже есть агент другого Komodo, команда переключит его на этот контроллер, прежние настройки останутся в файлах <code>/etc/komodo/*.orbit-old</code>.</p>
-          <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{added.command}</pre>
-          <button onClick={() => void navigator.clipboard.writeText(added.command)}>Копировать</button>
-        </>
-      )}
-    </>
+    </Page>
   );
 }

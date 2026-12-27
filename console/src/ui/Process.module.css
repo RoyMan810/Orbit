@@ -1,0 +1,14 @@
+.track { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 0 28px; }
+.track li { position: relative; padding: 32px 20px 0 0; display: flex; flex-direction: column; font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.track li::before { content: ''; position: absolute; left: 0; right: 0; top: 11px; height: 3px; background: var(--rule); }
+.track li:last-child::before { display: none; }
+.track strong { font: 700 17px/22px var(--font-head); color: var(--ink); }
+.dot { position: absolute; top: 0; left: 0; width: 25px; height: 25px; border-radius: 50%; display: grid; place-items: center; background: var(--sheet); border: 2px solid var(--edge); font: 700 14px/1 var(--font-head); }
+.track [data-state='passed'] .dot { background: var(--draft); border-color: var(--draft); color: var(--sheet); }
+.track [data-state='passed']::before { background: var(--draft); }
+.track [data-state='now'] .dot { border: 3px solid var(--draft); color: var(--draft); }
+.track [data-state='done'] .dot { background: var(--ok); border-color: var(--ok); color: var(--sheet); }
+.track [data-state='failed'] .dot { background: var(--fail); border-color: var(--fail); color: var(--on-fail); }
+.track [data-state='unknown'] .dot { border: 2px dashed var(--unknown); color: var(--unknown); }
+.bar { position: sticky; bottom: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 32px -32px -72px; padding: 12px 32px; background: var(--sheet); border-top: 1.5px dashed var(--draft); }
+.state { min-width: 0; } .state span { white-space: normal; }
