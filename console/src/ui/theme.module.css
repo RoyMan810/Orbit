@@ -17,3 +17,6 @@
 .input { background: var(--raised); }
 .input:not([data-error]) { border-color: var(--edge); }
 .input:not([data-error]):focus, .input:focus { border-color: var(--action); outline: 1px solid var(--action); outline-offset: 0; }
+.check:not(:checked, :disabled, [data-indeterminate]) { background: var(--raised); border-color: var(--edge); }
+.checkIcon { color: var(--on-action); }
+.dropdown { background: var(--raised); border-color: var(--edge); }

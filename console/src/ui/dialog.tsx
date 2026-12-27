@@ -1,5 +1,5 @@
 // Свои диалоги вместо confirm, prompt и alert: что произойдёт и можно ли отменить.
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, Modal, TextInput } from '@mantine/core';
 import { text } from '../text.ts';
 import c from './dialog.module.css';
@@ -41,9 +41,15 @@ export function DialogHost() {
 
 function Dialog({ q, onAnswer }: { q: Open; onAnswer: (yes: boolean) => void }) {
   const [typed, setTyped] = useState('');
+  // окно исчезает сразу, поэтому фокус возвращаем сами; если экран уже увёл его дальше, не мешаем
+  const from = useRef(document.activeElement);
+  useEffect(() => {
+    const back = from.current;
+    return () => { setTimeout(() => { if (document.activeElement === document.body && back instanceof HTMLElement && back.isConnected) back.focus(); }); };
+  }, []);
   const ready = !q.typed || typed === q.typed.value;
   return (
-    <Modal opened onClose={() => onAnswer(false)} title={q.title} role="alertdialog" closeButtonProps={{ 'aria-label': t.close }} transitionProps={{ duration: 0 }}>
+    <Modal opened onClose={() => onAnswer(false)} title={q.title} closeButtonProps={{ 'aria-label': t.close }} transitionProps={{ duration: 0 }}>
       <form onSubmit={(e) => { e.preventDefault(); if (ready) onAnswer(true); }}>
         <h3 className={c.h}>{t.what}</h3>
         <div>{q.what}</div>

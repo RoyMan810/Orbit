@@ -44,6 +44,10 @@ export const theme = createTheme({
     NumberInput: NumberInput.extend({ defaultProps: { hideControls: true, clampBehavior: 'none' } }),
     PasswordInput: PasswordInput.extend({ defaultProps: { visibilityToggleButtonProps: { 'aria-label': text.ui.showPassword, tabIndex: 0 } } }),
     InputWrapper: { classNames: { label: classes.label, description: classes.description, error: classes.error } },
+    Checkbox: { classNames: { input: classes.check, icon: classes.checkIcon } },
+    Radio: { classNames: { input: classes.check, icon: classes.checkIcon } },
+    Popover: { classNames: { dropdown: classes.dropdown } },
+    Combobox: { classNames: { dropdown: classes.dropdown } },
     Input: { classNames: { input: classes.input } },
   },
 });

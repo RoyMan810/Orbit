@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Button, Checkbox, NumberInput, Table } from '@mantine/core';
 import { api, ApiError, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { Diff } from './Diff.tsx';
-import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
+import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, when, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
-import { Link, navigate } from './nav.tsx';
+import { Link, LinkButton } from './nav.tsx';
+import { Danger, Panel, useBarRoom } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { DraftBar } from './ui/Process.tsx';
+import { Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack, Status, type StatusKind } from './ui/ui.tsx';
+import c from './Operation.module.css';
+import p from './Plan.module.css';
 
 const t = text.updates;
 
@@ -23,6 +30,7 @@ export function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
   const [plan, setPlan] = useState<UPlan | null>(null);
   const [unverifiedOk, setUnverifiedOk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [proc, setProc] = useState<number | null>(null);
   const needUnverified = job.kind === 'update' && !job.verified;
   const call = useCallback((confirm: { hash: string; dangerous: boolean } | null) => {
@@ -36,108 +44,120 @@ export function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
       ...(confirm ? { confirm: true, hash: confirm.hash, ...(confirm.dangerous ? { confirm_dangerous: true } : {}) } : {}),
     });
   }, [job, needUnverified]);
-  const show = async () => {
+  /** true, если план получен. */
+  const show = async (): Promise<boolean> => {
     setErr(null);
+    setBusy(true);
+    let ok = false;
     try {
       setPlan((await call(null)).plan ?? null);
+      ok = true;
     } catch (e) {
       setErr((e as Error).message);
     }
+    setBusy(false);
+    return ok;
   };
   useEffect(() => { if (!needUnverified) void show(); }, []);
   const run = async () => {
     if (!plan) return;
     setErr(null);
+    setBusy(true);
     try {
       setProc((await call({ hash: plan.hash, dangerous: plan.steps.some((s) => s.dangerous) })).procedure_id ?? null);
     } catch (e) {
-      if (e instanceof ApiError && e.body.error === 'plan_stale') { setErr(t.planStale); await show(); } else setErr((e as Error).message);
+      if (e instanceof ApiError && e.body.error === 'plan_stale') { if (await show()) setErr(t.planStale); } else setErr((e as Error).message);
     }
+    setBusy(false);
   };
   const dangerous = plan?.steps.filter((s) => s.dangerous) ?? [];
+  const title = job.kind === 'unpin' ? t.unpinTitle : job.kind === 'pin' ? (job.restore ? t.restoreTitle : t.pinTitle) : t.planTitle;
+  const confirm = <Button variant="filled" color={dangerous.length ? 'fail' : 'action'} loading={busy} onClick={() => void run()}>{t.confirm}</Button>;
   return (
-    <div style={{ border: '1px solid #888', padding: 12, margin: '8px 0' }}>
-      <strong>{job.kind === 'unpin' ? t.unpinTitle : job.kind === 'pin' ? (job.restore ? t.restoreTitle : t.pinTitle) : t.planTitle}: {job.module} / {job.image}</strong>
+    <Panel title={`${title}: ${job.module} / ${job.image}`} actions={<Button onClick={onClose}>{proc === null ? t.cancel : text.backups.close}</Button>}>
       {needUnverified && !plan && (
-        <p role="alert"><label><input type="checkbox" checked={unverifiedOk} onChange={(e) => setUnverifiedOk(e.target.checked)} /> {t.unverified}. {t.confirmUnverified}</label>{' '}
-          <button disabled={!unverifiedOk} onClick={() => void show()}>{text.backups.showPlan}</button></p>
+        <form onSubmit={(e) => { e.preventDefault(); void show(); }}>
+          <Notice kind="warn">{t.unverified}.</Notice>
+          <Stack>
+            <Checkbox label={t.confirmUnverified} checked={unverifiedOk} onChange={(e) => setUnverifiedOk(e.target.checked)} />
+            <Button type="submit" variant="filled" leftSection={<Ic name="plan" />} loading={busy} disabled={!unverifiedOk}>{text.backups.showPlan}</Button>
+          </Stack>
+        </form>
       )}
-      {err && <p role="alert">{err}</p>}
+      {busy && !plan && <Loading>{t.preparing}</Loading>}
+      {err && <Notice kind={err === t.planStale ? 'warn' : 'fail'} action={!plan && !needUnverified && <Button leftSection={<Ic name="refresh" />} onClick={() => void show()}>{text.ui.retry}</Button>}>{err}</Notice>}
       {plan && (
-        <div>
-          <ul>
-            <li>{t.from}: {plan.from.tag} ({shortDigest(plan.from.digest)})</li>
-            <li>{t.to}: {plan.to.tag} ({shortDigest(plan.to.digest)}){!plan.verified && <strong style={{ color: '#b00020' }}> {t.verifiedNo}</strong>}</li>
-            <li>{t.stacks}: {plan.stacks.map((s) => `${s.server}/${s.stack}${s.migrates_on_start ? ` (${t.migratesStack})` : ''}`).join(', ')}</li>
-            {plan.backup_servers.length > 0 && <li>{t.backupServers}: {plan.backup_servers.join(', ')}</li>}
-            <li>{t.window(plan.window_minutes)}</li>
+        <>
+          <Facts items={[
+            [t.from, <>{plan.from.tag} <Hint>({shortDigest(plan.from.digest)})</Hint></>],
+            [t.to, <>{plan.to.tag} <Hint>({shortDigest(plan.to.digest)})</Hint>{!plan.verified && <div><Status kind="warn">{t.verifiedNo}</Status></div>}</>],
+            [t.stacks, plan.stacks.map((s) => `${s.server}/${s.stack}${s.migrates_on_start ? ` (${t.migratesStack})` : ''}`).join(', ')],
+            ...(plan.backup_servers.length ? [[t.backupServers, plan.backup_servers.join(', ')] as [string, string]] : []),
+          ]} />
+          <p>{t.window(plan.window_minutes)}</p>
+          {plan.notes.length > 0 && <Notice kind="info" quiet><ul>{plan.notes.map((n) => <li key={n}>{n}</li>)}</ul></Notice>}
+          {plan.steps.length > 0 && <h3>{t.planSteps}</h3>}
+          <ul className={p.steps}>
+            {plan.steps.map((s) => (
+              <li key={s.id} className={p.step} data-danger={s.dangerous || undefined}>
+                <div>{s.stack}: {s.summary}</div>
+                {s.dangerous && <Status kind="danger">{text.plan.dangerous}</Status>}
+                {s.diff && <details><summary>{t.diff}</summary><Diff diff={s.diff} /></details>}
+              </li>
+            ))}
           </ul>
-          {plan.notes.length > 0 && <ul>{plan.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
-          {plan.steps.map((s) => (
-            <div key={s.id} style={s.dangerous ? { borderLeft: '4px solid #b00020', paddingLeft: 8 } : { paddingLeft: 12 }}>
-              {s.dangerous && <strong style={{ color: '#b00020' }}>{text.plan.dangerous} </strong>}{s.stack}: {s.summary}
-              {s.diff && <details><summary>diff</summary><Diff diff={s.diff} /></details>}
-            </div>
-          ))}
-          {proc === null && (
-            <div role={dangerous.length ? 'alertdialog' : undefined} style={dangerous.length ? { border: '2px solid #b00020', padding: 12, marginTop: 8 } : { marginTop: 8 }}>
-              {dangerous.length > 0 && <><strong>{t.dangerSteps}:</strong><ul>{dangerous.map((s) => <li key={s.id}>{s.stack}: {s.summary}</li>)}</ul></>}
-              <button onClick={() => void run()}>{t.confirm}</button>
-            </div>
-          )}
-        </div>
+          {proc === null && (dangerous.length > 0
+            ? <Danger title={t.dangerSteps} actions={confirm}><ul>{dangerous.map((s) => <li key={s.id}>{s.stack}: {s.summary}</li>)}</ul></Danger>
+            : <div className={c.gap}>{confirm}</div>)}
+        </>
       )}
       {proc !== null && <Procedure id={proc} />}
-      <p><button onClick={onClose}>{proc === null ? t.cancel : text.backups.close}</button></p>
-    </div>
+    </Panel>
   );
 }
 
+/** Сбой обновления с миграцией БД: откат с восстановлением копии или отметка «решено вручную». */
 function Decision({ m, u, onDone }: { m: UpdateModule; u: UpdateRow; onDone: () => void }) {
   const id = u.id;
   const backup = u.details.backup_id ?? null;
-  const [ask, setAsk] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const rb = u.rollback ?? null;
   // ход отката: свежезапущенный или уже идущий (после перезагрузки страницы); карточка остаётся, пока откат не завершился успехом
-  const [askResolve, setAskResolve] = useState(false);
   const [procId, setProcId] = useState<number | null>(rb?.status === 'running' ? rb.procedure_id : null);
-  const go = async () => {
+  const send = async (fn: () => Promise<void>) => {
     setErr(null);
+    setBusy(true);
     try {
-      setProcId((await api<{ procedure_id: number }>(`/api/updates/${id}/rollback`, 'POST', { confirm_restore: true })).procedure_id);
+      await fn();
     } catch (e) {
       setErr((e as Error).message);
     }
+    setBusy(false);
+  };
+  const go = async () => {
+    if (await ask({ ...t.rollbackAsk, danger: true })) void send(async () => setProcId((await api<{ procedure_id: number }>(`/api/updates/${id}/rollback`, 'POST', { confirm_restore: true })).procedure_id));
   };
   const resolve = async () => {
-    setErr(null);
-    try {
-      await api(`/api/updates/${id}/resolve`, 'POST', { confirm_resolved: true });
-      onDone();
-    } catch (e) {
-      setErr((e as Error).message);
-    }
+    if (await ask({ ...t.resolveAsk, danger: true })) void send(async () => { await api(`/api/updates/${id}/resolve`, 'POST', { confirm_resolved: true }); onDone(); });
   };
   return (
-    <div role="alert" style={{ border: '3px solid #b00020', padding: 12, margin: '8px 0' }}>
-      <strong>{t.decision}: {m.module} (#{id})</strong>
-      <p>{backup ? t.decisionText(backup) : t.noBackupId}</p>
-      {err && <p role="alert">{err}</p>}
-      {rb && rb.status !== 'running' && rb.status !== 'succeeded' && procId === null && <p role="alert">{t.rollbackFailed(rb.status === 'unknown', rb.error)} <Link href="/journal">{text.proc.journal}</Link></p>}
-      {procId !== null ? <><Procedure id={procId} onDone={onDone} /> <Link href="/journal">{text.proc.journal}</Link></> : backup && (ask ? (
-        <div role="alertdialog" style={{ border: '2px solid #b00020', padding: 12 }}>
-          <strong>{t.rollbackDanger}</strong>{' '}
-          <button onClick={() => void go()}>{t.rollbackOk}</button> <button onClick={() => setAsk(false)}>{t.cancel}</button>
-        </div>
-      ) : <button onClick={() => setAsk(true)}>{t.rollback(backup)}</button>)}
-      {procId === null && (askResolve ? (
-        <div role="alertdialog" style={{ border: '2px solid #b00020', padding: 12 }}>
-          <strong>{t.resolveDanger}</strong>{' '}
-          <button onClick={() => void resolve()}>{t.resolveOk}</button> <button onClick={() => setAskResolve(false)}>{t.cancel}</button>
-        </div>
-      ) : <p><button onClick={() => setAskResolve(true)}>{t.resolve}</button></p>)}
-    </div>
+    <>
+      <Notice kind="fail" title={`${t.decision}: ${m.module} (#${id})`} action={procId !== null && <Link href="/journal">{text.proc.journal}</Link>}>
+        <p>{backup ? t.decisionText(backup) : t.noBackupId}</p>
+        {rb && rb.status !== 'running' && rb.status !== 'succeeded' && procId === null && <p><strong>{t.rollbackFailed(rb.status === 'unknown', rb.error)}</strong> <Link href="/journal">{text.proc.journal}</Link></p>}
+        {procId === null && (
+          <div className={c.gap}>
+            <Row>
+              {backup && <Button leftSection={<Ic name="undo" />} disabled={busy} onClick={() => void go()}>{t.rollback(backup)}</Button>}
+              <Button disabled={busy} onClick={() => void resolve()}>{t.resolve}</Button>
+            </Row>
+          </div>
+        )}
+      </Notice>
+      {err && <Notice kind="fail">{err}</Notice>}
+      {procId !== null && <Procedure id={procId} onDone={onDone} />}
+    </>
   );
 }
 
@@ -145,25 +165,25 @@ function Decision({ m, u, onDone }: { m: UpdateModule; u: UpdateRow; onDone: () 
 function WindowEditor({ def }: { def: number }) {
   const d = useDraft();
   const top = d.topology;
-  if (d.error) return <p role="alert">{d.error}</p>;
-  if (!top) return <p>{text.loading}</p>;
+  const bar = d.dirty || d.status !== null;
+  useBarRoom(bar);
+  if (d.error) return <Section title={t.windowTitle}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
+  if (!top) return <Section title={t.windowTitle}><Loading /></Section>;
   return (
     <>
-      <h3>{t.windowTitle}</h3>
-      <IssueList issues={d.issues} />
-      <div>
-        <label>{t.windowLabel} <input type="number" min={0} style={{ width: 80 }} value={top.maintenance?.update_window_minutes ?? ''} placeholder={String(def)} onChange={(e) => d.setTopology(patchMaintenance(top, numOrUndef(e.target.value)))} /></label>{' '}
-        <small>{t.windowHint(def)}</small>
+      <Section title={t.windowTitle}>
+        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} />}
+        <NumberInput className={c.field} maw={420} min={0} label={t.windowLabel} description={t.windowHint(def)} value={top.maintenance?.update_window_minutes ?? ''} onChange={(v) => d.setTopology(patchMaintenance(top, numOrUndef(String(v))))} />
         <FieldIssues issues={d.issues} path="maintenance" deep />
-      </div>
-      <p>
-        <button onClick={() => void d.validate(top)}>{text.validate}</button>{' '}
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{text.settings.saveDraft}</button>{' '}
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button> {d.status}
-      </p>
+      </Section>
+      {bar && <DraftBar d={d} />}
     </>
   );
 }
+
+const IMAGE: Record<UpdateImage['status'], StatusKind> = { current: 'ok', update_available: 'warn', unknown: 'unknown', unused: 'disabled' };
+// незнакомый итог это «неизвестно», а не «успешно»
+const RESULT: Record<string, StatusKind> = { running: 'running', succeeded: 'ok', partial: 'warn', rolled_back: 'warn', needs_restore: 'fail', restored: 'warn', resolved_manually: 'warn', failed: 'fail' };
 
 export function Updates() {
   const [mods, setMods] = useState<UpdateModule[] | null>(null);
@@ -187,83 +207,91 @@ export function Updates() {
     void load();
   };
   const close = () => { setJob(null); void load(); };
-  if (!mods) return <><h2>{text.nav.updates}</h2>{err ? <p role="alert">{err}</p> : <p>{text.loading}</p>}</>;
+  if (!mods) return <Page title={text.nav.updates} intro={t.intro}>{err ? <LoadError onRetry={() => { setErr(null); void load(); }}>{err}</LoadError> : <Loading />}</Page>;
   const pins = mods.flatMap((m) => m.roles.flatMap((r) => r.images.filter((i) => i.pin_id !== null).map((i) => ({ m, i }))));
   const imgRow = (m: UpdateModule, i: UpdateImage) => (
-    <tr key={i.image}>
-      <td>{i.image}</td>
-      <td>{i.current_tag ?? '—'} ({shortDigest(i.current_digest)}){i.pin_id !== null && <small> {t.pinned}</small>}</td>
-      <td>{i.available_tag ?? '—'}{i.available_digest && ` (${shortDigest(i.available_digest)})`}</td>
-      <td>{!i.checked_at ? '—' : i.verified ? t.verifiedYes : <strong style={{ color: '#b00020' }}>{t.verifiedNo}</strong>}</td>
-      <td>{i.checked_at ?? t.notChecked}</td>
-      <td>{t.status[i.status]}{i.error && <div role="alert" style={{ color: '#b00020' }}>{t.checkError(i.error)}</div>}</td>
-      <td>
-        {i.status === 'update_available' && i.available_tag && (
-          <button disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'update', module: m.module, image: i.image, tag: i.available_tag!, digest: i.available_digest, verified: i.verified })}>{t.update}</button>
-        )}
-      </td>
-    </tr>
+    <Table.Tr key={i.image}>
+      <Table.Td>{i.image}</Table.Td>
+      <Table.Td>{i.current_tag ?? '—'}{i.pin_id !== null && `, ${t.pinned}`}<div><Hint>{shortDigest(i.current_digest)}</Hint></div></Table.Td>
+      <Table.Td>{i.available_tag ?? '—'}{i.available_digest && <div><Hint>{shortDigest(i.available_digest)}</Hint></div>}</Table.Td>
+      <Table.Td>{!i.checked_at ? '—' : <Status kind={i.verified ? 'ok' : 'warn'}>{i.verified ? t.verifiedYes : t.verifiedNo}</Status>}</Table.Td>
+      <Table.Td>{i.checked_at ? when(i.checked_at) : t.notChecked}</Table.Td>
+      <Table.Td><Status kind={IMAGE[i.status]}>{t.status[i.status]}</Status>{i.error && <div role="alert"><Hint>{t.checkError(i.error)}</Hint></div>}</Table.Td>
+      <Table.Td>
+        <div className={c.actions}>
+          {i.status === 'update_available' && i.available_tag && (
+            <Button size="xs" aria-label={`${t.update}: ${i.image}`} disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'update', module: m.module, image: i.image, tag: i.available_tag!, digest: i.available_digest, verified: i.verified })}>{t.update}</Button>
+          )}
+        </div>
+      </Table.Td>
+    </Table.Tr>
   );
   const adoptedList = (m: UpdateModule, i: UpdateImage) => i.adopted.length > 0 && (
-    <div key={i.image}>
-      <p>{t.adopted}:</p>
+    <div key={i.image} className={c.adopted}>
+      <h4>{t.adopted}: {i.image}</h4>
       <ul>
         {i.adopted.map((a) => (
           <li key={a.stack}>
-            {a.server}, {a.project}: {a.tag ?? t.unknownVersion}{a.pinned ? ` (${t.pinned})` : a.built ? ` (${t.built})` : ''}{a.seen_at && ` (${t.seenAt(new Date(a.seen_at).toLocaleString('ru-RU'))})`}{a.drifted && <strong> {t.drifted}</strong>}{a.outdated && <strong> {t.status.update_available}</strong>}.{' '}
-            {a.level === 'observe' ? <small>{t.observeOnly} <Link href="/servers">{text.nav.servers}</Link></small>
-              : <><button disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'pin', module: m.module, image: i.image, stack: a.stack })}>{a.built ? t.pinBuilt : a.pinned || a.drifted ? t.pinAgain : t.pin}</button>{!a.pinned && <small> {t.pinHint}</small>}</>}
+            <div>
+              <strong>{a.server}</strong>, {a.project}: {a.tag ?? t.unknownVersion}{a.pinned ? ` (${t.pinned})` : a.built ? ` (${t.built})` : ''}
+              {a.seen_at && <> <Hint>{t.seenAt(when(a.seen_at))}</Hint></>}
+              {a.level === 'observe' ? <div><Hint>{t.observeOnly} <Link href="/servers">{text.nav.servers}</Link></Hint></div> : !a.pinned && <div><Hint>{t.pinHint}</Hint></div>}
+            </div>
+            {a.drifted && <Status kind="warn">{t.drifted}</Status>}
+            {a.outdated && <Status kind="warn">{t.status.update_available}</Status>}
+            {a.level !== 'observe' && <Button size="xs" disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'pin', module: m.module, image: i.image, stack: a.stack })}>{a.built ? t.pinBuilt : a.pinned || a.drifted ? t.pinAgain : t.pin}</Button>}
           </li>
         ))}
       </ul>
     </div>
   );
+  const lastUpdate = (lu: UpdateRow) => {
+    // после отката или отметки «решено вручную» needs_restore снят, а result остаётся needs_restore: показываем итог, не «нужно решение»
+    const res = updateResultKey(lu.details);
+    const restored = res === 'restored' || res === 'resolved_manually';
+    const key = res ?? lu.status;
+    return <Row><span>{t.result}:</span><Status kind={RESULT[key] ?? 'unknown'}>{t.res[key as keyof typeof t.res] ?? key}</Status>{!restored && lu.error && <span>{lu.error}</span>}</Row>;
+  };
   return (
-    <>
-      <h2>{text.nav.updates}</h2>
-      <p>{t.intro}</p>
-      {err && <p role="alert">{err}</p>}
-      <p><button disabled={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</button></p>
-      <ControllerUpdates revision={checks} />
-      <WindowEditor def={winDef} />
-      <h3>{text.nav.modules}</h3>
+    <Page title={text.nav.updates} intro={t.intro} actions={<Button leftSection={<Ic name="refresh" />} loading={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</Button>}>
+      {err && <Notice kind="fail">{err}</Notice>}
+      {mods.flatMap((m) => m.pending.map((u) => <Decision key={u.id} m={m} u={u} onDone={() => void load()} />))}
       {job && <Flow key={`${job.kind}${job.module}${job.image}${job.kind === 'pin' ? job.stack : ''}`} job={job} onClose={close} />}
-      {mods.length === 0 && <p>{t.none}</p>}
+      {mods.length === 0 && <Empty action={<LinkButton href="/modules">{text.nav.modules}</LinkButton>}>{t.none}</Empty>}
       {mods.map((m) => (
-        <section key={m.module}>
-          <h3>{m.module}{m.updating && <small> ({text.backups.running})</small>}</h3>
-          {m.pending.map((u) => <Decision key={u.id} m={m} u={u} onDone={() => void load()} />)}
-          <p>{t.auto}: {m.auto_update ? t.autoOn : t.autoOff}. <small>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></small></p>
-          {m.auto_refusal && <p role="alert" style={{ color: '#8a6d00' }}>{t.autoRefused(m.auto_refusal.at, m.auto_refusal.tag, m.auto_refusal.message)}</p>}
+        <Section key={m.module} title={t.module(m.module)} actions={m.updating && <Status kind="running">{text.backups.running}</Status>}>
+          <Row><span>{t.auto}:</span><Status kind={m.auto_update ? 'ok' : 'disabled'}>{m.auto_update ? t.autoOn : t.autoOff}</Status><Hint>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></Hint></Row>
+          {m.last_update && lastUpdate(m.last_update)}
+          {m.auto_refusal && <Notice kind="warn">{t.autoRefused(when(m.auto_refusal.at), m.auto_refusal.tag, m.auto_refusal.message)}</Notice>}
           {m.roles.map((r) => (
-            <div key={r.role}>
-              <h4>{r.role}{r.migrates_on_start && <small> ({t.migrates})</small>}</h4>
-              {r.auto_update_risk && <p role="alert" style={{ color: '#8a6d00' }}>{t.autoRisk}</p>}
-              <table>
-                <thead><tr>{Object.values(t.cols).map((c) => <th key={c}>{c}</th>)}</tr></thead>
-                <tbody>{r.images.map((i) => imgRow(m, i))}</tbody>
-              </table>
+            <div key={r.role} className={c.sub}>
+              <h3>{r.role}{r.migrates_on_start && <Hint> ({t.migrates})</Hint>}</h3>
+              {r.auto_update_risk && <Notice kind="warn">{t.autoRisk}</Notice>}
+              <Table>
+                <Table.Thead><Table.Tr>{Object.entries(t.cols).map(([k, h]) => <Table.Th key={k} ta={k === 'actions' ? 'right' : undefined}>{h}</Table.Th>)}</Table.Tr></Table.Thead>
+                <Table.Tbody>{r.images.map((i) => imgRow(m, i))}</Table.Tbody>
+              </Table>
               {r.images.map((i) => adoptedList(m, i))}
             </div>
           ))}
-          {m.last_update && (() => {
-            const lu = m.last_update;
-            // после отката или отметки «решено вручную» needs_restore снят, а result остаётся needs_restore: показываем итог, не «нужно решение»
-            const res = updateResultKey(lu.details);
-            const restored = res === 'restored' || res === 'resolved_manually';
-            return <p>{t.result}: {t.res[(res ?? lu.status) as keyof typeof t.res] ?? res ?? lu.status}{!restored && lu.error ? ` (${lu.error})` : ''}</p>;
-          })()}
-        </section>
+        </Section>
       ))}
-      <h3>{t.pins}</h3>
-      {pins.length === 0 ? <p>{t.noPins}</p> : (
-        <ul>
-          {pins.map(({ m, i }) => (
-            <li key={`${m.module}${i.image}`}>{m.module} / {i.image}: {i.current_tag}{' '}
-              <button disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'unpin', module: m.module, image: i.image, pinId: i.pin_id! })}>{t.unpin}</button></li>
-          ))}
-        </ul>
-      )}
-    </>
+      <Section title={t.pins}>
+        {pins.length === 0 ? <Hint>{t.noPins}</Hint> : (
+          <Table>
+            <Table.Tbody>
+              {pins.map(({ m, i }) => (
+                <Table.Tr key={`${m.module}${i.image}`}>
+                  <Table.Td>{m.module} / {i.image}</Table.Td><Table.Td>{i.current_tag}</Table.Td>
+                  <Table.Td><div className={c.actions}><Button size="xs" leftSection={<Ic name="undo" />} disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'unpin', module: m.module, image: i.image, pinId: i.pin_id! })}>{t.unpin}</Button></div></Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        )}
+      </Section>
+      <ControllerUpdates revision={checks} />
+      <WindowEditor def={winDef} />
+    </Page>
   );
 }

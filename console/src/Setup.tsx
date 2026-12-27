@@ -1,11 +1,18 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Button, Checkbox, PasswordInput, TextInput, Title } from '@mantine/core';
 import { useDraft } from './api.ts';
 import { ExportSettings } from './Export.tsx';
 import { FieldIssues } from './Issues.tsx';
-import { Link } from './nav.tsx';
-import { DeadmanField, KeyReveal, type ShownKey } from './Settings.tsx';
-import { SetupRestore } from './SetupRestore.tsx';
+import { LinkButton } from './nav.tsx';
+import { DeadmanField, DraftZone, KeyReveal, type ShownKey } from './Settings.tsx';
+import { SetupRestore, Step } from './SetupRestore.tsx';
 import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { Outside } from './ui/Shell.tsx';
+import { CopyBlock, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack, Status } from './ui/ui.tsx';
+import c from './Setup.module.css';
+
+const t = text.setup;
 
 interface State {
   steps: { admin: boolean; telegram: boolean; backupKey: boolean };
@@ -21,7 +28,7 @@ async function api(path: string, payload?: object): Promise<{ status: number; da
   if (!r) return { status: 0, data: { message: text.offline } };
   return { status: r.status, data: (await r.json().catch(() => ({}))) as Json };
 }
-const msg = (d: Json) => (typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : 'Ошибка');
+const msg = (d: Json) => (typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : t.error);
 
 // Мастер первого запуска: администратор с 2FA, Telegram, ключ бэкапов.
 export function Setup() {
@@ -36,6 +43,7 @@ export function Setup() {
   const [saved, setSaved] = useState(false);
   const [tg, setTg] = useState({ token: '', chat_id: '', topic_id: '' });
   const [tgSent, setTgSent] = useState(false);
+  const [tgSkipped, setTgSkipped] = useState(false);
   const [backupKey, setBackupKey] = useState<ShownKey | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
   const [relogin, setRelogin] = useState(false);
@@ -46,9 +54,9 @@ export function Setup() {
 
   async function load() {
     const { status, data } = await api('/api/setup/state');
-    if (status === 410) return setFatal('Мастер уже завершён. Войдите обычным способом.');
+    if (status === 410) return setFatal(t.finished);
     if (status === 0) return setMessage(msg(data)); // обрыв связи: введённое на экране не стираем
-    if (status !== 200) return setFatal('Нет доступа к мастеру. Откройте адрес с кодом из вывода установщика.');
+    if (status !== 200) return setFatal(t.noAccess);
     const s = data as unknown as State;
     setState(s);
   }
@@ -77,110 +85,138 @@ export function Setup() {
     setMessage(msg(data));
   }
 
-  if (fatal) return <p role="alert">{fatal}</p>;
-  if (!state) return message ? <p role="alert">{message}</p> : <p>{text.loading}</p>;
+  if (fatal) return <Outside wide><Page title={t.title}><Notice kind={fatal === t.finished ? 'info' : 'fail'} action={fatal === t.finished && <Button component="a" href="/">{t.toLogin}</Button>}>{fatal}</Notice></Page></Outside>;
+  if (!state) return <Outside wide><Page title={t.title}>{message ? <LoadError onRetry={() => { setMessage(null); void load(); }}>{message}</LoadError> : <Loading />}</Page></Outside>;
   const { steps } = state;
   const started = steps.admin || steps.telegram || steps.backupKey;
   if (!started && mode === null) {
     return (
-      <main>
-        <h1>Первый запуск Orbit</h1>
-        <p><button onClick={() => setMode('new')}>Новая установка</button></p>
-        <p><button onClick={() => setMode('restore')}>Восстановить из бэкапа</button></p>
-        <p><small>Восстановление: копия контроллера и приватный ключ age. Текущая установка будет заменена.</small></p>
-      </main>
+      <Outside wide>
+        <Page title={t.title} intro={t.choose}>
+          <section className={c.choice}>
+            <div><Title order={2}>{t.modeNew}</Title><Hint>{t.modeNewHint}</Hint></div>
+            <Button variant="filled" onClick={() => setMode('new')}>{t.modeNewOpen}</Button>
+          </section>
+          <section className={c.choice}>
+            <div><Title order={2}>{t.modeRestore}</Title><Hint>{t.modeRestoreHint}</Hint><div><Status kind="danger">{t.modeRestoreDanger}</Status></div></div>
+            <Button onClick={() => setMode('restore')}>{t.modeRestore}</Button>
+          </section>
+        </Page>
+      </Outside>
     );
   }
-  if (!started && mode === 'restore') return <SetupRestore onBack={() => setMode(null)} />;
-  const submit = (f: () => Promise<void>) => (e: FormEvent) => { e.preventDefault(); void f(); };
+  if (!started && mode === 'restore') return <Outside wide><SetupRestore onBack={() => setMode(null)} /></Outside>;
+  const submit = (f: () => void | Promise<void>) => (e: FormEvent) => { e.preventDefault(); void f(); };
+  const relog = () => run('/api/setup/relogin', { username: state.adminUsername ?? '', password, code: rlCode }, (d) => {
+    if (d.totp) return setRlTotp(true);
+    setRelogin(false);
+    setMessage(t.loggedIn);
+    if (!steps.admin && !rlTotp) return load();
+    if (!steps.admin) return run('/api/setup/admin/totp', { code: '-' }, (r) => { const list = r.recoveryCodes as string[]; setCodes(list.length ? list : null); return load(); });
+    setMessage(t.loggedInRepeat);
+    return load();
+  });
+  const skip = async () => { if (await ask(t.skipTelegramAsk)) void run('/api/setup/telegram/skip', {}, () => { setTgSkipped(true); return load(); }); };
+  const stepOf = (done: boolean, open: boolean) => (done ? 'done' : open ? 'now' : 'next');
+  const adminDone = steps.admin && !codes;
+  const all = steps.admin && steps.telegram && steps.backupKey;
 
   return (
-    <main>
-      <h1>Первый запуск Orbit</h1>
-      {message && <p role="alert">{message}</p>}
-
-      <p>Домен Orbit: <b>{state.orbitDomain}</b>, домен Komodo: <b>{state.komodoHost}</b>. Сверьте с нужными.</p>
-
-      <section>
-        <h2>1. Администратор с 2FA {steps.admin && '(готово)'}</h2>
-        {steps.admin && !codes && <p>Администратор: {state.adminUsername}</p>}
-        {!steps.admin && !qr && (
-          <form onSubmit={submit(() => run('/api/setup/admin', { username, password }, (d) => setQr(d as { uri: string; png: string })))}>
-            <p><input placeholder="Имя" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} /></p>
-            <p><input type="password" placeholder="Пароль (не короче 12 символов)" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
-            <button type="submit">Создать администратора</button>
+    <Outside wide>
+      <Page title={t.title}>
+        {message && <Notice kind={message === t.loggedIn || message === t.loggedInRepeat ? 'ok' : 'fail'}>{message}</Notice>}
+        {relogin && (
+          <form className={c.relogin} onSubmit={submit(relog)}>
+            <Title order={2}>{t.relogin}</Title>
+            <Stack>
+              <Hint>{rlTotp ? t.reloginBoth : t.reloginPassword}</Hint>
+              <PasswordInput label={t.password} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+              {rlTotp && <TextInput label={t.totp} inputMode="numeric" autoComplete="one-time-code" value={rlCode} onChange={(e) => setRlCode(e.target.value)} />}
+              <Button type="submit" variant="filled">{t.login}</Button>
+            </Stack>
           </form>
         )}
-        {!steps.admin && qr && (
-          <form onSubmit={submit(() => run('/api/setup/admin/totp', { code: totp }, (d) => { setCodes(d.recoveryCodes as string[]); setQr(null); return load(); }))}>
-            <p>Отсканируйте QR в приложении-аутентификаторе и введите код.</p>
-            <img alt="QR TOTP" src={`data:image/png;base64,${qr.png}`} />
-            <p><small>{qr.uri}</small></p>
-            <p><input placeholder="Код из приложения" inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={(e) => setTotp(e.target.value)} /></p>
-            <button type="submit">Подтвердить</button>
-          </form>
-        )}
-        {codes && (
-          <div>
-            <p>Коды восстановления. Они показываются один раз, сохраните их.</p>
-            <pre>{codes.join('\n')}</pre>
-            <label><input type="checkbox" checked={saved} onChange={(e) => setSaved(e.target.checked)} /> Я сохранил коды</label>
-            <p><button disabled={!saved} onClick={() => setCodes(null)}>Продолжить</button></p>
-          </div>
-        )}
-      </section>
+        <Hint>{t.domains}</Hint>
+        <Facts items={[[t.orbitDomain, <strong key="orbit">{state.orbitDomain}</strong>], [t.komodoHost, <strong key="komodo">{state.komodoHost}</strong>]]} />
 
-      {steps.admin && !codes && (
-        <section>
-          <h2>2. Telegram {steps.telegram && '(готово)'}</h2>
-          {!steps.telegram && (
-            <>
-              <form onSubmit={submit(() => run('/api/setup/telegram/test', { token: tg.token, chat_id: tg.chat_id, ...(tg.topic_id ? { topic_id: Number(tg.topic_id) } : {}), lang: 'ru' }, () => setTgSent(true)))}>
-                <p><input type="password" placeholder="Токен бота" autoComplete="off" value={tg.token} onChange={(e) => setTg({ ...tg, token: e.target.value })} /></p>
-                <p><input placeholder="chat_id" value={tg.chat_id} onChange={(e) => setTg({ ...tg, chat_id: e.target.value })} /></p>
-                <p><input placeholder="topic_id (необязательно)" value={tg.topic_id} onChange={(e) => setTg({ ...tg, topic_id: e.target.value })} /></p>
-                <button type="submit">Отправить тестовое сообщение</button>
+        <ol className={c.steps}>
+          <Step n={1} title={t.adminStep} state={stepOf(adminDone, true)}>
+            {adminDone && <p>{t.admin}: {state.adminUsername}</p>}
+            {!steps.admin && !qr && (
+              <form onSubmit={submit(() => run('/api/setup/admin', { username, password }, (d) => setQr(d as { uri: string; png: string })))}>
+                <Stack>
+                  <TextInput label={t.name} autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} />
+                  <PasswordInput label={t.password} description={t.passwordHint} autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                  <Button type="submit" variant="filled">{t.createAdmin}</Button>
+                </Stack>
               </form>
-              {tgSent && <p><button onClick={() => void run('/api/setup/telegram/confirm', {}, load)}>Сообщение пришло</button></p>}
-              <p><button onClick={() => { if (window.confirm(text.setup.skipTelegramConfirm)) void run('/api/setup/telegram/skip', {}, load); }}>{text.setup.skipTelegram}</button> <small>{text.setup.skipTelegramHint}</small></p>
-            </>
-          )}
-        </section>
-      )}
+            )}
+            {!steps.admin && qr && (
+              <form className={c.gap} onSubmit={submit(() => run('/api/setup/admin/totp', { code: totp }, (d) => { setCodes(d.recoveryCodes as string[]); setQr(null); return load(); }))}>
+                <p>{t.scan}</p>
+                <img className={c.qr} alt={t.qrAlt} src={`data:image/png;base64,${qr.png}`} />
+                <Hint>{t.uri}</Hint>
+                <CopyBlock key={qr.uri} value={qr.uri} />
+                <Stack>
+                  <TextInput label={t.code} inputMode="numeric" autoComplete="one-time-code" value={totp} onChange={(e) => setTotp(e.target.value)} />
+                  <Button type="submit" variant="filled">{t.confirmCode}</Button>
+                </Stack>
+              </form>
+            )}
+            {codes && (
+              <div className={c.gap}>
+                <Notice kind="warn">{t.codes}</Notice>
+                <CopyBlock value={codes.join('\n')} />
+                <Stack>
+                  <Checkbox label={t.codesSaved} checked={saved} onChange={(e) => setSaved(e.target.checked)} />
+                  <Button variant="filled" disabled={!saved} onClick={() => setCodes(null)}>{t.proceed}</Button>
+                </Stack>
+              </div>
+            )}
+          </Step>
 
-      {steps.telegram && !codes && (
-        <section>
-          <h2>3. {text.backupKey.title} {steps.backupKey && '(готово)'}</h2>
-          {!steps.backupKey && !backupKey && (
-            <>
-              <p>{text.backupKey.warning}</p>
-              <button disabled={keyBusy} onClick={() => { setKeyBusy(true); void run('/api/setup/backup-key', {}, (d) => { setBackupKey(d as unknown as ShownKey); return load(); }).finally(() => setKeyBusy(false)); }}>
-                {state.backupKeyCreated ? text.backupKey.regenerate : text.backupKey.create}
-              </button>
-            </>
-          )}
-          {!steps.backupKey && backupKey && <KeyReveal {...backupKey} onDone={() => run('/api/setup/backup-key/confirm', { publicKey: backupKey.publicKey }, () => { setBackupKey(null); return load(); })} />}
-        </section>
-      )}
-
-      {relogin && (
-        <section>
-                <form onSubmit={submit(() => run('/api/setup/relogin', { username: state.adminUsername ?? '', password, code: rlCode }, (d) => { if (d.totp) setRlTotp(true); else { setRelogin(false); setMessage('Вход выполнен.'); if (!steps.admin && !rlTotp) return load(); if (!steps.admin) return run('/api/setup/admin/totp', { code: '-' }, (r) => { const c = r.recoveryCodes as string[]; setCodes(c.length ? c : null); return load(); }); setMessage('Вход выполнен, повторите последнее действие.'); return load(); } }))}>
-                  <p>Сессия администратора потеряна. Введите пароль{rlTotp && ' и код TOTP'} ещё раз.</p>
-                  <p><input type="password" placeholder="Пароль" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
-                  {rlTotp && <p><input placeholder="Код TOTP" value={rlCode} onChange={(e) => setRlCode(e.target.value)} /></p>}
-                  <button type="submit">Войти</button>
+          <Step n={2} title={t.telegramStep} state={stepOf(steps.telegram, adminDone)} note={steps.telegram && tgSkipped ? <Status kind="skipped">{t.skipped}</Status> : undefined}>
+            {adminDone && !steps.telegram && (
+              <>
+                <form onSubmit={submit(() => run('/api/setup/telegram/test', { token: tg.token, chat_id: tg.chat_id, ...(tg.topic_id ? { topic_id: Number(tg.topic_id) } : {}), lang: 'ru' }, () => setTgSent(true)))}>
+                  <Stack>
+                    <PasswordInput label={t.token} autoComplete="off" value={tg.token} onChange={(e) => setTg({ ...tg, token: e.target.value })} />
+                    <TextInput label={t.chatId} value={tg.chat_id} onChange={(e) => setTg({ ...tg, chat_id: e.target.value })} />
+                    <TextInput label={t.topicId} inputMode="numeric" value={tg.topic_id} onChange={(e) => setTg({ ...tg, topic_id: e.target.value })} />
+                    <Button type="submit" variant={tgSent ? 'default' : 'filled'}>{t.sendTest}</Button>
+                  </Stack>
                 </form>
-        </section>
-      )}
+                {tgSent && <Notice kind="info" title={t.sentTitle} action={<Button variant="filled" onClick={() => void run('/api/setup/telegram/confirm', {}, load)}>{t.arrived}</Button>}>{t.sentHint}</Notice>}
+                <div className={c.alt}><Row><Button variant="subtle" onClick={() => void skip()}>{t.skipTelegram}</Button><Hint>{t.skipTelegramHint}</Hint></Row></div>
+              </>
+            )}
+          </Step>
 
-      {steps.admin && steps.telegram && steps.backupKey && (
-        <>
-          <p>{text.setup.afterLogin}</p>
-          <p><button onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/welcome'; })}>Завершить</button></p>
-        </>
-      )}
-    </main>
+          <Step n={3} title={text.backupKey.title} state={stepOf(steps.backupKey, steps.telegram && !codes)}>
+            {steps.telegram && !codes && !steps.backupKey && (backupKey
+              ? <KeyReveal {...backupKey} onDone={() => run('/api/setup/backup-key/confirm', { publicKey: backupKey.publicKey }, () => { setBackupKey(null); return load(); })} />
+              : (
+                <Stack>
+                  <p>{text.backupKey.warning}</p>
+                  {state.backupKeyCreated && <Notice kind="warn">{text.backupKey.notShown}</Notice>}
+                  <Button variant="filled" disabled={keyBusy} onClick={() => { setKeyBusy(true); void run('/api/setup/backup-key', {}, (d) => { setBackupKey(d as unknown as ShownKey); return load(); }).finally(() => setKeyBusy(false)); }}>
+                    {state.backupKeyCreated ? text.backupKey.regenerate : text.backupKey.create}
+                  </Button>
+                </Stack>
+              ))}
+          </Step>
+
+          <Step n={4} title={t.finishStep} state={stepOf(false, all)}>
+            {all && (
+              <Stack>
+                <p>{t.afterLogin}</p>
+                <Button variant="filled" onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/welcome'; })}>{t.complete}</Button>
+              </Stack>
+            )}
+          </Step>
+        </ol>
+      </Page>
+    </Outside>
   );
 }
 
@@ -190,28 +226,19 @@ export function Setup() {
  */
 export function Welcome() {
   const d = useDraft();
-  const t = text.setup;
-  const top = d.topology;
   return (
-    <>
-      <h2>{t.welcome}</h2>
-      <p>{t.welcomeIntro}</p>
+    <Page title={t.welcome} intro={t.welcomeIntro} actions={<LinkButton href="/" leftSection={<Ic name="overview" />}>{t.finish}</LinkButton>}>
       {/* экспорт раньше импорта: импорту из Git нужны адрес и ключи */}
       <ExportSettings />
-      <h3>{t.importStep}</h3>
-      <p>{t.importHint} <Link href="/import">{t.importOpen}</Link></p>
-      <h3>{t.deadmanStep}</h3>
-      <p>{t.deadmanHint}</p>
-      {d.error && <p role="alert">{d.error}</p>}
-      {!top && !d.error && <p role="status">{text.loading}</p>}
-      {top && (
-        <>
-          <DeadmanField topology={top} onChange={d.setTopology} />
-          <FieldIssues issues={d.issues} path="notifications" deep />
-          <p><button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{text.save}</button> <span role="status">{d.status}</span> <Link href="/plan">{text.topology.toPlan}</Link></p>
-        </>
-      )}
-      <p><Link href="/">{t.finish}</Link></p>
-    </>
+      <Section title={t.importStep} hint={t.importHint}><LinkButton href="/import" leftSection={<Ic name="upload" />}>{t.importOpen}</LinkButton></Section>
+      <DraftZone d={d}>
+        {(top) => (
+          <Section title={t.deadmanStep} hint={t.deadmanHint}>
+            <DeadmanField topology={top} onChange={d.setTopology} />
+            <FieldIssues issues={d.issues} path="notifications" deep />
+          </Section>
+        )}
+      </DraftZone>
+    </Page>
   );
 }

@@ -21,7 +21,7 @@ function track(x1: number, y1: number, x2: number, y2: number): string {
 
 export function SystemMap({ applied, servers, links }: { applied: Topology; servers: MapServer[]; links: MapLink[] }) {
   const map = useRef<HTMLDivElement>(null);
-  const [lines, setLines] = useState<{ w: number; h: number; list: Line[] }>({ w: 0, h: 0, list: [] });
+  const [lines, setLines] = useState<{ w: number; h: number; wide: boolean; list: Line[] }>({ w: 0, h: 0, wide: false, list: [] });
   const plan = useMemo(() => layout(applied), [applied]);
   const byId = new Map(servers.map((s) => [s.id, s]));
   const linkById = new Map(links.map((l) => [l.id, l]));
@@ -52,7 +52,7 @@ export function SystemMap({ applied, servers, links }: { applied: Topology; serv
         const right = e.port.endsWith(':r');
         return { id: `${e.l.id}${i}`, kind: e.l.status, d: track(right ? e.node.r : e.node.l, y, right ? e.pill.l : e.pill.r, e.y) };
       });
-      setLines({ w: root.scrollWidth, h: root.scrollHeight, list });
+      setLines({ w: root.scrollWidth, h: root.scrollHeight, wide: root.scrollWidth > root.clientWidth, list });
     };
     draw();
     const ro = new ResizeObserver(draw);
@@ -90,13 +90,13 @@ export function SystemMap({ applied, servers, links }: { applied: Topology; serv
 
   const last = plan.columns.length - 1;
   return (
-    <Section title={t.mapTitle} hint={t.mapHint} actions={<Legend />}>
+    <Section title={t.mapTitle} hint={lines.wide ? `${t.mapHint}. ${t.wide}` : t.mapHint} actions={<Legend />}>
       <div ref={map} className={c.map} role="region" aria-label={t.mapTitle} tabIndex={0} data-only-loose={last < 0 || undefined}>
         <svg className={c.lines} width={lines.w} height={lines.h} aria-hidden>{lines.list.map((x) => <path key={x.id} d={x.d} data-kind={x.kind} />)}</svg>
         {plan.loose.length > 0 && <div className={c.col} data-loose><h3>{t.loose}</h3>{plan.loose.map(node)}</div>}
         {plan.columns.map((ids, i) => (
           <Fragment key={i}>
-            <div className={c.col}><h3>{i === 0 ? t.entry : i === last ? t.exit : t.middle}</h3><div className={c.spread}>{ids.map(node)}</div></div>
+            <div className={c.col}><h3>{i === 0 ? t.entry : i === last ? t.exit : ids.every((id) => links.some((l) => l.from === id)) ? t.middle : t.middleExit}</h3><div className={c.spread}>{ids.map(node)}</div></div>
             {i < last && <div className={`${c.col} ${c.lane}`}><h3>{t.links}</h3><div className={c.spread}>{plan.lanes[i].map((l) => pill(l.id))}</div></div>}
           </Fragment>
         ))}

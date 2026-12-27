@@ -234,9 +234,9 @@ export function restoreAdopted(t: Topology, applied: Topology, modules: ModuleIn
 export interface DiscoveredProject { name: string; status: 'recognized' | 'partial' | 'unrecognized'; notes: string[] }
 /** Почему «Управление» недоступно; null: доступно. */
 export function manageRefusal(a: AdoptedEntry, found: DiscoveredProject | undefined): string | null {
-  if (Object.keys(a.roles).length > 1) return 'в проекте несколько ролей';
-  if (!found) return 'сначала выполните обнаружение';
-  return found.status !== 'recognized' ? `проект распознан не полностью: ${found.notes.join('; ')}` : null;
+  if (Object.keys(a.roles).length > 1) return text.lib.manyRoles;
+  if (!found) return text.lib.discoverFirst;
+  return found.status !== 'recognized' ? text.lib.partial(found.notes.join('; ')) : null;
 }
 
 /** Ключи доменов, нужные размещённым ролям (domain_key из expose), плюс уже заданные. */
@@ -384,9 +384,9 @@ const TG_TOKEN = /^[0-9]{3,20}:[A-Za-z0-9_-]{20,128}$/;
 const TG_CHAT = /^(-?[0-9]{1,20}|@[A-Za-z0-9_]{3,64})$/;
 /** Проверка полей Telegram до отправки (те же правила, что у сервера): текст ошибки по-русски или null. Пустой токен допустим: остаётся прежний. */
 export function telegramFormError(token: string, chat: string, ...topics: string[]): string | null {
-  if (token && !TG_TOKEN.test(token)) return 'Токен бота выглядит неверно: ожидается вид 123456:ABC-DEF…';
-  if (!TG_CHAT.test(chat)) return 'Chat ID: число (для групп с минусом) или @имя канала.';
-  if (topics.some((x) => x.trim() && !(Number.isInteger(Number(x)) && Number(x) >= 1))) return 'Topic ID: целое число от 1.';
+  if (token && !TG_TOKEN.test(token)) return text.lib.tgToken;
+  if (!TG_CHAT.test(chat)) return text.lib.tgChat;
+  if (topics.some((x) => x.trim() && !(Number.isInteger(Number(x)) && Number(x) >= 1))) return text.lib.tgTopic;
   return null;
 }
 /** Включает/снимает отметку «удалить» у чужого правила. */
@@ -397,14 +397,15 @@ export const toggleForeign = (list: string[] | undefined, raw: string, on: boole
 /** Длительность словами: «45 с», «5 мин», «2 ч 5 мин», «3 д 1 ч». Отрицательная и нечисловая даёт «—». */
 export function fmtDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '—';
+  const u = text.lib.units;
   const s = Math.floor(ms / 1000);
-  if (s < 60) return `${s} с`;
+  if (s < 60) return `${s} ${u.s}`;
   const m = Math.floor(s / 60);
-  if (m < 60) return `${m} мин`;
+  if (m < 60) return `${m} ${u.m}`;
   const h = Math.floor(m / 60);
-  if (h < 24) return m % 60 ? `${h} ч ${m % 60} мин` : `${h} ч`;
+  if (h < 24) return m % 60 ? `${h} ${u.h} ${m % 60} ${u.m}` : `${h} ${u.h}`;
   const d = Math.floor(h / 24);
-  return h % 24 ? `${d} д ${h % 24} ч` : `${d} д`;
+  return h % 24 ? `${d} ${u.d} ${h % 24} ${u.h}` : `${d} ${u.d}`;
 }
 
 export interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; message: string; started_at: string; opened_at: string; closed_at: string | null; parent_id: number | null; reopen_count: number }
@@ -566,7 +567,7 @@ export interface RevisionDiffView {
 
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === 'string');
 const fmtValue = (v: unknown): string =>
-  v === null || v === '' || (Array.isArray(v) && !v.length) ? '—' : typeof v === 'boolean' ? (v ? 'да' : 'нет') : isStrings(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : String(v);
+  v === null || v === '' || (Array.isArray(v) && !v.length) ? '—' : typeof v === 'boolean' ? (v ? text.lib.yes : text.lib.no) : isStrings(v) ? v.join(', ') : typeof v === 'object' ? JSON.stringify(v) : String(v);
 
 /** Поле diff ревизии (строка JSON): unified diff отдельно, остальное строками «было → стало»; ничего не отбрасывается. */
 export function revisionDiff(source: string): RevisionDiffView {

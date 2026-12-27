@@ -1,0 +1,5 @@
+.root:focus { outline: none; }
+.address { flex: 1; min-width: 380px; }
+.form { display: flex; flex-direction: column; gap: 14px; max-width: 760px; }
+.files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.print { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-bottom: 10px; }

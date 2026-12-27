@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Form, Templates } from '@rjsf/mantine';
 import { Button } from '@mantine/core';
 import validator from './validator.ts';
@@ -47,6 +47,7 @@ const translate = (s: TranslatableString, params?: string[]) => {
  */
 export function SchemaForm(props: { schema: Record<string, unknown>; module: string; role?: string; server?: string; value: Record<string, unknown> | undefined; onChange: (v: Record<string, unknown>) => void }) {
   const { schema, module, role = '', server = '' } = props;
+  const id = useId(); // форм на экране несколько: без своего id подписи ведут в поля первой
   const [options, setOptions] = useState<Record<string, unknown>>({});
   const [optError, setOptError] = useState<string | null>(null);
   // RJSF сообщает onChange уже при показе (подставляет default из схемы); до действия пользователя черновик не трогаем, иначе он «изменён» без правок.
@@ -76,6 +77,7 @@ export function SchemaForm(props: { schema: Record<string, unknown>; module: str
     <div className={c.form} onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch} onChangeCapture={touch}>
       {optError && <Notice kind="warn" title={text.modules.optionsFailed}>{optError}</Notice>}
       <Form
+        idPrefix={id}
         schema={effective}
         validator={validator}
         formData={(hideMarkers(props.value ?? {}) as Record<string, unknown>)}
