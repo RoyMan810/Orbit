@@ -37,6 +37,17 @@ function useMarks(path: string) {
   return marks;
 }
 
+/** Знак и название. Тот же рисунок в console/public/favicon.svg. */
+const Brand = () => (
+  <div className={c.brand}>
+    <svg width="26" height="26" viewBox="0 0 32 32" aria-hidden>
+      <path d="M17.9 5.2A11 11 0 1 0 26.8 14.1" fill="none" stroke="currentColor" strokeWidth="4.5" />
+      <circle cx="23.8" cy="8.2" r="4.6" fill="var(--action)" />
+    </svg>
+    Orbit
+  </div>
+);
+
 export function Shell({ path, user, onLogout, children }: { path: string; user: string; onLogout: () => void; children: ReactNode }) {
   const marks = useMarks(path);
   const here = sectionOf(path);
@@ -54,7 +65,7 @@ export function Shell({ path, user, onLogout, children }: { path: string; user: 
   return (
     <div className={c.app}>
       <header className={c.side}>
-        <div className={c.brand}>Orbit</div>
+        <Brand />
         <nav aria-label={t.nav}>
           {GROUPS.map((g) => (
             <div key={g.title} role="group" aria-label={g.title}>
@@ -85,7 +96,7 @@ export function ThemeButton() {
 /** Экраны до входа: вход и мастер. */
 export const Outside = ({ children, wide }: { children: ReactNode; wide?: boolean }) => (
   <div className={c.outside}>
-    <header><div className={c.brand}>Orbit</div><ThemeButton /></header>
+    <header><Brand /><ThemeButton /></header>
     <main className={c.sheet} data-wide={wide || undefined}>{children}</main>
   </div>
 );

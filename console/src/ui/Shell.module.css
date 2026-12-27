@@ -1,6 +1,6 @@
 .app { display: grid; grid-template-columns: 216px minmax(0, 1fr); min-height: 100vh; background: var(--panel); }
 .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; display: flex; flex-direction: column; padding: 20px 0 16px 16px; }
-.brand { font: 700 26px/28px var(--font-head); padding: 0 0 16px 12px; }
+.brand { display: flex; align-items: center; gap: 9px; font: 700 26px/28px var(--font-head); padding: 0 0 16px 12px; }
 .group { font-size: 12px; line-height: 16px; color: var(--ink-2); padding: 12px 12px 4px; }
 .item { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 12px; color: var(--ink); text-decoration: none; border-radius: 5px 0 0 5px; }
 .item:hover { background: color-mix(in srgb, var(--sheet) 55%, transparent); }

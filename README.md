@@ -1,5 +1,7 @@
 **Русский** · [English](README.en.md)
 
+<img src="console/public/favicon.svg" width="96" height="96" alt="">
+
 # Orbit
 
 Orbit управляет VPN-инфраструктурой на [Remnawave](https://docs.rw) и [Bedolaga](https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot) через веб-интерфейс. Развёртывание, принятие уже работающих установок, файрвол UFW, мониторинг каскадов, бэкапы и обновления делаются в браузере, без правки файлов на серверах.

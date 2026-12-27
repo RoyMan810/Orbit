@@ -1,5 +1,7 @@
 [Русский](README.md) · **English**
 
+<img src="console/public/favicon.svg" width="96" height="96" alt="">
+
 # Orbit
 
 Orbit manages a VPN infrastructure built on [Remnawave](https://docs.rw) and [Bedolaga](https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot) through a web interface. Deployment, adoption of existing installations, the UFW firewall, cascade monitoring, backups and updates are done in the browser, without editing files on the servers.
