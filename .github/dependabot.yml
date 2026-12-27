@@ -1,9 +1,10 @@
-# Обновления зависимостей раз в неделю, мелкие (minor, patch) одним PR.
+# Обновления зависимостей раз в неделю, мелкие (minor, patch) одним PR в dev. Срочные обновления безопасности GitHub всегда открывает в main.
 # Обновление Dockerfile пробы или бэкапа меняет хеш образа: после слияния нужен тег images-<N> и новый digest в images.lock модуля (вместе с golden); до этого CI предупреждает.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     groups:
@@ -15,6 +16,7 @@ updates:
         update-types: ['version-update:semver-major']
   - package-ecosystem: github-actions
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
     groups:
@@ -25,6 +27,7 @@ updates:
       - /
       - /modules/monitoring-gatus/probe
       - /modules/backup
+    target-branch: dev
     schedule:
       interval: weekly
     groups:
