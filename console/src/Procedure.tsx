@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from './api.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
+import { Loading, Notice } from './ui/ui.tsx';
 
 const t = text.proc;
 
@@ -34,8 +35,9 @@ function Run({ id, onDone }: { id: number; onDone?: (status: string) => void }) 
     void tick();
     return () => { stop = true; clearTimeout(timer); };
   }, [id]);
-  if (state === 'lost') return <p role="alert">{t.lost} <Link href="/journal">{t.journal}</Link></p>;
-  if (state.status === 'running') return <p role="status">{t.running(id)}{fails > 0 ? ' (нет связи с Orbit, повторяю…)' : ''}</p>;
-  const label = state.status === 'succeeded' ? t.succeeded : state.status === 'unknown' ? t.unknown : t.failed;
-  return <p role={state.status === 'succeeded' ? 'status' : 'alert'}><strong>{label}</strong>{state.error ? `: ${state.error}` : ''} <Link href="/journal">{t.journal}</Link></p>;
+  const journal = <Link href="/journal">{t.journal}</Link>;
+  if (state === 'lost') return <Notice kind="unknown" action={journal}>{t.lost}</Notice>;
+  if (state.status === 'running') return <Loading>{t.running(id)}{fails > 0 ? ` ${t.retrying}` : ''}</Loading>;
+  const [kind, label] = state.status === 'succeeded' ? (['ok', t.succeeded] as const) : state.status === 'unknown' ? (['unknown', t.unknown] as const) : (['fail', t.failed] as const);
+  return <Notice kind={kind} title={label} action={journal}>{state.error}</Notice>;
 }

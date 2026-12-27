@@ -1,0 +1,4 @@
+.form { max-width: 640px; margin-top: 8px; }
+.form :global(.mantine-Title-root) { font: 700 15px/20px var(--font-head); margin-top: 8px; }
+.form :global(.mantine-Text-root) { font-size: 13px; line-height: 18px; color: var(--ink-2); margin-block: 3px 0; }
+.errors { color: var(--fail); font-size: 13px; line-height: 18px; margin-top: 4px; }

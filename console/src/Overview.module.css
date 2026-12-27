@@ -1,0 +1,20 @@
+.page { max-width: 1240px; position: relative; }
+.verdict { display: flex; align-items: flex-start; gap: 16px; padding-right: 230px; }
+.verdict > svg { flex: none; }
+.verdict h1 { font: 700 34px/40px var(--font-head); margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
+.verdict p { color: var(--ink-2); margin-top: 4px; }
+.verdict[data-kind='ok'] > svg { color: var(--ok); }
+.verdict[data-kind='fail'] > svg { color: var(--fail); }
+.verdict[data-kind='unknown'] > svg { color: var(--unknown); }
+.verdict[data-kind='none'] > svg { color: var(--action); }
+.when { position: absolute; top: 4px; right: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); }
+.todo { border-top: 1px solid var(--rule); }
+.todo li { display: grid; grid-template-columns: 18px 1fr auto minmax(150px, auto); gap: 12px; align-items: center; min-height: 48px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.todo li > div { min-width: 0; overflow-wrap: anywhere; }
+.todo small { display: block; font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.todo li > a { justify-self: end; }
+.mark { color: var(--action); }
+[data-level='fail'] > .mark { color: var(--fail); } [data-level='warn'] > .mark { color: var(--warn); }
+.age { font-size: 13px; color: var(--ink-2); }
+.drift > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.drift > li > ul { flex: 1 0 100%; color: var(--ink-2); font-size: 13px; line-height: 20px; }

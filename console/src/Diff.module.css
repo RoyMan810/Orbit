@@ -1,0 +1,6 @@
+.diff { margin: 8px 0 2px; padding: 8px 0; background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px; line-height: 20px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff div { padding: 0 10px; }
+.diff [data-kind='add'] { background: var(--ok-soft); }
+.diff [data-kind='del'] { background: var(--fail-soft); }
+.diff [data-kind='hunk'] { color: var(--ink-2); }
+.diff [data-kind='meta'] { font-weight: 700; }

@@ -16,6 +16,9 @@ export class ApiError extends Error {
 /** Событие окна: сервер ответил, что сессии больше нет. */
 export const SESSION_ENDED = 'orbit:session-ended';
 
+/** Событие окна: черновик сохранён или план применён, отметку в меню пора обновить. */
+export const DRAFT_CHANGED = 'orbit:draft-changed';
+
 export async function api<T>(url: string, method = 'GET', body?: unknown): Promise<T> {
   const r = await fetch(url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }).catch(() => { throw new Error(text.offline); });
   const data = (await r.json().catch(() => ({}))) as Record<string, unknown>;
@@ -29,7 +32,11 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
 }
 
 /** Сохраняет черновик; возвращает то, что хранит сервер (секреты как маркеры): им заменяют состояние Console. */
-export const saveDraft = (t: Topology) => api<{ topology: Topology; issues: Issue[] }>('/api/draft', 'PUT', t);
+export const saveDraft = async (t: Topology) => {
+  const d = await api<{ topology: Topology; issues: Issue[] }>('/api/draft', 'PUT', t);
+  dispatchEvent(new Event(DRAFT_CHANGED));
+  return d;
+};
 
 /** Черновик топологии, список модулей и проверка/сохранение; общий для экранов Топология и Модули. */
 export function useDraft() {
@@ -40,10 +47,11 @@ export function useDraft() {
   const [status, setStatus] = useState<string | null>(null);
   const [saved, setSaved] = useState('');
   // несохранённое = отличается от загруженного или сохранённого; план строится по сохранённому
+  const dirty = topology !== null && JSON.stringify(topology) !== saved;
   useEffect(() => {
-    setDirty(topology !== null && JSON.stringify(topology) !== saved);
+    setDirty(dirty);
     return () => setDirty(false);
-  }, [topology, saved]);
+  }, [dirty]);
 
   useEffect(() => {
     Promise.all([api<{ topology: Topology; issues: Issue[] }>('/api/draft'), api<ModuleInfo[]>('/api/modules')]).then(
@@ -96,7 +104,7 @@ export function useDraft() {
     }
   }, []);
 
-  return { topology, setTopology: edit, modules, issues, error, status, validate, save };
+  return { topology, setTopology: edit, modules, issues, error, status, dirty, validate, save };
 }
 
 /** Одно действие за раз: пока идёт запрос, кнопки блокируются; отказ остаётся текстом на экране. */

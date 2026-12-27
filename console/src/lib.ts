@@ -114,6 +114,16 @@ export function dropSecretErrors<E extends { name?: string; params?: Record<stri
   return errors.some(secret) ? errors.filter((e) => !secret(e) && e.name !== 'if') : errors;
 }
 
+/** Ошибка формы по-русски: проверка отдаёт английский текст, разбирается только известное. */
+export function ruFormError<E extends { name?: string; message?: string }>(e: E): E {
+  const t = text.form.errors;
+  const last = /(\S+?)\.?$/.exec(e.message ?? '')?.[1] ?? '';
+  const ru = e.name === 'required' ? t.required
+    : e.name === 'minimum' ? t.minimum(last) : e.name === 'maximum' ? t.maximum(last)
+    : e.name && Object.hasOwn(t.plain, e.name) ? t.plain[e.name as keyof typeof t.plain] : undefined;
+  return ru ? { ...e, message: ru } : e;
+}
+
 /** uiSchema для writeOnly-полей по схеме (без кода модуля): поле пароля и подсказка; additionalProperties-словари тоже. */
 export function secretUiSchema(schema: Record<string, unknown>, value: unknown, hints: { set: string; hidden: string }): Record<string, unknown> {
   const ui: Record<string, unknown> = {};

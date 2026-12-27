@@ -1,0 +1,25 @@
+.cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 32px; align-items: start; }
+.server + .server { margin-top: 28px; }
+.server h2, .sum h2 { display: flex; align-items: center; gap: 8px; margin: 0; font: 700 21px/28px var(--font-head); }
+.stack { margin-top: 10px; }
+.stack h3 { margin: 0 0 6px; font: 500 13px/18px var(--font-text); color: var(--ink-2); }
+.steps { counter-reset: s; }
+.step { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 10px 12px; border: 1px solid var(--rule); background: var(--raised); margin-top: -1px; }
+.step:first-child { margin-top: 0; border-radius: 6px 6px 0 0; } .step:last-child { border-radius: 0 0 6px 6px; } .step:only-child { border-radius: 6px; }
+.step > svg { margin-top: 1px; color: var(--ink-2); }
+.step > div { flex: 1; min-width: 60%; overflow-wrap: anywhere; }
+.step[data-danger] { background: var(--fail-soft); border-color: var(--fail); position: relative; z-index: 1; }
+.step[data-danger] > svg { color: var(--fail); }
+.step details { flex: 1 0 100%; padding-left: 30px; }
+.step summary { cursor: pointer; width: max-content; font-size: 13px; font-weight: 500; color: var(--action); }
+.meta { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.meta svg { width: 15px; height: 15px; }
+.sum { position: sticky; top: 24px; display: flex; flex-direction: column; gap: 8px; padding: 18px; background: var(--panel); border-radius: 8px; }
+.sum dl { margin: 0 0 8px; }
+.sum dt { margin-top: 8px; font-size: 13px; color: var(--ink-2); }
+.sum dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+.sum dd[data-danger] { color: var(--fail); }
+.sum p { font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.secret { display: flex; align-items: flex-end; gap: 10px; margin: 12px 0; max-width: 760px; }
+.secret > :first-child { flex: 1; }
+.what li { display: flex; gap: 10px; padding: 3px 0; } .what svg { color: var(--fail); margin-top: 1px; } .what span { overflow-wrap: anywhere; min-width: 0; }

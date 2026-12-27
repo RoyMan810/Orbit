@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, ApiError, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { Diff } from './Plan.tsx';
+import { Diff } from './Diff.tsx';
 import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
 import { Link, navigate } from './nav.tsx';

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { revisionDiff } from './lib.ts';
 import { navigate } from './nav.tsx';
-import { Diff } from './Plan.tsx';
+import { Diff } from './Diff.tsx';
 import { text } from './text.ts';
 
 interface Revision { id: number; created_at: string; author: string; summary: string; diff: string; can_rollback: boolean }

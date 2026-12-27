@@ -1,0 +1,19 @@
+.button { font-weight: 500; }
+.button:hover:where(:not([data-disabled], :disabled)) { border-color: var(--ink); }
+.tooltip { background: var(--ink); color: var(--sheet); font-size: 13px; line-height: 18px; max-width: 320px; white-space: normal; }
+.modal { background: var(--raised); box-shadow: 0 0 0 1px var(--edge), 0 24px 60px rgb(6 18 22 / 0.35); }
+.modalHeader { background: var(--raised); }
+.modalTitle { font: 700 24px/30px var(--font-head); }
+.table { border-top: 1px solid var(--rule); }
+.th { font-weight: 500; font-size: 13px; color: var(--ink-2); text-align: left; vertical-align: bottom; }
+.td { vertical-align: top; overflow-wrap: anywhere; }
+.th, .td { border-color: var(--rule); }
+.fieldset { background: var(--raised); border-color: var(--rule); border-radius: 6px; padding: 14px 16px 16px; min-width: 0; }
+.legend { font: 700 17px/24px var(--font-head); padding: 0 6px; }
+.alert { padding: 10px 14px; }
+.label { font-weight: 500; margin-bottom: 3px; }
+.description { color: var(--ink-2); font-size: 13px; line-height: 18px; max-width: 70ch; }
+.error { font-size: 13px; line-height: 18px; }
+.input { background: var(--raised); }
+.input:not([data-error]) { border-color: var(--edge); }
+.input:not([data-error]):focus, .input:focus { border-color: var(--action); outline: 1px solid var(--action); outline-offset: 0; }

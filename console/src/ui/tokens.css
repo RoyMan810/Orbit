@@ -1,0 +1,25 @@
+/* Цвета Orbit. Компоненты берут только эти переменные, описание в dev/docs/design-system.md */
+:root {
+  color-scheme: light;
+  --panel: #dfe6e3; --sheet: #f2f6f4; --raised: #ffffff; --ink: #12252b; --ink-2: #485a5e; --rule: #b7c4c0; --edge: #71837f;
+  --action: #23479e; --on-action: #ffffff; --action-hover: #1b3a84; --action-soft: #dde5f6;
+  --draft: #8a2f6b; --draft-soft: #f5e3ee;
+  --ok: #1a6a47; --ok-soft: #dcefe4; --warn: #855200; --warn-soft: #f8ead0; --fail: #b0261c; --on-fail: #ffffff; --fail-soft: #fbe3df;
+  --unknown: #55666b; --unknown-soft: #e3e9e8;
+  --font-head: 'Sofia Sans Semi Condensed Variable', sans-serif;
+  --font-text: 'Golos Text Variable', sans-serif;
+  --font-mono: 'PT Mono', monospace;
+}
+:root[data-mantine-color-scheme='dark'] {
+  color-scheme: dark;
+  --panel: #14242b; --sheet: #1b2f37; --raised: #233a43; --ink: #e4edea; --ink-2: #a5b7b8; --rule: #3a535d; --edge: #7a9298;
+  --action: #a3bcff; --on-action: #10203f; --action-hover: #bccdff; --action-soft: #2b4066;
+  --draft: #eba3cf; --draft-soft: #3b3044;
+  --ok: #74d3a5; --ok-soft: #214539; --warn: #f1bd62; --warn-soft: #463d29; --fail: #ff9a8d; --on-fail: #2b1210; --fail-soft: #512f31;
+  --unknown: #aebdc0; --unknown-soft: #2c434c;
+}
+body { min-width: 1280px; background: var(--panel); }
+:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+code, pre, kbd { font-family: var(--font-mono); font-size: 13px; }
+ul, ol { margin: 0; padding: 0; list-style: none; }
+p { margin: 0; }

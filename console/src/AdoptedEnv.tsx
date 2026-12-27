@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from './api.ts';
-import { Diff } from './Plan.tsx';
+import { Diff } from './Diff.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 
