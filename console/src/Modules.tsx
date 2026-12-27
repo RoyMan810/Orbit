@@ -2,7 +2,7 @@ import { useRef } from 'react';
 import { Checkbox, Fieldset } from '@mantine/core';
 import { useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { omit, type TModule } from './lib.ts';
+import { omit, withName, type TModule } from './lib.ts';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
 import { DraftBar, Process } from './ui/Process.tsx';
@@ -31,7 +31,7 @@ export function Modules() {
         const users = t.servers.filter((s) => s.ingress && `ingress-${s.ingress}` === m.id).map((s) => s.id);
         const locked = !!cur && users.length > 0;
         return (
-          <Fieldset key={m.id} className={c.card} legend={<>{m.id} <span className={c.version}>({m.version})</span></>}>
+          <Fieldset key={m.id} className={c.card} legend={<>{m.id} <span className={c.version}>{m.title !== m.id && `${m.title}, `}{m.version}</span></>}>
             <div className={c.checks}>
               <Checkbox label={text.modules.enabled} description={locked && `${text.modules.inUse}: ${users.join(', ')}`} checked={!!cur} disabled={locked}
                 onChange={(e) => { if (cur) off.current[m.id] = cur; setModule(m.id, e.target.checked ? off.current[m.id] ?? {} : null); }} />
@@ -48,7 +48,7 @@ export function Modules() {
             {cur && t.servers.flatMap((s, i) =>
               m.roles.filter((r) => r.config_schema && s.roles.includes(r.name)).map((r) => (
                 <details key={`${s.id}/${r.name}`} open>
-                  <summary>{text.modules.roleParams}: {r.name} @ {s.id}</summary>
+                  <summary>{text.modules.roleParams}: {withName(r.title, r.name)} @ {s.id}</summary>
                   <SchemaForm schema={r.config_schema!} module={m.id} role={r.name} server={s.id} value={s.role_config?.[r.name]}
                     onChange={(v) => d.setTopology({ ...t, servers: t.servers.map((x, n) => (n === i ? { ...x, role_config: { ...x.role_config, [r.name]: v } } : x)) })} />
                   <FieldIssues issues={d.issues} path={`servers[${i}].role_config.${r.name}`} deep />

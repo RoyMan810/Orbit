@@ -82,4 +82,5 @@ it('отметка черновика не зависит от порядка к
 it('объект инцидента словами', () => {
   expect(objectName('service:main:remnawave.panel')).toBe('panel на main');
   expect(objectName('strange')).toBe('strange');
+  expect(objectName('service:main:remnawave.panel', (role, module) => `${module}/${role}`)).toBe('remnawave/panel на main');
 });

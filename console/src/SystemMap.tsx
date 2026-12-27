@@ -67,7 +67,7 @@ export function SystemMap({ applied, servers, links }: { applied: Topology; serv
     return (
       <article key={id} className={c.plate} data-kind={s.status} data-server={id}>
         <header><strong>{id}</strong><Status kind={s.status}>{s.label}</Status></header>
-        {s.services.length ? <ul>{s.services.map((r) => <li key={r.role}><span>{r.role}</span>{r.status === 'ok' ? <Status kind="ok" hideLabel>{r.label}</Status> : <Status kind={r.status}>{r.label}</Status>}</li>)}</ul> : <p>{t.noServices}</p>}
+        {s.services.length ? <ul>{s.services.map((r) => <li key={r.role} data-kind={r.status}><span>{r.title}</span>{r.status === 'ok' ? <Status kind="ok" hideLabel>{r.label}</Status> : <Status kind={r.status}>{r.label}</Status>}</li>)}</ul> : <p>{t.noServices}</p>}
       </article>
     );
   };

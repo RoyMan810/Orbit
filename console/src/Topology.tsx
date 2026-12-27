@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button, Fieldset, Select, Textarea, TextInput } from '@mantine/core';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { adoptedProject, assignableRoles, domainKeys, EXTERNAL_INGRESS, linksOfServer, parseLines, removeRole, removeServer, setDomain, setRole, type Topology as T } from './lib.ts';
+import { adoptedProject, assignableRoles, domainKeys, EXTERNAL_INGRESS, linksOfServer, parseLines, removeRole, removeServer, roleTitles, setDomain, setRole, withName, type Topology as T } from './lib.ts';
 import { LinkButton } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
@@ -28,6 +28,8 @@ export function Topology() {
   if (!t) return <Page title={text.nav.topology}><Loading /></Page>;
   const edit = (next: T) => d.setTopology(next);
   const roleOwner = (role: string) => d.modules.find((m) => m.roles.some((r) => r.name === role));
+  const title = roleTitles(d.modules);
+  const named = (r: string, ingress?: string) => withName(title(r, r === 'ingress' && ingress ? `ingress-${ingress}` : undefined), r);
   const allRoles = assignableRoles(d.modules);
   const ingressTypes = d.modules.filter((m) => m.id.startsWith('ingress-')).map((m) => m.id.slice('ingress-'.length));
   const free = komodo.filter((k) => !t.servers.some((s) => s.id === k.name));
@@ -65,13 +67,13 @@ export function Topology() {
                 return (
                   <li key={r}>
                     <div className={c.role}>
-                      <div><strong>{r}</strong>{adoptedProject(s, r) && <Hint> ({text.adopt.adoptedAs(adoptedProject(s, r)!)})</Hint>}{role?.description && <div><Hint>{role.description}</Hint></div>}</div>
-                      <IconButton icon="remove" label={text.topology.removeRoleOf(r)} onClick={() => edit(removeRole(t, d.modules, s.id, r))} />
+                      <div><strong>{named(r, s.ingress)}</strong>{adoptedProject(s, r) && <Hint> ({text.adopt.adoptedAs(adoptedProject(s, r)!)})</Hint>}{role?.description && <div><Hint>{role.description}</Hint></div>}</div>
+                      <IconButton icon="remove" label={text.topology.removeRoleOf(named(r, s.ingress))} onClick={() => edit(removeRole(t, d.modules, s.id, r))} />
                     </div>
                     <FieldIssues issues={d.issues} path={`servers[${i}].roles[${n}]`} />
                     {m && schema && (
                       <details open>
-                        <summary>{text.modules.roleParams}: {r}</summary>
+                        <summary>{text.modules.roleParams}: {named(r)}</summary>
                         <SchemaForm schema={schema} module={m.id} role={r} server={s.id} value={s.role_config?.[r]} onChange={(v) => setServer(i, { role_config: { ...s.role_config, [r]: v } })} />
                       </details>
                     )}
@@ -80,7 +82,7 @@ export function Topology() {
               })}
             </ul>
             <Row end>
-              <Select w={260} aria-label={text.topology.addRole} placeholder={text.topology.pickRole} value={rolePick[s.id] || null} onChange={(v) => setRolePick({ ...rolePick, [s.id]: v ?? '' })} data={allRoles.filter((r) => !s.roles.includes(r))} />
+              <Select w={260} aria-label={text.topology.addRole} placeholder={text.topology.pickRole} value={rolePick[s.id] || null} onChange={(v) => setRolePick({ ...rolePick, [s.id]: v ?? '' })} data={allRoles.filter((r) => !s.roles.includes(r)).map((r) => ({ value: r, label: named(r, s.ingress) }))} />
               <Button leftSection={<Ic name="add" />} disabled={!rolePick[s.id]} onClick={() => { edit(setRole(t, s.id, rolePick[s.id], true)); setRolePick({ ...rolePick, [s.id]: '' }); }}>{text.topology.addRole}</Button>
               <Button className={c.drop} variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void dropServer(s.id)}>{text.topology.removeServer}</Button>
             </Row>

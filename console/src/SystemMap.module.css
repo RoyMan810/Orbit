@@ -19,6 +19,7 @@
 .plate header strong { font: 700 18px/22px var(--font-head); overflow-wrap: anywhere; }
 .plate ul { padding: 4px 0 6px; }
 .plate li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0 8px; padding: 3px 10px; }
+.plate li[data-kind='ok'] { flex-wrap: nowrap; }
 .plate p { padding: 6px 10px; color: var(--ink-2); }
 .plate svg, .pill svg { width: 16px; height: 16px; }
 .plate[data-kind='fail'] { border: 2px solid var(--fail); }

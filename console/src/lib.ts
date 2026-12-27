@@ -33,8 +33,8 @@ export interface Topology {
   [k: string]: unknown;
 }
 
-export interface ModuleRole { name: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null }
-export interface ModuleInfo { id: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null }
+export interface ModuleRole { name: string; title: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null }
+export interface ModuleInfo { id: string; title: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null }
 
 /** Ошибки поля: точное совпадение path; deep = и вложенные (servers[0] включает servers[0].roles[1]). */
 export function issuesAt(issues: Issue[], path: string, deep = false): Issue[] {
@@ -43,6 +43,15 @@ export function issuesAt(issues: Issue[], path: string, deep = false): Issue[] {
 
 /** Роли, которые можно назначить вручную: без повторов (monitoring есть и в ядре, ingress у двух модулей) и без тех, что ядро ставит само (placement). */
 export const assignableRoles = (modules: ModuleInfo[]): string[] => [...new Set(['controller', 'monitoring', ...modules.flatMap((m) => m.roles.filter((r) => !r.placement).map((r) => r.name))])];
+
+export type RoleTitle = (role: string, module?: string) => string;
+/** Название роли из манифеста. Без модуля одноимённые роли с разными названиями (ingress) не различить: остаётся имя. */
+export const roleTitles = (modules: ModuleInfo[]): RoleTitle => (role, module) => {
+  const found = new Set(modules.filter((m) => !module || m.id === module).flatMap((m) => m.roles.filter((r) => r.name === role).map((r) => r.title)));
+  return found.size === 1 ? [...found][0] : role === 'controller' ? text.lib.controller : role;
+};
+/** «Панель Remnawave (panel)»: имя остаётся, оно стоит в файлах и журналах. */
+export const withName = (title: string, name: string): string => (title === name ? name : `${title} (${name})`);
 
 /** Копия объекта без ключей. */
 export function omit<T extends object>(o: T, ...keys: string[]): Record<string, unknown> {

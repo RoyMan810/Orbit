@@ -20,6 +20,7 @@ interface State {
   orbitDomain: string;
   komodoHost: string;
   adminUsername: string | null;
+  telegram: { chat_id: string | null };
 }
 type Json = Record<string, unknown>;
 
@@ -43,7 +44,6 @@ export function Setup() {
   const [saved, setSaved] = useState(false);
   const [tg, setTg] = useState({ token: '', chat_id: '', topic_id: '' });
   const [tgSent, setTgSent] = useState(false);
-  const [tgSkipped, setTgSkipped] = useState(false);
   const [backupKey, setBackupKey] = useState<ShownKey | null>(null);
   const [keyBusy, setKeyBusy] = useState(false);
   const [relogin, setRelogin] = useState(false);
@@ -116,7 +116,7 @@ export function Setup() {
     setMessage(t.loggedInRepeat);
     return load();
   });
-  const skip = async () => { if (await ask(t.skipTelegramAsk)) void run('/api/setup/telegram/skip', {}, () => { setTgSkipped(true); return load(); }); };
+  const skip = async () => { if (await ask(t.skipTelegramAsk)) void run('/api/setup/telegram/skip', {}, load); };
   const stepOf = (done: boolean, open: boolean) => (done ? 'done' : open ? 'now' : 'next');
   const adminDone = steps.admin && !codes;
   const all = steps.admin && steps.telegram && steps.backupKey;
@@ -175,7 +175,7 @@ export function Setup() {
             )}
           </Step>
 
-          <Step n={2} title={t.telegramStep} state={stepOf(steps.telegram, adminDone)} note={steps.telegram && tgSkipped ? <Status kind="skipped">{t.skipped}</Status> : undefined}>
+          <Step n={2} title={t.telegramStep} state={stepOf(steps.telegram, adminDone)} note={steps.telegram && !state.telegram.chat_id ? <Status kind="skipped">{t.skipped}</Status> : undefined}>
             {adminDone && !steps.telegram && (
               <>
                 <form onSubmit={submit(() => run('/api/setup/telegram/test', { token: tg.token, chat_id: tg.chat_id, ...(tg.topic_id ? { topic_id: Number(tg.topic_id) } : {}), lang: 'ru' }, () => setTgSent(true)))}>

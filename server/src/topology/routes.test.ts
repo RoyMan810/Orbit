@@ -34,7 +34,14 @@ describe('/api/draft', () => {
 
   it('по умолчанию пустая топология', async () => {
     const r = await send('GET', '/api/draft');
-    expect(r.json()).toEqual({ topology: emptyTopology(), issues: [] });
+    expect(r.json()).toEqual({ topology: emptyTopology(), issues: [], applied: null });
+  });
+
+  it('applied отдаётся из базы Orbit, без обращения к Komodo', async () => {
+    db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'admin', '')").run(JSON.stringify(singleServer()));
+    const r = (await send('GET', '/api/draft')).json();
+    expect(r.applied).toEqual(singleServer());
+    expect(r.topology.servers).toEqual([]);
   });
 
   it('плохой черновик: 422 и не сохраняется', async () => {
@@ -68,6 +75,8 @@ describe('/api/modules', () => {
     expect(list.map((m) => m.id)).toContain('test-node');
     const dummy = list.find((m) => m.id === 'test-dummy')!;
     expect(dummy.roles.map((r) => r.name)).toEqual(['dummy-web', 'dummy-agent', 'dummy-addr']);
+    // без title в манифесте название это идентификатор
+    expect(dummy).toMatchObject({ title: 'test-dummy', roles: [{ title: 'dummy-web' }, {}, {}] });
     expect(dummy.config_schema).toMatchObject({ type: 'object' });
   });
 

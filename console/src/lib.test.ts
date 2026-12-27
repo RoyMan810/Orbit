@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -254,8 +254,15 @@ describe('updateResultKey', () => {
   });
 });
 
+it('roleTitles: название из манифеста; одноимённые роли разных модулей различает только модуль', () => {
+  const m = (id: string, name: string, title: string): ModuleInfo => ({ id, title: id, version: '1', config_schema: null, roles: [{ name, title, optional: false }] });
+  const title = roleTitles([m('ingress-a', 'ingress', 'Сервер A'), m('ingress-b', 'ingress', 'Сервер B'), m('p', 'panel', 'Панель')]);
+  expect([title('panel'), title('ingress'), title('ingress', 'ingress-b'), title('нет')]).toEqual(['Панель', 'ingress', 'Сервер B', 'нет']);
+  expect([withName('Панель', 'panel'), withName('node', 'node')]).toEqual(['Панель (panel)', 'node']);
+});
+
 it('assignableRoles: без повторов и без ролей, которые ядро ставит само', () => {
-  const m = (...roles: [string, string?][]) => ({ id: 'm', version: '1', config_schema: null, roles: roles.map(([name, placement]) => ({ name, optional: false, placement })) });
+  const m = (...roles: [string, string?][]) => ({ id: 'm', title: 'm', version: '1', config_schema: null, roles: roles.map(([name, placement]) => ({ name, title: name, optional: false, placement })) });
   expect(assignableRoles([m(['monitoring'], ['cascade-probe', 'link-from']), m(['ingress']), m(['ingress']), m(['backup', 'has-backup'])])).toEqual(['controller', 'monitoring', 'ingress']);
 });
 
@@ -373,7 +380,7 @@ describe('секреты при откате', () => {
   });
   it('многострочное поле берётся из схемы модуля', () => {
     const schema = { properties: { certs: { additionalProperties: { properties: { key: { 'ui:widget': 'textarea' } } } } } };
-    expect(markMultiline(secrets, [{ id: 'i', version: '1', roles: [], config_schema: schema }]).map((s) => s.multiline)).toEqual([false, true]);
+    expect(markMultiline(secrets, [{ id: 'i', title: 'i', version: '1', roles: [], config_schema: schema }]).map((s) => s.multiline)).toEqual([false, true]);
   });
 });
 
@@ -413,14 +420,14 @@ describe('экспорт и импорт', () => {
     expect(optionItems(undefined)).toEqual([]);
   });
   it('выбор предлагается только отложенным ролям с обязательными полями', () => {
-    const modules = [{ id: 'm', version: '1', config_schema: null, roles: [{ name: 'node', optional: false, config_schema: { required: ['profile'] } }, { name: 'x', optional: false }] }] as ModuleInfo[];
+    const modules = [{ id: 'm', title: 'm', version: '1', config_schema: null, roles: [{ name: 'node', title: 'node', optional: false, config_schema: { required: ['profile'] } }, { name: 'x', optional: false }] }] as ModuleInfo[];
     const d = (role?: string, server?: string) => ({ role, server, reason: '', kept: false });
     expect(roleChoices([d('node', 'de1'), d('x', 'de1'), d()], modules)).toEqual([{ server: 'de1', role: 'node', module: 'm', fields: ['profile'] }]);
   });
 });
 
 describe('замечания ревью экспорта и импорта', () => {
-  const modules = [{ id: 'm', version: '1', config_schema: null, roles: [{ name: 'node', optional: false, config_schema: { required: ['profile'] } }] }] as ModuleInfo[];
+  const modules = [{ id: 'm', title: 'm', version: '1', config_schema: null, roles: [{ name: 'node', title: 'node', optional: false, config_schema: { required: ['profile'] } }] }] as ModuleInfo[];
   const deferred = [{ server: 'de1', role: 'node', link: undefined, reason: '', kept: false }, { link: 'a-b', reason: '', kept: false }];
 
   it('сделанный выбор остаётся на экране и после того, как роль и каскад перестали быть отложенными', () => {

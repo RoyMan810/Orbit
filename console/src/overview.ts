@@ -1,5 +1,5 @@
 // Чистая логика Обзора: сводка состояния и раскладка схемы. Источник только применённая топология и ответы проверок, черновик сюда не попадает.
-import type { Incident, LinkState, LinkSummary, TLink, Topology } from './lib.ts';
+import type { Incident, LinkState, LinkSummary, RoleTitle, TLink, Topology } from './lib.ts';
 import { text } from './text.ts';
 import type { StatusKind } from './ui/ui.tsx';
 
@@ -17,7 +17,10 @@ export const draftDiffers = (draft: Topology, applied: Topology | null): boolean
 export interface KServer { id: string; name: string; status: 'online' | 'offline' | 'disabled' | 'unknown' }
 export interface Check { id: string; object: string; title: string; state: 'ok' | 'fail' | 'unknown'; observation_warning: boolean; signals: { point: string; state: string }[] }
 
-export interface MapService { role: string; status: StatusKind; label: string }
+/** Названия не загрузились: остаются технические имена. */
+const plain: RoleTitle = (role) => role;
+
+export interface MapService { role: string; title: string; status: StatusKind; label: string }
 export interface MapServer { id: string; status: StatusKind; label: string; services: MapService[] }
 export interface MapLink { id: string; from: string; to: string; status: StatusKind; label: string; checks: { kind: 'c1' | 'c2' | 'c3'; status: StatusKind; label: string }[] }
 
@@ -26,7 +29,7 @@ const worst = (list: StatusKind[]): StatusKind => WORST.find((k) => list.include
 const checkStatus = (c: Check): StatusKind => (c.state === 'fail' ? 'fail' : c.observation_warning ? 'warn' : c.state);
 
 /** Серверы применённой топологии с их сервисами. servers null: Komodo не ответил, состояние неизвестно. */
-export function mapServers(applied: Topology, servers: KServer[] | null, checks: Check[] | null, incidents: Incident[]): MapServer[] {
+export function mapServers(applied: Topology, servers: KServer[] | null, checks: Check[] | null, incidents: Incident[], title: RoleTitle = plain): MapServer[] {
   const open = new Set(incidents.filter((i) => i.state === 'open').map((i) => i.object));
   return applied.servers.map((s) => {
     const live = servers?.find((x) => x.name === s.id)?.status ?? 'unknown';
@@ -43,7 +46,9 @@ export function mapServers(applied: Topology, servers: KServer[] | null, checks:
         if (list.some((c) => open.has(c.object))) k = 'fail';
         // сервер недоступен: отказ его сервисов это следствие, а не отдельная беда
         if (status === 'fail' && k !== 'ok' && k !== 'disabled') k = 'skipped';
-        return { role, status: k, label: t.service[k as keyof typeof t.service] };
+        const object = list[0]?.object.split(':')[2];
+        const module = object?.slice(0, object.lastIndexOf('.')) ?? (role === 'ingress' && s.ingress ? `ingress-${s.ingress}` : undefined);
+        return { role, title: title(role, module), status: k, label: t.service[k as keyof typeof t.service] };
       }),
     };
   });
@@ -83,11 +88,11 @@ export function layout(applied: Pick<Topology, 'servers' | 'links'>): { loose: s
 }
 
 /** Объект инцидента словами. */
-export function objectName(object: string): string {
+export function objectName(object: string, title: RoleTitle = plain): string {
   const [kind, a = '', b = ''] = object.split(':');
   if (kind === 'server') return t.object.server(a);
   if (kind === 'link') return t.object.link(a);
-  if (kind === 'service') return t.object.service(b.slice(b.lastIndexOf('.') + 1), a);
+  if (kind === 'service') return t.object.service(title(b.slice(b.lastIndexOf('.') + 1), b.slice(0, b.lastIndexOf('.'))), a);
   if (kind === 'monitoring') return t.object.monitoring(a);
   if (kind === 'resource') return t.object.resource(a);
   return object;
@@ -96,7 +101,7 @@ export function objectName(object: string): string {
 export interface Verdict { kind: 'fail' | 'unknown' | 'ok' | 'none'; title: string; detail: string }
 
 /** Главный вывод Обзора. «Всё работает» только если всё загрузилось и обо всём есть данные. */
-export function verdict(s: { applied: Topology | null; servers: MapServer[]; links: MapLink[]; checks: Check[] | null; incidents: Incident[] | null; failed: boolean }): Verdict {
+export function verdict(s: { applied: Topology | null; servers: MapServer[]; links: MapLink[]; checks: Check[] | null; incidents: Incident[] | null; failed: boolean; title?: RoleTitle }): Verdict {
   const open = (s.incidents ?? []).filter((i) => i.state === 'open');
   const broken = [...new Set([
     ...open.map((i) => i.object),
@@ -104,8 +109,8 @@ export function verdict(s: { applied: Topology | null; servers: MapServer[]; lin
     ...s.links.filter((x) => x.status === 'fail').map((x) => `link:${x.id}`),
   ])];
   // сервис без открытого инцидента: проверка уже падает, инцидент ещё не открыт
-  const services = s.servers.flatMap((x) => x.services.filter((r) => r.status === 'fail' && !broken.some((o) => o.startsWith(`service:${x.id}:`) && o.endsWith(`.${r.role}`))).map((r) => t.object.service(r.role, x.id)));
-  const names = [...broken.map(objectName), ...services];
+  const services = s.servers.flatMap((x) => x.services.filter((r) => r.status === 'fail' && !broken.some((o) => o.startsWith(`service:${x.id}:`) && o.endsWith(`.${r.role}`))).map((r) => t.object.service(r.title, x.id)));
+  const names = [...broken.map((o) => objectName(o, s.title)), ...services];
   const states = [...s.servers.map((x) => x.status), ...s.servers.flatMap((x) => x.services.map((r) => r.status)), ...s.links.map((x) => x.status)];
   const dark = states.filter((k) => k === 'unknown' || k === 'skipped').length;
   if (names.length) return { kind: 'fail', title: names.length > 3 ? t.manyProblems(names.length) : t.problems(names.join(', ')), detail: [t.openIncidents(open.length), ...(dark ? [t.noDataFor(dark)] : []), ...(s.failed ? [t.partial] : [])].join('. ') };
