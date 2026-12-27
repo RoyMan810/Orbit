@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, NumberInput, Select, Table, TextInput } from '@mantine/core';
 import { api } from './api.ts';
-import { fmtDuration, incidentDuration, normalizeWindow, when, type Incident, type MaintenanceWindow, type WindowForm } from './lib.ts';
+import { fmtDuration, incidentDuration, normalizeWindow, roleTitles, when, type Incident, type MaintenanceWindow, type ModuleInfo, type RoleTitle, type WindowForm } from './lib.ts';
 import { objectName } from './overview.ts';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
@@ -13,18 +13,18 @@ const emptyForm: WindowForm = { title: '', starts_at: '', duration: '60', repeat
 
 interface Detail { incident: Incident; signals: { check_id: string; point: string; role: string; at: string; title: string | null }[]; absorbed: Incident[] }
 
-function State({ i, all }: { i: Incident; all: Incident[] }) {
+function State({ i, all, title }: { i: Incident; all: Incident[]; title: RoleTitle }) {
   const parent = all.find((x) => x.id === i.parent_id)?.object;
   return (
     <>
       {i.state === 'open' ? <Status kind="fail">{t.stillOpen}</Status> : i.state === 'absorbed' ? <Status kind="skipped">{t.isAbsorbed}</Status> : <Status kind="disabled">{t.isClosed}</Status>}
-      {i.state === 'absorbed' && <div><Hint>{t.absorbedBy(parent ? objectName(parent) : `#${i.parent_id}`)}</Hint></div>}
+      {i.state === 'absorbed' && <div><Hint>{t.absorbedBy(parent ? objectName(parent, title) : `#${i.parent_id}`)}</Hint></div>}
       {i.reopen_count > 0 && <div><Hint>{t.reopened(i.reopen_count)}</Hint></div>}
     </>
   );
 }
 
-function List({ list, all, none }: { list: Incident[]; all: Incident[]; none: string }) {
+function List({ list, all, none, title }: { list: Incident[]; all: Incident[]; none: string; title: RoleTitle }) {
   const [open, setOpen] = useState<number | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -53,9 +53,9 @@ function List({ list, all, none }: { list: Incident[]; all: Incident[]; none: st
       <Table.Tbody>
         {list.flatMap((i) => [
           <Table.Tr key={i.id} className={open === i.id ? c.opened : undefined}>
-            <Table.Td><strong>{objectName(i.object)}</strong><div><Hint>{i.object}</Hint></div></Table.Td><Table.Td>{i.title}{i.message && <div><Hint>{i.message}</Hint></div>}</Table.Td><Table.Td>{when(i.started_at)}</Table.Td>
+            <Table.Td><strong>{objectName(i.object, title)}</strong><div><Hint>{i.object}</Hint></div></Table.Td><Table.Td>{i.title}{i.message && <div><Hint>{i.message}</Hint></div>}</Table.Td><Table.Td>{when(i.started_at)}</Table.Td>
             <Table.Td>{i.closed_at ? when(i.closed_at) : '—'}</Table.Td><Table.Td>{fmtDuration(incidentDuration(i, now))}</Table.Td>
-            <Table.Td><State i={i} all={all} /></Table.Td>
+            <Table.Td><State i={i} all={all} title={title} /></Table.Td>
             <Table.Td><Button aria-expanded={open === i.id} onClick={() => toggle(i.id)}>{open === i.id ? t.hide : t.details}</Button></Table.Td>
           </Table.Tr>,
           open === i.id && (
@@ -64,7 +64,7 @@ function List({ list, all, none }: { list: Incident[]; all: Incident[]; none: st
                 <>
                   <h3>{t.signals}</h3>
                   {detail.signals.length === 0 ? <Hint>{t.noSignals}</Hint> : <ul>{detail.signals.map((s, n) => <li key={n}>{s.title ?? s.check_id}{s.point && ` (${t.point(s.point)})`}: {t.role[s.role as keyof typeof t.role] ?? s.role}, {when(s.at)}</li>)}</ul>}
-                  {detail.absorbed.length > 0 && <><h3>{t.absorbed}</h3><ul>{detail.absorbed.map((a) => <li key={a.id}>{objectName(a.object)}: {a.title}</li>)}</ul></>}
+                  {detail.absorbed.length > 0 && <><h3>{t.absorbed}</h3><ul>{detail.absorbed.map((a) => <li key={a.id}>{objectName(a.object, title)}: {a.title}</li>)}</ul></>}
                 </>
               )}
             </Table.Td></Table.Tr>
@@ -75,7 +75,7 @@ function List({ list, all, none }: { list: Incident[]; all: Incident[]; none: st
   );
 }
 
-function Windows() {
+function Windows({ title }: { title: RoleTitle }) {
   const [list, setList] = useState<MaintenanceWindow[] | null>(null);
   const [form, setForm] = useState<WindowForm>(emptyForm);
   const [loadErr, setLoadErr] = useState<string | null>(null);
@@ -107,7 +107,7 @@ function Windows() {
             {list.map((w) => (
               <Table.Tr key={w.id}>
                 <Table.Td><strong>{w.title || `#${w.id}`}</strong></Table.Td><Table.Td>{when(w.starts_at)}</Table.Td><Table.Td>{fmtDuration(w.duration_minutes * 60_000)}</Table.Td><Table.Td>{t.repeat[w.repeat]}</Table.Td>
-                <Table.Td>{w.scope.length ? w.scope.map(objectName).join(', ') : t.wAll}</Table.Td>
+                <Table.Td>{w.scope.length ? w.scope.map((o) => objectName(o, title)).join(', ') : t.wAll}</Table.Td>
                 <Table.Td><Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void remove(w)}>{t.remove}</Button></Table.Td>
               </Table.Tr>
             ))}
@@ -134,8 +134,11 @@ export function Incidents() {
   const [openList, setOpenList] = useState<Incident[] | null>(null);
   const [closedList, setClosedList] = useState<Incident[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [modules, setModules] = useState<ModuleInfo[]>([]);
+  const title = roleTitles(modules);
   const load = useCallback(() => {
     setErr(null);
+    api<ModuleInfo[]>('/api/modules').then(setModules, () => undefined); // без названий остаются имена ролей
     // открытые (с поглощёнными) без ограничения, закрытые последние 200: старый открытый инцидент не вытесняется
     api<Incident[]>('/api/incidents?state=open').then(setOpenList, (e: Error) => setErr(e.message));
     api<Incident[]>('/api/incidents?state=closed&limit=200').then(setClosedList, (e: Error) => setErr(e.message));
@@ -148,11 +151,11 @@ export function Incidents() {
       {!list && !err && <Loading />}
       {list && (
         <>
-          <Section title={t.open}><List list={openList!} all={list} none={t.noneOpen} /></Section>
-          <Section title={t.closed}><List list={closedList!} all={list} none={t.noneClosed} /></Section>
+          <Section title={t.open}><List list={openList!} all={list} none={t.noneOpen} title={title} /></Section>
+          <Section title={t.closed}><List list={closedList!} all={list} none={t.noneClosed} title={title} /></Section>
         </>
       )}
-      <Windows />
+      <Windows title={title} />
     </Page>
   );
 }

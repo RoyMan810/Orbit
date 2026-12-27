@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@mantine/core';
 import { api } from './api.ts';
-import { countUpdates, exportProblem, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
+import { countUpdates, exportProblem, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, roleTitles, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type ModuleInfo, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
 import { Link, LinkButton } from './nav.tsx';
 import { draftDiffers, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
 import { SystemMap } from './SystemMap.tsx';
@@ -16,11 +16,11 @@ const REFRESH_MS = 60_000;
 
 interface Warning { code: string; message: string }
 interface Data {
-  incidents: Incident[]; monitoring: { checks: Check[]; links?: LinkSummary[] }; servers: KServer[]; adoption: { applied: Topology | null }; draft: { topology: Topology; issues: Issue[] };
+  incidents: Incident[]; monitoring: { checks: Check[]; links?: LinkSummary[] }; servers: KServer[]; draft: { topology: Topology; issues: Issue[]; applied: Topology | null }; mods: ModuleInfo[];
   warns: { warnings: Warning[] }; updates: { modules: UpdateModule[] }; drift: { servers: ServerDrift[] }; orbit: { orbit: OrbitState }; exp: ExportView; imp: ImportView;
 }
 const SOURCES: { [K in keyof Data]: string } = {
-  incidents: '/api/incidents?state=open', monitoring: '/api/monitoring/state', servers: '/api/servers', adoption: '/api/adoption', draft: '/api/draft', warns: '/api/backups/warnings',
+  incidents: '/api/incidents?state=open', monitoring: '/api/monitoring/state', servers: '/api/servers', draft: '/api/draft', mods: '/api/modules', warns: '/api/backups/warnings',
   updates: '/api/updates', drift: '/api/adoption/drift', orbit: '/api/updates/controller', exp: '/api/export', imp: '/api/import',
 };
 const KEYS = Object.keys(SOURCES) as (keyof Data)[];
@@ -56,11 +56,12 @@ export function Overview() {
   if (!at) return <Loading />;
 
   const incidents = data.incidents?.filter((i) => i.state === 'open') ?? null;
-  const applied = data.adoption?.applied ?? null;
+  const applied = data.draft?.applied ?? null;
+  const title = roleTitles(data.mods ?? []);
   const checks = data.monitoring?.checks ?? null;
-  const servers = applied ? mapServers(applied, data.servers ?? null, checks, incidents ?? []) : [];
+  const servers = applied ? mapServers(applied, data.servers ?? null, checks, incidents ?? [], title) : [];
   const links = applied ? mapLinks(applied, data.monitoring?.links ?? null, checks, incidents ?? []) : [];
-  const v = verdict({ applied, servers, links, checks, incidents, failed: !!(failed.incidents || failed.monitoring || failed.servers || failed.adoption) });
+  const v = verdict({ applied, servers, links, checks, incidents, title, failed: !!(failed.incidents || failed.monitoring || failed.servers || failed.draft) });
 
   const importing = data.imp?.active ?? false;
   const exportLine = data.exp ? exportProblem(data.exp, importing) : null;
@@ -72,7 +73,7 @@ export function Overview() {
   const todo: Todo[] = [
     ...open.map((i): Todo => {
       const skipped = i.object.startsWith('server:') ? links.filter((l) => l.status === 'skipped' && [l.from, l.to].includes(i.object.slice(7))).map((l) => l.id) : [];
-      return { key: `i${i.id}`, level: 'fail', text: `${i.title} (${objectName(i.object)})`, sub: [i.message, skipped.length ? t.skippedLinks(skipped) : ''].filter(Boolean).join('. '), age: fmtDuration(incidentDuration(i, Date.now())), link: <Link href={`/incidents/${i.id}`}>{t.toIncident}</Link> };
+      return { key: `i${i.id}`, level: 'fail', text: `${i.title} (${objectName(i.object, title)})`, sub: [i.message, skipped.length ? t.skippedLinks(skipped) : ''].filter(Boolean).join('. '), age: fmtDuration(incidentDuration(i, Date.now())), link: <Link href={`/incidents/${i.id}`}>{t.toIncident}</Link> };
     }),
     // отказ виден, а инцидента ещё нет: порог проверок не набран
     ...servers.filter((s) => s.status === 'fail' && !open.some((i) => i.object === `server:${s.id}`)).map((s): Todo => ({ key: `s${s.id}`, level: 'fail', text: t.orphanFail(objectName(`server:${s.id}`)), link: <Link href="/servers">{text.drift.toServers}</Link> })),
@@ -110,11 +111,11 @@ export function Overview() {
             ))}
           </ul>
         ) : <p>{lost.length ? t.todoIncomplete : t.todoNone}</p>}
-        {data.draft && data.adoption && draftDiffers(data.draft.topology, applied) && <Notice kind="draft" quiet title={t.draftTitle} action={<LinkButton href="/plan">{t.toPlan}</LinkButton>}>{applied ? t.draftText : null}</Notice>}
+        {data.draft && draftDiffers(data.draft.topology, applied) && <Notice kind="draft" quiet title={t.draftTitle} action={<LinkButton href="/plan">{t.toPlan}</LinkButton>}>{applied ? t.draftText : null}</Notice>}
       </Section>
 
       {applied ? <SystemMap applied={applied} servers={servers} links={links} /> : (
-        <Section title={t.mapTitle}>{failed.adoption ? <Notice kind="unknown">{t.notLoaded}</Notice> : <Empty action={<LinkButton href="/servers">{t.toServers}</LinkButton>}>{t.mapEmpty}</Empty>}</Section>
+        <Section title={t.mapTitle}>{failed.draft ? <Notice kind="unknown">{t.notLoaded}</Notice> : <Empty action={<LinkButton href="/servers">{t.toServers}</LinkButton>}>{t.mapEmpty}</Empty>}</Section>
       )}
 
       {drift.length > 0 && (

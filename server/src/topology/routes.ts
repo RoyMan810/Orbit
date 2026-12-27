@@ -20,7 +20,8 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
     // ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
     ensureControllerDraft(db, controllerOptions(config));
     const topology = storedTopology(db, DRAFT_ID) ?? emptyTopology();
-    return { topology, issues: validateTopology(topology, registry) };
+    // applied отсюда, а не из /api/adoption: Обзор показывает применённое и тогда, когда Komodo не отвечает
+    return { topology, issues: validateTopology(topology, registry), applied: storedTopology(db, 'applied') ?? null };
   });
 
   // ошибки отклоняются при сохранении; ревизия появится при применении
@@ -88,9 +89,11 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
   app.get('/api/modules', async () =>
     registry.list().map((m) => ({
       id: m.id,
+      title: m.title ?? m.id,
       version: m.version,
       roles: Object.entries(m.roles).map(([name, r]) => ({
         name,
+        title: r.title ?? name,
         description: r.description,
         optional: r.optional ?? false,
         placement: r.placement,

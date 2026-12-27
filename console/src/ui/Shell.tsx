@@ -27,8 +27,8 @@ function useMarks(path: string) {
     let alive = true;
     const load = () => {
       void api<Incident[]>('/api/incidents?state=open').then((l) => alive && setMarks((m) => ({ ...m, open: l.filter((i) => i.state === 'open').length })), () => undefined);
-      void Promise.all([api<{ topology: Topology }>('/api/draft'), api<{ applied: Topology | null }>('/api/adoption')])
-        .then(([d, a]) => alive && setMarks((m) => ({ ...m, draft: draftDiffers(d.topology, a.applied) })), () => undefined);
+      void api<{ topology: Topology; applied: Topology | null }>('/api/draft')
+        .then((d) => alive && setMarks((m) => ({ ...m, draft: draftDiffers(d.topology, d.applied) })), () => undefined);
     };
     load();
     addEventListener(DRAFT_CHANGED, load);

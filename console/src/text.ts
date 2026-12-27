@@ -3,6 +3,7 @@ export const text = {
   nav: { overview: 'Обзор', incidents: 'Инциденты', cascades: 'Каскады', settings: 'Настройки', servers: 'Серверы', topology: 'Топология', firewall: 'Файрвол', modules: 'Модули', plan: 'План', journal: 'Журнал', backups: 'Бэкапы', updates: 'Обновления' },
   loading: 'Загрузка…',
   lib: {
+    controller: 'Контроллер Orbit',
     manyRoles: 'в проекте несколько ролей', discoverFirst: 'сначала выполните обнаружение', partial: (notes: string) => `проект распознан не полностью: ${notes}`,
     tgToken: 'Токен бота выглядит неверно: ожидается вид 123456:ABC-DEF…', tgChat: 'Chat ID: число (для групп с минусом) или @имя канала.', tgTopic: 'Topic ID: целое число от 1.',
     units: { s: 'с', m: 'мин', h: 'ч', d: 'д' }, yes: 'да', no: 'нет',
@@ -477,7 +478,7 @@ export const text = {
     darkTitle: 'Сбоев не видно, но данные есть не обо всём', splitTitle: 'Точки наблюдения расходятся', splitDetail: 'Отказ видят не все точки, инцидент не открыт. Проверьте саму точку.',
     okTitle: 'Всё работает', okDetail: (servers: number, services: number, links: number) => `Инцидентов нет. На проверки отвечают: серверы ${servers}, сервисы ${services}, каскады ${links}.`,
     object: { server: (id: string) => `сервер ${id}`, link: (id: string) => `каскад ${id}`, service: (role: string, id: string) => `${role} на ${id}`, monitoring: (id: string) => `точка наблюдения ${id}`, resource: (id: string) => `ресурсы сервера ${id}` },
-    driftStale: 'сведения устарели', sources: { incidents: 'Инциденты', monitoring: 'Мониторинг', servers: 'Список серверов', adoption: 'Применённая конфигурация', draft: 'Черновик', warns: 'Предупреждения о бэкапах', updates: 'Обновления модулей', drift: 'Расхождения принятых установок', orbit: 'Новая версия Orbit', exp: 'Экспорт в Git', imp: 'Импорт' },
+    driftStale: 'сведения устарели', sources: { incidents: 'Инциденты', monitoring: 'Мониторинг', servers: 'Список серверов', draft: 'Черновик и применённая конфигурация', mods: 'Названия модулей', warns: 'Предупреждения о бэкапах', updates: 'Обновления модулей', drift: 'Расхождения принятых установок', orbit: 'Новая версия Orbit', exp: 'Экспорт в Git', imp: 'Импорт' },
     server: { online: 'в сети', offline: 'недоступен', disabled: 'выключен', unknown: 'неизвестно' },
     service: { ok: 'работает', fail: 'сбой', warn: 'видно не всем точкам', unknown: 'неизвестно', skipped: 'пропущено', disabled: 'не проверяется' },
     asOf: (time: string) => `Данные на ${time}`, refresh: 'Обновить', todo: 'Что сделать', todoCalm: 'Можно сделать, когда будет время', todoNone: 'Делать ничего не нужно.', todoIncomplete: 'Часть списка не загрузилась, см. выше.',
