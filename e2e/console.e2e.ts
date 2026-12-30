@@ -4,6 +4,13 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 // у пункта может быть отметка: «План черновик»
 const menu = (page: Page, name: string) => page.getByRole('navigation').getByRole('link', { name: new RegExp(`^${name}( |$)`) });
 
+/** Обещание, которое тест выполняет сам: держит ответ сервера. */
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+}
+
 async function enterPassword(page: Page) {
   await page.getByRole('textbox', { name: 'Имя' }).fill('admin');
   await page.getByLabel('Пароль', { exact: true }).fill('password');
@@ -57,7 +64,7 @@ test('ввод не принимается, пока черновик сохра
   await menu(page, 'Топология').click();
   const domain = page.getByRole('textbox', { name: 'panel', exact: true });
   await domain.fill('p4.example.com');
-  const held = Promise.withResolvers<void>();
+  const held = gate();
   await page.route('**/api/draft', async (route) => {
     if (route.request().method() === 'PUT') await held.promise;
     await route.continue();
@@ -83,7 +90,7 @@ test('оборванный ответ на применение: исход не
     j.procedures.find((p) => p.kind === 'apply')!.status = 'running';
     await route.fulfill({ json: j });
   });
-  const held = Promise.withResolvers<void>();
+  const held = gate();
   await page.route('**/api/procedures/*/events', async (route) => { await held.promise; await route.continue(); });
   await button(page, 'Применить').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Подтверждаю, применить' }).click();
@@ -170,4 +177,15 @@ test('после конца сессии экран просит войти за
   await menu(page, 'Журнал').click();
   await expect(loginForm).toBeVisible();
   await expect(page.getByText('Сессия закончилась. Войдите снова')).toBeVisible();
+});
+
+test('Komodo недоступен после F5: вместо формы входа ошибка с повтором, сессия цела', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/auth/me', (r) => r.fulfill({ status: 502, json: { error: 'komodo_unavailable', message: 'Komodo недоступен или отклонил запрос' } }));
+  await page.reload();
+  await expect(page.getByText('Komodo недоступен или отклонил запрос')).toBeVisible();
+  await expect(page.getByLabel('Пароль', { exact: true })).toHaveCount(0);
+  await page.unroute('**/api/auth/me');
+  await button(page, 'Повторить').click();
+  await expect(page.getByRole('navigation')).toBeVisible();
 });

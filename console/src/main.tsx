@@ -26,11 +26,11 @@ import { Setup, Welcome } from './Setup.tsx';
 import { Import } from './Import.tsx';
 import { Login } from './Login.tsx';
 import { hasUnsaved, LinkButton, mayLeave, setDirty, usePath } from './nav.tsx';
-import { api, SESSION_ENDED } from './api.ts';
+import { api, ApiError, SESSION_ENDED } from './api.ts';
 import { DialogHost } from './ui/dialog.tsx';
 import { Outside, Shell } from './ui/Shell.tsx';
 import { cssVariables, theme } from './ui/theme.ts';
-import { Empty, Loading, Notice, Page } from './ui/ui.tsx';
+import { Empty, Loading, LoadError, Notice, Page } from './ui/ui.tsx';
 
 function screen(path: string) {
   if (/^\/incidents(\/\d+)?$/.test(path)) return <Incidents key={path} />;
@@ -59,10 +59,16 @@ function App() {
   const path = usePath();
   const [user, setUser] = useState<string | null | false | undefined>(undefined);
   const end = () => { if (!hasUnsaved()) setUser((u) => (u || u === false ? false : null)); };
-  const check = () =>
-    fetch('/api/auth/me')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d: { username: string } | null) => setUser(d?.username ?? null), () => setUser(null));
+  const [checkError, setCheckError] = useState<string | null>(null);
+  const check = () => {
+    setCheckError(null);
+    return api<{ username: string }>('/api/auth/me').then((d) => setUser(d.username), (e: Error) => {
+      if (e instanceof ApiError && e.status === 401) return setUser(null);
+      // Komodo или связь недоступны: сессия может быть жива, форма входа тут врала бы
+      setUser(undefined);
+      setCheckError(e.message);
+    });
+  };
   useEffect(() => void check(), []);
   // несохранённое на экране не теряем: там останется ошибка, войти можно в другой вкладке
   useEffect(() => {
@@ -87,7 +93,7 @@ function App() {
     }
   };
 
-  if (user === undefined) return <Outside><Loading /></Outside>;
+  if (user === undefined) return <Outside>{checkError ? <LoadError onRetry={() => void check()}>{checkError}</LoadError> : <Loading />}</Outside>;
   if (!user) return <Login expired={user === false} onDone={() => void check()} />;
   return <Shell path={path} user={user} onLogout={() => void logout()}>{logoutError && <Notice kind="fail">{text.shell.logoutFailed(logoutError)}</Notice>}<RestoreNotice />{screen(path)}</Shell>;
 }
