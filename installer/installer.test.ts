@@ -38,6 +38,13 @@ describe('installer', () => {
     expect(askDomains('A.example.com', 'a.example.com').status).not.toBe(0);
   });
 
+  it.skipIf(!hasBash)('часы: предупреждение только при явном «не синхронизированы»', () => {
+    const fn = /^check_clock\(\) \{[\s\S]*?^\}/m.exec(readFileSync(join(dir, 'install.sh'), 'utf8').replaceAll('\r\n', '\n'))![0];
+    const run = (stub: string) => spawnSync('bash', ['-s'], { input: `set -euo pipefail\ntimedatectl() { ${stub}; }\n${fn}\ncheck_clock\necho ok`, encoding: 'utf8' }).stdout;
+    expect(run('echo no')).toContain('часы сервера не синхронизированы');
+    for (const quiet of ['echo yes', 'return 1']) expect(run(quiet)).toBe('ok\n');
+  });
+
   it.skipIf(!hasBash || !hasOpenssl)('свой сертификат: чужой домен и чужой ключ отклоняются до установки', () => {
     const tmp = mkdtempSync(join(tmpdir(), 'orbit-cert-'));
     try {
