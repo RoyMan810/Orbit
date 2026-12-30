@@ -71,6 +71,20 @@ describe('installer', () => {
     expect(read('nginx-sites.conf')).toContain('X-Forwarded-Proto');
   });
 
+  it('фрагмент для чужого nginx: большие копии и образ проходят, секреты путей не попадают в журналы', () => {
+    const conf = read('nginx-sites.conf');
+    const orbit = conf.slice(conf.indexOf('server_name @@ORBIT_DOMAIN@@'), conf.indexOf('server_name @@KOMODO_DOMAIN@@'));
+    for (const d of ['client_max_body_size 0;', 'proxy_request_buffering off;', 'proxy_read_timeout 20m;']) expect(orbit).toContain(d);
+    for (const path of ['/hooks/', '/api/backup/']) {
+      const block = new RegExp(`location ${path} \\{[^}]*\\}`).exec(orbit)?.[0];
+      expect(block, path).toContain('access_log off;');
+      expect(block, path).toContain('error_log /var/log/nginx/error.log crit;');
+      expect(block, path).toContain(`proxy_pass http://127.0.0.1:8080${path};`);
+    }
+    // свой proxy_set_header в location отменил бы унаследованные от server
+    expect(orbit.slice(orbit.indexOf('location /'))).not.toContain('proxy_set_header');
+  });
+
   it('nginx и acme контроллера не в compose Orbit: их рендерит образ Orbit по модулю ingress-nginx', () => {
     const compose = read('orbit.compose.yaml');
     expect(compose).not.toMatch(/^\s+(nginx|acme):/m);
