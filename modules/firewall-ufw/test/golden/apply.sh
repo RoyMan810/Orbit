@@ -10,10 +10,13 @@ cp -a /etc/default/ufw $B/default-ufw
 cat > /usr/local/sbin/orbit-ufw-rollback <<'ORBIT_ROLLBACK_EOF'
 #!/bin/sh
 # Orbit: возврат UFW к копии /var/lib/orbit/ufw-backup, затем удаление своих юнитов
+# сбой: выход с ошибкой до снятия таймера, иначе «прежние правила возвращены» сказано при выключенном файрволе
 B=/var/lib/orbit/ufw-backup
-cp -a $B/*.rules $B/ufw.conf /etc/ufw/
-cp -a $B/default-ufw /etc/default/ufw
-if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw --force disable; ufw --force enable; else ufw --force disable; fi
+# метка применения снимается первой: по ней confirm.sh узнаёт, что откат начался
+rm -f /var/lib/orbit/ufw-apply-id
+cp -a $B/*.rules $B/ufw.conf /etc/ufw/ || exit 1
+cp -a $B/default-ufw /etc/default/ufw || exit 1
+if grep -q '^ENABLED=yes' /etc/ufw/ufw.conf; then ufw --force disable; ufw --force enable || exit 1; else ufw --force disable || exit 1; fi
 systemctl disable --now orbit-ufw-rollback.timer
 rm -f /etc/systemd/system/orbit-ufw-rollback.timer /etc/systemd/system/orbit-ufw-rollback.service
 systemctl daemon-reload
@@ -54,4 +57,6 @@ ufw allow from 'fd17::1' to any port 2000:3000 proto udp comment 'orbit:range'
 ufw 'delete' 'allow' '8099/tcp' 
 ufw 'delete' 'allow' 'from' '10.10.0.0/24' 'to' 'any' 'port' '9100' 'proto' 'tcp' 'comment' 'node-exporter' 
 ufw --force enable
+# таймер сработал посреди применения: часть новых правил легла поверх отката
+[ "$(systemctl show orbit-ufw-rollback.timer -p NextElapseUSecMonotonic --value)" != infinity ] || { echo "применение дольше 120 с, таймер отката уже сработал"; exit 1; }
 ufw status verbose

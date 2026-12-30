@@ -1,6 +1,6 @@
 // Шаг плана firewall.apply одного сервера: что добавить, что удалить, опасность, проверка значений до шаблона.
 import { isIP } from 'node:net';
-import type { PortOrRange } from '../hooks/runner.ts';
+import type { ObservedRule, PortOrRange } from '../hooks/runner.ts';
 import type { Step } from '../plan/plan.ts';
 import { EXTERNAL_INGRESS, type Topology } from '../topology/types.ts';
 import { sshPort, sshSources } from '../topology/validate.ts';
@@ -36,6 +36,15 @@ const range = (p: PortOrRange) => (typeof p === 'number' ? [p, p] : p);
 const opensRestricted = (add: RuleLine[], desired: RuleLine[]) => desired.flatMap((a) => (a.from !== null ? [] : desired
   .filter((d) => d.from !== null && (add.includes(a) || add.includes(d)) && d.proto === a.proto && range(a.port)[0] <= range(d.port)[1] && range(d.port)[0] <= range(a.port)[1])
   .map((d) => `${portText(a.port)}/${a.proto} (${a.tag}) открывает всем порт ${portText(d.port)}, доступный только с части адресов (${d.tag})`)));
+
+/** Правило UFW относится к соединению с порта `from` (null: с любого адреса) на tcp-порт: для запрета это «закрывает целиком», а не часть адресов. */
+function matches(r: ObservedRule, port: number, from: string | null): boolean {
+  if (r.proto === 'udp' || range(r.port)[0] > port || port > range(r.port)[1]) return false;
+  if (r.from === null || from === null) return r.from === null;
+  const [addr, len] = from.split('/');
+  const own = r.from.split('/')[1];
+  return coversAddr(r.from, addr) && (len === undefined || (own !== undefined && Number(own) <= Number(len)));
+}
 
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 
@@ -100,6 +109,13 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
   if (!s.sshd_ports.includes(ssh_port)) {
     return skip(`порт SSH в топологии ${ssh_port}, а sshd ${s.sshd_ports.length ? `слушает ${s.sshd_ports.join(', ')}` : 'не прочитан (порт sshd не определён)'}; исправьте топологию`);
   }
+  // в ufw действует первое совпавшее правило, а новые встают в конец: наше разрешение после чужого запрета не сработает.
+  // Запрет с ключом нужного правила не помеха: ufw заменит его действие на месте
+  const kept = s.rules.filter((r) => !remove.includes(r) && !foreign.includes(r));
+  const denied = ssh_from.map((from) => kept.find((r) => /^ufw (allow|limit|deny|reject) /.test(r.raw) && matches(r, ssh_port, from)))
+    .find((r) => r && /^ufw (deny|reject) /.test(r.raw) && !wanted.has(ruleKey(r)));
+  if (denied) return skip(`правило "${denied.raw}" стоит раньше разрешения SSH и закроет порт ${ssh_port}. Удалите его на сервере или отметьте для удаления`);
+  for (const r of s.rules) if (r.raw.startsWith('ufw limit ') && add.some((a) => ruleKey(a) === ruleKey(r))) warnings.push(`правило "${r.raw}" на сервере ${server} станет обычным разрешением: ограничение частоты подключений снимется`);
   const bad = invalid(addLines, removeArgv, ssh_from, ssh_port);
   if (bad) return skip(`недопустимое значение (${bad})`);
 

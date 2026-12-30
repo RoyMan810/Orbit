@@ -22,9 +22,10 @@ export function providerScript(registry: ModuleRegistry, m: ModuleManifest, name
  */
 export function hostCommand(script: string, onController: boolean): string {
   const b64 = Buffer.from(script, 'utf8').toString('base64');
-  // скрипт не из stdin: команда внутри скрипта, читающая stdin, не съест остаток скрипта
-  if (!onController) return `bash -c "$(echo ${b64} | base64 -d)"`;
-  return `IMG=$(docker inspect -f '{{.Image}}' $(hostname)); echo ${b64} | docker run --rm -i --privileged --pid=host --net=host --entrypoint nsenter "$IMG" -t 1 -m -u -n -i -- sh -c 'bash -c "$(base64 -d)"'`;
+  // скрипт не из stdin: команда внутри скрипта, читающая stdin, не съест остаток скрипта.
+  // И не аргументом bash -c: в скрипте бывают секреты, а аргументы процессов видны всем пользователям сервера
+  if (!onController) return `bash <(echo ${b64} | base64 -d)`;
+  return `IMG=$(docker inspect -f '{{.Image}}' $(hostname)); echo ${b64} | docker run --rm -i --privileged --pid=host --net=host --entrypoint nsenter "$IMG" -t 1 -m -u -n -i -- bash -c 'bash <(base64 -d) </dev/null'`;
 }
 
 /**

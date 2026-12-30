@@ -105,11 +105,14 @@ export function parseObserved(text: string): FirewallState {
   const installed = (s['ufw-version'] ?? []).join('').trim() !== 'none' && (s['ufw-version'] ?? []).join('').trim() !== '';
   const conf = kv(s['ufw-conf']);
   const status = (s.status ?? []).find((l) => l.startsWith('Status:'));
+  // ошибка ufw вместо ответа: «правил нет» было бы ложью, по ней сверка сочла бы правила удалёнными
+  if (installed && !status) throw new Error(`ufw status не прочитан: ${(s.status ?? []).join(' ').trim() || 'пустой ответ'}`);
+  if (installed && !s.added?.some((l) => l.startsWith('Added user rules'))) throw new Error(`ufw show added не прочитан: ${(s.added ?? []).join(' ').trim() || 'пустой ответ'}`);
   const d = /^Default: (\w+) \(incoming\), (\w+) \(outgoing\), (\w+) \(routed\)$/m.exec((s.status ?? []).join('\n'));
   const timer = kv(s['rollback-timer']);
   return {
     installed,
-    enabled: status ? status === 'Status: active' : conf.ENABLED === 'yes',
+    enabled: status === 'Status: active',
     ipv6: conf.IPV6 ? conf.IPV6 === 'yes' : null,
     defaults: d ? { incoming: d[1], outgoing: d[2], routed: d[3] } : null,
     sshd_ports: (s['sshd-port'] ?? []).filter((l) => l.trim()).map(Number).filter((n) => Number.isInteger(n) && n > 0),

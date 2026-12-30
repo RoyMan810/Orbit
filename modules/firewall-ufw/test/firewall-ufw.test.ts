@@ -1,6 +1,5 @@
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import Handlebars from 'handlebars';
@@ -79,6 +78,14 @@ describe('discover', () => {
     expect(discover({} as HookInput).status).toBe('fail');
     expect(discover({ observed: fx('debian-13-mixed-rules').replace('### orbit:end', '') } as HookInput)).toMatchObject({ status: 'fail', message: expect.stringContaining('orbit:end') });
     expect(discover({ observed: fx('ubuntu-24.04-inactive') } as HookInput)).toMatchObject({ status: 'ok', firewall_state: { installed: true } });
+  });
+  it('ufw ответил ошибкой: состояние не прочитано, а не «правил нет»', () => {
+    const t = fx('debian-13-mixed-rules');
+    const broken = (name: string) => t.replace(new RegExp(`(### orbit:${name}\\r?\\n)[^]*?(?=### orbit:)`), '$1ERROR: problem running\n');
+    for (const name of ['status', 'added']) {
+      expect(broken(name)).not.toBe(t);
+      expect(discover({ observed: broken(name) } as HookInput)).toMatchObject({ status: 'fail', message: expect.stringContaining('ERROR: problem running') });
+    }
   });
   it('без ufw', () => {
     const s = parseObserved('### orbit:ufw-version\nnone\n### orbit:status\n### orbit:added\n### orbit:end\n');
@@ -181,5 +188,81 @@ describe('закрытие портов Docker', () => {
     expect(run(wrap('x')).status).not.toBe(0);
     expect(readFileSync(file, 'utf8')).toBe(broken);
     expect(readdirSync(dir)).toEqual(['after.rules']);
+  });
+});
+
+// настоящий bash: apply, откат и confirm с заглушками ufw и systemctl, пути хоста перенесены во временный каталог
+describe('откат UFW', () => {
+  const hasBash = spawnSync('bash', ['-c', 'exit 0']).status === 0;
+  const id = '11111111-2222-3333-4444-555555555555';
+  const host = () => {
+    const d = mkdtempSync(join(tmpdir(), 'orbit-ufw-')).replaceAll('\\', '/');
+    const local = (s: string) => s.replaceAll('/etc/', `${d}/etc/`).replaceAll('/var/lib/orbit', `${d}/var`).replaceAll('/usr/local/sbin', `${d}/sbin`);
+    for (const p of ['bin', 'sbin', 'var', 'etc/ufw', 'etc/default', 'etc/systemd/system']) mkdirSync(join(d, p), { recursive: true });
+    writeFileSync(join(d, 'etc/ufw/user.rules'), 'прежние\n');
+    writeFileSync(join(d, 'etc/ufw/ufw.conf'), 'ENABLED=yes\n');
+    writeFileSync(join(d, 'etc/default/ufw'), 'IPV6=no\n');
+    // FAIL: команда ufw, которая падает; FIRE_UFW и FIRE_DISABLE: момент, в который срабатывает таймер
+    const fire = `rm -f ${d}/timer; ${d}/sbin/orbit-ufw-rollback >/dev/null 2>&1`;
+    const bins = {
+      ufw: `echo "$*" >> ${d}/log\n[ "$*" != "\${FAIL:-}" ] || exit 1\n[ "$*" != "\${FIRE_UFW:-}" ] || { ${fire}; }\ncase "$*" in\n  status) echo 'Status: active' ;;\n  'show added') echo "ufw allow from 192.168.56.1 to any port 22 proto tcp comment 'orbit:ssh'" ;;\nesac\nexit 0`,
+      systemctl: `case "$*" in\n  *NextElapse*) [ -e ${d}/timer ] && echo 123 || echo infinity ;;\n  *ActiveState*) cat ${d}/service 2>/dev/null || echo inactive ;;\n  restart*) : > ${d}/timer ;;\n  disable*) if [ -n "\${FIRE_DISABLE:-}" ]; then unset FIRE_DISABLE; ${fire}; fi; rm -f ${d}/timer ;;\nesac\nexit 0`,
+      sshd: 'echo "port 22"',
+    };
+    for (const [n, body] of Object.entries(bins)) writeFileSync(join(d, 'bin', n), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const run = (script: string, env: Record<string, string> = {}) =>
+      spawnSync('bash', ['-s'], { input: `export PATH="$(cd '${d}/bin' && pwd):$PATH"\n${local(script)}`, encoding: 'utf8', env: { ...process.env, ...env } });
+    return {
+      has: (p: string) => existsSync(join(d, p)),
+      put: (p: string, text: string) => writeFileSync(join(d, p), text),
+      drop: (p: string) => rmSync(join(d, p)),
+      apply: (env?: Record<string, string>) => run(render('apply.sh.hbs', { ...applyCtx, install: false }), env),
+      confirm: (env?: Record<string, string>) => run(render('confirm.sh.hbs', { apply_id: id, ssh_port: 22, ssh_from: ['192.168.56.1'] }), env),
+    };
+  };
+
+  it.skipIf(!hasBash)('сбой применения: прежние правила возвращены, таймер снят', () => {
+    const h = host();
+    const r = h.apply({ FAIL: 'default allow outgoing' });
+    expect(r.stdout).toContain('ORBIT-ROLLED-BACK');
+    expect(r.status).not.toBe(0);
+    expect(h.has('timer')).toBe(false);
+  });
+  it.skipIf(!hasBash)('откат не смог включить UFW: возврат не объявлен, таймер повторит', () => {
+    const h = host();
+    const r = h.apply({ FAIL: '--force enable' });
+    expect(r.stdout).toContain('ORBIT-ROLLBACK-ARMED');
+    expect(r.stdout).not.toContain('ORBIT-ROLLED-BACK');
+    expect(r.status).not.toBe(0);
+    expect(h.has('timer')).toBe(true);
+  });
+  it.skipIf(!hasBash)('таймер сработал посреди применения: успеха нет, прежние правила возвращены', () => {
+    const r = host().apply({ FIRE_UFW: 'default allow outgoing' });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('ORBIT-ROLLED-BACK');
+  });
+  it.skipIf(!hasBash)('подтверждение снимает таймер; повтор после потерянного ответа тоже успешен', () => {
+    const h = host();
+    expect(h.apply().status).toBe(0);
+    expect(h.confirm().stdout).toContain('CONFIRMED');
+    expect(h.has('timer')).toBe(false);
+    expect(h.confirm().stdout).toContain('CONFIRMED');
+    // ответ потерян между снятием таймера и записью метки: отката не было, правила стоят
+    h.drop('var/ufw-confirmed-id');
+    expect(h.confirm().status).toBe(0);
+  });
+  it.skipIf(!hasBash)('таймер сработал во время подтверждения: не подтверждено ни сейчас, ни на повторе', () => {
+    const h = host();
+    expect(h.apply().status).toBe(0);
+    for (const r of [h.confirm({ FIRE_DISABLE: '1' }), h.confirm()]) {
+      expect(r.status).toBe(3);
+      expect(r.stdout).toContain('откат уже сработал');
+    }
+  });
+  it.skipIf(!hasBash)('откат ещё идёт: не подтверждено', () => {
+    const h = host();
+    expect(h.apply().status).toBe(0);
+    h.put('service', 'activating\n');
+    expect(h.confirm().status).toBe(3);
   });
 });
