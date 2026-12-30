@@ -307,6 +307,7 @@
               "images": { "$ref": "#/definitions/repositories", "description": "Репозитории образа главного контейнера (без тега, docker.io и library)" },
               "sources": { "type": "array", "items": { "type": "string", "pattern": "^https://" }, "description": "Метки org.opencontainers.image.source" },
               "version_env": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" },
+              "database_env": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Z_][A-Z0-9_]*$" }, "description": "Переменные, из которых приложение берёт адрес PostgreSQL (postgres://…), по приоритету; на сервере читается только имя базы" },
               "companions": {
                 "type": "array",
                 "items": {

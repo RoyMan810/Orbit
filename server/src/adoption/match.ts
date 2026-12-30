@@ -110,7 +110,13 @@ export function matchRoles(inv: Inventory, detect: DetectSpec, lock: LockImage[]
           const [db] = found;
           // умолчания официального образа postgres: пользователь postgres, база по имени пользователя
           const user = db.env.POSTGRES_USER || 'postgres';
-          database = { container: db.name, user, database: db.env.POSTGRES_DB || user, image: db.image };
+          const created = db.env.POSTGRES_DB || user;
+          // копия снимается с базы, с которой работает приложение: POSTGRES_DB действует только при создании тома
+          const seen = (spec.database_env ?? []).map((n) => main.env[n]).find(Boolean) ?? created;
+          const used = seen === '?' ? created : seen;
+          if (seen === '?') differences.push(`имя базы в адресе приложения не разобрано, взято из контейнера ${db.name}: ${created}. Сверьте его: с этой базы снимаются копии`);
+          database = { container: db.name, user, database: used, image: db.image };
+          if (used !== created) differences.push(`приложение работает с базой ${used}, а POSTGRES_DB контейнера ${db.name}: ${created}`);
           if (!pgStandard(db)) partial.push(`данные PostgreSQL (${db.name}) не на именованном томе Docker`);
         }
       }

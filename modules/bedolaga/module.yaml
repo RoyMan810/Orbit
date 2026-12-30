@@ -78,6 +78,8 @@ detect:
       images: [ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot]
       # Dockerfile v5.3.0 ставит метку fr1ngg; образ, собранный на сервере, узнаётся по ней
       sources: ["https://github.com/fr1ngg/remnawave-bedolaga-telegram-bot", "https://github.com/BEDOLAGA-DEV/remnawave-bedolaga-telegram-bot"]
+      # непустой DATABASE_URL у бота приоритетнее POSTGRES_* (app/config.py)
+      database_env: [DATABASE_URL, POSTGRES_DB]
       companions:
         - {images: [postgres], kind: postgres, required: true}
         - {images: [redis, valkey/valkey], kind: other, required: false}
