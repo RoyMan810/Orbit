@@ -9,7 +9,7 @@ import { openDb, type Db } from '../db/index.ts';
 import { loadModules } from '../modules/registry.ts';
 import { getSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
-import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, peripheryCommand, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
+import { ControllerRefusal, finalizeUpgrade, FREE_SPACE, listHostImages, planController, removeOldImages, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, peripheryCommand, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
 import { loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { applyLock } from '../apply/apply.ts';
 import { startUpdate } from './module-update.ts';
@@ -49,13 +49,87 @@ beforeEach(() => {
   version = '2.3.4';
   servers = [{ name: 'main', info: { state: 'Ok', version: '2.3.4' } }];
   // проверка «юнит активен» (systemctl is-active) по умолчанию отвечает «не активен» (код 3)
-  terminal = vi.fn(async (_s: string, cmd: string) => ({ lines: [] as string[], exitCode: decode(cmd) === 'systemctl is-active --quiet orbit-upgrade' ? 3 : 0 }));
+  terminal = vi.fn(async (_s: string, cmd: string) => ({ lines: decode(cmd).includes('ORBIT_FREE_KB') ? ['ORBIT_FREE_KB=20000000'] : [] as string[], exitCode: decode(cmd) === 'systemctl is-active --quiet orbit-upgrade' ? 3 : 0 }));
   const t = { ...emptyTopology(['198.51.100.7']), servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller'] }, { id: 'n2', address: '203.0.113.12', roles: [] }, { id: 'n3', address: '203.0.113.13', roles: [] }, { id: 'n4', address: '203.0.113.14', roles: [] }] };
   db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const code = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => (e as ControllerRefusal).code);
+
+describe('место на диске', () => {
+  it.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0)('скрипт берёт наименьшее из каталогов; df не ответил: строки нет', () => {
+    const run = (df: string) => spawnSync('bash', ['-s'], { input: `docker() { echo /var; }; [() { return 0; }; df() { echo Filesystem; ${df}; }\n${FREE_SPACE}`, encoding: 'utf8' }).stdout.trim();
+    expect(run('case "$2" in /opt/orbit) echo "/dev/b 1 1 5000 1% /opt" ;; *) echo "/dev/a 1 1 70000 1% /" ;; esac')).toBe('ORBIT_FREE_KB=5000');
+    expect(run('return 1')).toBe('');
+  });
+  const free = (lines: string[]) => terminal.mockImplementation(async () => ({ lines, exitCode: 0 }));
+  it('мало места: отказ до скачивания; ответа нет: предупреждение в плане, а не «всё хорошо»', async () => {
+    free(['ORBIT_FREE_KB=1048576']);
+    await expect(planController(deps(), { komodo_tag: '2.4.0' })).rejects.toMatchObject({ code: 'no_space', message: expect.stringContaining('свободно 1.0 ГБ') as string });
+    expect(terminal).toHaveBeenCalledTimes(1);
+    free([]);
+    expect((await planController(deps(), { komodo_tag: '2.4.0' })).steps.map((s) => s.id)).toContain('disk');
+    free(['ORBIT_FREE_KB=3145728']);
+    expect((await planController(deps(), { komodo_tag: '2.4.0' })).steps.map((s) => s.id)).not.toContain('disk');
+  });
+});
+
+describe('образы Orbit на диске', () => {
+  const REPO = 'ghcr.io/royman810/orbit';
+  const img = (x: string, day: number, o: object = {}) => `ORBIT_IMG=${JSON.stringify({ id: D(x), created: `2026-12-0${day}T00:00:00Z`, size: 100, tags: [], digests: [`${REPO}@${D(x)}`], labels: { 'org.opencontainers.image.version': `1.${day}.0` }, ...o })}`;
+  const RUN = `ORBIT_RUNNING=${REPO}:1.4.0@${D('d')} ${D('d')}`;
+  const host = [RUN, img('a', 1, { tags: ['orbit:x', `${REPO}:1.1.0`] }), img('b', 2), img('c', 3), img('d', 4), img('e', 5), img('f', 1, { tags: ['ghcr.io/royman810/orbit-probe:1'], digests: [], labels: null })];
+  /** Успешные обновления Orbit в журнале, от старого к новому. */
+  const ran = (...ids: string[]) => ids.forEach((x) => db.prepare("INSERT INTO procedures (kind, status, started_at, author, details) VALUES ('controller.update', 'succeeded', 'x', 'a', ?)").run(JSON.stringify({ plan: { komodo: null, orbit: { image_id: D(x) } } })));
+  const keeps = async () => Object.fromEntries((await listHostImages(deps())).map((i) => [i.version, i.keep]));
+  const scripts = () => terminal.mock.calls.map((c) => decode((c as [string, string])[1]));
+  const reply = (lines: string[], removed: string[] = []) => terminal.mockImplementation(async (_s: string, cmd: string) => ({ lines: decode(cmd).includes('docker rmi') ? removed : lines, exitCode: 0 }));
+
+  it('работающий, предыдущий и более новый остаются, чужие образы не показываются', async () => {
+    ran('c', 'd');
+    reply(host);
+    expect(await keeps()).toEqual({ '1.5.0': 'newer', '1.4.0': 'running', '1.3.0': 'previous', '1.2.0': null, '1.1.0': null });
+  });
+  it('предыдущий тот, что работал, а не последний по дате: 1.3.0 только скачан планом', async () => {
+    ran('b', 'd');
+    reply(host);
+    expect(await keeps()).toMatchObject({ '1.3.0': null, '1.2.0': 'previous', '1.1.0': null });
+  });
+  it('предыдущий неизвестен (одно обновление, образ сменён в обход Orbit, образа нет на диске): ничего не удаляется', async () => {
+    reply(host);
+    expect(Object.values(await keeps())).not.toContain(null);
+    ran('d');
+    expect(Object.values(await keeps())).not.toContain(null);
+    ran('c');
+    expect(Object.values(await keeps())).not.toContain(null);
+    ran('9', 'd');
+    expect(Object.values(await keeps())).not.toContain(null);
+    expect(await code(removeOldImages(deps(), [D('a')], 'admin'))).toBe('nothing');
+  });
+  it('вывод оборван: исход неизвестен, а не «остались»; удалённое записано в журнал', async () => {
+    ran('c', 'd');
+    terminal.mockImplementation(async (_s: string, cmd: string) => (decode(cmd).includes('docker rmi') ? { lines: [`ORBIT_REMOVED=${D('a')}`], exitCode: null } : { lines: host, exitCode: 0 }));
+    expect(await code(removeOldImages(deps(), [D('a'), D('b')], 'admin'))).toBe('outcome_unknown');
+    expect((db.prepare('SELECT summary FROM revisions').all() as { summary: string }[]).map((r) => r.summary).join()).toContain('удалены старые образы Orbit (1)');
+  });
+  it('удаляются только старые, даже если передан id работающего; занятый образ в left', async () => {
+    ran('c', 'd');
+    reply(host, [`ORBIT_REMOVED=${D('a')}`]);
+    const r = await removeOldImages(deps(), ['a', 'b', 'c', 'd', 'e', 'f'].map(D), 'admin');
+    expect(r).toEqual({ removed: ['orbit:x'], left: [`${REPO}@${D('b')}`] });
+    const script = scripts().at(-1)!;
+    expect(script).toContain("docker rmi 'orbit:x'");
+    for (const x of ['c', 'd', 'e', 'f']) expect(script).not.toContain(D(x));
+  });
+  it('работающий образ не определён или удалять нечего: отказ, docker rmi не запускается', async () => {
+    reply(host.slice(1));
+    expect(await code(removeOldImages(deps(), [D('a')], 'admin'))).toBe('images_unknown');
+    reply(host);
+    expect(await code(removeOldImages(deps(), [D('d')], 'admin'))).toBe('nothing');
+    expect(scripts().join()).not.toContain('docker rmi');
+  });
+});
 
 describe('план', () => {
   it('отказы: ничего не выбрано, та же версия, непроверенная, нет образа', async () => {
@@ -113,6 +187,7 @@ describe('запуск', () => {
   it('без копии контроллера юнит не запускается, окно закрыто, процедура failed, уведомление ушло', async () => {
     const d = deps({ backup: async () => ({ ok: false, error: 'нет места' }) });
     const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    terminal.mockClear();
     const { id, done } = startControllerUpdate(d, plan, 'admin');
     await done;
     expect(proc(id)).toMatchObject({ status: 'failed' });
@@ -127,6 +202,7 @@ describe('запуск', () => {
   it('с копией: файлы скрипта, постоянный юнит systemd, окно открыто, процедура идёт; повторный запуск отказан', async () => {
     const d = deps();
     const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
+    terminal.mockClear();
     const { id, done } = startControllerUpdate(d, plan, 'admin');
     expect(await code((async () => startControllerUpdate(d, plan, 'admin'))())).toBe('busy');
     await done;
@@ -164,6 +240,7 @@ describe('запуск', () => {
     const plan = await planController(d, { komodo_tag: '2.3.5', confirm_unverified: true });
     mkdirSync(join(dir, 'upgrade'));
     writeFileSync(join(dir, 'upgrade/marker'), 'x');
+    terminal.mockClear();
     const { id, done } = startControllerUpdate(d, plan, 'admin');
     await done;
     expect(existsSync(join(dir, 'upgrade/marker'))).toBe(true);

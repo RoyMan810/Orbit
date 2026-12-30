@@ -254,6 +254,21 @@ describe('collect и параметры скрипта', () => {
     expect(() => readScript(evil, salt)).toThrow('недопустимое');
   });
 
+  it('база для копии: с которой работает приложение, а не POSTGRES_DB', async () => {
+    const specs = panel();
+    specs[0].env!.DATABASE_URL = 'panel_db';
+    const [role] = project(await analyze(registry, 'main', output(specs)), 'remnawave').roles;
+    expect(role.data.database).toMatchObject({ database: 'panel_db', user: 'postgres' });
+    expect(role.differences.join()).toContain('приложение работает с базой panel_db');
+    specs[0].env!.DATABASE_URL = '?';
+    const [vague] = project(await analyze(registry, 'main', output(specs)), 'remnawave').roles;
+    expect(vague.data.database!.database).toBe('postgres');
+    expect(vague.differences.join()).toContain('не разобрано');
+    const [same] = project(await analyze(registry, 'main', output(panel())), 'remnawave').roles;
+    expect(same.data.database!.database).toBe('postgres');
+    expect(same.differences.join()).not.toContain('работает с базой');
+  });
+
   it('образ: docker.io, library, тег и порт реестра', () => {
     expect(imageRef('docker.io/library/postgres:18')).toEqual({ repo: 'postgres', tag: '18', pinned: false });
     expect(imageRef('reg:5000/a/b@sha256:1')).toEqual({ repo: 'reg:5000/a/b', tag: '', pinned: true });

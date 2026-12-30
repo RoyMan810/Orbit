@@ -155,6 +155,8 @@ export interface DetectRole {
   sources?: string[];
   /** Переменная env контейнера с версией; должна быть в public_env. */
   version_env?: string;
+  /** Откуда приложение берёт базу: первая непустая переменная контейнера. Из адреса postgres:// на сервере читается только имя базы. */
+  database_env?: string[];
   companions?: { images: string[]; kind: 'postgres' | 'other'; required: boolean }[];
   /** Каталоги данных: имя из backup.files роли -> куда каталог смонтирован в главном контейнере. */
   paths?: Record<string, string>;

@@ -1,6 +1,6 @@
 # Чтение сервера для принятия: только чтение, на диск ничего не пишет. Секции с маркерами, в конце `### orbit:end`.
-# Ядро добавляет перед скриптом SALT, PUBLIC_ENV и STATIC_FILES (discover.ts). Разбор: inventory.ts.
-# Значения секретов не выводятся: env контейнеров только по именам из PUBLIC_ENV, .env и compose только хешами с солью,
+# Ядро добавляет перед скриптом SALT, PUBLIC_ENV, DATABASE_ENV и STATIC_FILES (discover.ts). Разбор: inventory.ts.
+# Значения секретов не выводятся: env контейнеров только по именам из PUBLIC_ENV, из адресов postgres:// в DATABASE_ENV только имя базы, .env и compose только хешами с солью,
 # из конфигурации nginx и Caddy только разрешённые директивы, адреса назначения без путей.
 export LC_ALL=C LANGUAGE=C GIT_OPTIONAL_LOCKS=0
 set -o pipefail
@@ -32,11 +32,19 @@ for c in $ids; do
   docker inspect -f '"name":{{json .Name}},"image":{{json .Config.Image}},"image_id":{{json .Image}},"created":{{json .Created}},"started":{{json .State.StartedAt}},"status":{{json .State.Status}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}},"restarts":{{.RestartCount}},"network_mode":{{json .HostConfig.NetworkMode}},"ports":{{if .NetworkSettings.Ports}}{{json .NetworkSettings.Ports}}{{else}}{{json .HostConfig.PortBindings}}{{end}},"mounts":[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{"type":{{json $m.Type}},"name":{{json $m.Name}},"source":{{json $m.Source}},"destination":{{json $m.Destination}},"rw":{{json $m.RW}}}{{end}}],"project":{{json (index .Config.Labels "com.docker.compose.project")}},"service":{{json (index .Config.Labels "com.docker.compose.service")}},"files":{{json (index .Config.Labels "com.docker.compose.project.config_files")}},"dir":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},"version_label":{{json (index .Config.Labels "org.opencontainers.image.version")}},"source_label":{{json (index .Config.Labels "org.opencontainers.image.source")}}}' "$c" || fail 'docker inspect'
 done
 
+# Имя базы из postgres://…@хост/имя. Адрес не по форме (незакодированные / ? @ в пароле) не выводится: в «имя» попал бы кусок пароля.
+urlre='^postgres(ql)?([+][a-z0-9]+)?://[^/@?]*@[^/@?]+/([A-Za-z0-9_-]+)([?][^@]*)?$'
 s env
 for c in $ids; do
   docker inspect -f '{{range .Config.Env}}{{.}}{{"\x00"}}{{end}}' "$c" | while IFS= read -r -d '' kv; do
     name=${kv%%=*}
     val=${kv#*=}
+    if [[ " $DATABASE_ENV " == *" $name "* && $val =~ $urlre ]]; then
+      printf '%s\t%s\t%s\n' "$c" "$name" "${BASH_REMATCH[3]}"
+      continue
+    fi
+    # адрес есть, имя не разобрано: само значение не выводится, только знак
+    if [[ " $DATABASE_ENV " == *" $name "* && ${val,,} == *postgres*://* ]]; then printf '%s\t%s\t?\n' "$c" "$name"; continue; fi
     case " $PUBLIC_ENV " in *" $name "*) ;; *) continue ;; esac
     case $val in *$'\n'* | *$'\t'*) continue ;; esac
     printf '%s\t%s\t%s\n' "$c" "$name" "$val"

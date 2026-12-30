@@ -79,7 +79,7 @@
 
 ## Обнаружение существующей установки
 
-Признаки лежат в `detect` манифеста, разбор в `hooks/discover.ts`. Бот узнаётся по образу `ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot` или, если собран на сервере, по метке `org.opencontainers.image.source`. Читаются значения только `POSTGRES_USER`, `POSTGRES_DB`.
+Признаки лежат в `detect` манифеста, разбор в `hooks/discover.ts`. Бот узнаётся по образу `ghcr.io/bedolaga-dev/remnawave-bedolaga-telegram-bot` или, если собран на сервере, по метке `org.opencontainers.image.source`. Читаются значения только `POSTGRES_USER`, `POSTGRES_DB`, а из `DATABASE_URL` только имя базы (с неё снимаются копии).
 
 - «Частично»: в проекте бота нет PostgreSQL, их несколько, данные БД не на именованном томе, `/app/data` не смонтирован с хоста или в проекте несколько ролей.
 - Кабинет в контейнере узнаётся только по опубликованному образу: собранный на сервере метки не имеет и остаётся «не распознано».

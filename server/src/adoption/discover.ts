@@ -58,8 +58,9 @@ export function readScript(registry: ModuleRegistry, salt: string): string {
   };
   if (!/^[A-Za-z0-9]{16,128}$/.test(salt)) throw new Error('соль должна быть строкой из 16–128 букв и цифр');
   const env = list(specs.flatMap((d) => d.public_env ?? []), /^[A-Z_][A-Z0-9_]*$/);
+  const urls = list(specs.flatMap((d) => Object.values(d.roles).flatMap((r) => r.database_env ?? [])), /^[A-Z_][A-Z0-9_]*$/);
   const files = list(specs.flatMap((d) => Object.values(d.roles).flatMap((r) => r.static_files ?? [])), /^(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9._/-]*$/);
-  return `SALT='${salt}'\nPUBLIC_ENV=${env}\nSTATIC_FILES=${files}\n${readFileSync(join(import.meta.dirname, 'read.sh'), 'utf8')}`;
+  return `SALT='${salt}'\nPUBLIC_ENV=${env}\nDATABASE_ENV=${urls}\nSTATIC_FILES=${files}\n${readFileSync(join(import.meta.dirname, 'read.sh'), 'utf8')}`;
 }
 
 function relative(dir: string, file: string): string {

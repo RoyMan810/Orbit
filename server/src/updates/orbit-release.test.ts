@@ -70,11 +70,13 @@ esac
 exit 0
 `;
 let stubEnv: Record<string, string>;
+let freeKb = 20_000_000;
 const decode = (cmd: string) => Buffer.from(/echo ([A-Za-z0-9+/=]+) \|/.exec(cmd)?.[1] ?? '', 'base64').toString();
 const terminal = vi.fn(async (_s: string, cmd: string) => {
   const script = decode(cmd);
   scripts.push(script);
   if (script === 'systemctl is-active --quiet orbit-upgrade') return { lines: [] as string[], exitCode: 3 };
+  if (script.includes('ORBIT_FREE_KB')) return { lines: [`ORBIT_FREE_KB=${freeKb}`, ...(existsSync(join(dir, 'pulled')) ? ['ORBIT_LOADED_IMAGE'] : [])], exitCode: 0 };
   // юнит и проверка работающего контейнера не выполняются
   if (!/^(R=|\[ -f \/opt|docker (rmi|tag) )/.test(script)) return { lines: [], exitCode: 0 };
   const compose = posix(join(dir, 'compose.yaml'));
@@ -341,6 +343,20 @@ const imageTar = (tag: string, ociName?: string) => {
     expect(launch).toContain(`docker create '${ID}'`);
     expect(launch).toContain('docker cp "$C:/app/server/src/updates/controller-upgrade.sh" /opt/orbit/orbit/data/upgrade/controller-upgrade.sh');
     expect(launch.indexOf('docker cp')).toBeLessThan(launch.indexOf('systemctl start'));
+  });
+  it('место: 2 ГБ мало для скачивания, но хватает, когда образ уже скачан планом', async () => {
+    const d = await ready();
+    try {
+      freeKb = 2 * 1024 ** 2;
+      expect(await code(planController(d, { orbit_release: '1.1.0' }))).toBe('no_space');
+      expect(existsSync(join(dir, 'pulled'))).toBe(false);
+      freeKb = 4 * 1024 ** 2;
+      const { hash } = await planController(d, { orbit_release: '1.1.0' });
+      freeKb = 2 * 1024 ** 2;
+      expect((await planController(d, { orbit_release: '1.1.0' })).hash).toBe(hash);
+    } finally {
+      freeKb = 20_000_000;
+    }
   });
   it('сбой скачивания: отказ после повторов, ничего не менялось', async () => {
     stubEnv.STUB_PULL_FAIL = '1';

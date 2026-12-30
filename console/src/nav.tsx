@@ -7,6 +7,11 @@ import c from './nav.module.css';
 // SPA-навигация без роутера: путь берётся из location, смена идёт через pushState.
 const dirty = new Set<string>();
 let keyShown = false;
+/** Номер открытой записи истории (лежит в history.state): по нему видно, куда и на сколько шагов ушёл браузер. */
+let index = 0;
+/** Идёт вопрос об уходе «назад» или «вперёд»: повторное нажатие второго окна не открывает. */
+let asking = false;
+const indexNow = (): number | undefined => (history.state as { index?: number } | null)?.index;
 
 /** Формы сообщают о несохранённых изменениях; их видит и navigate, и beforeunload. */
 export function setDirty(v: boolean, form = 'draft'): void {
@@ -41,7 +46,7 @@ export function navigate(href: string, force = false): void {
   void mayLeave(force).then((ok) => {
     if (!ok) return;
     dirty.clear();
-    history.pushState(null, '', href);
+    history.pushState({ index: ++index }, '', href);
     dispatchEvent(new PopStateEvent('popstate'));
   });
 }
@@ -60,12 +65,45 @@ export function useUnloadWarning(): void {
   }, []);
 }
 
-/** shortcut: кнопка «назад» браузера идёт без подтверждения; только pathname без query. */
+/** Только pathname без query. «Назад» и «вперёд» браузера при несохранённом вводе возвращаются на место и спрашивают. */
 export function usePath(): string {
   const [path, setPath] = useState(location.pathname);
   useUnloadWarning();
   useEffect(() => {
-    const on = () => setPath(location.pathname);
+    index = indexNow() ?? 0;
+    history.replaceState({ index }, '');
+    // переходы, которые сделали мы сами: undo возвращает на место, leave уводит после согласия
+    let own: 'undo' | 'leave' | null = null;
+    let shown = location.pathname;
+    const show = () => { shown = location.pathname; setPath(shown); };
+    const on = () => {
+      // новая запись от ссылки на якорь (#telegram): номер ей даём сами, экран тот же
+      if (indexNow() === undefined) {
+        history.replaceState({ index: ++index }, '');
+        show();
+        return;
+      }
+      const to = indexNow()!;
+      const by = to - index;
+      if (own === 'undo') { own = null; return; }
+      if (own === null && by !== 0 && location.pathname !== shown && hasUnsaved()) {
+        own = 'undo';
+        history.go(-by); // popstate отменить нельзя: переход уже случился
+        if (asking) return;
+        asking = true;
+        void mayLeave().then((ok) => {
+          asking = false;
+          if (!ok) return;
+          dirty.clear();
+          own = 'leave';
+          history.go(by);
+        });
+        return;
+      }
+      own = null;
+      index = to;
+      show();
+    };
     addEventListener('popstate', on);
     return () => removeEventListener('popstate', on);
   }, []);

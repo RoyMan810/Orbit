@@ -41,6 +41,7 @@ import { createExport } from './export/service.ts';
 import { registerExport } from './export/routes.ts';
 import { registerSecrets } from './secrets/routes.ts';
 import { registerImport } from './import/routes.ts';
+import { applyLock } from './apply/apply.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
 
 // версия релиза живёт только в корневом package.json (в образе он лежит в /app)
@@ -124,7 +125,7 @@ export async function buildApp(
   await registerSetup(app, config, db, wizard, registry);
 
   app.get('/api/health', async () => ({ status: 'ok', version }));
-  app.get('/api/journal', async () => listJournal(db));
+  app.get('/api/journal', async () => ({ ...listJournal(db), applying: applyLock.running }));
   app.get<{ Params: { id: string } }>('/api/procedures/:id', async (request, reply) => {
     const row = db.prepare('SELECT * FROM procedures WHERE id = ?').get(Number(request.params.id));
     return row ?? reply.code(404).send({ error: 'not_found', message: 'Процедура не найдена.' });

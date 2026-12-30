@@ -108,6 +108,7 @@ detect:
       images: [remnawave/backend]
       sources: ["https://github.com/remnawave/backend"]
       version_env: __RW_METADATA_VERSION
+      database_env: [DATABASE_URL]
       companions:
         - {images: [postgres], kind: postgres, required: true}
         - {images: [valkey/valkey, redis], kind: other, required: false}

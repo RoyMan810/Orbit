@@ -125,6 +125,53 @@ test('коды восстановления в мастере не пропад�
   await expect(page.getByText('code-1')).toBeVisible();
 });
 
+test('«назад» и «вперёд» с несохранённым черновиком: вопрос, отказ оставляет ввод, согласие уводит', async ({ page }) => {
+  await login(page);
+  await menu(page, 'План').click();
+  await menu(page, 'Топология').click();
+  const field = page.getByRole('textbox', { name: 'panel', exact: true });
+  await field.fill('back.example.com');
+  const dialog = page.getByRole('dialog');
+
+  await page.goBack();
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/\/topology$/);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(field).toHaveValue('back.example.com');
+
+  await page.goBack();
+  await dialog.getByRole('button').last().click();
+  await expect(page).toHaveURL(/\/plan$/);
+  // без несохранённого вопросов нет, история цела
+  await page.goForward();
+  await expect(page).toHaveURL(/\/topology$/);
+  await expect(field).not.toHaveValue('back.example.com');
+  await expect(dialog).toBeHidden();
+});
+
+test('«назад» на запись с якорем настроек тоже спрашивает и не путает историю', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Настройки').click();
+  await page.locator('a[href="#telegram"]').first().click();
+  await expect(page).toHaveURL(/\/settings#telegram$/);
+  await menu(page, 'Топология').click();
+  const field = page.getByRole('textbox', { name: 'panel', exact: true });
+  await field.fill('anchor.example.com');
+  const dialog = page.getByRole('dialog');
+  await page.goBack();
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/\/topology$/);
+  await page.keyboard.press('Escape');
+  await expect(field).toHaveValue('anchor.example.com');
+  // через якорную запись сразу на две назад: возврат приводит на то же место
+  await page.evaluate(() => history.go(-2));
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/\/topology$/);
+  await dialog.getByRole('button').last().click();
+  await expect(page).toHaveURL(/\/settings$/);
+});
+
 test('форма модуля строится из схемы и проверяет значение', async ({ page }) => {
   await login(page);
   await menu(page, 'Модули').click();

@@ -87,7 +87,7 @@ describe.skipIf(!hasBash)('read.sh с заглушками', { timeout: 60_000 }
       `"name":"/${name}","image":"${image}","image_id":"sha256:img","created":"","started":"","status":"running","health":"","restarts":0,"network_mode":"bridge","ports":{},"mounts":[],"project":"my proj","service":"${name}","files":"${project}/docker-compose.yml","dir":"${project}","version_label":"","source_label":""}\n`;
     put('stub/json/aaa', json('panel', 'remnawave/backend:3'));
     put('stub/json/bbb', json('web', 'nginx:1.30'));
-    put('stub/env/aaa', '__RW_METADATA_VERSION=3.4.11\nDATABASE_URL=postgres://u:container-env-secret' + AT + 'db\nSECRET_KEY=S3CR3Tcompose\n');
+    put('stub/env/aaa', '__RW_METADATA_VERSION=3.4.11\nDATABASE_URL=postgres://u:container-env-secret' + AT + 'db:5432/panel_db?sslcert=/x/container-env-secret\nSECRET_KEY=S3CR3Tcompose\n');
     put('stub/env/bbb', '');
     put('stub/env0/aaa', 'MULTI=a\nPOSTGRES_USER=container-env-secret\0');
     for (const id of ['aaa', 'bbb']) put(`stub/labels/${id}`, `${project}\t${project}/docker-compose.yml\n`);
@@ -139,7 +139,7 @@ describe.skipIf(!hasBash)('read.sh с заглушками', { timeout: 60_000 }
     expect(d.files[`${path}/docker-compose.yml`]).toBe(hash(compose));
     expect(d.files[`${path}/.env`]).toMatch(/^[0-9a-f]{64}$/);
     expect(d.git).toEqual({ describe: 'v5.3.0-4-gabc1234', exact_tag: null, modified: ['docker-compose.yml'] });
-    expect(inv.containers[0].env).toEqual({ __RW_METADATA_VERSION: '3.4.11' });
+    expect(inv.containers[0].env).toEqual({ __RW_METADATA_VERSION: '3.4.11', DATABASE_URL: 'panel_db' });
     expect(inv.containers[0].repo_digests).toEqual(['remnawave/backend@sha256:abc']);
     expect(inv.listeners).toEqual([{ port: 443, address: '0.0.0.0', process: 'nginx', container_id: null }, { port: 80, address: '[::]', process: '', container_id: null }]);
   });
@@ -162,6 +162,15 @@ describe.skipIf(!hasBash)('read.sh с заглушками', { timeout: 60_000 }
       { source: 'bbb', root: '/srv/cabinet', file: 'fonts/TwemojiCountryFlags.woff2' },
       { source: 'bbb', root: '/srv/cabinet', file: 'miniapp/redirect.html' },
     ]);
+  });
+
+  it('адрес базы не по форме не выводится: в имя попал бы кусок пароля', () => {
+    const before = readFileSync(join(dir, 'stub/env/aaa'), 'utf8');
+    for (const url of ['u:pa/container-env-secret', 'u:p?/container-env-secret' + AT + 'h/db', 'u:p' + AT + 'h/container-env-secret' + AT + 'h/db', 'u:p' + AT + 'h/container.env.secret']) {
+      put('stub/env/aaa', `DATABASE_URL=postgresql://${url}\n`);
+      expect(parseInventory(run().stdout).containers[0].env, url).toEqual({ DATABASE_URL: '?' });
+    }
+    put('stub/env/aaa', before);
   });
 
   it('сбой docker: ненулевой код и нет ### orbit:end', () => {

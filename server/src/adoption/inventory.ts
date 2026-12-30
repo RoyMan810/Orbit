@@ -19,7 +19,7 @@ export interface Container {
   version_label: string;
   source_label: string;
   repo_digests: string[];
-  /** Только имена из detect.public_env модулей. */
+  /** Имена из detect.public_env модулей; у адреса базы из database_env здесь только её имя, «?»: не разобрано. */
   env: Record<string, string>;
 }
 export interface ProjectDir {
