@@ -6,7 +6,7 @@ import { imageRef } from '../adoption/match.ts';
 import { adoptedStacks, OVERRIDE, readAdoptedPins } from '../adoption/stacks.ts';
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
-import { applyLock, runApply } from '../apply/apply.ts';
+import { runApply } from '../apply/apply.ts';
 import { isMasked, readRoleSecrets } from '../monitoring/role-secrets.ts';
 import type { Db } from '../db/index.ts';
 import type { RunOptions } from '../hooks/runner.ts';
@@ -19,7 +19,7 @@ import { missingDataWarnings, placedRoles, variableName } from '../render/contex
 import { renderTopology, type ImagePin } from '../render/render.ts';
 import { type Topology, isAdopted } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { isUpgrading } from './controller.ts';
+import { changing } from '../busy.ts';
 import { currentOf, effectiveVersions, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
 import { fetchDigest, isOlder, isVerified } from './versions.ts';
 import { msg, shellQuote as q } from '../util.ts';
@@ -263,8 +263,8 @@ export const anyUpdating = () => running.size > 0;
 /** Занимает модуль на время процедуры, которая деплоит его стеки. Возвращает освобождение; бросает UpdateRefusal, если занято. */
 export function claimModule(db: Db, module: string): () => void {
   if (running.has(module)) throw new UpdateRefusal('busy', `Модуль ${module} уже обновляется.`);
-  if (applyLock.running) throw new UpdateRefusal('busy', 'Идёт применение черновика: обновление можно начать после него.');
-  if (isUpgrading(db)) throw new UpdateRefusal('busy', 'Идёт обновление контроллера: модули обновляются после него.');
+  const why = changing(db, 'module');
+  if (why) throw new UpdateRefusal('busy', `Идёт ${why}: обновление модуля можно начать после.`);
   running.add(module);
   return () => void running.delete(module);
 }
