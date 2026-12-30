@@ -26,7 +26,7 @@
 
 - Порт 80 слушается только при `acme_http01`: `/.well-known/acme-challenge/` из webroot, остальное `return 444`.
 - Default_server на 443: `ssl_reject_handshake on` (nginx 1.19.4+): рукопожатие отклоняется без сертификата и без раскрытия сервисов; `return 444` потребовал бы сертификат-заглушку.
-- Сайты с `restricted` (Komodo, `admin_only`, при заданном списке адресов и Orbit): `allow <адрес>; deny all;`. Сайт Komodo (`kind: ws` с `allow`) дополнительно: `allow 127.0.0.1; ::1` (обращения Orbit) и `location /ws/periphery { allow all; }` (агенты с любых адресов).
+- Сайты с `restricted` (Komodo, `admin_only`, при заданном списке адресов и Orbit): `allow <адрес>; deny all;`. Сайт Komodo (`kind: ws` с `allow`) дополнительно: `allow 127.0.0.1; ::1` (обращения Orbit) и `location /ws/periphery { allow all; }` (агенты с любых адресов). На сайте Orbit тот же путь отдан точным `location = /ws/periphery` (`expose.open_ports` роли `controller`), поэтому отдельный домен Komodo необязателен.
 - Дополнительная конфигурация домена (`extra_config`) вставляется в конец его server-блока (кроме сайтов контроллера); проверяется общим `nginx -t`.
 - IPv6: `listen [::]` при `ipv6: true` (по умолчанию); установщик передаёт `ipv6: false` на хосте без IPv6 (`/proc/net/if_inet6`), иначе nginx не стартует.
 
