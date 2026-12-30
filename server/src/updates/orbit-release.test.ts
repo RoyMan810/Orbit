@@ -90,7 +90,7 @@ const deps = (over: Partial<ControllerDeps> = {}): ControllerDeps => ({
   client: { executeTerminal: terminal } as never, backup: async () => ({ ok: true, backupId: 5 }), ...over,
 });
 const apply = (roles: string[], ingress?: string) => db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')")
-  .run(JSON.stringify({ ...emptyTopology(['198.51.100.7']), servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller', ...roles], ingress }] }));
+  .run(JSON.stringify({ ...emptyTopology(['198.51.100.7']), modules: { backup: {} }, servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller', ...roles], ingress }] }));
 const code = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => (e as ControllerRefusal).code);
 
 beforeEach(() => {
@@ -101,10 +101,12 @@ beforeEach(() => {
   writeFileSync(join(stubs, 'docker'), DOCKER);
   chmodSync(join(stubs, 'docker'), 0o755);
   writeFileSync(join(dir, 'compose.yaml'), 'x');
-  stubEnv = { STUB_TAG: 'orbit:1.1.0', STUB_DIR: posix(dir), STUB_LOG: posix(join(dir, 'docker.log')), STUB_ID: ID, STUB_VERSION: '1.1.0', STUB_MODULES: 'remnawave ingress-nginx' };
+  stubEnv = { STUB_TAG: 'orbit:1.1.0', STUB_DIR: posix(dir), STUB_LOG: posix(join(dir, 'docker.log')), STUB_ID: ID, STUB_VERSION: '1.1.0', STUB_MODULES: 'remnawave ingress-nginx backup' };
   scripts = [];
   terminal.mockClear();
   apply(['panel', 'ingress'], 'nginx');
+  setSetting(db, 'backup.age_public', 'age1main');
+  setSetting(db, 'backup.age_service_public', 'age1service');
 });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -310,7 +312,7 @@ const imageTar = (tag: string, ociName?: string) => {
     expect(dockerLog()).not.toMatch(/^(run|create)/m);
   });
   it('в образе нет модуля, роль которого стоит: отказ (и для ingress)', async () => {
-    stubEnv.STUB_MODULES = 'remnawave';
+    stubEnv.STUB_MODULES = 'remnawave backup';
     const img = await upload(signedDeps(), gz);
     await expect(planController(deps(), { orbit_image: img.id })).rejects.toThrow(/ingress-nginx/);
   });

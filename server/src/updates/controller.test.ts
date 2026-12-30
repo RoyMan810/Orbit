@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
 import { loadModules } from '../modules/registry.ts';
-import { getSetting } from '../setup/index.ts';
+import { getSetting, setSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
 import { ControllerRefusal, finalizeUpgrade, FREE_SPACE, listHostImages, planController, removeOldImages, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, peripheryCommand, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
 import { loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
@@ -50,8 +50,10 @@ beforeEach(() => {
   servers = [{ name: 'main', info: { state: 'Ok', version: '2.3.4' } }];
   // проверка «юнит активен» (systemctl is-active) по умолчанию отвечает «не активен» (код 3)
   terminal = vi.fn(async (_s: string, cmd: string) => ({ lines: decode(cmd).includes('ORBIT_FREE_KB') ? ['ORBIT_FREE_KB=20000000'] : [] as string[], exitCode: decode(cmd) === 'systemctl is-active --quiet orbit-upgrade' ? 3 : 0 }));
-  const t = { ...emptyTopology(['198.51.100.7']), servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller'] }, { id: 'n2', address: '203.0.113.12', roles: [] }, { id: 'n3', address: '203.0.113.13', roles: [] }, { id: 'n4', address: '203.0.113.14', roles: [] }] };
+  const t = { ...emptyTopology(['198.51.100.7']), modules: { backup: {} }, servers: [{ id: 'main', address: '203.0.113.11', roles: ['controller'] }, { id: 'n2', address: '203.0.113.12', roles: [] }, { id: 'n3', address: '203.0.113.13', roles: [] }, { id: 'n4', address: '203.0.113.14', roles: [] }] };
   db.prepare("INSERT OR REPLACE INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify(t));
+  setSetting(db, 'backup.age_public', 'age1main');
+  setSetting(db, 'backup.age_service_public', 'age1service');
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -180,6 +182,16 @@ describe('план', () => {
   it('Komodo недоступен: версия Core неизвестна, план не строится', async () => {
     const d = deps({ client: { ...deps().client, getVersion: async () => { throw new Error('down'); } } as never });
     expect(await code(planController(d, { komodo_tag: '2.3.5', confirm_unverified: true }))).toBe('komodo_unavailable');
+  });
+});
+
+describe('копия перед обновлением', () => {
+  it('нет ключа или роли backup на контроллере: отказ уже в плане, на сервер ничего не идёт', async () => {
+    db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
+    expect(await code(planController(deps(), { komodo_tag: '2.4.0' }))).toBe('no_backup_key');
+    db.prepare("UPDATE drafts SET body = json_set(body, '$.modules', json('{}')) WHERE id = 'applied'").run();
+    await expect(planController(deps(), { komodo_tag: '2.4.0' })).rejects.toMatchObject({ code: 'no_backup_role', message: expect.stringContaining('«Модули»') as string });
+    expect(terminal).not.toHaveBeenCalled();
   });
 });
 
