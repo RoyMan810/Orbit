@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -7,6 +8,7 @@ const dir = import.meta.dirname;
 const templates = join(dir, 'templates');
 const read = (name: string) => readFileSync(join(templates, name), 'utf8');
 const hasBash = spawnSync('bash', ['--version']).status === 0;
+const hasOpenssl = spawnSync('bash', ['-c', 'openssl version']).status === 0;
 
 describe('installer', () => {
   it('nftables отклоняется с любым суффиксом драйвера', () => {
@@ -34,6 +36,25 @@ describe('installer', () => {
     expect(askDomains('Orbit.Example.COM', 'Komodo.Example.com').stdout).toBe('orbit.example.com komodo.example.com\n');
     // различающиеся только регистром домены совпадают
     expect(askDomains('A.example.com', 'a.example.com').status).not.toBe(0);
+  });
+
+  it.skipIf(!hasBash || !hasOpenssl)('свой сертификат: чужой домен и чужой ключ отклоняются до установки', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'orbit-cert-'));
+    try {
+      const pair = (name: string, san: string) => execFileSync('bash', ['-c', `openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=t -addext "subjectAltName=$1" -keyout $2.key -out $2.pem`, 'sh', san, name],
+        { cwd: tmp, stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
+      pair('good', 'DNS:*.example.com');
+      pair('foreign', 'DNS:orbit.example.com,DNS:komodo.other.com');
+      const fn = /^check_cert\(\) \{[\s\S]*?\n\}$/m.exec(readFileSync(join(dir, 'install.sh'), 'utf8'))?.[0];
+      const check = (cert: string, key: string) => spawnSync('bash', ['-s'], { cwd: tmp, encoding: 'utf8', input:
+        `set -euo pipefail\ndie() { echo "$*"; exit 1; }\nTLS_CERT=${cert} TLS_KEY=${key} ORBIT_DOMAIN=orbit.example.com KOMODO_DOMAIN=komodo.example.com\n${fn}\ncheck_cert\necho ok` }).stdout.trim();
+      expect(check('good.pem', 'good.key')).toBe('ok');
+      expect(check('foreign.pem', 'foreign.key')).toContain('komodo.example.com');
+      expect(check('good.pem', 'foreign.key')).toContain('ключ не подходит');
+      expect(check('good.key', 'good.key')).toContain('не сертификат');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it('UFW включён без правила для 443: подсказка перед ссылкой на мастер, правила не меняются', () => {

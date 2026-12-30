@@ -1,5 +1,5 @@
 // Сборка файлов релиза, get.sh и install.sh: заглушки curl, docker и других команд в PATH, настоящий openssl с временными ключами.
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -196,7 +196,9 @@ describe.skipIf(!hasTools)('install.sh: образы и compose Orbit', { timeou
     put(join(dir, 'i/install.sh'), sh);
     cpSync(join(ROOT, 'installer/templates'), join(dir, 'i/templates'), { recursive: true });
     put(join(dir, 'os-release'), 'ID=ubuntu\nVERSION_ID=24.04\n');
-    put(join(dir, 'cert.pem'), 'x');
+    // ключ и сертификат одним файлом: установщик проверяет домены и пару
+    execFileSync('bash', ['-c', 'openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj /CN=t -addext "subjectAltName=DNS:o.example.com,DNS:k.example.com" -keyout key2.pem -out crt.pem && cat crt.pem key2.pem > cert.pem'],
+      { cwd: dir, stdio: 'ignore', env: { ...process.env, MSYS_NO_PATHCONV: '1' } });
     stub('docker', DOCKER);
     stub('id', 'echo 0');
     stub('dpkg', 'echo amd64');

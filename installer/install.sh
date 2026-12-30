@@ -150,6 +150,16 @@ render() { # render шаблон -> stdout; все @@KEY@@ должны быть
 
 dc() { docker compose -p orbit -f "$ROOT/orbit/compose.yaml" "$@"; }
 
+# Свой сертификат: покрывает оба домена, ключ от него. Код выхода -checkhost зависит от версии openssl, поэтому разбирается текст
+check_cert() {
+  local d pub
+  pub=$(openssl x509 -noout -pubkey -in "$TLS_CERT" 2>/dev/null) || die "--tls-cert: не сертификат PEM: $TLS_CERT"
+  for d in "$ORBIT_DOMAIN" "$KOMODO_DOMAIN"; do
+    [[ "$(openssl x509 -noout -checkhost "$d" -in "$TLS_CERT" 2>/dev/null || true)" == *"does match"* ]] || die "сертификат $TLS_CERT не подходит домену $d"
+  done
+  [ "$pub" = "$(openssl pkey -pubout -passin pass: -in "$TLS_KEY" 2>/dev/null || true)" ] || die "ключ не подходит к сертификату или защищён паролем: $TLS_KEY"
+}
+
 print_snippet() {
   VARS[SSL_CERT]=/path/to/fullchain.pem
   VARS[SSL_KEY]=/path/to/privkey.pem
@@ -249,6 +259,7 @@ if [ "$OWN_INGRESS" = 1 ] && [ -z "$INSTALLED" ]; then
   fi
   if [ "$CERT_MODE" = custom ]; then
     [ -r "$TLS_CERT" ] && [ -r "$TLS_KEY" ] || die "не читаются файлы сертификата или ключа"
+    check_cert
   fi
 fi
 if [ -n "$TLS_CA" ]; then
