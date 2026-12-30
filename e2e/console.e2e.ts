@@ -136,6 +136,22 @@ test('форма модуля строится из схемы и проверя
   await expect(module.getByText('Не меньше 1')).toBeVisible();
 });
 
+test('варианты полей пришли после ввода: ошибка значения не пропадает', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Модули').click();
+  const held = gate();
+  await page.route('**/api/modules/*/options*', async (route) => { await held.promise; await route.continue(); });
+  const module = page.getByRole('group', { name: /^test-dummy/ });
+  await module.getByRole('checkbox', { name: 'Включён' }).check();
+  await module.getByRole('textbox', { name: 'replicas' }).fill('0');
+  await expect(module.getByText('Не меньше 1')).toBeVisible();
+  const answered = page.waitForResponse('**/api/modules/*/options*');
+  held.resolve();
+  await (await answered).finished();
+  await page.waitForTimeout(300); // форма успевает принять новую схему
+  await expect(module.getByText('Не меньше 1')).toBeVisible();
+});
+
 test('экраны меню открываются без ошибок в консоли браузера', async ({ page }) => {
   await login(page);
   const errors: string[] = [];

@@ -70,6 +70,10 @@ describe('разбор файлов', () => {
       expect(() => parseYaml(bad, 'f.yaml')).not.toThrow(/secretvalue/);
     }
   });
+  it('прежний экспорт с notifications.panel_notifications принимается, поле отбрасывается', () => {
+    const t = { ...old(), notifications: { panel_notifications: true } };
+    expect(parseTopologyFile(JSON.stringify(t), registry).notifications).toEqual({});
+  });
   it('значения секретов не сохраняются, неизвестные модуль и роль называются', () => {
     const t = old();
     t.modules.remnawave = { config: { panel_notifications: true, telegram_bot_token: 'PLAIN-SECRET' } };

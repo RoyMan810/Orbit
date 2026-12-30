@@ -352,6 +352,12 @@ describe('проверка снаружи', () => {
       state: state({ docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'a', port: 8082, proto: 'tcp', host_ip: '0.0.0.0' }, { container: 'a', port: 443, proto: 'tcp', host_ip: '::' }, { container: 'b', port: 9000, proto: 'tcp', host_ip: '127.0.0.1' }] } }),
     });
     expect(expectations(f, '203.0.113.12', '10.0.0.9').map((x) => `${x.port}/${x.proto}:${x.expect}`)).toEqual(['443/tcp:open', '2222/tcp:closed', '8082/tcp:closed']);
+    // порт Docker на одном адресе: снаружи проверяется, только если это адрес самого сервера
+    const one = info({ desired: [], state: state({ docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'db', port: 5432, proto: 'tcp', host_ip: '203.0.113.12' }, { container: 'db', port: 5433, proto: 'tcp', host_ip: '10.0.0.5' }] } }) });
+    expect(expectations(one, '203.0.113.12', null).map((x) => x.port)).toEqual([5432]);
+    // контейнер на частном адресе не отменяет службу, которую правило UFW открывает всем на том же порту
+    const both = info({ desired: [{ port: 5433, proto: 'tcp', from: null, tag: 'x' }], close: [{ port: 5433, proto: 'tcp', allow_from: [] }], state: one.state });
+    expect(expectations(both, '203.0.113.12', null).find((x) => x.port === 5433)?.expect).toBe('open');
     // чужой nginx в контейнере: вход сайтов открыт намеренно
     const own = info({ desired: [], state: state({ docker: { backend: 'iptables', ip_forward: true, published: [443, 8443].map((port) => ({ container: 'nginx', port, proto: 'tcp' as const, host_ip: '0.0.0.0' })) } }) });
     expect(expectations(own, '203.0.113.12', null).map((x) => x.port)).toEqual([8443]);

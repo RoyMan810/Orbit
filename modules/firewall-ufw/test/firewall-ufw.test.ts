@@ -50,6 +50,12 @@ describe('discover', () => {
       { container: 'g-pub', port: 8082, proto: 'tcp', host_ip: '::' },
     ]);
   });
+  it('порт Docker на конкретном адресе виден, на loopback нет', () => {
+    const bind = (ip: string, port: number) => ({ HostIp: ip, HostPort: String(port) });
+    const ports = { '80/tcp': [bind('203.0.113.5', 5432), bind('10.0.0.5', 5433), bind('127.0.0.1', 5434), bind('127.0.1.1', 5435), bind('::1', 5436)] };
+    const text = fx('debian-13-active-bypass').replace('### orbit:docker-published\n', `### orbit:docker-published\n/db|bridge|${JSON.stringify(ports)}\n`);
+    expect(parseObserved(text).docker?.published.filter((p) => p.container === 'db').map((p) => `${p.host_ip}:${p.port}`)).toEqual(['203.0.113.5:5432', '10.0.0.5:5433']);
+  });
   it('debian-13-active-bypass', () => {
     const s = parseObserved(fx('debian-13-active-bypass'));
     expect(s.enabled).toBe(true);

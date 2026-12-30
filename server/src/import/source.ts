@@ -72,7 +72,10 @@ export function parseTopologyFile(text: string, registry: ModuleRegistry): Topol
   const t = parseYaml(text, 'topology.yaml') as Topology;
   if (!isObj(t)) throw new ImportError('bad_topology', 'Файл topology.yaml не похож на топологию Orbit.');
   // deadman_url секрет: из файла не берётся ни в каком виде
-  if (isObj(t.notifications)) delete t.notifications.deadman_url;
+  if (isObj(t.notifications)) {
+    delete t.notifications.deadman_url;
+    delete (t.notifications as { panel_notifications?: unknown }).panel_notifications; // есть в прежних файлах экспорта
+  }
   stripSecrets(t, registry);
   const errors = validateTopology(t, registry).filter((i) => i.severity === 'error');
   if (errors.length) throw new ImportError('bad_topology', `Топология из файла не прошла проверку: ${errors[0].message}`, 422, errors);

@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type CoreForm from '@rjsf/core';
 import { Form, Templates } from '@rjsf/mantine';
 import { Button } from '@mantine/core';
 import validator from './validator.ts';
@@ -68,6 +69,9 @@ export function SchemaForm(props: { schema: Record<string, unknown>; module: str
   }, [module, role, server]);
 
   const effective = useMemo(() => applyOptions(schema, options) as RJSFSchema, [schema, options]);
+  // RJSF 6.11 при смене схемы без смены данных сбрасывает ошибки и не проверяет заново: неверное значение выглядело бы верным
+  const form = useRef<CoreForm>(null);
+  useEffect(() => { form.current?.validateForm(); }, [effective]);
   // секреты (writeOnly): в форме без маркеров, при изменении маркеры возвращаются, если поле осталось пустым
   const uiSchema = useMemo(
     () => ({ ...secretUiSchema(schema, props.value, { set: text.modules.secretSet, hidden: text.modules.secretHidden }), 'ui:submitButtonOptions': { norender: true } }),
@@ -77,6 +81,8 @@ export function SchemaForm(props: { schema: Record<string, unknown>; module: str
     <div className={c.form} onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch} onChangeCapture={touch}>
       {optError && <Notice kind="warn" title={text.modules.optionsFailed}>{optError}</Notice>}
       <Form
+        ref={form}
+        onError={() => {}} // ошибки уже у полей, без обработчика RJSF пишет их в консоль браузера
         idPrefix={id}
         schema={effective}
         validator={validator}
