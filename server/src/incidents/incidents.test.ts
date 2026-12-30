@@ -573,6 +573,18 @@ describe('контекст из применённой топологии', () =
     expect(incidents().every((i) => i.state === 'closed')).toBe(true);
   });
 
+  it('проверка после unchecked снова падает: держит инцидент, пока не восстановится', () => {
+    const s = (id: string, m: number, o: { ok: boolean; unchecked?: boolean }) => recordOrbit(db, at(m), { id, object: 'server:n6', title: id, message: 'x', failure: 1, success: 1, ...o });
+    s('u.1', 0, { ok: false });
+    s('u.2', 0, { ok: false });
+    s('u.1', 1, { ok: false, unchecked: true });
+    s('u.1', 2, { ok: false });
+    s('u.2', 3, { ok: true });
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    s('u.1', 4, { ok: true });
+    expect(incidents().map((i) => i.state)).toEqual(['closed']);
+  });
+
   it('стек снят с управления: его проверка и открытый инцидент снимаются', () => {
     applied(topo);
     const c = ctxFromDb(db, registry, new Date(T0));

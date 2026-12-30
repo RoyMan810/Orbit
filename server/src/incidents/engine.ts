@@ -124,7 +124,9 @@ function firstFail(db: Db, c: Check, ctx: Ctx): string {
 }
 
 function addSignal(db: Db, ctx: Ctx, incident: number, c: Check, role: 'cause' | 'member' | 'skipped') {
-  db.prepare('INSERT OR IGNORE INTO incident_signals (incident_id, check_id, point, role, at) VALUES (?, ?, ?, ?, ?)')
+  // снятая в unchecked проверка (skipped), упав снова, опять держит инцидент
+  db.prepare(`INSERT INTO incident_signals (incident_id, check_id, point, role, at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (incident_id, check_id, point) DO UPDATE SET role = excluded.role WHERE role = 'skipped' AND excluded.role = 'member'`)
     .run(incident, c.id, '', role, iso(ctx.now));
 }
 
