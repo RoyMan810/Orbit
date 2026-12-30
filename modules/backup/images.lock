@@ -1,4 +1,4 @@
 # Образ бэкапа: версию задаёт релиз Orbit, в обновления и экспорт он не входит.
-# Опубликован тегом images-3 из Dockerfile и orbit-backup.sh. Тег = 12 знаков sha256 исходников (.github/check-images.ts)
+# Опубликован тегом images-4 из Dockerfile и orbit-backup.sh. Тег = 12 знаков sha256 исходников (.github/check-images.ts)
 orbit_images:
-  backup: ghcr.io/royman810/orbit-backup:c8593d78fe09@sha256:bdbb31ed347e7b802042dc90c402c2d2825f73b015496789746d363d21ca611d
+  backup: ghcr.io/royman810/orbit-backup:ae92797b1479@sha256:83d6427cbd90a1dc73f3ad536304b49680deb94196815b9356e7c8f9e3194631
