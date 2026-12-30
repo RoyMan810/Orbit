@@ -3,7 +3,7 @@ import { Button } from '@mantine/core';
 import { api } from './api.ts';
 import { countUpdates, exportProblem, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, roleTitles, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type ModuleInfo, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
 import { Link, LinkButton } from './nav.tsx';
-import { draftDiffers, failures, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import { draftDiffers, failReasons, failures, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
 import { SystemMap } from './SystemMap.tsx';
 import { text } from './text.ts';
 import { icons, iconProps, type IconName } from './ui/icons.ts';
@@ -80,7 +80,7 @@ export function Overview() {
     ...mods.filter(needsDecision).flatMap((m) => m.pending.map((u): Todo => ({ key: `u${m.module}${u.id}`, level: 'fail', icon: 'updates', text: `${m.module} (#${u.id}): ${w.needsDecision}`, link: <Link href="/updates">{w.toUpdates}</Link> }))),
     ...(importing ? [{ key: 'import', level: 'warn', text: text.import.overview, link: <Link href="/import">{text.export.toImport}</Link> } satisfies Todo] : []),
     ...(exportLine ? [{ key: 'export', level: 'warn', text: `${text.export.title}: ${exportLine}`, link: <Link href="/settings">{w.toSettings}</Link> } satisfies Todo] : []),
-    ...(checks ?? []).filter((x) => x.observation_warning).map((x): Todo => ({ key: `c${x.id}`, level: 'warn', text: t.splitItem(x.title, x.signals.filter((s) => s.state === 'fail').map((s) => s.point)) })),
+    ...(checks ?? []).filter((x) => x.observation_warning).map((x): Todo => ({ key: `c${x.id}`, level: 'warn', text: t.splitItem(x.title, x.signals.filter((s) => s.state === 'fail').map((s) => s.point)), sub: failReasons(data.monitoring?.links, x.id), link: x.object.startsWith('link:') && <Link href="/cascades">{w.toCascades}</Link> })),
     ...drift.filter((d) => d.error || d.items.length > 0).map((d): Todo => ({ key: `d${d.server}`, level: 'warn', text: d.error ? `${d.server}: ${text.drift.failed(when(d.error.at), d.error.message)}` : `${d.server}: ${text.drift.count(d.items.length)}`, link: <Link href="/servers">{text.drift.toServers}</Link> })),
     ...(data.warns?.warnings ?? []).map((x, n): Todo => ({ key: `b${n}`, level: 'warn', icon: 'backups', text: x.message, link: x.code === 'no_key' || x.code === 'no_telegram' ? <Link href="/settings">{w.toSettings}</Link> : <Link href="/backups">{w.toBackups}</Link> })),
     ...(data.draft ? r8Issues(data.draft.issues) : []).map((i, n): Todo => ({ key: `r${n}`, level: 'warn', text: `${i.message} [${i.rule}]`, sub: i.hint, link: <Link href="/topology">{text.backups.toTopology}</Link> })),
