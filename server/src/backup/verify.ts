@@ -9,7 +9,7 @@ import { hasKey } from './key.ts';
 import { runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology } from './run.ts';
 import { backupServers } from './scheduler.ts';
-import { adoptedWithoutBackup, noBackupMessage } from '../render/context.ts';
+import { adoptedWithoutBackup, noBackupMessage, placedRoles } from '../render/context.ts';
 import { msg } from '../util.ts';
 
 export const UNVERIFIED_AFTER_DAYS = 35;
@@ -34,13 +34,23 @@ export function startVerify(d: OpsDeps, server: string, author: string): { id: n
   const notify = (ok: boolean, error?: string, unknown = false) => enqueue(d.db, 'backup.verify', { server, file: copy.file, ok, unknown, error: error ?? '', procedure_id: id });
   const done = (async () => {
     try {
-      const out = await runOp(d, { server, mode: 'verify', file: copy.file, dir: copy.dir ?? undefined, procedure: id });
+      const roles = copy.roles ? (JSON.parse(copy.roles) as string[]) : undefined;
+      // задание строится по текущей топологии: базу снятой с сервера роли проверить нечем, и «ок» без неё был бы нечестным
+      const t = appliedTopology(d.db);
+      const here = new Set(t ? placedRoles(t, d.registry).filter((p) => p.server.id === server).map((p) => `${p.moduleId}.${p.name}`) : []);
+      const gone = (roles ?? []).filter((r) => {
+        const [module, name] = r.split('.');
+        const spec = d.registry.get(module)?.roles[name];
+        return !here.has(r) && (!spec || !!spec.backup?.postgres?.length);
+      });
+      const out = await runOp(d, { server, mode: 'verify', file: copy.file, dir: copy.dir ?? undefined, roles, procedure: id });
       if (out.state === 'unknown') {
         finishProcedure(d.db, id, 'unknown', `исход неизвестен: ${out.detail}`);
         return notify(false, out.detail, true);
       }
-      const ok = out.state === 'ok';
-      const detail = ok ? JSON.stringify(out.result.checks ?? []) : (out.result.error ?? out.result.checks?.filter((c) => !c.ok).map((c) => `${c.name}: ${c.error}`).join('; ') ?? 'проверка не прошла');
+      const ok = out.state === 'ok' && !gone.length;
+      const failure = out.state === 'ok' ? '' : (out.result.error ?? out.result.checks?.filter((c) => !c.ok).map((c) => `${c.name}: ${c.error}`).join('; ') ?? 'проверка не прошла');
+      const detail = ok ? JSON.stringify(out.result.checks ?? []) : [gone.length ? `не проверены роли ${gone.join(', ')}: сняты с сервера после копии` : '', failure].filter(Boolean).join('; ');
       d.db.prepare('UPDATE backups SET verified_at = ?, verify_ok = ?, verify_detail = ? WHERE id = ?').run(nowOf(d).toISOString(), ok ? 1 : 0, detail, copy.id);
       if (ok) finishProcedure(d.db, id, 'succeeded');
       else finishProcedure(d.db, id, 'failed', detail);

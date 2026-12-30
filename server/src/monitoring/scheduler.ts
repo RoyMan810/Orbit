@@ -7,7 +7,7 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { ctxFromDb } from '../incidents/routes.ts';
-import { pruneOrbit, reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
+import { forgetOk, pruneOrbit, reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
 import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
@@ -67,7 +67,7 @@ async function openAlerts(c: MonitorClient, o: MonitoringOptions): Promise<Komod
 
 /**
  * Состояния стеков; null: недоступны. Стек без проекта compose (project_missing) пропускается: его могли ещё не деплоить,
- * и «нет проекта» не отказ службы; сигнал такого стека остаётся прежним.
+ * и «нет проекта» не отказ службы; прежнее «ок» такого стека сверка переводит в «неизвестно».
  */
 async function stackStates(c: MonitorClient, o: MonitoringOptions): Promise<StackInfo[] | null> {
   try {
@@ -131,6 +131,7 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
     const key = await readKey(o.config.secretsDir);
     if (!key) {
       o.log.warn({}, 'мониторинг: нет ключа служебного пользователя (komodo-service.json)');
+      forgetOk(o.db, ctxFromDb(o.db, o.registry, o.now?.()));
       return;
     }
     const client = (o.makeClient ?? ((k) => new KomodoClient({ baseUrl: o.config.komodoUrl, auth: { type: 'apiKey', apiKey: k.key, apiSecret: k.secret } })))(key);

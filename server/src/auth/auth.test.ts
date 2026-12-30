@@ -242,6 +242,16 @@ describe('Origin', () => {
   });
 });
 
+describe('Origin: регистр домена', () => {
+  it('домен из окружения с заглавными принимает строчный Origin', async () => {
+    const { orbitDomain } = loadConfig({ KOMODO_URL: 'https://komodo.test', ORBIT_DOMAIN: 'Orbit.Test' });
+    const strict = await buildApp({ ...config, orbitDomain }, undefined, komodo as unknown as KomodoDeps);
+    const res = await strict.inject({ method: 'POST', url: '/api/auth/login', payload: body, headers: { origin: 'https://orbit.test' } });
+    expect(res.statusCode).toBe(200);
+    await strict.close();
+  });
+});
+
 describe('cookie устройства', () => {
   const fail = () => komodo.loginLocalUser.mockRejectedValue(new KomodoError('/auth', 401, 'x'));
   const ok = () => komodo.loginLocalUser.mockResolvedValue({ type: 'totp', cookie: 'KID' });

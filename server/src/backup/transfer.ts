@@ -9,6 +9,7 @@ import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
+import { readResult } from '../setup/controller-restore.ts';
 import { BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN } from './job.ts';
 import { readIdentities } from './key.ts';
 import { runOp, type OpsDeps } from './ops.ts';
@@ -109,7 +110,7 @@ export async function pushToServer(d: OpsDeps, server: string, row: TransferRow,
   return { created: true };
 }
 
-/** Удаляет записи и файлы старше 24 часов, записи без файла (каталог передачи не входит в копию контроллера), а также брошенные .part. Возвращает число удалённых записей. */
+/** Удаляет записи и файлы старше 24 часов, записи без файла (каталог передачи не входит в копию контроллера), а также старые файлы без записи. Возвращает число удалённых записей. */
 export async function cleanupTransfers(d: Pick<OpsDeps, 'db' | 'config' | 'now'>): Promise<number> {
   const now = (d.now ?? (() => new Date()))().getTime();
   const rows = d.db.prepare('SELECT * FROM transfers').all() as unknown as TransferRow[];
@@ -122,10 +123,12 @@ export async function cleanupTransfers(d: Pick<OpsDeps, 'db' | 'config' | 'now'>
     n++;
   }
   const dir = transferDir(d);
+  // файлы без записи (брошенные .part, копия мастера, обрыв между rename и INSERT) иначе лежали бы вечно; файл из маркера восстановления учтён только им
+  const known = new Set([...(d.db.prepare('SELECT file FROM transfers').all() as { file: string }[]).map((x) => x.file), (await readResult(d.config))?.file]);
   for (const f of await readdir(dir).catch(() => [] as string[])) {
-    if (!f.includes('.part-')) continue;
+    if (known.has(f)) continue;
     const st = await stat(join(dir, f)).catch(() => null);
-    if (st && now - st.mtimeMs > TRANSFER_MAX_AGE_MS) await rm(join(dir, f), { force: true });
+    if (st?.isFile() && now - st.mtimeMs > TRANSFER_MAX_AGE_MS) await rm(join(dir, f), { force: true });
   }
   return n;
 }

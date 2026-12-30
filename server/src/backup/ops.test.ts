@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createAndConfirm } from '../../test/backup-key.ts';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -12,6 +12,7 @@ import { markInterruptedProcedures } from '../journal.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
 import { registerPlan } from '../plan/routes.ts';
+import { writeMarker } from '../setup/controller-restore.ts';
 import { setSetting } from '../setup/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { startControllerUpdate, updateServers } from '../updates/controller.ts';
@@ -21,6 +22,7 @@ import { KEY_FILE, readPrivateKey } from './key.ts';
 import { buildOp, runOp } from './ops.ts';
 import { planRestore, registerRestore, startRestore, type RestoreDeps } from './restore.ts';
 import { expectedLabel, isBusy, startBackup } from './run.ts';
+import { runScheduledBackups } from './scheduler.ts';
 import { issueToken, maskBackupUrl, redeemToken, resetTokens, TOKEN_TTL_MS } from './tokens.ts';
 import { cleanupTransfers, MAX_TRANSFER_BYTES, receiveFile, registerTransfer, TRANSFER_MAX_AGE_MS } from './transfer.ts';
 import { backupWarnings, startVerify, verifyState } from './verify.ts';
@@ -233,6 +235,19 @@ describe('потоковая запись и очистка', () => {
     expect(existsSync(join(dir, 'transfer', f2))).toBe(false);
     expect(existsSync(join(dir, 'transfer', FILE))).toBe(true);
   });
+  it('автоочистка: старый файл без записи удаляется, свежий и файл маркера восстановления остаются', async () => {
+    const a = 'main-ctl-daily-20261215T030000Z.tar.gz.age';
+    const marked = 'main-ctl-daily-20261216T030000Z.tar.gz.age';
+    const fresh = 'main-ctl-daily-20261217T030000Z.tar.gz.age';
+    mkdirSync(join(dir, 'transfer'));
+    const old = new Date(NOW.getTime() - TRANSFER_MAX_AGE_MS - 1000);
+    for (const f of [a, marked, fresh]) writeFileSync(join(dir, 'transfer', f), DATA);
+    for (const f of [a, marked]) utimesSync(join(dir, 'transfer', f), old, old);
+    utimesSync(join(dir, 'transfer', fresh), NOW, NOW);
+    await writeMarker({ dataDir: dir }, marked);
+    await cleanupTransfers(deps());
+    expect(readdirSync(join(dir, 'transfer')).sort()).toEqual([marked, fresh]);
+  });
   it('автоочистка: свежая запись без файла (после восстановления контроллера) удаляется', async () => {
     await receiveFile(deps(), Readable.from([DATA]), FILE, 'main');
     rmSync(join(dir, 'transfer', FILE));
@@ -295,6 +310,28 @@ describe('ежемесячная проверка', () => {
     expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.verify'").get()).toEqual({ status: 'unknown' });
     expect(formatMessage('backup.verify', JSON.parse(queued().at(-1)!.payload))).toContain('неизвестен');
   });
+  it('роль добавлена после копии: в задании только роли копии', async () => {
+    const id = addCopy({ roles: ['test-bpanel.bpanel'] });
+    // роль, появившаяся на сервере позже копии: её дампа в архиве нет
+    const mods = join(dir, 'modules');
+    cpSync(join(fixtures, 'backup-modules'), mods, { recursive: true });
+    appendFileSync(join(mods, 'test-bpanel', 'module.yaml'), '\n  other:\n    backup:\n      postgres:\n        - {name: db, container: other-db, database: app, user: app}\n');
+    registry = loadModules(mods);
+    const t = topo();
+    t.servers[0].roles.push('other');
+    setApplied(t);
+    handler = () => ({ ok: true, checks: [{ name: 'test-bpanel.bpanel.db', ok: true }] });
+    await startVerify(deps(), 'main', 'admin').done;
+    expect((calls[0].job?.postgres as { name: string }[]).map((x) => x.name)).toEqual(['test-bpanel.bpanel.db']);
+    expect(db.prepare('SELECT verify_ok FROM backups WHERE id = ?').get(id)).toEqual({ verify_ok: 1 });
+  });
+  it('роль копии снята с сервера: не ok, названа непроверенная роль', async () => {
+    const id = addCopy({ roles: ['test-bpanel.bpanel', 'test-bpanel.gone'] });
+    handler = () => ({ ok: true, checks: [{ name: 'test-bpanel.bpanel.db', ok: true }] });
+    await startVerify(deps(), 'main', 'admin').done;
+    expect(db.prepare('SELECT verify_ok, verify_detail FROM backups WHERE id = ?').get(id)).toEqual({ verify_ok: 0, verify_detail: expect.stringContaining('не проверены роли test-bpanel.gone') });
+    expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.verify'").get()).toEqual({ status: 'failed' });
+  });
   it('нет копий или нет ключа: отказ до запуска', () => {
     expect(() => startVerify(deps(), 'main', 'a')).toThrow(/нет копий/);
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
@@ -320,6 +357,29 @@ describe('ежемесячная проверка', () => {
     expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key']);
     db.prepare("DELETE FROM settings WHERE key = 'telegram.chat_id'").run();
     expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key', 'no_telegram']);
+  });
+});
+
+describe('копия по расписанию при занятом сервере', () => {
+  it.each([
+    ['идёт проверка копии', async () => startVerify(deps(), 'main', 'a').done],
+    ['идёт восстановление', async (id: number) => (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip' }, 'a')).done],
+  ])('%s: отказ в журнале и в очереди', async (why, start) => {
+    const id = addCopy();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    handler = async (server, job) => {
+      if (server === 'main' && job.mode !== 'run') await gate;
+      return { ok: true };
+    };
+    const op = start(id);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await runScheduledBackups(deps(), NOW);
+    const errors = (db.prepare("SELECT error FROM procedures WHERE kind = 'backup.run' AND status = 'failed'").all() as { error: string }[]).map((x) => x.error);
+    release();
+    await op;
+    expect(errors).toContain(`на сервере "main" ${why}, копия не запущена`);
+    expect(db.prepare("SELECT count(*) n FROM notify_queue WHERE kind = 'backup.failed' AND payload LIKE ?").get(`%${why}%`)).not.toEqual({ n: 0 });
   });
 });
 

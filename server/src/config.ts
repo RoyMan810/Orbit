@@ -39,7 +39,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (loopbackHttp && !publicRaw) throw new Error('KOMODO_PUBLIC_URL: обязателен, если KOMODO_URL указывает на loopback (агентам нельзя отдавать loopback-адрес)');
   const komodoPublicUrl = publicRaw || komodoUrl;
   if (!komodoPublicUrl.startsWith('https://')) throw new Error('KOMODO_PUBLIC_URL: только https://');
-  const orbitDomain = (env.ORBIT_DOMAIN ?? '').trim();
+  // браузер шлёт Origin строчными
+  const orbitDomain = (env.ORBIT_DOMAIN ?? '').trim().toLowerCase();
   if (!orbitDomain && env.NODE_ENV === 'production') throw new Error('ORBIT_DOMAIN: обязателен в production');
   const certMode = env.ORBIT_CERT_MODE?.trim() as 'acme_http01' | 'custom' | undefined;
   const serverName = env.ORBIT_CONTROLLER_SERVER?.trim();

@@ -121,7 +121,13 @@ export function startBackup(d: BackupDeps, server: string, level: Level, author:
     if (why !== undefined) throw new BackupError(why ? `на сервере "${server}" ${why}, копия не запущена` : `на сервере "${server}" бэкап уже выполняется`);
     busy.set(server, '');
   }
-  const id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
+  let id: number;
+  try {
+    id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
+  } catch (e) {
+    if (!extra.locked) busy.delete(server); // иначе все копии сервера отклонялись бы до перезапуска Orbit
+    throw e;
+  }
   const done = execute(d, t, built, id, server, level, extra.scope ?? 'service', extra).catch((e: unknown) => {
     // непойманный отказ завершил бы процесс Orbit, а процедура осталась бы running
     d.log.error({ server, err: msg(e) }, 'бэкап: непредвиденный сбой');
@@ -208,7 +214,8 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
  */
 export async function reconcileCopies(d: Pick<BackupDeps, 'db'>, client: TerminalClient, server: string, localDir: string): Promise<number> {
   const dir = localDir.replace(/\/+$/, '');
-  const cmd = `cd ${q(dir)} && now=$(date +%s) && for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true`;
+  // true только для пустого каталога: упавший cd не должен выглядеть как «копий нет»
+  const cmd = `cd ${q(dir)} && { now=$(date +%s); for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true; }`;
   // до чтения каталога: копия, записанная во время чтения, удалённой не считается
   const live = d.db.prepare('SELECT id, file FROM backups WHERE server = ? AND dir = ? AND deleted_at IS NULL').all(server, dir) as { id: number; file: string }[];
   const r = await client.executeTerminal(server, onHost(d.db, server, cmd), BACKUP_CHECK_TERMINAL, LABEL_TIMEOUT_MS);
