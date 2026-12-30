@@ -121,6 +121,8 @@ describe('ingress-nginx', () => {
     expect(orbit.replace(/location \/(hooks|api\/backup)\/ \{[\s\S]*?\n {4}\}/g, '')).not.toContain('allow all');
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'location / { }' } })).not.toEqual([]);
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'client_max_body_size 5m;' } })).toEqual([]);
+    // домены сайтов строчные: с заглавными настройка молча не действовала бы
+    expect(registry.validateConfig('ingress-nginx', { extra_config: { 'A.example.com': 'client_max_body_size 5m;' } })).not.toEqual([]);
   });
   it('команды стека постоянны: смена доменов и cert_mode не меняет pre_deploy, post_deploy и reload', () => {
     const st = (t: Topology) => renderRole(t, registry, 'main', 'ingress')!;
