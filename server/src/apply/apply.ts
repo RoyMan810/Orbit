@@ -17,7 +17,7 @@ import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
 import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
-import { isUnknownOutcome, KomodoError, UpdateFailedError, whenConnected, type StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, UpdateFailedError, whenConnected, missingVariable, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
@@ -93,9 +93,6 @@ export function reloadCommand(d: { run_directory: string; project_name: string; 
   if (d.host_command) return `cd ${q(d.run_directory)} && ${d.host_command}`;
   return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service!)} sh -c ${q(d.command!)}`;
 }
-
-/** Отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет». */
-const missingVariable = (e: unknown) => e instanceof KomodoError && e.body.includes('no variable found');
 
 /**
  * Секреты роли для хука: только объявленные в stack.secrets и hook_secrets; значения по getVariable от имени администратора.

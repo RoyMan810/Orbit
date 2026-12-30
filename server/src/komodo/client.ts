@@ -29,6 +29,8 @@ export class KomodoError extends Error {
 
 /** Komodo 2.4 выпускает ключи и служебных пользователей только в первые 15 минут после входа (reauthentication_window_seconds). */
 export const needsRelogin = (e: unknown): boolean => e instanceof KomodoError && e.status === 403 && e.body.includes('Reauthentication required');
+/** Отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет». */
+export const missingVariable = (e: unknown): boolean => e instanceof KomodoError && e.body.includes('no variable found');
 export const RELOGIN = 'Komodo разрешает это действие только в первые 15 минут после входа. Выйдите из Orbit, войдите снова и повторите.';
 
 /** Core отказал, не отправив команду: до следующего опроса он считает сервер недоступным (первый текст у Komodo 2.3, второй у 2.4). */

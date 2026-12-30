@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import { runScript } from '../firewall/host.ts';
-import { KomodoError, type KomodoStack, type StackApi, type StackConfig } from '../komodo/client.ts';
+import { missingVariable, type KomodoStack, type StackApi, type StackConfig } from '../komodo/client.ts';
 import { configDiff, PlanError, type PlanInput, type Step } from '../plan/plan.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { adoptedWithoutBackup, capabilityProvider, missingDataWarnings, noBackupMessage, placedRoles, variableName } from '../render/context.ts';
@@ -327,7 +327,7 @@ export async function applyRelease(d: AdoptDeps, s: Step, before: Snapshot | nul
   if (before) await assertUntouched(d, s, before);
   for (const name of s.data!.variables as string[]) {
     await d.client.deleteVariable(name).catch((e: unknown) => {
-      if (!(e instanceof KomodoError && e.body.includes('no variable found'))) throw new Error(`Секрет ${name} не удалён из Komodo: ${msg(e)}`, { cause: e });
+      if (!missingVariable(e)) throw new Error(`Секрет ${name} не удалён из Komodo: ${msg(e)}`, { cause: e });
     });
   }
   writeAdoptedEnv(d.db, s.stack, null);

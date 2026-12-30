@@ -6,6 +6,8 @@ export interface Ctx {
   /** topology.monitoring.points */
   points: string[];
   defaults: { interval_s: number; failure: number; success: number };
+  /** Серверы применённой топологии (имена Komodo); undefined: топологии нет, серверы не отсеиваются. */
+  servers?: string[];
   /** Объект сервиса по имени стека Komodo (из применённой топологии): service:<сервер>:<модуль>.<роль>; null: стек не наш. */
   stackObject?: (server: string, stack: string) => string | null;
   /** Точка -> объект стека её роли monitoring (service:<сервер>:<модуль>.<роль>): открытый инцидент стека делает точку недоступной. */
@@ -13,6 +15,7 @@ export interface Ctx {
 }
 
 interface Check {
+  updated_at: string;
   id: string;
   source: 'gatus' | 'orbit' | 'komodo';
   object: string;
@@ -30,8 +33,10 @@ interface Sig { check_id: string; point: string; state: 'ok' | 'fail' | 'unknown
 interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; started_at: string; closed_at: string | null; parent_id: number | null }
 
 const FLAP_MS = 10 * 60_000;
-/** Срок хранения входящих событий и отправленных уведомлений; инциденты не удаляются. */
+/** Срок хранения входящих событий и уведомлений; инциденты не удаляются. */
 const KEEP_MS = 30 * 86_400_000;
+/** Сколько интервалов проверки прежний итог считается свежим: пропущенный проход не должен давать мигание. */
+const STALE_INTERVALS = 10;
 const iso = (d: Date) => d.toISOString();
 const rows = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).all(...p) as unknown as T[];
 const row = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).get(...p) as unknown as T | undefined;
@@ -119,7 +124,9 @@ function firstFail(db: Db, c: Check, ctx: Ctx): string {
 }
 
 function addSignal(db: Db, ctx: Ctx, incident: number, c: Check, role: 'cause' | 'member' | 'skipped') {
-  db.prepare('INSERT OR IGNORE INTO incident_signals (incident_id, check_id, point, role, at) VALUES (?, ?, ?, ?, ?)')
+  // снятая в unchecked проверка (skipped), упав снова, опять держит инцидент
+  db.prepare(`INSERT INTO incident_signals (incident_id, check_id, point, role, at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT (incident_id, check_id, point) DO UPDATE SET role = excluded.role WHERE role = 'skipped' AND excluded.role = 'member'`)
     .run(incident, c.id, '', role, iso(ctx.now));
 }
 
@@ -186,14 +193,16 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string, closeReason?: string) {
     while (parent?.state === 'absorbed' && parent.parent_id) parent = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', parent.parent_id);
     if (parent?.state === 'open') return addSignal(db, ctx, parent.id, c, 'skipped');
   }
-  if (suppressed(db, ctx.now, c.object, deps)) return;
+  if (suppressed(db, ctx.now, c.object, ancestors(db, deps))) return;
 
   const last = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'closed' AND cause_check = ? ORDER BY closed_at DESC LIMIT 1", c.object, c.id);
   // объединяется повторное открытие «того же инцидента», то есть с той же причиной; другая причина на том же объекте даёт новый
   if (last?.closed_at && ctx.now.getTime() - Date.parse(last.closed_at) <= FLAP_MS) {
     db.prepare("UPDATE incidents SET state = 'open', closed_at = NULL, reopen_count = reopen_count + 1 WHERE id = ?").run(last.id);
     addSignal(db, ctx, last.id, c, 'member');
-    return notify(db, ctx, 'incident.reopen', { ...last, state: 'open', closed_at: null });
+    const reopened: Incident = { ...last, state: 'open', closed_at: null };
+    notify(db, ctx, 'incident.reopen', reopened);
+    return absorbDependents(db, ctx, reopened);
   }
 
   const r = db.prepare('INSERT INTO incidents (object, state, cause_check, title, started_at, opened_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -201,10 +210,14 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string, closeReason?: string) {
   const inc = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', Number(r.lastInsertRowid))!;
   addSignal(db, ctx, inc.id, c, 'cause');
   notify(db, ctx, 'incident.open', inc);
-  // зависимые объекты, открытые раньше родителя, поглощаются
+  absorbDependents(db, ctx, inc);
+}
+
+/** Зависимые объекты, открытые раньше родителя, поглощаются. */
+function absorbDependents(db: Db, ctx: Ctx, inc: Incident) {
   for (const o of rows<Incident>(db, "SELECT * FROM incidents WHERE state = 'open' AND id <> ?", inc.id)) {
     const oc = getCheck(db, o.cause_check);
-    if (oc && ancestors(db, dependsOf(oc)).includes(c.object)) {
+    if (oc && ancestors(db, dependsOf(oc)).includes(inc.object)) {
       db.prepare("UPDATE incidents SET state = 'absorbed', parent_id = ? WHERE id = ?").run(inc.id, o.id);
       notify(db, ctx, 'incident.absorbed', { ...o, state: 'absorbed' }, { cause: { incident_id: inc.id, object: inc.object, title: inc.title } });
     }
@@ -303,6 +316,8 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
   const type = a.data?.type ?? '';
   let id: string; let object: string; let depends: string[] = []; let title = ''; let state: Eff;
   if (!name) return null;
+  // тревога по серверу вне топологии: иначе снятая проверка тут же появится снова
+  if (type !== 'StackStateChange' && ctx.servers && !ctx.servers.includes(name)) return null;
   if (type === 'ServerUnreachable') {
     id = `komodo.server.${name}`; object = `server:${name}`; title = 'Сервер недоступен (Komodo)'; state = a.resolved ? 'ok' : 'fail';
   } else if (type === 'StackStateChange') {
@@ -356,14 +371,21 @@ function recordKomodoImpl(db: Db, ctx: Ctx, a: KomodoAlert): boolean {
   return true;
 }
 
+/** Всё, что раньше этого момента (мс), для проверки устарело. */
+const staleBefore = (ctx: Ctx, c: Check) => ctx.now.getTime() - STALE_INTERVALS * Math.max(c.interval_s, ctx.defaults.interval_s) * 1000;
+
 function tickImpl(db: Db, ctx: Ctx): void {
+  // хук давно не сообщал о проверке: прежний итог больше не факт (updated_at пишет каждый recordOrbit)
+  for (const c of rows<Check>(db, "SELECT * FROM checks WHERE source = 'orbit'")) {
+    if (Date.parse(c.updated_at) < staleBefore(ctx, c)) setSignal(db, ctx, c.id, '', 'unknown', { message: 'проверка давно не выполнялась', fails: 0, oks: 0 });
+  }
   for (const c of rows<Check>(db, 'SELECT * FROM checks')) reevaluate(db, ctx, c.id);
   // все проверки инцидента сняты (удалили связь или стек): закрыть его больше некому
   for (const inc of rows<Incident>(db, `SELECT * FROM incidents i WHERE i.state = 'open' AND NOT EXISTS (
     SELECT 1 FROM incident_signals s JOIN checks c ON c.id = s.check_id WHERE s.incident_id = i.id AND s.role IN ('cause', 'member'))`)) closeIncident(db, ctx, inc, 'проверка снята');
   const old = iso(new Date(ctx.now.getTime() - KEEP_MS));
   db.prepare('DELETE FROM events WHERE received_at < ?').run(old);
-  db.prepare('DELETE FROM notify_queue WHERE sent_at < ?').run(old);
+  db.prepare('DELETE FROM notify_queue WHERE created_at < ?').run(old); // по created_at: у недоставленных sent_at пуст
 }
 
 // ---------- сверка ----------
@@ -384,6 +406,15 @@ function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStat
   for (const c of rows<Check>(db, "SELECT * FROM checks WHERE source = 'gatus'")) {
     if (statuses === null) { setSignal(db, ctx, c.id, point, 'unknown'); reevaluate(db, ctx, c.id); continue; }
     let res = statuses.find((s) => s.key === c.gatus_key)?.results ?? [];
+    const newest = res.at(-1);
+    if (!newest || Date.parse(newest.timestamp ?? '') < staleBefore(ctx, c)) {
+      // без строки сигнала и так «неизвестно»; не заводим её для точек, где проверки нет
+      if (row(db, "SELECT 1 FROM signals WHERE check_id = ? AND point = ? AND state <> 'unknown'", c.id, point)) {
+        setSignal(db, ctx, c.id, point, 'unknown');
+        reevaluate(db, ctx, c.id);
+      }
+      continue;
+    }
     // после сброса сигнала в unknown (закрытие родителя, недоступная точка) верны только результаты позже сброса
     const prev = row<Sig & { changed_at: string }>(db, 'SELECT * FROM signals WHERE check_id = ? AND point = ?', c.id, point);
     if (prev?.state === 'unknown') res = res.filter((r) => Date.parse(r.timestamp ?? '') > Date.parse(prev.changed_at));
@@ -421,7 +452,19 @@ function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null,
       if (server && !ctx.stackObject(server, c.id.slice('komodo.stack.'.length))) dropCheck(db, ctx, c.id);
     }
   }
-  const serverChecks = rows<Check>(db, "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')");
+  // стек вне списка (пропал из ListStacks или без проекта compose): прежнее «ок» больше нечем подтвердить
+  if (stacks) {
+    const seen = new Set(stacks.map((st) => `komodo.stack.${st.stack}`));
+    for (const s of rows<Sig>(db, "SELECT * FROM signals WHERE check_id LIKE 'komodo.stack.%' AND state = 'ok'")) {
+      if (!seen.has(s.check_id)) setSignal(db, ctx, s.check_id, '', 'unknown');
+    }
+  }
+  const serverSql = "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')";
+  // сервера больше нет в топологии: тревоги по нему не придут ни «открытыми», ни «закрытыми»
+  if (ctx.servers) {
+    for (const c of rows<Check>(db, serverSql)) if (!ctx.servers.includes(c.object.split(':')[1]!)) dropCheck(db, ctx, c.id);
+  }
+  const serverChecks = rows<Check>(db, serverSql);
   if (openAlerts === null) {
     for (const c of serverChecks) { setSignal(db, ctx, c.id, '', 'unknown'); reevaluate(db, ctx, c.id); }
     return;
@@ -490,6 +533,12 @@ export const recordKomodo = (db: Db, ctx: Ctx, a: KomodoAlert) => atomic(db, () 
 export const tick = (db: Db, ctx: Ctx) => atomic(db, () => tickImpl(db, ctx));
 export const reconcileGatus = (db: Db, ctx: Ctx, point: string, st: GatusStatus[] | null) => atomic(db, () => reconcileGatusImpl(db, ctx, point, st));
 export const reconcileKomodo = (db: Db, ctx: Ctx, a: KomodoAlert[] | null, stacks?: StackInfo[] | null) => atomic(db, () => reconcileKomodoImpl(db, ctx, a, stacks));
+
+/** Источники читать нечем: прежние «ок» неизвестны. Отказы остаются: приёмники ещё работают, и по ним набирается кворум точек. */
+function forgetOkImpl(db: Db, ctx: Ctx): void {
+  for (const s of rows<Sig>(db, "SELECT * FROM signals WHERE state = 'ok'")) setSignal(db, ctx, s.check_id, s.point, 'unknown', { fails: 0, oks: 0 });
+}
+export const forgetOk = (db: Db, ctx: Ctx) => atomic(db, () => forgetOkImpl(db, ctx));
 
 // ---------- для API ----------
 

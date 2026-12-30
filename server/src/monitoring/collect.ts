@@ -7,7 +7,7 @@ import type { Db } from '../db/index.ts';
 import { hasPreviousHookSecrets } from '../incidents/routes.ts';
 import { hookRulesOf } from '../firewall/observe.ts';
 import { hookRunOptions, runHook, type HookFirewallRule, type RunOptions } from '../hooks/runner.ts';
-import { KomodoError, type AlerterConfig, type StackApi } from '../komodo/client.ts';
+import { missingVariable, type AlerterConfig, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { PlanError } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
@@ -132,7 +132,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
     try {
       return (await client.getVariable(name)).value;
     } catch (e) {
-      if (e instanceof KomodoError && e.body.includes('no variable found')) return null;
+      if (missingVariable(e)) return null;
       throw e;
     }
   };
