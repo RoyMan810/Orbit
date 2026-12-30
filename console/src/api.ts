@@ -27,13 +27,13 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
   return data as T;
 }
 
-/** id идущей процедуры этого вида по журналу; null: такой нет или журнал не прочитан. */
+/** id идущей процедуры этого вида по журналу; null: такой нет. Журнал не прочитан: ошибка, а не «ничего не идёт». */
 export async function runningProcedure(kind: string, pauseMs = 1000): Promise<number | null> {
   for (let left = 60; ; left--) {
-    const j = await api<{ procedures: { id: number; kind: string; status: string }[]; applying?: boolean }>('/api/journal').catch(() => null);
-    const id = j?.procedures.find((p) => p.kind === kind && p.status === 'running')?.id ?? null;
+    const j = await api<{ procedures: { id: number; kind: string; status: string }[]; applying?: boolean }>('/api/journal');
+    const id = j.procedures.find((p) => p.kind === kind && p.status === 'running')?.id ?? null;
     // применение принято, но план ещё перепроверяется и в журнал не записан: ждём запись
-    if (id !== null || kind !== 'apply' || !j?.applying || !left) return id;
+    if (id !== null || kind !== 'apply' || !j.applying || !left) return id;
     await new Promise((r) => setTimeout(r, pauseMs));
   }
 }
@@ -41,7 +41,7 @@ export async function runningProcedure(kind: string, pauseMs = 1000): Promise<nu
 /** Ошибка запуска. null: сервер ясно отказал. Иначе ответ потерян и операция могла начаться: id идущей из журнала. */
 export async function lostRun(e: unknown, kind: string): Promise<{ id: number | null } | null> {
   const x = e instanceof ApiError ? e : undefined;
-  return updateOutcome(x?.status, x?.body.error) === 'refused' ? null : { id: await runningProcedure(kind) };
+  return updateOutcome(x?.status, x?.body.error) === 'refused' ? null : { id: await runningProcedure(kind).catch(() => null) };
 }
 
 /** Пока на сервере идёт операция, список перечитывается: иначе «идёт» висит до перезагрузки страницы. */

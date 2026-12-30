@@ -66,7 +66,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
     writeDraft(db, DRAFT_ID, topology, request.session!.username);
     if (failed.length) {
       const fields = failed.map((w) => `${w.path.join('.')} (модуль ${w.moduleId})`).join(', ');
-      return reply.code(502).send({ error: 'komodo_partial', message: `Черновик сохранён, но Komodo не принял секреты: ${fields}. Введите их снова и сохраните.`, failed: failed.map((w) => ({ module: w.moduleId, path: w.path })), topology, updated_at: draftUpdatedAt(db) });
+      return reply.code(502).send({ error: 'komodo_partial', message: `Черновик сохранён, но Komodo не принял секреты: ${fields}. Введите их снова и сохраните.`, failed: failed.map((w) => ({ module: w.moduleId, path: w.path })), topology, issues: check(topology), updated_at: draftUpdatedAt(db) });
     }
     return { topology, issues, updated_at: draftUpdatedAt(db) };
   });

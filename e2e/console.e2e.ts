@@ -305,6 +305,212 @@ test('применение уже запустили в другой вклад�
   await expect(bar(page)).toHaveCount(0);
 });
 
+/** Возвращает черновик к применённому, чтобы следующий тест начал с чистого. */
+async function toApplied(page: Page) {
+  await page.request.post('/api/draft/discard');
+  await expect.poll(async () => { const d = await (await page.request.get('/api/draft')).json(); return JSON.stringify(d.topology.domains) === JSON.stringify(d.applied.domains); }).toBe(true);
+}
+/** Держит ответ на запрос черновика с этим методом. */
+async function holdDraft(page: Page, method: string, url = '**/api/draft**') {
+  const held = gate();
+  await page.route(url, async (route) => { if (route.request().method() !== method) return route.fallback(); const response = await route.fetch(); await held.promise; await route.fulfill({ response }); });
+  return held;
+}
+const screenLocked = (page: Page) => expect(page.locator('main')).toHaveAttribute('inert', '');
+const screenFree = (page: Page) => expect(page.locator('main')).not.toHaveAttribute('inert', '');
+
+test('перечитывание и отмена с долгим ответом: ввод закрыт, новая правка под ответ не попадает', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  const before = await panelField(page).inputValue();
+  await panelField(page).fill('slow.example.com');
+  await button(page, REVIEW).click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  await page.keyboard.press('Escape');
+  const discarding = await holdDraft(page, 'POST', '**/api/draft/discard*');
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await screenLocked(page);
+  discarding.resolve();
+  await screenFree(page);
+  await expect(panelField(page)).toHaveValue(before);
+
+  const { topology } = await (await page.request.get('/api/draft')).json();
+  expect((await page.request.put('/api/draft', { data: { ...topology, domains: { ...topology.domains, panel: 'other-tab.example.com' } } })).ok()).toBe(true);
+  await menu(page, 'План').click();
+  await expect(bar(page)).toContainText('Черновик изменили в другой вкладке');
+  // сбой перечитывания виден рядом с предупреждением
+  await page.route('**/api/modules', (r) => r.fulfill({ status: 500, json: { message: 'Модули не прочитаны' } }));
+  await button(page, 'Перечитать').click();
+  await expect(bar(page)).toContainText('Модули не прочитаны');
+  await page.unroute('**/api/modules');
+  const reading = await holdDraft(page, 'GET');
+  await button(page, 'Перечитать').click();
+  await screenLocked(page);
+  reading.resolve();
+  await screenFree(page);
+  await expect(panelField(page)).toHaveValue('other-tab.example.com');
+  await toApplied(page);
+});
+
+test('окно закрыли, пока черновик сохраняется: «Отменить» ждёт сохранения и отменяет его', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  const before = await panelField(page).inputValue();
+  await panelField(page).fill('saving.example.com');
+  const saving = await holdDraft(page, 'PUT');
+  await button(page, REVIEW).click();
+  await screenLocked(page);
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(button(page, 'Отменить')).toBeDisabled();
+  await menu(page, 'Модули').click();
+  await screenLocked(page);
+  saving.resolve();
+  await screenFree(page);
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(bar(page)).toHaveCount(0);
+  expect(await panelDomain(page)).toBe(before);
+});
+
+test('откат сохраняется долго: на другом экране ничего не начать, пока черновик не заменён', async ({ page }) => {
+  await login(page);
+  const { revisions } = (await (await page.request.get('/api/journal')).json()) as { revisions: { id: number; can_rollback: boolean }[] };
+  await page.goto(`/rollback/${revisions.findLast((r) => r.can_rollback)!.id}`);
+  const saving = await holdDraft(page, 'PUT');
+  await button(page, 'Поместить в черновик').click();
+  await screenLocked(page);
+  await menu(page, 'Топология').click();
+  await screenLocked(page);
+  saving.resolve();
+  await screenFree(page);
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(panelField(page)).toHaveValue(await panelDomain(page));
+  await toApplied(page);
+});
+
+test('часть секретов не записана: вместо «ошибок нет» замечания сервера', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await panelField(page).fill('partial.example.com');
+  await page.route('**/api/draft?*', (route) => route.fulfill({ status: 502, json: {
+    error: 'komodo_partial', message: 'Komodo не принял секреты', topology: route.request().postDataJSON(), updated_at: 'x',
+    issues: [{ rule: 'schema', severity: 'error', path: 'modules.test-secret.config', message: 'не задано «Токен бота»' }],
+  } }));
+  await button(page, REVIEW).click();
+  await expect(planWindow(page).getByText('Komodo не принял секреты')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('main').getByText('не задано «Токен бота»')).toBeVisible();
+});
+
+test('поздний ответ проверки не заменяет более новые замечания', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await panelField(page).fill('late.example.com');
+  const checking = gate();
+  await page.route('**/api/draft/validate', async (route) => { await checking.promise; await route.fulfill({ json: { issues: [] } }); });
+  await button(page, 'Отменить').click();
+  // ничего не сохранялось: о секретах вопрос не говорит
+  await expect(page.getByRole('dialog')).not.toContainText('секрет');
+  await button(page, 'Отменить изменения').click();
+  await panelField(page).fill('sub.example.com');
+  await button(page, REVIEW).click();
+  await expect(planWindow(page).getByText('План не построен')).toBeVisible();
+  await page.keyboard.press('Escape');
+  const issues = page.getByRole('main').getByRole('alert');
+  await expect(issues.first()).toBeVisible();
+  const answered = page.waitForResponse('**/api/draft/validate');
+  checking.resolve();
+  await (await answered).finished();
+  await page.waitForTimeout(300); // ответ успевает дойти до экрана
+  await expect(issues.first()).toBeVisible();
+});
+
+test('вопрос об отмене говорит о секретах только после сохранения', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await panelField(page).fill('kept.example.com');
+  await button(page, REVIEW).click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await button(page, 'Отменить').click();
+  await expect(page.getByRole('dialog')).toContainText('секретов');
+  await button(page, 'Отменить изменения').click();
+  await expect(bar(page)).toHaveCount(0);
+});
+
+test('выключенный модуль с введённым секретом после «Отменить» не возвращается галочкой', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Модули').click();
+  const module = page.getByRole('group', { name: /^test-secret/ });
+  const on = module.getByRole('checkbox', { name: 'Включён' });
+  await on.check();
+  await module.locator('input[type=password]').first().fill('typed-secret');
+  await on.uncheck();
+  // полоса нужна для «Отменить»: правим другой модуль
+  await page.getByRole('group', { name: /^test-dummy/ }).getByRole('checkbox', { name: 'Включён' }).check();
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(bar(page)).toHaveCount(0);
+  await on.check();
+  await expect(module.locator('input[type=password]').first()).toHaveValue('');
+});
+
+test('ссылка на поле того же экрана закрывает окно и прокручивает к разделу', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await login(page);
+  await menu(page, 'Настройки').click();
+  await expect(page.locator('#monitoring')).not.toBeInViewport();
+  await page.route('**/api/plan', (r) => r.fulfill({ status: 422, json: { issues: [{ rule: 'schema', severity: 'error', path: 'monitoring.interval_seconds', message: 'Интервал слишком мал' }] } }));
+  await menu(page, 'План').click();
+  await planWindow(page).getByRole('link', { name: 'Перейти к полю' }).click();
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/settings#monitoring$/);
+  await expect(page.locator('#monitoring')).toBeInViewport();
+});
+
+test('ответ на запуск и журнал недоступны: «исход неизвестен» переживает закрытие окна и неудачную сверку', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await panelField(page).fill('unknown.example.com');
+  await button(page, REVIEW).click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  await page.route('**/api/apply', (r) => r.abort('connectionreset'));
+  await page.route('**/api/journal', (r) => r.abort('connectionreset'));
+  await button(page, 'Применить').click();
+  await confirm(page).click();
+  const unknown = planWindow(page).getByText('Ответ на запуск не получен: исход неизвестен');
+  await expect(unknown).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toContainText('Связь с ходом применения потеряна');
+  await button(page, 'Показать итог').click();
+  await expect(unknown).toBeVisible();
+  await button(page, 'Сверить').click();
+  await expect(planWindow(page).getByText('Журнал не прочитан')).toBeVisible();
+  await expect(unknown).toBeVisible();
+  await expect(button(page, 'Применить')).toHaveCount(0);
+  await page.unroute('**/api/journal');
+  await page.unroute('**/api/apply');
+  await button(page, 'Сверить').click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  await expect(unknown).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await toApplied(page);
+});
+
+test('после F5 журнал сначала не прочитан: идущее применение всё равно находится', async ({ page }) => {
+  await login(page);
+  const held = await holdApply(page);
+  let failed = 0;
+  await page.route('**/api/journal', (r) => (failed++ ? r.fallback() : r.abort('connectionreset')));
+  await page.reload();
+  await expect(bar(page)).toContainText('Применяется', { timeout: 10_000 });
+  expect(failed).toBeGreaterThan(1);
+  await held.resolve();
+  await expect(bar(page)).toContainText('Применено успешно');
+});
+
 test('«назад» и «вперёд» с несохранённой формой: вопрос, отказ оставляет ввод, согласие уводит; черновик переход не теряет', async ({ page }) => {
   await login(page);
   await menu(page, 'Топология').click();

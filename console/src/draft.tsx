@@ -21,10 +21,30 @@ function useDraftState() {
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [changed, setChanged] = useState(false);
+  const [busy, setBusy] = useState(false);
   // то же, что в состоянии, но без ожидания перерисовки: правка и открытие плана идут одним нажатием
   const now = useRef<{ topology: Topology | null; saved: Topology | null; base: string | null }>({ topology: null, saved: null, base: null });
   // каждая запись и перечитывание: ответ, запрошенный раньше них, уже устарел
   const turn = useRef(0);
+  // номер последней проверки: поздний ответ прежней не заменяет новые замечания
+  const checks = useRef(0);
+  const last = useRef<Promise<void>>(Promise.resolve());
+
+  /** Запись и перечитывание черновика идут по одному. Правка под запросом пропала бы под его ответом: весь экран (main) на это время не принимает ввод. */
+  const alone = useCallback(<T,>(work: () => Promise<T>): Promise<T> => {
+    const screen = document.querySelector('main');
+    if (screen && now.current.topology) screen.inert = true;
+    setBusy(true);
+    const done = last.current.then(work);
+    const end = () => {
+      if (last.current !== ended) return;
+      if (screen) screen.inert = false;
+      setBusy(false);
+    };
+    const ended: Promise<void> = done.then(end, end);
+    last.current = ended;
+    return done;
+  }, []);
 
   const dirty = topology !== null && saved !== null && draftDiffers(topology, saved);
   useEffect(() => { setDirty(dirty); }, [dirty]);
@@ -33,6 +53,7 @@ function useDraftState() {
   /** Состояние с сервера заменяет экран: открытый текст секрета не должен остаться и уйти при следующем сохранении. */
   const adopt = useCallback((d: DraftReply) => {
     turn.current++;
+    checks.current++;
     now.current = { topology: d.topology, saved: d.topology, base: d.updated_at };
     setShown(d.topology);
     setSaved(d.topology);
@@ -47,7 +68,8 @@ function useDraftState() {
   const setAppliedNow = useCallback((next: Topology | null) => setApplied((old) => (old && next && !draftDiffers(next, old) ? old : next)), []);
 
   /** Перечитывает черновик с сервера; несохранённые правки пропадают (спрашивает тот, кто зовёт). */
-  const reload = useCallback(async () => {
+  const reload = useCallback(() => alone(async () => {
+    setStatus(null);
     try {
       const [d, m] = await Promise.all([read(), api<ModuleInfo[]>('/api/modules')]);
       setAppliedNow(d.applied);
@@ -57,7 +79,7 @@ function useDraftState() {
     } catch (e) {
       if (now.current.topology) setStatus((e as Error).message); else setError((e as Error).message);
     }
-  }, [adopt, read, setAppliedNow]);
+  }), [adopt, alone, read, setAppliedNow]);
 
   /** Что нового на сервере: применённое берётся сразу, чужая правка черновика только отмечается. false: черновик там уже другой. */
   const refresh = useCallback(async (): Promise<boolean> => {
@@ -84,29 +106,30 @@ function useDraftState() {
 
   // сбой проверки или сохранения идёт в status: error заменяет весь экран, а несохранённые правки должны остаться видны
   const validate = useCallback(async (t: Topology) => {
+    const mine = ++checks.current;
     try {
-      setIssues((await api<{ issues: Issue[] }>('/api/draft/validate', 'POST', t)).issues);
+      const found = (await api<{ issues: Issue[] }>('/api/draft/validate', 'POST', t)).issues;
+      if (mine !== checks.current) return;
+      setIssues(found);
       setChecked(t);
       setStatus(null);
     } catch (e) {
-      setStatus((e as Error).message);
+      if (mine === checks.current) setStatus((e as Error).message);
     }
   }, []);
 
   /** Делает черновик на сервере таким, как на экране. Чужое сохранение не затирает. */
-  const save = useCallback(async (): Promise<SaveResult> => {
+  const save = useCallback(() => alone(async (): Promise<SaveResult> => {
     const { topology: t, saved: old, base } = now.current;
     if (!t) return 'failed';
     setStatus(null);
-    // правка во время запроса пропала бы под ответом сервера: весь экран (main) на это время не принимает ввод
-    const screen = document.querySelector('main');
     try {
       if (!draftDiffers(t, old)) return (await refresh()) ? 'saved' : 'changed';
-      if (screen) screen.inert = true;
       adopt(await saveDraft(t, base));
       return 'saved';
     } catch (e) {
       if (e instanceof ApiError && e.status === 422) {
+        checks.current++;
         setIssues(e.body.issues as Issue[]);
         setChecked(t);
         return 'rejected';
@@ -119,31 +142,40 @@ function useDraftState() {
         return 'changed';
       }
       // частичный сбой секретов (502): черновик сохранён, состояние берём с сервера, иначе открытый текст останется
-      if (e instanceof ApiError && e.body.topology) adopt({ topology: e.body.topology as Topology, issues: [], updated_at: e.body.updated_at as string });
+      if (e instanceof ApiError && e.body.topology) adopt(e.body as unknown as DraftReply);
       setStatus((e as Error).message);
       return 'failed';
-    } finally {
-      if (screen) screen.inert = false;
     }
-  }, [adopt, read, refresh]);
+  }), [adopt, alone, read, refresh]);
+
+  /** Заменяет черновик целиком (импорт, откат); отказ бросает. Несохранённые правки пропадают: спрашивает тот, кто зовёт. */
+  const replace = useCallback((t: Topology) => alone(async () => {
+    try {
+      adopt(await saveDraft(t));
+    } catch (e) {
+      if (e instanceof ApiError && e.body.topology) adopt(e.body as unknown as DraftReply);
+      throw e;
+    }
+  }), [adopt, alone]);
 
   /** Возвращает черновик к применённому; пока ничего не применялось, к сохранённому. */
-  const discard = useCallback(async () => {
+  const discard = useCallback(() => alone(async () => {
     const { saved: old, base } = now.current;
     if (!old) return;
     if (!applied || !draftDiffers(old, applied)) {
       now.current.topology = old;
       setShown(old);
+      setSaved({ ...old }); // новая ссылка: по ней экраны забывают отложенное (Modules)
       setStatus(null);
-      // замечания были к отменённым правкам
-      return validate(old);
+      void validate(old); // замечания были к отменённым правкам
+      return;
     }
     try {
       adopt(await api<DraftReply>(`/api/draft/discard?base=${encodeURIComponent(base ?? '')}`, 'POST'));
     } catch (e) {
       if (e instanceof ApiError && e.body.error === 'draft_changed') setChanged(true); else setStatus((e as Error).message);
     }
-  }, [adopt, applied, validate]);
+  }), [adopt, alone, applied, validate]);
 
   /** Проверить и применить: окно само сохраняет черновик и строит план. removeServer: после плана сервер отключается от Orbit. */
   const openPlan = useCallback((opts?: { removeServer?: string }) => navigate(PLAN, opts), []);
@@ -151,8 +183,8 @@ function useDraftState() {
 
   const stale = topology !== null && (checked === null || draftDiffers(topology, checked));
   return useMemo(
-    () => ({ topology, setTopology, modules, issues, stale, error, status, dirty, applied, updatedAt, changed, run, validate, save, reload, discard, openPlan }),
-    [topology, setTopology, modules, issues, stale, error, status, dirty, applied, updatedAt, changed, run, validate, save, reload, discard, openPlan],
+    () => ({ topology, setTopology, saved, modules, issues, stale, error, status, dirty, applied, updatedAt, changed, busy, run, validate, save, replace, reload, discard, openPlan }),
+    [topology, setTopology, saved, modules, issues, stale, error, status, dirty, applied, updatedAt, changed, busy, run, validate, save, replace, reload, discard, openPlan],
   );
 }
 

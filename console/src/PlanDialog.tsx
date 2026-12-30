@@ -18,16 +18,15 @@ const t = text.plan;
 interface PlanData { steps: PlanStep[]; hash: string; warnings?: string[] }
 
 export function PlanDialog({ open, removeServer }: { open: boolean; removeServer?: string }) {
-  const { dismiss } = useSharedDraft().run;
-  // окно закрыли: итог просмотрен, полосе он больше не нужен
-  useEffect(() => { if (!open) dismiss(); }, [open, dismiss]);
+  const { seen } = useSharedDraft().run;
+  useEffect(() => { if (!open) seen(); }, [open, seen]);
   return open && <PlanWindow removeServer={removeServer} />;
 }
 
 function PlanWindow({ removeServer }: { removeServer?: string }) {
   const d = useSharedDraft();
   const { save } = d;
-  const { state: run, attach, start } = d.run;
+  const { state: run, attach, start, dismiss } = d.run;
   const [plan, setPlan] = useState<PlanData | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
   const [lost, setLost] = useState<LostSecret[]>([]);
@@ -65,7 +64,20 @@ function PlanWindow({ removeServer }: { removeServer?: string }) {
     }
   };
   /** Сверка: сначала не идёт ли применение, потом новый план. */
-  const check = async () => { setBuilding(Date.now()); if (await attach()) setBuilding(null); else await load(); };
+  const check = async () => {
+    setBuilding(Date.now());
+    try {
+      if (await attach()) return setBuilding(null);
+    } catch (e) {
+      // не прочитано не значит «ничего не идёт»: ни плана, ни конца неизвестному исходу
+      setPlan(null);
+      setSaved('saved');
+      setError(t.journalUnread((e as Error).message));
+      return setBuilding(null);
+    }
+    if (phase === 'lost') dismiss();
+    await load();
+  };
 
   const phase = run?.phase;
   const succeeded = run?.result?.status === 'succeeded';
@@ -77,7 +89,9 @@ function PlanWindow({ removeServer }: { removeServer?: string }) {
     opened.current = true;
     // показанный план уже применён или изменился; после отказа и неудачи нужен новый
     if (phase === 'refused' || (phase === 'ended' && !succeeded)) void load();
-    else if (phase === 'running' || phase === 'ended') { setPlan(null); setBuilding(null); }
+    else if (phase === 'running' || phase === 'ended') { setPlan(null); setError(null); setBuilding(null); }
+    // исход неизвестен и процедуры нет: сверяет только кнопка
+    else if (first && phase === 'lost' && run?.id === undefined) setBuilding(null);
     else if (first) void check();
   }, [ready, phase]);
 
@@ -91,6 +105,7 @@ function PlanWindow({ removeServer }: { removeServer?: string }) {
   };
   const title = phase === 'running' ? t.running : run?.result ? t.resultTitle : removeServer ? t.removing(removeServer) : steps.length ? t.title(steps.length, new Set(steps.map((s) => s.server)).size) : text.nav.plan;
   const refresh = <Button leftSection={<Ic name="refresh" />} onClick={() => void check()} disabled={busy}>{t.refresh}</Button>;
+  const reconcile = <Button disabled={busy} onClick={() => void check()}>{t.reconcile}</Button>;
   const applyButton = <Button variant="filled" leftSection={<Ic name="apply" />} disabled={busy} onClick={() => void apply()}>{t.apply}</Button>;
   const problem = saved === 'rejected' ? t.invalid : saved === 'failed' ? d.status : error;
   const found = saved === 'rejected' ? d.issues : issues;
@@ -107,12 +122,12 @@ function PlanWindow({ removeServer }: { removeServer?: string }) {
           </Notice>
         )}
         {run?.note && <Notice kind="unknown" action={phase === 'lost' && <LinkButton href="/journal">{text.proc.journal}</LinkButton>}>{run.note}</Notice>}
-        {phase === 'lost' && !run?.note && <Notice kind="unknown" title={t.lostTitle} action={<Button disabled={busy} onClick={() => void check()}>{t.reconcile}</Button>}>{t.lost}</Notice>}
-        {phase === 'lost' && run?.note && !busy && refresh}
+        {phase === 'lost' && !run?.note && <Notice kind="unknown" title={t.lostTitle} action={reconcile}>{t.lost}</Notice>}
+        {phase === 'lost' && run?.note && !busy && reconcile}
         {refusal && <Notice kind="warn" title={t.notStarted}>{refusal}</Notice>}
         {!!run?.warnings?.length && <Notice kind="warn"><ul>{run.warnings.map((w) => <li key={w}>{w}</li>)}</ul></Notice>}
         {run && <Progress run={run} />}
-        {problem && building === null && <Notice kind="fail" title={t.notBuilt} action={saved !== 'rejected' && refresh}><span className={c.lines}>{problem}</span></Notice>}
+        {problem && building === null && <Notice kind="fail" title={t.notBuilt} action={saved !== 'rejected' && phase !== 'lost' && refresh}><span className={c.lines}>{problem}</span></Notice>}
         {building === null && found.length > 0 && <IssueList issues={found} linked />}
         {lost.map((s) => <LostSecretForm key={`${s.server}/${s.role}/${s.name}`} s={s} onSaved={() => void load()} />)}
         {building !== null && phase !== 'running' && !d.error && <LongTask key={building} title={t.building} startedAt={building} stays="screen" />}

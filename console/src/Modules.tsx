@@ -11,7 +11,7 @@ import c from './Config.module.css';
 export function Modules() {
   const d = useSharedDraft();
   const off = useRef<Record<string, TModule>>({}); // выключенные до сохранения: возврат галочки возвращает параметры
-  useEffect(() => { off.current = {}; }, [d.updatedAt]); // в них мог быть открытый секрет: после сохранения он не остаётся
+  useEffect(() => { off.current = {}; }, [d.saved]); // в них мог быть открытый секрет: после сохранения и отмены он не остаётся
   const t = d.topology;
   if (d.error) return <Page title={text.nav.modules}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
   if (!t) return <Page title={text.nav.modules}><Loading /></Page>;

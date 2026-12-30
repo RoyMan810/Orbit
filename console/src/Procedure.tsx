@@ -54,6 +54,7 @@ export interface ApplyRun {
 /** Последнее событие каждого шага: начат, выполнен или сорвался. */
 export const progressOf = (run: ApplyRun): StepEvent[] => [...new Map(run.events.map((e) => [e.id, e])).values()];
 
+const LOOK_MS = 5000;
 /** Ход применения для всей консоли: живёт вне окна, поэтому окно можно закрыть, а после F5 ход находится по журналу. onEnd: применённое на сервере могло смениться. */
 export function useApplyRun(onEnd: () => Promise<unknown>) {
   const [state, setState] = useState<ApplyRun | null>(null);
@@ -61,9 +62,10 @@ export function useApplyRun(onEnd: () => Promise<unknown>) {
   const source = useRef<EventSource | null>(null);
   const looking = useRef<Promise<boolean> | null>(null);
   const gone = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => {
     gone.current = false;
-    return () => { gone.current = true; source.current?.close(); };
+    return () => { gone.current = true; clearTimeout(timer.current); source.current?.close(); };
   }, []);
 
   const put = useCallback((next: ApplyRun | null) => { now.current = next; setState(next); }, []);
@@ -84,17 +86,16 @@ export function useApplyRun(onEnd: () => Promise<unknown>) {
     es.onerror = () => end({ phase: 'lost' });
   }, [patch, onEnd]);
 
-  /** Подключается к идущему применению, в том числе запущенному до F5 или в другой вкладке. false: ничего не идёт. */
+  /** Подключается к идущему применению, в том числе запущенному до F5 или в другой вкладке. false: ничего не идёт. Журнал не прочитан: ошибка. */
   const attach = useCallback((): Promise<boolean> => {
     if (now.current?.phase === 'running') return Promise.resolve(true);
     // процедура известна: сервер повторит её шаги и итог
     if (now.current?.phase === 'lost' && now.current.id !== undefined) { follow(now.current.id); return Promise.resolve(true); }
     looking.current ??= (async () => {
       const id = await runningProcedure('apply');
-      if (id === null) {
-        if (now.current?.phase === 'lost') put(null);
-        return false;
-      }
+      // пока читали журнал, применение могли запустить отсюда
+      if (now.current?.phase === 'running') return true;
+      if (id === null) return false;
       const p = await api<{ started_at: string; details: string }>(`/api/procedures/${id}`).catch(() => null);
       const { plan } = JSON.parse(p?.details ?? '{}') as { plan?: { steps: PlanStep[] } };
       put({ phase: 'running', startedAt: p ? Date.parse(p.started_at) : Date.now(), steps: plan?.steps ?? [], events: [] });
@@ -103,7 +104,12 @@ export function useApplyRun(onEnd: () => Promise<unknown>) {
     })().finally(() => { looking.current = null; });
     return looking.current;
   }, [follow, put]);
-  useEffect(() => void attach(), [attach]);
+  /** Ищет идущее применение, пока журнал не прочитан: иначе один сбой скрыл бы его до перезагрузки. */
+  const look = useCallback(() => {
+    clearTimeout(timer.current);
+    attach().catch(() => { if (!gone.current) timer.current = setTimeout(look, LOOK_MS); });
+  }, [attach]);
+  useEffect(look, [look]);
 
   const start = useCallback(async (plan: { hash: string; steps: PlanStep[] }, removeServer?: string) => {
     if (now.current?.phase === 'running') return;
@@ -120,22 +126,22 @@ export function useApplyRun(onEnd: () => Promise<unknown>) {
       if (e instanceof ApiError && e.body.error === 'apply_running') {
         put(null);
         // пока отказ шёл, чужое применение могло кончиться: план пересчитается вместе с причиной отказа
-        if (!(await attach())) put({ phase: 'refused', startedAt: Date.now(), steps: [], events: [], error: e });
+        const other: ApplyRun = { phase: 'refused', startedAt: Date.now(), steps: [], events: [], error: e };
+        try { if (!(await attach())) put(other); } catch { put({ ...other, phase: 'lost', error: undefined }); look(); }
         return;
       }
       const lost = await lostRun(e, 'apply');
       if (!lost) return refuse(e as Error);
       patch({ note: text.proc.lostStart(lost.id !== null) });
-      if (lost.id === null) return patch({ phase: 'lost' });
+      if (lost.id === null) { patch({ phase: 'lost' }); return look(); }
       follow(lost.id);
     }
-  }, [attach, follow, patch, put]);
+  }, [attach, follow, look, patch, put]);
 
-  /** Итог посмотрели и закрыли. Идущее и потерянное с известной процедурой остаются в полосе. */
-  const dismiss = useCallback(() => {
-    const r = now.current;
-    if (r && r.phase !== 'running' && !(r.phase === 'lost' && r.id !== undefined)) put(null);
-  }, [put]);
+  /** Убирает итог по кнопке или после сверки. Идущее остаётся. */
+  const dismiss = useCallback(() => { if (now.current?.phase !== 'running') put(null); }, [put]);
+  /** Окно закрыли: итог просмотрен, а неизвестный исход остаётся в полосе. */
+  const seen = useCallback(() => { if (now.current?.phase !== 'lost') dismiss(); }, [dismiss]);
 
-  return useMemo(() => ({ state, attach, start, dismiss }), [state, attach, start, dismiss]);
+  return useMemo(() => ({ state, attach, start, dismiss, seen }), [state, attach, start, dismiss, seen]);
 }

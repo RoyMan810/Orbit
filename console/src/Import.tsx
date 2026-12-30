@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, FileInput, Radio, Select, Table, Timeline, Title } from '@mantine/core';
 import { steps } from './Adopt.tsx';
-import { api, ApiError, saveDraft, useAction } from './api.ts';
+import { api, ApiError, useAction } from './api.ts';
 import { CandidateView } from './Candidate.tsx';
 import { IssueList } from './Issues.tsx';
 import { candidateLock, certFileBlocked, choiceTargets, dropLostEdits, importBody, markMultiline, optionItems, roleValues, settingsNothing, shortDigest, when, withHint, type Choices, type ImportCandidate, type ImportSource, type ImportView, type Issue, type ModuleInfo, type SettingsDiff, type Topology } from './lib.ts';
@@ -167,14 +167,12 @@ function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) =>
     setNotice(null);
     setSaving(true);
     try {
-      await saveDraft(topology);
-      await d.reload();
+      await d.replace(topology);
       // пока шёл ответ, пользователь мог уйти: его не уводим
       if (location.pathname === '/import') d.openPlan();
     } catch (e) {
       if (!(e instanceof ApiError && e.body.topology)) throw e;
       setNotice(text.rollback.partial);
-      await d.reload();
       await load({}, true);
     } finally {
       setSaving(false);

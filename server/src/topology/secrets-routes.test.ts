@@ -101,6 +101,17 @@ describe('PUT /api/draft: секреты writeOnly', () => {
     expect(JSON.stringify(saved)).not.toContain('SECRET');
   });
 
+  it('частичный сбой: замечания в ответе по сохранённому черновику, а не пустой список', async () => {
+    client.createVariable.mockImplementation(async (v: { name: string }) => {
+      if (v.name.endsWith('BOT_TOKEN')) throw new KomodoError('/write', 500, 'boom');
+      return {};
+    });
+    const r = await put({ notify: true, bot_token: 'tok-SECRET', certs: { 'a.example.com': { key: 'pem-SECRET' } } });
+    expect(r.statusCode).toBe(502);
+    expect(r.json().issues.map((i: { message: string }) => i.message)).toContain('test-secret: не задано «Токен бота».');
+    expect(r.json().issues).toEqual((await get()).json().issues);
+  });
+
   it('два поля с одним именем Variable: 400', async () => {
     const r = await put({ bot_token: 'a', certs: { 'a-b.c': { key: 'x' }, 'a.b-c': { key: 'y' } } });
     expect(r.statusCode).toBe(400);

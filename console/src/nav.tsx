@@ -58,7 +58,12 @@ export function navigate(href: string, plan: { removeServer?: string } = {}): vo
     history.pushState({ index: ++index, ...(href === PLAN ? { under: from, ...plan } : {}) } satisfies Entry, '', href);
     dispatchEvent(new PopStateEvent('popstate'));
   };
-  if (href === PLAN ? location.pathname !== PLAN : new URL(href, location.href).pathname === from) return open();
+  if (href === PLAN ? location.pathname !== PLAN : new URL(href, location.href).pathname === from) {
+    open();
+    // экран тот же и сам к разделу не прокрутит: /settings#monitoring поверх /settings
+    if (href !== PLAN) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    return;
+  }
   if (href !== PLAN) void mayLeave().then((ok) => { if (ok) { dropForms(); open(); } });
 }
 

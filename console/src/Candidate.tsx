@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Fieldset, PasswordInput, Table, Textarea } from '@mantine/core';
-import { api, ApiError, saveDraft } from './api.ts';
+import { api, ApiError } from './api.ts';
 import { useSharedDraft } from './draft.tsx';
 import { IssueList } from './Issues.tsx';
 import { dropLostEdits, markMultiline, shortDigest, withSecrets, type Candidate, type Issue, type ModuleInfo, type Topology } from './lib.ts';
@@ -119,15 +119,13 @@ function RollbackTo({ id }: { id: string }) {
   const save = async (topology: Topology) => {
     setNotice(null);
     try {
-      await saveDraft(topology);
-      await d.reload();
+      await d.replace(topology);
       // пока шёл ответ, пользователь мог уйти: его не уводим, иначе пропадут правки другого экрана
       if (location.pathname === `/rollback/${id}`) d.openPlan();
     } catch (e) {
       // часть секретов не записана, но черновик сохранён: пересчитываем, чтобы спросить только недостающие
       if (!(e instanceof ApiError && e.body.topology)) throw e;
       setNotice(t.partial);
-      await d.reload();
       await load(true);
     }
   };

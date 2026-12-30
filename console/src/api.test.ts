@@ -33,6 +33,12 @@ it('применение принято, но в журнал ещё не зап
   expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
+it('журнал не прочитан: это не «ничего не идёт», а ошибка; потерянный запуск остаётся без номера', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+  await expect(runningProcedure('apply', 0)).rejects.toThrow('Нет связи с Orbit');
+  expect(await lostRun(new Error('обрыв'), 'apply')).toEqual({ id: null });
+});
+
 it('обрыв сети даёт понятное сообщение, а не «Failed to fetch»', async () => {
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
   await expect(saveDraft({} as Topology)).rejects.toThrow('Нет связи с Orbit');
