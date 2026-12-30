@@ -6,6 +6,8 @@ export interface Ctx {
   /** topology.monitoring.points */
   points: string[];
   defaults: { interval_s: number; failure: number; success: number };
+  /** Серверы применённой топологии (имена Komodo); undefined: топологии нет, серверы не отсеиваются. */
+  servers?: string[];
   /** Объект сервиса по имени стека Komodo (из применённой топологии): service:<сервер>:<модуль>.<роль>; null: стек не наш. */
   stackObject?: (server: string, stack: string) => string | null;
   /** Точка -> объект стека её роли monitoring (service:<сервер>:<модуль>.<роль>): открытый инцидент стека делает точку недоступной. */
@@ -306,6 +308,8 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
   const type = a.data?.type ?? '';
   let id: string; let object: string; let depends: string[] = []; let title = ''; let state: Eff;
   if (!name) return null;
+  // тревога по серверу вне топологии: иначе снятая проверка тут же появится снова
+  if (type !== 'StackStateChange' && ctx.servers && !ctx.servers.includes(name)) return null;
   if (type === 'ServerUnreachable') {
     id = `komodo.server.${name}`; object = `server:${name}`; title = 'Сервер недоступен (Komodo)'; state = a.resolved ? 'ok' : 'fail';
   } else if (type === 'StackStateChange') {
@@ -447,7 +451,12 @@ function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null,
       if (!seen.has(s.check_id)) setSignal(db, ctx, s.check_id, '', 'unknown');
     }
   }
-  const serverChecks = rows<Check>(db, "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')");
+  const serverSql = "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')";
+  // сервера больше нет в топологии: тревоги по нему не придут ни «открытыми», ни «закрытыми»
+  if (ctx.servers) {
+    for (const c of rows<Check>(db, serverSql)) if (!ctx.servers.includes(c.object.split(':')[1]!)) dropCheck(db, ctx, c.id);
+  }
+  const serverChecks = rows<Check>(db, serverSql);
   if (openAlerts === null) {
     for (const c of serverChecks) { setSignal(db, ctx, c.id, '', 'unknown'); reevaluate(db, ctx, c.id); }
     return;

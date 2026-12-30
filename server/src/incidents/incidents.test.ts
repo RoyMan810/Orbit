@@ -572,6 +572,24 @@ describe('контекст из применённой топологии', () =
     expect(db.prepare("SELECT 1 FROM checks WHERE id = 'komodo.stack.node2-node'").get()).toBeUndefined();
   });
 
+  it('сервер убран из топологии: проверки Komodo сняты, инцидент закрыт «проверка снята», поздние тревоги не открывают новый', () => {
+    applied(topo);
+    const alerts = [
+      { resolved: false, ts: T0, data: { type: 'ServerUnreachable', data: { name: 'node2' } } },
+      { resolved: false, ts: T0, data: { type: 'ServerDisk', data: { name: 'node2' } } },
+    ];
+    reconcileKomodo(db, ctxFromDb(db, registry, new Date(T0)), alerts);
+    expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toContain('server:node2');
+    applied({ ...topo, servers: topo.servers.filter((x) => x.id !== 'node2') });
+    const c = ctxFromDb(db, registry, new Date(T0 + 60_000));
+    reconcileKomodo(db, c, alerts);
+    reconcileKomodo(db, c, null);
+    expect(recordKomodo(db, c, alerts[0]!)).toBe(false);
+    expect(incidents().map((i) => i.state)).not.toContain('open');
+    expect(queue().filter((q) => q.kind === 'incident.close').map((q) => q.reason)).toContain('проверка снята');
+    expect(db.prepare("SELECT 1 FROM checks WHERE source = 'komodo'").all()).toEqual([]);
+  });
+
   it('стек Komodo сопоставляется с service:<сервер>:<модуль>.<роль>; чужой стек и переходные состояния игнорируются', async () => {
     applied(topo);
     const stack = (name: string, to: string) => ({ _id: { $oid: name + to }, ts: T0, resolved: true, data: { type: 'StackStateChange', data: { name, server_name: 'node2', to } } });
