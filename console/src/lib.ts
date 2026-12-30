@@ -8,6 +8,7 @@ export interface Issue {
   path: string;
   message: string;
   hint: string;
+  server?: string;
 }
 
 /** Чужой ingress на сервере принятой установки; то же значение, что в server/src/topology/types.ts (Docker-сборка консоли сервер не видит). */

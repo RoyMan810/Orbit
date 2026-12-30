@@ -63,7 +63,7 @@ describe('проверка топологии с секретами', () => {
   it('обязательный секрет не задан: понятная ошибка', () => {
     const e = errs(withSecret({ notify: true }));
     expect(e).toHaveLength(1);
-    expect(e[0].message).toBe('Задайте «Токен бота» в форме модуля test-secret.');
+    expect(e[0].message).toBe('test-secret: не задано «Токен бота».');
     expect(errs(withSecret({ notify: true, bot_token: '' }))).toHaveLength(1);
   });
   it('необязательный секрет не задан: ошибок нет', () => {

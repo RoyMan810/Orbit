@@ -103,8 +103,9 @@ export interface PlanInput {
 export class PlanError extends Error {
   /** Секреты, значения которых можно ввести через POST /api/plan/secrets. */
   secrets?: LostSecret[];
-  constructor(message: string, secrets?: LostSecret[]) {
-    super(message);
+  /** hint: что сделать; уходит второй строкой сообщения. */
+  constructor(message: string, secrets?: LostSecret[], hint?: string) {
+    super(hint ? `${message}\n${hint}` : message);
     this.name = 'PlanError';
     this.secrets = secrets;
   }

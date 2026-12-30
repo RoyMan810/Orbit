@@ -81,7 +81,7 @@ describe('PUT /api/draft: секреты writeOnly', () => {
   it('обязательный секрет не задан: 422 с понятным текстом, Komodo не вызывается', async () => {
     const r = await put({ notify: true });
     expect(r.statusCode).toBe(422);
-    expect(r.json().issues[0].message).toBe('Задайте «Токен бота» в форме модуля test-secret.');
+    expect(r.json().issues[0].message).toBe('test-secret: не задано «Токен бота».');
     expect(client.createVariable).not.toHaveBeenCalled();
   });
 

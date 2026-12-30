@@ -23,3 +23,4 @@
 .secret { display: flex; align-items: flex-end; gap: 10px; margin: 12px 0; max-width: 760px; }
 .secret > :first-child { flex: 1; }
 .what li { display: flex; gap: 10px; padding: 3px 0; } .what svg { color: var(--fail); margin-top: 1px; } .what span { overflow-wrap: anywhere; min-width: 0; }
+.lines { display: block; white-space: pre-line; }

@@ -190,7 +190,7 @@ export function Plan() {
           </ol>
         </Section>
       )}
-      {error && <Notice kind="fail" title={t.notBuilt} action={refresh}>{error}</Notice>}
+      {error && <Notice kind="fail" title={t.notBuilt} action={refresh}><span className={c.lines}>{error}</span></Notice>}
       {issues.length > 0 && <IssueList issues={issues} />}
       {issues.length > 0 && <LinkButton href="/topology">{t.toDraft}</LinkButton>}
       {lost.map((s) => <LostSecretForm key={`${s.server}/${s.role}/${s.name}`} s={s} onSaved={() => void load()} />)}

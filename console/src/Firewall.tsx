@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button, Checkbox, Fieldset, Radio, Table } from '@mantine/core';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setCloseAllow, setFwPerServer, setSshAllow, sshChoice, toggleForeign, when, type FirewallServer, type FirewallState, type Issue, type Topology } from './lib.ts';
+import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setCloseAllow, setFwPerServer, setSshAllow, sshChoice, toggleForeign, when, type FirewallServer, type FirewallState, type Topology } from './lib.ts';
 import { text } from './text.ts';
 import { Lines } from './Topology.tsx';
 import { DraftBar, Process } from './ui/Process.tsx';
@@ -143,7 +143,7 @@ function Outside({ check }: { check: FirewallServer['check'] }) {
   );
 }
 
-function Card({ s, top, edit, issues }: CardProps & { issues: Issue[] }) {
+function Card({ s, top, edit, d }: CardProps & { d: ReturnType<typeof useDraft> }) {
   const o = s.observed;
   const manage = fwPerServer(top, s.id).manage ?? false;
   const props = { s, top, edit };
@@ -161,7 +161,7 @@ function Card({ s, top, edit, issues }: CardProps & { issues: Issue[] }) {
 
       <Checkbox label={t.manage} checked={manage} onChange={(e) => edit(setFwPerServer(top, s.id, { manage: e.target.checked }))} />
       {manage && o?.enabled !== true && <Notice kind="warn">{t.manageWarn}</Notice>}
-      <FieldIssues issues={issues} path={`firewall.per_server.${s.id}`} deep />
+      <FieldIssues issues={d.issues} path={`firewall.per_server.${s.id}`} deep d={d} />
       {manage && <Ssh {...props} />}
       {manage && <Rules s={s} />}
       {s.foreign.length > 0 && <Foreign {...props} />}
@@ -196,7 +196,7 @@ export function Firewall() {
       {checking && <Loading>{t.checking}</Loading>}
       <IssueList issues={d.issues} stale={d.stale} />
       {servers.length === 0 && <Empty>{t.noServers}</Empty>}
-      {servers.map((s) => <Card key={s.id} s={s} top={top} edit={d.setTopology} issues={d.issues} />)}
+      {servers.map((s) => <Card key={s.id} s={s} top={top} edit={d.setTopology} d={d} />)}
       <DraftBar d={d} save={save} />
     </Page>
   );

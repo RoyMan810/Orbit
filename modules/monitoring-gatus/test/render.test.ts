@@ -59,7 +59,7 @@ describe('monitoring-gatus: топология', () => {
   it('monitoring-ui без monitoring на том же сервере: ошибка R1', () => {
     const t = topo();
     t.servers[0].roles = ['controller', 'ingress', 'monitoring-ui'];
-    expect(errors(t).filter((i) => i.rule === 'R1')).toMatchObject([{ path: 'servers[0].roles', message: expect.stringContaining('требует роль "monitoring"') }]);
+    expect(errors(t).filter((i) => i.rule === 'R1')).toMatchObject([{ path: 'servers[0].roles', message: expect.stringContaining('Не хватает роли') }]);
   });
   it('cascade-probe ставится ядром на ноду-вход связи, а не на выход и не на точку', () => {
     const state = renderTopology(topo(), registry);

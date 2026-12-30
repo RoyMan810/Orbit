@@ -210,7 +210,7 @@ export function Adopt() {
               {adopting.map(({ s, i }) => (
                 <div key={s.id}>
                   <TextInput label={t.addressOf(s.id)} value={s.address ?? ''} onChange={(e) => edit({ ...top, servers: top.servers.map((x, n) => (n === i ? { ...x, address: e.target.value } : x)) })} />
-                  <FieldIssues issues={d.issues} path={`servers[${i}].address`} />
+                  <FieldIssues issues={d.issues} path={`servers[${i}].address`} d={d} />
                 </div>
               ))}
               {domainKeys(top, d.modules).map((k) => (

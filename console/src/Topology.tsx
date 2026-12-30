@@ -55,7 +55,7 @@ export function Topology() {
               <Select w={320} label={text.topology.ingress} allowDeselect={false} value={s.ingress ?? ''} onChange={(v) => setServer(i, { ingress: v || undefined })}
                 data={[{ value: '', label: text.topology.noIngress }, ...ingressTypes, { value: EXTERNAL_INGRESS, label: text.topology.externalIngress }]} />
             </Row>
-            <FieldIssues issues={d.issues} path={`servers[${i}].address`} />
+            <FieldIssues issues={d.issues} path={`servers[${i}].address`} d={d} />
             <FieldIssues issues={d.issues} path={`servers[${i}].ingress`} />
             <h3 className={c.h}>{text.topology.roles}</h3>
             <ul className={c.roles}>

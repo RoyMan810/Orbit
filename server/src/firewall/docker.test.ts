@@ -149,7 +149,7 @@ describe('валидатор close_published', () => {
   };
   it('без manage предупреждение, дубль и /0 ошибки, 80/443 предупреждение', () => {
     expect(run(true, [{ port: 8080, proto: 'tcp' }, { port: 8080, proto: 'udp' }])).toBe('');
-    expect(run(false, [{ port: 8080, proto: 'tcp' }])).toContain('warning:Закрытие портов Docker');
+    expect(run(false, [{ port: 8080, proto: 'tcp' }])).toContain('warning:Порты Docker не закроются');
     expect(run(true, [{ port: 8080, proto: 'tcp' }, { port: 8080, proto: 'tcp' }])).toContain('дважды');
     expect(run(true, [{ port: 8080, proto: 'tcp', allow_from: ['0.0.0.0/0'] }])).toContain('error:');
     expect(run(true, [{ port: 443, proto: 'tcp' }])).toContain('warning:Порт 443/tcp');

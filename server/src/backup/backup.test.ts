@@ -88,7 +88,7 @@ describe('размещение has-backup', () => {
   it('вручную роль назначить нельзя (R1)', () => {
     const t = topo();
     t.servers[2].roles = ['backup'];
-    expect(validateTopology(t, registry).some((i) => i.rule === 'R1' && /автоматически/.test(i.message))).toBe(true);
+    expect(validateTopology(t, registry).some((i) => i.rule === 'R1' && i.path === 'servers[2].roles[0]')).toBe(true);
   });
 });
 

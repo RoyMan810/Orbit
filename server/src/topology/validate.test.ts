@@ -1,12 +1,21 @@
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { sourceProblems, textProblems } from '../../test/message-check.ts';
 import { fixtureRegistry, singleServer } from '../../test/topology-fixtures.ts';
 import { loadModules, type FirewallDecl } from '../modules/registry.ts';
 import { effectiveRoles } from '../render/context.ts';
-import { parseStoredTopology, type AdoptedProject, type Topology } from './types.ts';
-import { validateTopology } from './validate.ts';
+import { parseStoredTopology, type AdoptedProject, type Issue, type Topology } from './types.ts';
+import { validateTopology as validate } from './validate.ts';
 
 const reg = fixtureRegistry();
+// все замечания всех тестов файла: в конце проверяются требования к текстам
+const seen: Issue[] = [];
+const validateTopology = (...args: Parameters<typeof validate>) => {
+  const out = validate(...args);
+  seen.push(...out);
+  return out;
+};
+afterAll(() => expect(textProblems(seen, [reg, loadModules(join(import.meta.dirname, '../../../modules'))])).toEqual([]));
 const check = (t: Topology) => validateTopology(t, reg);
 
 function twoServers(): Topology {
@@ -31,7 +40,7 @@ describe('validateTopology: адрес сервера (requires_address)', () =>
     return t;
   };
   const addrIssues = (t: Topology) => check(t).filter((i) => i.path === 'servers[1].address');
-  it('пустой адрес', () => expect(addrIssues(withAddr())).toMatchObject([{ rule: 'R1', severity: 'error', message: expect.stringContaining('"dummy-addr" модуля test-dummy требует адрес сервера "n1"') }]));
+  it('пустой адрес', () => expect(addrIssues(withAddr())).toMatchObject([{ rule: 'R1', severity: 'error', server: 'n1', hint: expect.stringContaining('dummy-addr') }]));
   it('пустая строка', () => expect(addrIssues(withAddr(''))).toHaveLength(1));
   it.each(['1.2.3', 'foo bar'])('некорректный "%s"', (a) => expect(addrIssues(withAddr(a))).toHaveLength(1));
   it.each(['203.0.113.5', '2001:db8::1', 'node1.example.com', '127.example.com', '::ffff:203.0.113.5'])('корректный "%s"', (a) => expect(check(withAddr(a))).toEqual([]));
@@ -52,13 +61,14 @@ describe('validateTopology: expose.routes', () => {
   };
   it('R4: роль-цель маршрута на другом сервере', () => {
     const issues = check(withCabinet('test-cabinet-api'));
-    expect(issues[0]).toMatchObject({ rule: 'R4', path: 'servers[0].roles', severity: 'error', hint: 'Разместите роль test-cabinet-api на том же сервере.' });
+    expect(issues[0].message).toContain('test-cabinet-api');
+    expect(issues[0]).toMatchObject({ rule: 'R4', path: 'servers[0].roles', severity: 'error', hint: expect.anything() });
   });
   it('принятая роль: пути направляет ingress администратора, роль-цель может стоять где угодно', () => {
     const t = withCabinet('test-node');
     t.servers[1] = { id: 'other', address: '203.0.113.12', roles: ['test-cabinet'], ingress: 'external', adopted_static: [{ role: 'test-cabinet', root: '/srv/cabinet' }] };
     t.servers[0].roles = ['controller', 'ingress'];
-    expect(check(t).filter((i) => i.message.includes('направляет часть путей'))).toEqual([]);
+    expect(check(t).filter((i) => i.hint.includes('направляет в неё часть адресов'))).toEqual([]);
   });
   it('на том же сервере без замечаний', () => {
     const t = withCabinet('test-node');
@@ -92,7 +102,8 @@ describe('validateTopology: сценарии ошибок', () => {
     const [i, ...rest] = check(t);
     expect(rest).toEqual([]);
     expect(i.rule).toBe('R6');
-    expect(i.message).toBe('Домен panel.example.com задан сразу для ключей "panel" и "subscription".');
+    expect(i.path).toBe('domains.subscription');
+    expect(i.hint).toContain('panel.example.com');
   });
 
   it('конфликт портов: нода на 443 и ingress на одном сервере', () => {
@@ -102,8 +113,8 @@ describe('validateTopology: сценарии ошибок', () => {
     const [i, ...rest] = check(t);
     expect(rest).toEqual([]);
     expect(i.rule).toBe('R5');
-    expect(i.message).toContain('Порт 443/tcp на сервере "main" занимают сразу роли "ingress" и "test-node"');
-    expect(i.hint).toContain('Смените порт роли "test-node" (параметр test-node.config.node_port) или вынесите одну из ролей на другой сервер');
+    expect(i).toMatchObject({ path: 'servers[0].roles', server: 'main', message: 'Порт 443/tcp занят дважды.' });
+    expect(i.hint).toBe('Это Веб-сервер и test-node. Смените порт в настройках модуля test-node или перенесите одну из ролей на другой сервер.');
   });
 
   it('цепочка из трёх серверов', () => {
@@ -113,8 +124,7 @@ describe('validateTopology: сценарии ошибок', () => {
     const [i, ...rest] = check(t);
     expect(rest).toEqual([]);
     expect(i.rule).toBe('R7');
-    expect(i.message).toContain('образует цепочку');
-    expect(i.hint).toContain('Цепочки из трёх и более серверов не поддерживаются');
+    expect(i.path).toBe('links[1]');
   });
 
   it('test-sub без test-panel: отсутствующая зависимость', () => {
@@ -124,7 +134,7 @@ describe('validateTopology: сценарии ошибок', () => {
     const [i, ...rest] = check(t);
     expect(rest).toEqual([]);
     expect(i.rule).toBe('R6');
-    expect(i.message).toBe('Для роли "test-sub" нужна возможность "test.api", но её никто не предоставляет.');
+    expect(i.hint).toContain('test-sub');
     expect(i.path).toBe('servers[0].roles[2]');
   });
 });
@@ -164,9 +174,9 @@ describe('validateTopology: прочие правила', () => {
     const t = twoServers();
     delete t.domains.subscription;
     t.servers[3].id = 'ru1';
-    const msgs = check(t).map((i) => i.rule + ' ' + i.message);
-    expect(msgs.some((m) => m.includes('не задан домен "subscription"'))).toBe(true);
-    expect(msgs.some((m) => m.includes('"ru1" повторяется'))).toBe(true);
+    const found = check(t).map((i) => `${i.rule}:${i.path}`);
+    expect(found).toContain('R6:domains.subscription');
+    expect(found).toContain('R6:servers[3].id');
     t.links[0].to = 'zz';
     expect(check(t).some((i) => i.path === 'links[0].to')).toBe(true);
   });
@@ -252,7 +262,7 @@ describe('validateTopology: ingress, модули, домены, порты', ()
     t.servers[2].roles.push('ingress');
     t.servers[2].ingress = 'test';
     t.servers[1].roles.push('test-sub');
-    const i = check(t).filter((x) => x.message.includes('не может обслуживать'));
+    const i = check(t).filter((x) => x.message.startsWith('Один домен на два размещения'));
     expect(i).toHaveLength(1);
     expect(i[0].rule).toBe('R6');
   });
@@ -357,7 +367,7 @@ describe('link-from, мониторинг, схема', () => {
     expect(effectiveRoles(t, r, t.servers[2])).toContain('test-node');
     expect(effectiveRoles(t, r, t.servers[0])).not.toContain('test-node');
     // ru1 и de1 держат test-node вручную: это ошибка
-    expect(validateTopology(t, r).some((i) => i.path === 'servers[2].roles[0]' && i.message.includes('автоматически'))).toBe(true);
+    expect(validateTopology(t, r).some((i) => i.path === 'servers[2].roles[0]' && i.rule === 'R1')).toBe(true);
     t.servers[2].roles = [];
     t.servers[3].roles = [];
     expect(validateTopology(t, r).filter((i) => i.severity === 'error')).toEqual([]);
@@ -383,7 +393,7 @@ describe('link-from, мониторинг, схема', () => {
   it('R8: точка без адреса при каскаде: C1 и C2 не идут, без каскада предупреждения нет', () => {
     const t = twoServers();
     delete t.servers[0].address;
-    const seen = () => check(t).filter((i) => i.message.includes('C1 и C2')).map((i) => [i.rule, i.path]);
+    const seen = () => check(t).filter((i) => i.message.includes('проверки каскадов')).map((i) => [i.rule, i.path]);
     expect(seen()).toEqual([['R8', 'servers[0].address']]);
     t.links = [];
     expect(seen()).toEqual([]);
@@ -414,7 +424,7 @@ describe('link-from, мониторинг, схема', () => {
     t.domains.monitoring = 'mon.example.com';
     expect(check(t).filter((i) => i.rule === 'schema')).toEqual([]);
     t.domains.panel = 'mon.example.com';
-    expect(check(t).some((i) => i.rule === 'R6' && i.message.includes('mon.example.com'))).toBe(true);
+    expect(check(t).some((i) => i.rule === 'R6' && i.hint.includes('mon.example.com'))).toBe(true);
   });
   it('старый черновик с notifications.panel_notifications читается, поле отбрасывается', () => {
     const t = parseStoredTopology(JSON.stringify({ ...twoServers(), notifications: { panel_notifications: true, deadman_url: 'https://hc.example/p' } }));
@@ -635,5 +645,32 @@ describe('parseStoredTopology: поле version модуля', () => {
   it('вырезается из сохранённого черновика', () => {
     const t = parseStoredTopology(JSON.stringify({ ...twoServers(), modules: { 'test-panel': { version: '1.0.0', auto_update: true } } }));
     expect(t.modules).toEqual({ 'test-panel': { auto_update: true } });
+  });
+});
+
+describe('тексты замечаний', () => {
+  const real = loadModules(join(import.meta.dirname, '../../../modules'));
+  it('в исходнике нет кодов правил и путей', () => {
+    for (const f of ['validate.ts', '../plan/checks.ts', 'candidate.ts']) expect(sourceProblems(join(import.meta.dirname, f))).toEqual([]);
+  });
+  it('SSH открыт для всех', () => {
+    const t = twoServers();
+    t.firewall.per_server = { ru1: { manage: true, ssh: { allow_from: ['0.0.0.0/0'] } } };
+    expect(check(t)).toMatchObject([{ message: 'SSH открыт для всех', hint: 'Оставьте вход только по ключу или укажите свой адрес.', server: 'ru1' }]);
+  });
+  it('название роли берётся из манифеста, имя сервера отдельно', () => {
+    const t = singleServer();
+    t.servers = [{ id: 'n1', address: '203.0.113.5', roles: ['panel'] }];
+    t.modules = {};
+    const i = validateTopology(t, real).find((x) => x.path === 'servers[0].roles[0]')!;
+    expect(i).toMatchObject({ server: 'n1', message: expect.stringContaining('Панель Remnawave') });
+    expect(i.message).not.toContain('n1');
+  });
+  it('редкие ветки файрвола и точек наблюдения', () => {
+    const t = twoServers();
+    t.firewall.admin_allow_from = [];
+    t.firewall.per_server = { ru1: { manage: true, ssh: { allow_from: ['192.0.2.1'] }, close_published: [{ port: 443, proto: 'tcp' }, { port: 443, proto: 'tcp', allow_from: ['192.0.2.1'] }, { port: 8000, proto: 'tcp', allow_from: ['0.0.0.0/0'] }] }, de1: { close_published: [{ port: 80, proto: 'tcp' }], delete_foreign: ['ufw allow 25'] } };
+    t.monitoring = { points: ['main', 'zz'] };
+    expect(check(t).length).toBeGreaterThan(4);
   });
 });

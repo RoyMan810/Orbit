@@ -216,7 +216,7 @@ function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology 
             <div className={c.note}><Row>{candidates.map((id) => <Checkbox key={id} value={id} label={id} disabled={chosen.length === 1 && chosen[0] === id} />)}</Row></div>
           </Checkbox.Group>
         )}
-        <FieldIssues issues={d.issues} path="monitoring.points" deep />
+        <FieldIssues issues={d.issues} path="monitoring.points" deep d={d} />
       </div>
       <Row end>
         <NumberInput allowNegative={false} allowDecimal={false} label={t.interval} value={m.interval_seconds ?? ''} onChange={(v) => edit(patchMonitoring(top, { interval_seconds: num(v) }))} />

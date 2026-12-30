@@ -117,7 +117,10 @@ export interface Issue {
   /** Путь к полю топологии, например servers[1].roles[0]. */
   path: string;
   message: string;
+  /** Что сделать; пустая строка, если делать нечего. */
   hint: string;
+  /** Имя сервера: в тексте его нет, в общих списках оно стоит перед ним. */
+  server?: string;
 }
 
 /** Разбор сохранённой топологии: убирает устаревшие modules.<id>.version (не читалось), maintenance.windows (окна в таблице maintenance_windows) notifications.telegram (чат в настройках Orbit) и notifications.panel_notifications (ни на что не влияло), иначе схема отвергла бы старый черновик. */
