@@ -143,6 +143,8 @@ describe('validateTopology: прочие правила', () => {
     const rules = check(t).map((i) => `${i.rule}:${i.path}`);
     expect(rules).toContain('R1:servers[0].roles[4]');
     expect(rules).toContain('R1:servers[0].roles[3]');
+    t.servers[0].roles[4] = 'constructor';
+    expect(check(t).map((i) => `${i.rule}:${i.path}`)).toContain('R1:servers[0].roles[4]');
   });
   it('R4: expose без ingress и неизвестный тип ingress', () => {
     const t = singleServer();
