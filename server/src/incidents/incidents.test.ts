@@ -351,6 +351,18 @@ describe('окна, дребезг, дубли', () => {
     expect(incidents()[0].state).toBe('closed');
   });
 
+  it('переход в unknown не открывает и не закрывает инцидент и ничего не уведомляет', () => {
+    const s = (m: number, ok: boolean) => recordOrbit(db, at(m), { id: 'o.5', object: 'server:n9', title: 'o', message: 'x', failure: 1, ok });
+    reconcileGatus(db, at(0), 'p1', null);
+    tick(db, at(0));
+    expect(incidents()).toHaveLength(0);
+    s(1, false);
+    const before = queue().length;
+    tick(db, at(60));
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    expect(queue()).toHaveLength(before);
+  });
+
   it('неизвестный id Gatus: false, сигнала нет', () => {
     expect(gatus(at(0), 'nope', 'TRIGGERED')).toBe(false);
     expect(db.prepare('SELECT * FROM signals').all()).toHaveLength(0);

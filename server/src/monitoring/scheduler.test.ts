@@ -200,6 +200,28 @@ describe('хук checks', () => {
     expect(count('c3.gone')).toEqual({ n: 0 });
     expect(count('c3.l1')).toEqual({ n: 1 });
   });
+  it('хук не выполняется: прежнее «ок» держится один-два прохода, старше 10 интервалов становится unknown', async () => {
+    const run = (min: number) => monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: 'x' }), now: () => new Date(Date.parse(T) + min * 60_000) }));
+    await run(0);
+    await run(1);
+    expect(sig('c3.l1', '')).toBe('ok');
+    writeFileSync(join(mods, 'test-dummy/hooks/checks.ts'), 'process.exit(1);');
+    await run(2);
+    expect(sig('c3.l1', '')).toBe('ok');
+    await run(12);
+    expect(sig('c3.l1', '')).toBe('unknown');
+    expect(db.prepare('SELECT count(*) AS n FROM incidents').get()).toEqual({ n: 0 });
+  });
+  it('без ключа служебного пользователя прежние «ок» становятся unknown, отказ и его инцидент остаются', async () => {
+    const reg = loadModules(mods);
+    const s = (id: string, ok: boolean) => recordOrbit(db, ctxFromDb(db, reg, new Date()), { id, object: `server:${id}`, title: id, ok, message: 'x', failure: 1, success: 1 });
+    s('o.ok', true);
+    s('o.fail', false);
+    rmSync(join(dir, 'komodo-service.json'));
+    await monitorOnce(opts({ registry: reg }));
+    expect([sig('o.ok', ''), sig('o.fail', '')]).toEqual(['unknown', 'fail']);
+    expect(db.prepare('SELECT state FROM incidents').all()).toEqual([{ state: 'open' }]);
+  });
   it('секрет роли маской (служебный пользователь): хук пропускается, ложного отказа нет', async () => {
     await monitorOnce(opts({ registry: loadModules(mods), loadSecrets: async () => ({ DUMMY_TOKEN: '#########' }) }));
     expect(db.prepare("SELECT count(*) AS n FROM checks WHERE id = 'c3.l1'").get()).toEqual({ n: 0 });

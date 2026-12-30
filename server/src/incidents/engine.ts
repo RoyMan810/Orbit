@@ -13,6 +13,7 @@ export interface Ctx {
 }
 
 interface Check {
+  updated_at: string;
   id: string;
   source: 'gatus' | 'orbit' | 'komodo';
   object: string;
@@ -32,6 +33,8 @@ interface Incident { id: number; object: string; state: 'open' | 'closed' | 'abs
 const FLAP_MS = 10 * 60_000;
 /** Срок хранения входящих событий и отправленных уведомлений; инциденты не удаляются. */
 const KEEP_MS = 30 * 86_400_000;
+/** Сколько интервалов проверки прежний итог считается свежим: пропущенный проход не должен давать мигание. */
+const STALE_INTERVALS = 10;
 const iso = (d: Date) => d.toISOString();
 const rows = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).all(...p) as unknown as T[];
 const row = <T>(db: Db, sql: string, ...p: (string | number)[]) => db.prepare(sql).get(...p) as unknown as T | undefined;
@@ -356,7 +359,14 @@ function recordKomodoImpl(db: Db, ctx: Ctx, a: KomodoAlert): boolean {
   return true;
 }
 
+/** Всё, что раньше этого момента (мс), для проверки устарело. */
+const staleBefore = (ctx: Ctx, c: Check) => ctx.now.getTime() - STALE_INTERVALS * Math.max(c.interval_s, ctx.defaults.interval_s) * 1000;
+
 function tickImpl(db: Db, ctx: Ctx): void {
+  // хук давно не сообщал о проверке: прежний итог больше не факт (updated_at пишет каждый recordOrbit)
+  for (const c of rows<Check>(db, "SELECT * FROM checks WHERE source = 'orbit'")) {
+    if (Date.parse(c.updated_at) < staleBefore(ctx, c)) setSignal(db, ctx, c.id, '', 'unknown', { message: 'проверка давно не выполнялась', fails: 0, oks: 0 });
+  }
   for (const c of rows<Check>(db, 'SELECT * FROM checks')) reevaluate(db, ctx, c.id);
   // все проверки инцидента сняты (удалили связь или стек): закрыть его больше некому
   for (const inc of rows<Incident>(db, `SELECT * FROM incidents i WHERE i.state = 'open' AND NOT EXISTS (
@@ -490,6 +500,12 @@ export const recordKomodo = (db: Db, ctx: Ctx, a: KomodoAlert) => atomic(db, () 
 export const tick = (db: Db, ctx: Ctx) => atomic(db, () => tickImpl(db, ctx));
 export const reconcileGatus = (db: Db, ctx: Ctx, point: string, st: GatusStatus[] | null) => atomic(db, () => reconcileGatusImpl(db, ctx, point, st));
 export const reconcileKomodo = (db: Db, ctx: Ctx, a: KomodoAlert[] | null, stacks?: StackInfo[] | null) => atomic(db, () => reconcileKomodoImpl(db, ctx, a, stacks));
+
+/** Источники читать нечем: прежние «ок» неизвестны. Отказы остаются: приёмники ещё работают, и по ним набирается кворум точек. */
+function forgetOkImpl(db: Db, ctx: Ctx): void {
+  for (const s of rows<Sig>(db, "SELECT * FROM signals WHERE state = 'ok'")) setSignal(db, ctx, s.check_id, s.point, 'unknown', { fails: 0, oks: 0 });
+}
+export const forgetOk = (db: Db, ctx: Ctx) => atomic(db, () => forgetOkImpl(db, ctx));
 
 // ---------- для API ----------
 
