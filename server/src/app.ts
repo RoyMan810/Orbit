@@ -11,6 +11,7 @@ import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index
 import { loadModules, moduleNames } from './modules/registry.ts';
 import { installedDomains } from './topology/controller.ts';
 import { registerTopology } from './topology/routes.ts';
+import { resolveAll, type Resolve } from './topology/domain.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
 import { registerAdoption } from './adoption/routes.ts';
@@ -62,6 +63,7 @@ export async function buildApp(
   komodo: KomodoDeps = defaultKomodo,
   makeClient: ClientFactory = (jwt) => new KomodoClient({ baseUrl: config.komodoUrl, auth: { type: 'jwt', jwt } }),
   wizard: WizardDeps = defaultWizardDeps,
+  resolveDomain: Resolve = resolveAll,
 ) {
   // nginx в host-сети: доверяем X-Forwarded-For только от 127.0.0.1.
   const app = Fastify({
@@ -137,7 +139,7 @@ export async function buildApp(
   registerSecrets(app, { db, config, registry, log: app.log });
   registerImport(app, { config, db, registry, makeClient, exporter });
   registerServers(app, config, db, makeClient, auth);
-  registerTopology(app, config, db, registry, makeClient);
+  registerTopology(app, config, db, registry, makeClient, resolveDomain);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir, installed: installedDomains(config) });
   registerAdoption(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerDrift(app, db, registry, makeClient);

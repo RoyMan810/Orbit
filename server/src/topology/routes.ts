@@ -3,7 +3,12 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { KomodoError } from '../komodo/client.ts';
-import type { ClientFactory } from '../servers.ts';
+import { runScript } from '../firewall/host.ts';
+import { mapState, type ClientFactory } from '../servers.ts';
+import { msg } from '../util.ts';
+import { ADDRESS_SCRIPT, parseRouteAddress } from './address.ts';
+import { checkDomain, type Resolve } from './domain.ts';
+import topologySchema from './topology.schema.json' with { type: 'json' };
 import { controllerOptions, ensureControllerDraft, installedDomains } from './controller.ts';
 import { emptyTopology, parseStoredTopology, storedTopology, writeDraft, type Topology } from './types.ts';
 import { effectiveVersions, type RevisionVersions } from '../updates/pins.ts';
@@ -14,7 +19,7 @@ import { validateTopology } from './validate.ts';
 
 const DRAFT_ID = 'topology' as const;
 
-export function registerTopology(app: FastifyInstance, config: Config, db: Db, registry: ModuleRegistry, makeClient: ClientFactory) {
+export function registerTopology(app: FastifyInstance, config: Config, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, resolveDomain: Resolve) {
   const check = (t: Topology) => validateTopology(t, registry, installedDomains(config));
 
   app.get('/api/draft', async () => {
@@ -84,6 +89,41 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
       variables,
     });
   });
+
+  app.get<{ Params: { name: string } }>('/api/servers/:name/address', async (request, reply) => {
+    const { name } = request.params;
+    const client = makeClient(request.session!.jwt);
+    let server;
+    try {
+      server = (await client.listServers()).find((s) => s.name === name);
+    } catch (e) {
+      request.log.warn({ err: msg(e) }, 'ListServers не удался');
+      return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не ответил, адрес не прочитан' });
+    }
+    if (!server) return reply.code(404).send({ error: 'not_found', message: 'Такого сервера нет' });
+    const none = (reason: string) => ({ address: null, public: false, reason });
+    if (mapState(server.info?.state) !== 'online') return none('Сервер не в сети. Введите адрес вручную или повторите, когда он подключится.');
+    // на контроллере скрипт должен идти в пространствах имён хоста: runScript узнаёт его по роли в топологии
+    ensureControllerDraft(db, controllerOptions(config));
+    const topologies = [storedTopology(db, 'applied'), storedTopology(db, DRAFT_ID)];
+    const topology = topologies.find((t) => t?.servers.some((s) => s.id === name && s.roles.includes('controller'))) ?? emptyTopology();
+    try {
+      const r = await runScript(client, topology, name, ADDRESS_SCRIPT, 'orbit-address', 20_000);
+      const found = r.exitCode === 0 ? parseRouteAddress(r.lines.join('\n')) : null;
+      if (found) return found;
+    } catch (e) {
+      request.log.warn({ err: msg(e) }, 'адрес сервера не прочитан');
+    }
+    return none('Не удалось прочитать адрес на сервере. Введите его вручную.');
+  });
+
+  // предупреждение, не запрет: домен может стоять за CDN
+  const { hostname, ip } = topologySchema.definitions;
+  app.post<{ Body: { domain: string; address?: string } }>(
+    '/api/domain/check',
+    { schema: { body: { type: 'object', required: ['domain'], additionalProperties: false, properties: { domain: hostname, address: ip } } } },
+    async (request) => checkDomain(request.body.domain, request.body.address, resolveDomain),
+  );
 
   app.get('/api/modules', async () =>
     registry.list().map((m) => ({
