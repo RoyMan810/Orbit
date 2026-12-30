@@ -80,17 +80,20 @@ function Windows({ title }: { title: RoleTitle }) {
   const [form, setForm] = useState<WindowForm>(emptyForm);
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const load = useCallback(() => api<MaintenanceWindow[]>('/api/maintenance/windows').then((w) => { setList(w); setLoadErr(null); }, (e: Error) => setLoadErr(e.message)), []);
   useEffect(() => void load(), [load]);
   const create = async () => {
     const body = normalizeWindow(form);
     if (!body) return setErr(t.badForm);
+    setBusy(true);
     try {
       await api('/api/maintenance/windows', 'POST', body);
       setForm(emptyForm);
       setErr(null);
       await load();
     } catch (e) { setErr((e as Error).message); }
+    setBusy(false);
   };
   const remove = async (w: MaintenanceWindow) => {
     if (!(await ask({ ...t.removeAsk(w.title || `#${w.id}`), danger: true }))) return;
@@ -124,7 +127,7 @@ function Windows({ title }: { title: RoleTitle }) {
           <TextInput className={c.wide} label={t.wObjects} description={t.wScopeHint} value={form.scope} onChange={(e) => set({ scope: e.target.value })} />
         </div>
         {err && <Notice kind="fail">{err}</Notice>}
-        <Button type="submit" variant="filled" leftSection={<Ic name="add" />}>{t.create}</Button>
+        <Button type="submit" variant="filled" leftSection={<Ic name="add" />} loading={busy}>{t.create}</Button>
       </form>
     </Section>
   );

@@ -3,7 +3,7 @@ import { Button, Checkbox, PasswordInput, TextInput, Title } from '@mantine/core
 import { useDraft } from './api.ts';
 import { ExportSettings } from './Export.tsx';
 import { FieldIssues } from './Issues.tsx';
-import { LinkButton } from './nav.tsx';
+import { LinkButton, useDirty, useUnloadWarning } from './nav.tsx';
 import { DeadmanField, DraftZone, KeyReveal, type ShownKey } from './Settings.tsx';
 import { SetupRestore, Step } from './SetupRestore.tsx';
 import { text } from './text.ts';
@@ -29,7 +29,7 @@ async function api(path: string, payload?: object): Promise<{ status: number; da
   if (!r) return { status: 0, data: { message: text.offline } };
   return { status: r.status, data: (await r.json().catch(() => ({}))) as Json };
 }
-const msg = (d: Json) => (typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : t.error);
+const msg = (d: Json) => (d.error === 'too_many_attempts' ? text.login.tooMany(String(d.retryAfter)) : typeof d.message === 'string' ? d.message : typeof d.error === 'string' ? d.error : t.error);
 
 // Мастер первого запуска: администратор с 2FA, Telegram, ключ бэкапов.
 export function Setup() {
@@ -51,6 +51,11 @@ export function Setup() {
   const [rlTotp, setRlTotp] = useState(false);
   // первый экран: новая установка или восстановление из бэкапа; если шаги уже начаты, выбора нет
   const [mode, setMode] = useState<'new' | 'restore' | null>(null);
+  // восстановление уже шло, когда страницу открыли (F5): сразу показывается его ход
+  const [restoring, setRestoring] = useState(false);
+  // коды восстановления сервер отдаёт один раз
+  useDirty('codes', codes !== null);
+  useUnloadWarning();
 
   async function load() {
     const { status, data } = await api('/api/setup/state');
@@ -58,6 +63,10 @@ export function Setup() {
     if (status === 0) return setMessage(msg(data)); // обрыв связи: введённое на экране не стираем
     if (status !== 200) return setFatal(t.noAccess);
     const s = data as unknown as State;
+    if (!s.steps.admin && !s.steps.telegram && !s.steps.backupKey && ((await api('/api/setup/restore/status')).data.result as Json | undefined)?.state === 'running') {
+      setMode('restore');
+      setRestoring(true);
+    }
     setState(s);
   }
   useEffect(() => {
@@ -105,7 +114,7 @@ export function Setup() {
       </Outside>
     );
   }
-  if (!started && mode === 'restore') return <Outside wide><SetupRestore onBack={() => setMode(null)} /></Outside>;
+  if (!started && mode === 'restore') return <Outside wide><SetupRestore running={restoring} onBack={() => { setRestoring(false); setMode(null); }} /></Outside>;
   const submit = (f: () => void | Promise<void>) => (e: FormEvent) => { e.preventDefault(); void f(); };
   const relog = () => run('/api/setup/relogin', { username: state.adminUsername ?? '', password, code: rlCode }, (d) => {
     if (d.totp) return setRlTotp(true);

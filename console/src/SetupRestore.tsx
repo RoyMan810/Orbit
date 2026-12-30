@@ -25,7 +25,7 @@ export function Step({ n, title, state, note, children }: { n: number; title: st
 }
 
 // Мастер, путь «Восстановить из бэкапа»: файл копии контроллера, ключ age, проверка, план, подтверждение, ход.
-export function SetupRestore({ onBack }: { onBack: () => void }) {
+export function SetupRestore({ running, onBack }: { running?: boolean; onBack: () => void }) {
   const [file, setFile] = useState<File | null>(null);
   const [key, setKey] = useState('');
   const [uploaded, setUploaded] = useState<string | null>(null);
@@ -34,7 +34,7 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [result, setResult] = useState<Result | null>(null);
-  const [started, setStarted] = useState(false);
+  const [started, setStarted] = useState(!!running);
   const [done, setDone] = useState(false);
   const [reopened, setReopened] = useState(false);
   const [lost, setLost] = useState(0);
@@ -44,15 +44,23 @@ export function SetupRestore({ onBack }: { onBack: () => void }) {
     if (!file || !key.trim() || busy) return;
     setBusy(true); setMessage(null);
     try {
-      if (uploaded !== file.name) {
-        // тело запроса = сам файл: браузер читает его потоком, в память целиком файл не попадает
-        const up = await fetch(`/api/setup/restore/upload?name=${encodeURIComponent(file.name)}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
-        const d = (await up.json().catch(() => ({}))) as Json;
-        if (up.status !== 201) return setMessage(msg(d));
-        setUploaded(file.name);
+      let fresh = uploaded !== file.name;
+      let r: Response;
+      let d: Json;
+      for (;;) {
+        if (fresh) {
+          // тело запроса = сам файл: браузер читает его потоком, в память целиком файл не попадает
+          const up = await fetch(`/api/setup/restore/upload?name=${encodeURIComponent(file.name)}`, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+          const u = (await up.json().catch(() => ({}))) as Json;
+          if (up.status !== 201) return setMessage(msg(u));
+          setUploaded(file.name);
+        }
+        r = await fetch('/api/setup/restore/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: file.name, key: key.trim() }) });
+        d = (await r.json().catch(() => ({}))) as Json;
+        // ранее загруженный файл на сервере пропал: загружаем заново, но один раз
+        if (d.error !== 'file_missing' || fresh) break;
+        fresh = true;
       }
-      const r = await fetch('/api/setup/restore/inspect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file: file.name, key: key.trim() }) });
-      const d = (await r.json().catch(() => ({}))) as Json;
       if (r.status !== 200) {
         if (d.error !== 'wrong_key' && d.error !== 'bad_key') setUploaded(null); // файл на сервере убран: повтор загрузит его снова
         return setMessage(msg(d));
