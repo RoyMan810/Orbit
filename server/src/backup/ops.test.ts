@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createAndConfirm } from '../../test/backup-key.ts';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -294,6 +294,28 @@ describe('ежемесячная проверка', () => {
     expect(db.prepare('SELECT verify_ok FROM backups WHERE id = ?').get(id)).toEqual({ verify_ok: null });
     expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.verify'").get()).toEqual({ status: 'unknown' });
     expect(formatMessage('backup.verify', JSON.parse(queued().at(-1)!.payload))).toContain('неизвестен');
+  });
+  it('роль добавлена после копии: в задании только роли копии', async () => {
+    const id = addCopy({ roles: ['test-bpanel.bpanel'] });
+    // роль, появившаяся на сервере позже копии: её дампа в архиве нет
+    const mods = join(dir, 'modules');
+    cpSync(join(fixtures, 'backup-modules'), mods, { recursive: true });
+    appendFileSync(join(mods, 'test-bpanel', 'module.yaml'), '\n  other:\n    backup:\n      postgres:\n        - {name: db, container: other-db, database: app, user: app}\n');
+    registry = loadModules(mods);
+    const t = topo();
+    t.servers[0].roles.push('other');
+    setApplied(t);
+    handler = () => ({ ok: true, checks: [{ name: 'test-bpanel.bpanel.db', ok: true }] });
+    await startVerify(deps(), 'main', 'admin').done;
+    expect((calls[0].job?.postgres as { name: string }[]).map((x) => x.name)).toEqual(['test-bpanel.bpanel.db']);
+    expect(db.prepare('SELECT verify_ok FROM backups WHERE id = ?').get(id)).toEqual({ verify_ok: 1 });
+  });
+  it('роль копии снята с сервера: не ok, названа непроверенная роль', async () => {
+    const id = addCopy({ roles: ['test-bpanel.bpanel', 'test-bpanel.gone'] });
+    handler = () => ({ ok: true, checks: [{ name: 'test-bpanel.bpanel.db', ok: true }] });
+    await startVerify(deps(), 'main', 'admin').done;
+    expect(db.prepare('SELECT verify_ok, verify_detail FROM backups WHERE id = ?').get(id)).toEqual({ verify_ok: 0, verify_detail: expect.stringContaining('не проверены роли test-bpanel.gone') });
+    expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.verify'").get()).toEqual({ status: 'failed' });
   });
   it('нет копий или нет ключа: отказ до запуска', () => {
     expect(() => startVerify(deps(), 'main', 'a')).toThrow(/нет копий/);
