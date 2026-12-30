@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button, PasswordInput, Select, TextInput } from '@mantine/core';
 import { api, ApiError, lostRun } from './api.ts';
 import { Diff } from './Diff.tsx';
+import { useDirty } from './nav.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 import { Hint, Ic, Loading, LoadError, Notice, Status } from './ui/ui.tsx';
@@ -21,6 +22,7 @@ export function AdoptedEnv({ stack, restore, onClose }: { stack: string; restore
   const [err, setErr] = useState<string | null>(null);
   const [unsure, setUnsure] = useState<string | null>(null);
   const url = `/api/adoption/env/${encodeURIComponent(stack)}`;
+  useDirty(`env:${stack}`, Object.keys(form).length > 0 && proc === null);
   const load = () => {
     setErr(null);
     setData(null);

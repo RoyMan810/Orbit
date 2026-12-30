@@ -26,11 +26,11 @@ import { Setup, Welcome } from './Setup.tsx';
 import { Import } from './Import.tsx';
 import { Login } from './Login.tsx';
 import { hasUnsaved, LinkButton, mayLeave, setDirty, usePath } from './nav.tsx';
-import { SESSION_ENDED } from './api.ts';
+import { api, SESSION_ENDED } from './api.ts';
 import { DialogHost } from './ui/dialog.tsx';
 import { Outside, Shell } from './ui/Shell.tsx';
 import { cssVariables, theme } from './ui/theme.ts';
-import { Empty, Loading, Page } from './ui/ui.tsx';
+import { Empty, Loading, Notice, Page } from './ui/ui.tsx';
 
 function screen(path: string) {
   if (/^\/incidents(\/\d+)?$/.test(path)) return <Incidents key={path} />;
@@ -69,18 +69,27 @@ function App() {
     addEventListener(SESSION_ENDED, end);
     return () => removeEventListener(SESSION_ENDED, end);
   }, []);
-  // не все экраны ходят через api(): при переходе сессия проверяется отдельно; обрыв связи из системы не выкидывает
+  // не каждый переход сразу что-то запрашивает: при переходе сессия проверяется отдельно; обрыв связи из системы не выкидывает
   useEffect(() => {
     void fetch('/api/auth/me').then((r) => { if (r.status === 401) end(); }, () => undefined);
   }, [path]);
+  const [logoutError, setLogoutError] = useState<string | null>(null);
   const logout = async () => {
     if (!(await mayLeave())) return;
-    void fetch('/api/auth/logout', { method: 'POST' }).then(() => { setDirty(false); setUser(null); });
+    setLogoutError(null);
+    try {
+      await api('/api/auth/logout', 'POST');
+      setDirty(false);
+      setUser(null);
+    } catch (e) {
+      // сессия на сервере жива: показать «вышли» нельзя
+      setLogoutError((e as Error).message);
+    }
   };
 
   if (user === undefined) return <Outside><Loading /></Outside>;
   if (!user) return <Login expired={user === false} onDone={() => void check()} />;
-  return <Shell path={path} user={user} onLogout={() => void logout()}><RestoreNotice />{screen(path)}</Shell>;
+  return <Shell path={path} user={user} onLogout={() => void logout()}>{logoutError && <Notice kind="fail">{text.shell.logoutFailed(logoutError)}</Notice>}<RestoreNotice />{screen(path)}</Shell>;
 }
 
 createRoot(document.getElementById('root')!).render(

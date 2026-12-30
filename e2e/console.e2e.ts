@@ -98,7 +98,7 @@ test('после конца сессии экран просит войти за
   await expect(page.getByText('Сессия закончилась')).toBeVisible();
   await expect(domain).toHaveValue('p3.example.com');
   page.once('dialog', (d) => void d.accept());
-  // переход на экран, который не ходит через общий api()
+  // переход на другой экран
   await login(page);
   await context.clearCookies();
   await menu(page, 'Журнал').click();
