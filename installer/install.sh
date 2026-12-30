@@ -321,6 +321,12 @@ if [ -z "$INSTALLED" ]; then
 fi
 log "Запуск Komodo"
 dck up -d
+if [ -z "$INSTALLED" ]; then
+  # Core при первом старте создаёт запись этого сервера с ключом агента, а агент мог ещё не создать ключ: тогда Core его отклоняет.
+  # При перезапуске Core читает ключ заново
+  for _ in $(seq 60); do dck exec -T periphery test -s /config/keys/periphery.pub && break; sleep 1; done
+  dck restart core
+fi
 
 # ---------------------------------------------------------------- ingress и сертификат
 # nginx и acme.sh контроллера: экземпляр модуля ingress-nginx в /opt/orbit/ingress (проект orbit-ingress).
