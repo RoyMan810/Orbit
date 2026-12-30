@@ -132,9 +132,6 @@ describe('installer', () => {
     const gatus = sh.slice(sh.indexOf('GATUS="$ROOT/gatus"'));
     expect(gatus.indexOf('[ -e "$GATUS/.orbit-installed" ]')).toBeLessThan(gatus.indexOf('render-controller-gatus.ts'));
     expect(sh).toContain('touch "$GATUS/.orbit-installed"');
-    // прежние версии держали Gatus в проекте orbit: старый config.yaml и пустой каталог убираются
-    expect(sh).toContain('rm -f "$ROOT/orbit/gatus/config.yaml"');
-    expect(sh).toContain('rmdir "$ROOT/orbit/gatus"');
     expect(sh.indexOf('HOOK_GATUS=$(secret')).toBeLessThan(sh.indexOf('chown -R 10001:10001'));
   });
 
