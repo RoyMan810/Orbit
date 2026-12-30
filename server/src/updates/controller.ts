@@ -342,6 +342,95 @@ export async function deleteOrbitImage(d: Pick<ControllerDeps, 'db' | 'config' |
   return { removed: true, note };
 }
 
+// ---------------------------------------------------------------- образы Orbit на диске контроллера
+export interface HostImage {
+  id: string; name: string; version: string | null; bytes: number; created: string;
+  /** Почему образ остаётся: работает; работал до последнего обновления; не старее работающего; предыдущий неизвестен. null: можно удалить. */
+  keep: 'running' | 'previous' | 'newer' | 'unknown' | null;
+}
+const HOST_IMAGES = [
+  RUNNING_PROBE,
+  `docker image ls -q --no-trunc | sort -u | while read -r I; do docker image inspect -f 'ORBIT_IMG={"id":{{json .Id}},"created":{{json .Created}},"size":{{json .Size}},"tags":{{json .RepoTags}},"digests":{{json .RepoDigests}},"labels":{{json .Config.Labels}}}' "$I"; done`,
+].join('\n');
+interface RawImage { id: string; created: string; size: number; tags: string[] | null; digests: string[] | null; labels: Record<string, string> | null }
+const repoOf = (ref: string) => shortName(ref).replace(/@.*$/, '').replace(/:[^:/]*$/, '');
+
+/**
+ * Образ, работавший до текущего, по журналу успешных обновлений: дата сборки и версия этого не говорят (образ скачивает уже план,
+ * который могли не применить). null: обновление было одно (образ установщика в журнал не записан) или образ сменили в обход Orbit.
+ */
+function previousImage(db: Db, running: string): string | null {
+  const ids = (db.prepare("SELECT json_extract(details, '$.plan.orbit.image_id') AS image FROM procedures WHERE kind = 'controller.update' AND status = 'succeeded' ORDER BY id DESC").all() as { image: string | null }[]).flatMap((r) => r.image ?? []);
+  return ids[0] === running ? ids.find((id) => id !== running) ?? null : null;
+}
+
+async function hostImages(d: Pick<ControllerDeps, 'db' | 'config' | 'client'>): Promise<(HostImage & { tags: string[] })[]> {
+  if (!d.config.controller) throw new ControllerRefusal('no_controller', 'Orbit не знает имя сервера контроллера (ORBIT_CONTROLLER_SERVER).');
+  const r = await d.client.executeTerminal(d.config.controller.serverName, hostCommand(HOST_IMAGES, true), 'orbit-image-load', 2 * 60_000)
+    .catch((e: unknown) => { throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил: ${msg(e)}`); });
+  const lines = r.lines.map((l) => l.trim());
+  const running = /^ORBIT_RUNNING=(\S+) (sha256:[0-9a-f]{64})$/m.exec(lines.join('\n'));
+  const all = lines.flatMap((l) => {
+    if (!l.startsWith('ORBIT_IMG=')) return [];
+    try { return [JSON.parse(l.slice('ORBIT_IMG='.length)) as RawImage]; } catch { return []; }
+  });
+  const current = running && all.find((i) => i.id === running[2]);
+  // без работающего образа не понять, что старое: ничего не предлагаем
+  if (r.exitCode !== 0 || !current) throw new ControllerRefusal('images_unknown', 'Список образов Orbit на контроллере не получен: работающий образ не определён.');
+  const own = all.filter((i) => [...(i.tags ?? []), ...(i.digests ?? [])].some((ref) => repoOf(ref) === repoOf(running[1])));
+  const at = (i: RawImage) => Date.parse(i.created);
+  const versionOf = (i: RawImage) => i.labels?.['org.opencontainers.image.version'] ?? null;
+  const previous = previousImage(d.db, current.id);
+  const known = own.some((i) => i.id === previous);
+  const keep = (i: RawImage): HostImage['keep'] => {
+    if (i.id === current.id) return 'running';
+    if (i.id === previous) return 'previous';
+    // версии нет или она не ниже: образ могли загрузить для установки
+    const order = compareSemver(versionOf(i) ?? '', versionOf(current) ?? '');
+    return order === null || order >= 0 ? 'newer' : known ? null : 'unknown';
+  };
+  return own.sort((a, b) => at(b) - at(a)).map((i) => ({
+    id: i.id, name: i.tags?.[0] ?? i.digests?.[0] ?? i.id, version: versionOf(i), bytes: i.size, created: i.created, tags: i.tags ?? [],
+    keep: keep(i),
+  }));
+}
+export const listHostImages = async (d: Pick<ControllerDeps, 'db' | 'config' | 'client'>): Promise<HostImage[]> => (await hostImages(d)).map(({ id, name, version, bytes, created, keep }) => ({ id, name, version, bytes, created, keep }));
+
+/** Удаляет старые образы из показанных администратору. Список перечитывается: работающий и предыдущий не удаляются, даже если их id передан. */
+export async function removeOldImages(d: Pick<ControllerDeps, 'db' | 'config' | 'client'>, ids: string[], author: string): Promise<{ removed: string[]; left: string[] }> {
+  const refuse = () => { if (isUpgrading(d.db) || loading) throw new ControllerRefusal('busy', 'Идёт обновление контроллера или загрузка образа: повторите после.'); };
+  refuse();
+  const old = (await hostImages(d)).filter((i) => i.keep === null && ids.includes(i.id));
+  if (!old.length) throw new ControllerRefusal('nothing', 'Удалять нечего: список образов изменился, обновите его.');
+  refuse();
+  // без -f: образ, занятый контейнером, Docker не отдаст. Теги снимаются первыми: образ с несколькими тегами по id не удаляется
+  const script = old.map((i) => [...i.tags.map((x) => `docker rmi ${q(x)}`), `docker image inspect ${i.id} >/dev/null 2>&1 && docker rmi ${i.id}`, `docker image inspect ${i.id} >/dev/null 2>&1 || echo ORBIT_REMOVED=${i.id}`].join('\n')).join('\n');
+  const r = await d.client.executeTerminal(d.config.controller!.serverName, hostCommand(script, true), 'orbit-image-load', 5 * 60_000)
+    .catch((e: unknown) => { throw new ControllerRefusal('outcome_unknown', `Исход удаления неизвестен, обновите список: ${msg(e)}`); });
+  const gone = r.lines.flatMap((l) => /^ORBIT_REMOVED=(\S+)$/.exec(l.trim())?.[1] ?? []);
+  const names = (removed: boolean) => old.filter((i) => gone.includes(i.id) === removed).map((i) => i.name);
+  writeImages(d.db, readImages(d.db).filter((i) => !gone.includes(i.image_id)));
+  if (gone.length) addRevision(d.db, author, `Обновления: удалены старые образы Orbit (${gone.length})`, { images: names(true) });
+  // вывод оборван: про остальные образы сказать «остались» нельзя
+  if (r.exitCode === null) throw new ControllerRefusal('outcome_unknown', 'Исход удаления неизвестен: связь с контроллером оборвалась, обновите список.');
+  return { removed: names(true), left: names(false) };
+}
+
+/** shortcut: предел один на все обновления (образ, копия и дамп базы вместе); считать по размеру образа, если станет мешать. */
+const MIN_FREE_KB = 3 * 1024 ** 2;
+/** Образ уже на диске (его скачал показ плана): нужно место только под копию, иначе подтверждение отказало бы из-за самого скачивания. */
+const MIN_FREE_LOADED_KB = 1024 ** 2;
+/** Свободное место там, где Docker держит образы (в том числе хранилище containerd), и в каталоге контроллера: наименьшее. null: узнать не удалось. */
+export const FREE_SPACE = `for P in "$(docker info -f '{{.DockerRootDir}}')" /var/lib/containerd /opt/orbit; do [ -d "$P" ] && df -Pk "$P" | tail -n1; done | awk '$4 ~ /^[0-9]+$/ && (m == "" || $4 < m) { m = $4 } END { if (m != "") print "ORBIT_FREE_KB=" m }'`;
+async function requireDisk(d: ControllerDeps, image: string | null): Promise<boolean> {
+  const r = await d.client.executeTerminal(d.config.controller!.serverName, hostCommand(`${FREE_SPACE}${image ? `\ndocker image inspect ${q(image)} >/dev/null 2>&1 && echo ORBIT_LOADED_IMAGE` : ''}\nexit 0`, true), 'orbit-image-load', 60_000).catch(() => null);
+  const kb = /^ORBIT_FREE_KB=(\d+)$/m.exec(r?.lines.map((l) => l.trim()).join('\n') ?? '')?.[1];
+  if (kb === undefined) return false;
+  const min = r!.lines.some((l) => l.trim() === 'ORBIT_LOADED_IMAGE') ? MIN_FREE_LOADED_KB : MIN_FREE_KB;
+  if (Number(kb) < min) throw new ControllerRefusal('no_space', `На контроллере свободно ${(Number(kb) / 1024 ** 2).toFixed(1)} ГБ, для обновления нужно не меньше ${min / 1024 ** 2} ГБ. Освободите место (например, удалите старые образы Orbit на этом экране) и повторите. Ничего не менялось.`);
+  return true;
+}
+
 // ---------------------------------------------------------------- план
 export interface ControllerRequest {
   komodo_tag?: string;
@@ -439,7 +528,7 @@ function requireModules(d: ControllerDeps, t: Topology, offered: string[], versi
   if (lost.length) throw new ControllerRefusal('modules_missing', `В Orbit ${version} нет модулей, роли которых стоят на серверах: ${lost.join(', ')}. Уберите эти роли или установите образ с этими модулями.`);
 }
 
-async function planOrbit(d: ControllerDeps, t: Topology, req: ControllerRequest): Promise<{ orbit: NonNullable<ControllerPlan['orbit']>; steps: ControllerPlan['steps'] }> {
+async function planOrbit(d: ControllerDeps, t: Topology, req: ControllerRequest, disk: (image: string) => Promise<boolean>): Promise<{ orbit: NonNullable<ControllerPlan['orbit']>; steps: ControllerPlan['steps'] }> {
   const current = d.version ?? ORBIT_VERSION;
   const steps: ControllerPlan['steps'] = [];
   let to: NonNullable<ControllerPlan['orbit']>['to'];
@@ -450,6 +539,7 @@ async function planOrbit(d: ControllerDeps, t: Topology, req: ControllerRequest)
     if (compareSemver(req.orbit_release, current)! <= 0) throw new ControllerRefusal('downgrade', `Работает Orbit ${current}: установить можно только более новую версию.`);
     if (!available?.signed || !available.image || available.version !== req.orbit_release) throw new ControllerRefusal('no_release', `Подписанного релиза ${req.orbit_release} нет среди найденных: проверьте версии заново.`);
     requireModules(d, t, available.modules, available.version);
+    await disk(available.image);
     prepared = await prepareImage(d, available.image, null);
     to = { id: available.version, tag: available.image, image_id: prepared.image_id, version: available.version };
     steps.push({ id: 'download', summary: `Образ Orbit ${available.version} скачан по digest на контроллер (подпись релиза проверена, коммит ${available.commit ?? 'не указан'})`, dangerous: false });
@@ -462,6 +552,7 @@ async function planOrbit(d: ControllerDeps, t: Topology, req: ControllerRequest)
     // до подтверждения код неподписанного образа не запускается (рендер compose это уже запуск)
     if (!signed && !req.confirm_unsigned) throw new ControllerRefusal('unsigned', `Происхождение образа ${img.tag} не проверено: ${img.signature_note ?? 'подписи релиза нет'}. Для установки нужен confirm_unsigned.`);
     requireModules(d, t, img.modules, img.version);
+    await disk(img.tag);
     prepared = await prepareImage(d, img.tag, img.image_id);
     to = { id: img.id, tag: img.tag, image_id: img.image_id, version: img.version };
     if (!signed) steps.push({ id: 'unsigned', summary: `Происхождение образа ${img.tag} НЕ проверено (${img.signature_note ?? 'подписи релиза нет'}). Код из него получит управление всеми серверами: продолжайте, только если сами знаете, откуда файл`, dangerous: true });
@@ -514,12 +605,18 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
     komodo = { from, to: { tag, core, periphery }, verified, km_image: kmImage };
     steps.push({ id: 'komodo', summary: `Komodo Core и periphery контроллера ${from} → ${tag} (образы по digest; новая версия сама обновит свою базу, перед этим снимаются дамп и ключи для отката). Всем придётся войти заново. Core и интерфейс Komodo недоступны несколько минут${verified ? '' : `. Версии ${tag} нет в compat.yaml: копия контроллера после обновления будет отказывать, пока версию не добавят (digest образа cli)`}`, dangerous: true });
   }
+  // один раз на план: после отказов, которым сервер не нужен, но до скачивания образа
+  let checked: Promise<boolean> | undefined;
+  // образы Komodo ещё не скачаны: с ними предел полный
+  const disk = (image: string | null = null) => (checked ??= requireDisk(d, komodo ? null : image));
   let orbit: ControllerPlan['orbit'] = null;
   if (req.orbit_image || req.orbit_release) {
-    const planned = await planOrbit(d, t, req);
+    const planned = await planOrbit(d, t, req, disk);
     orbit = planned.orbit;
     steps.push(...planned.steps);
   }
+  // число свободных ГБ в план не пишется: от него менялся бы hash
+  if (!(await disk())) steps.push({ id: 'disk', summary: 'Свободное место на контроллере узнать не удалось: проверьте его командой df -h /', dangerous: false });
   steps.push({ id: 'after', summary: 'Periphery на серверах обновляются отдельным шагом после успеха (по кнопке, по одному серверу)', dangerous: false });
   const plan: ControllerPlan = { komodo, orbit, server: ctl.id, window_minutes: t.maintenance?.update_window_minutes ?? DEFAULT_WINDOW_MIN, steps, hash: '' };
   plan.hash = createHash('sha256').update(JSON.stringify({ ...plan, hash: undefined })).digest('hex');
@@ -779,7 +876,7 @@ export type ControllerRouteDeps = Omit<ControllerDeps, 'client'> & { clientFor: 
 export function registerControllerUpdates(app: FastifyInstance, d: ControllerRouteDeps) {
   const clientOf = (request: { session?: { jwt: string } }) => d.clientFor(request.session!.jwt) as unknown as ControllerClient;
   const deps = (request: { session?: { jwt: string } }): ControllerDeps => ({ ...d, client: clientOf(request) });
-  const HTTP: Record<string, number> = { busy: 409, komodo_unavailable: 502, launch_failed: 502 };
+  const HTTP: Record<string, number> = { busy: 409, komodo_unavailable: 502, launch_failed: 502, outcome_unknown: 504 };
   const fail = (e: unknown, reply: { code(n: number): { send(b: object): unknown } }) => {
     if (e instanceof ControllerRefusal) return reply.code(HTTP[e.code] ?? 422).send({ error: e.code, message: e.message });
     if (e instanceof BackupError) return reply.code(422).send({ error: 'upload_failed', message: e.message });
@@ -857,6 +954,26 @@ export function registerControllerUpdates(app: FastifyInstance, d: ControllerRou
       return fail(e, reply);
     }
   });
+
+  /** Образы Orbit на диске контроллера; отдельно от состояния раздела: читаются с хоста и только по запросу. */
+  app.get('/api/updates/controller/host-images', async (request, reply) => {
+    try {
+      return { images: await listHostImages(deps(request)) };
+    } catch (e) {
+      return fail(e, reply);
+    }
+  });
+  app.post<{ Body: { ids: string[] } }>(
+    '/api/updates/controller/host-images/remove',
+    { schema: { body: { type: 'object', required: ['ids'], additionalProperties: false, properties: { ids: { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', pattern: '^sha256:[0-9a-f]{64}$' } } } } } },
+    async (request, reply) => {
+      try {
+        return await removeOldImages(deps(request), request.body.ids, request.session!.username);
+      } catch (e) {
+        return fail(e, reply);
+      }
+    },
+  );
 
   app.post<{ Body: ControllerRequest & { confirm?: boolean; hash?: string; confirm_dangerous?: boolean } }>(
     '/api/updates/controller',

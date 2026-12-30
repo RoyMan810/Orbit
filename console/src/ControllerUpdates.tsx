@@ -13,6 +13,7 @@ import p from './Plan.module.css';
 const t = text.updates.ctl;
 
 interface CtlImage { id: string; tag: string; image_id: string; version: string; bytes: number; loaded_at: string; sha256?: string; signed?: boolean; signature_note?: string | null }
+interface HostImage { id: string; name: string; version: string | null; bytes: number; created: string; keep: 'running' | 'previous' | 'newer' | 'unknown' | null }
 interface CtlStep { step: string; ok: boolean; error?: string; rolled_back?: boolean; note?: string }
 interface CtlState {
   komodo: { current: string | null; current_error: string | null; available: string | null; verified: boolean; compatible: boolean; checked_at: string | null; error: string | null; status: 'current' | 'update_available' | 'unknown' };
@@ -23,6 +24,65 @@ interface CtlState {
   servers_error: string | null;
 }
 interface CtlPlan { komodo: { from: string; to: { tag: string }; verified: boolean } | null; orbit: { to: { tag: string; version: string }; signed: boolean; compose_diff: string[] } | null; window_minutes: number; steps: { id: string; summary: string; dangerous: boolean }[]; hash: string }
+
+/** Образы Orbit на диске контроллера: читаются с хоста по кнопке, удаляются все старые сразу. */
+function HostImages({ disabled, onChanged }: { disabled: boolean; onChanged: () => void }) {
+  const h = t.host;
+  const [images, setImages] = useState<HostImage[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ kind: 'ok' | 'warn' | 'fail' | 'unknown'; text: string } | null>(null);
+  const old = images?.filter((i) => i.keep === null) ?? [];
+  const act = async (f: () => Promise<void>) => {
+    setBusy(true);
+    setNote(null);
+    try { await f(); } catch (e) { setNote({ kind: 'fail', text: (e as Error).message }); }
+    setBusy(false);
+  };
+  const load = async () => setImages((await api<{ images: HostImage[] }>('/api/updates/controller/host-images')).images);
+  const remove = async () => {
+    if (!(await ask({ ...h.ask(old.length, fmtBytes(old.reduce((n, i) => n + i.bytes, 0))), danger: true }))) return;
+    await act(async () => {
+      let r: { removed: string[]; left: string[] };
+      try {
+        r = await api('/api/updates/controller/host-images/remove', 'POST', { ids: old.map((i) => i.id) });
+      } catch (e) {
+        setImages(null); // список мог измениться: показывать прежний нельзя
+        if (updateOutcome(e instanceof ApiError ? e.status : undefined, e instanceof ApiError ? e.body.error : undefined) === 'refused') throw e;
+        setNote({ kind: 'unknown', text: h.lost });
+        return;
+      }
+      setNote(r.left.length ? { kind: 'warn', text: h.left(r.removed.length, r.left) } : { kind: 'ok', text: h.removed(r.removed.length) });
+      onChanged();
+      setImages(null); // прежний список уже неверен, даже если новый не загрузится
+      await load().catch(() => undefined);
+    });
+  };
+  return (
+    <div className={c.sub}>
+      <h3>{h.title}</h3>
+      <p><Hint>{h.hint}</Hint></p>
+      {note && <Notice kind={note.kind}>{note.text}</Notice>}
+      {busy && <Loading />}
+      {images && (
+        <Table className={c.copies}>
+          <Table.Thead><Table.Tr>{Object.values(h.cols).map((x) => <Table.Th key={x}>{x}</Table.Th>)}</Table.Tr></Table.Thead>
+          <Table.Tbody>
+            {images.map((i) => (
+              <Table.Tr key={i.id}>
+                <Table.Td>{i.version ?? t.unknown}</Table.Td><Table.Td><code>{i.name}</code></Table.Td><Table.Td>{fmtBytes(i.bytes)}</Table.Td>
+                <Table.Td>{i.keep ? <Status kind={i.keep === 'unknown' ? 'unknown' : 'ok'}>{h.keep[i.keep]}</Status> : h.old}</Table.Td>
+              </Table.Tr>
+            ))}
+          </Table.Tbody>
+        </Table>
+      )}
+      <Row>
+        <Button leftSection={<Ic name="refresh" />} disabled={busy} onClick={() => void act(load)}>{images ? h.reload : h.show}</Button>
+        {old.length > 0 && <Button color="fail" leftSection={<Ic name="remove" />} disabled={busy || disabled} onClick={() => void remove()}>{h.remove(old.length)}</Button>}
+      </Row>
+    </div>
+  );
+}
 
 /** Подпись файла образа у контроллера без интернета: SHA256SUMS и SHA256SUMS.sig из релиза. */
 function Signature({ image, disabled, onDone }: { image: CtlImage; disabled: boolean; onDone: () => void }) {
@@ -236,6 +296,8 @@ export function ControllerUpdates({ revision }: { revision: number }) {
         )}
         <Upload label={t.upload} accept=".tar,.tar.gz,.tgz,.gz" method="POST" url={() => '/api/updates/controller/orbit-image'} check={(f) => (isImageFile(f.name) ? null : t.badExtension)} texts={{ progress: t.uploading, processing: t.processing, done: t.uploaded, unknown: t.uploadUnknown }} onDone={() => void load()} />
       </div>
+
+      <HostImages disabled={busy || waiting !== null} onChanged={() => void load()} />
 
       {!busy && !planned && canChoose && (
         <div className={c.sub}>
