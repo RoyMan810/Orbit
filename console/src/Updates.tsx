@@ -249,6 +249,9 @@ export function Updates() {
           {i.status === 'update_available' && i.available_tag && (
             <Button size="xs" aria-label={`${t.update}: ${i.image}`} disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'update', module: m.module, image: i.image, tag: i.available_tag!, digest: i.available_digest, verified: i.verified })}>{t.update}</Button>
           )}
+          {m.allow_latest && i.status !== 'unused' && (
+            <Button size="xs" aria-label={`${t.setLatest}: ${i.image}`} disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'update', module: m.module, image: i.image, tag: 'latest', digest: null, verified: false })}>{t.setLatest}</Button>
+          )}
         </div>
       </Table.Td>
     </Table.Tr>
@@ -288,6 +291,7 @@ export function Updates() {
       {mods.map((m) => (
         <Section key={m.module} title={t.module(m.module)} actions={m.updating && <Status kind="running">{text.backups.running}</Status>}>
           <Row><span>{t.auto}:</span><Status kind={m.auto_update ? 'ok' : 'disabled'}>{m.auto_update ? t.autoOn : t.autoOff}</Status><Hint>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></Hint></Row>
+          <Row><span>{t.latest}:</span><Status kind={m.allow_latest ? 'ok' : 'disabled'}>{m.allow_latest ? t.latestOn : t.latestOff}</Status><Hint>{t.latestHint} <Link href="/modules">{text.nav.modules}</Link></Hint></Row>
           {m.last_update && lastUpdate(m.last_update)}
           {m.auto_refusal && <Notice kind="warn">{t.autoRefused(when(m.auto_refusal.at), m.auto_refusal.tag, m.auto_refusal.message)}</Notice>}
           {m.roles.map((r) => (

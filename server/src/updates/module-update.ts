@@ -98,6 +98,10 @@ export class UpdateRefusal extends Error {
 
 const migrates = (d: UpdateDeps, module: string, role: string) => !!d.registry.get(module)?.roles[role]?.migrates_on_start;
 
+/** Возврат на прежний образ. С плавающего тега на версию порядок неизвестен: разрешён только тот же digest. */
+const mayDowngrade = (from: { tag: string; digest: string }, to: { tag: string; digest: string }) =>
+  isOlder(to.tag, from.tag) || (isFloating(from.tag) && !isFloating(to.tag) && from.digest !== to.digest);
+
 /** Возвращает прежнее закрепление (или снимает, если его не было). */
 export function restorePinOf(d: Pick<UpdateDeps, 'db'>, module: string, image: string, before: PinRow | null): void {
   if (before) setPin(d.db, { module: before.module, role: before.role, image: before.image, tag: before.tag, digest: before.digest, prev: before.prev_tag ? { tag: before.prev_tag, digest: before.prev_digest ?? '' } : null, verified: !!before.verified, author: before.author, at: before.created_at });
@@ -153,7 +157,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   const target: ImagePin | null = unpin ? null : { module: req.module, image: req.image, ...to };
   const pins = pinsWith(readPins(d.db), req.module, req.image, target);
   // затронутые стеки: те, чей отрисованный compose ссылается на образ
-  const why = (i: LiveInstall) => i.refusal ?? i.foreign ?? (i.drifted ? 'версия на сервере расходится с закреплением Orbit: закрепите работающую версию заново' : !i.pin ? 'сначала закрепите работающую версию' : i.pin.digest === to.digest ? 'уже на этой версии' : isOlder(to.tag, i.pin.tag) ? `работает более новая версия ${i.pin.tag}` : null);
+  const why = (i: LiveInstall) => i.refusal ?? i.foreign ?? (i.drifted ? 'версия на сервере расходится с закреплением Orbit: закрепите работающую версию заново' : !i.pin ? 'сначала закрепите работающую версию' : i.pin.digest === to.digest ? 'уже на этой версии' : isOlder(to.tag, i.pin.tag) ? `работает более новая версия ${i.pin.tag}` : migrates(d, req.module, i.role) && mayDowngrade(i.pin, to) ? `работает ${i.pin.tag}, и неизвестно, новее ли версия ${to.tag}` : null);
   const change = adopted.filter((i) => pinning || !why(i));
   // стек Orbit, уже стоящий на этой версии, ради принятой установки не передеплоивается и не закрепляется
   const stacks = pinning || (change.length && cur.digest === to.digest) ? [] : stacksUsing(t, d.registry, req.module, req.image);
@@ -179,8 +183,8 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
     }
   }
   // прежний образ на мигрированной базе не запускают; откат с восстановлением копии идёт мимо плана (rollbackDeploy)
-  if (isOlder(to.tag, cur.tag) && stacks.some((s) => migrates(d, s.module, s.role)) && !returnedByHand(d.db, req.module, req.image, to.digest)) {
-    throw new UpdateRefusal('downgrade', `Понизить ${cur.tag} до ${to.tag} нельзя: роль мигрирует базу данных при старте, прежний образ на ней не запускают. Восстановите данные из копии, снятой до обновления.`);
+  if (mayDowngrade(cur, to) && stacks.some((s) => migrates(d, s.module, s.role)) && !returnedByHand(d.db, req.module, req.image, to.digest)) {
+    throw new UpdateRefusal('downgrade', `${isFloating(cur.tag) ? `Перейти с ${cur.tag} на ${to.tag} нельзя, неизвестно, какая версия новее` : `Понизить ${cur.tag} до ${to.tag} нельзя`}: роль мигрирует базу данных при старте, прежний образ на ней не запускают. Восстановите данные из копии, снятой до обновления.`);
   }
   const names = new Set(stacks.map((s) => s.name));
   let plan: Plan;

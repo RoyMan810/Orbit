@@ -537,6 +537,7 @@ export const text = {
     check: 'Проверить сейчас', checking: 'Проверка…', none: 'Обновляемых модулей нет',
     module: (id: string) => `Модуль ${id}`, preparing: 'Готовлю план…', planSteps: 'Шаги', diff: 'Что изменится',
     auto: 'Автообновление', autoOn: 'включено', autoOff: 'выключено', autoHint: 'Включается на экране',
+    latest: 'latest', latestOn: 'разрешён', latestOff: 'не разрешён', latestHint: 'Самая свежая сборка, может быть нестабильной. Разрешается на экране', setLatest: 'Поставить latest',
     autoRefused: (at: string, tag: string, why: string) => `Последний отказ автообновления (${at}, версия ${tag}): ${why}`,
     autoRisk: 'Автообновление роли с миграциями БД рискованно: после сбоя назад возвращает только восстановление копии.', migrates: 'миграции БД при старте',
     cols: { image: 'Образ', current: 'Текущая', available: 'Доступная', verified: 'Проверка Orbit', checked: 'Искали обновление', status: 'Статус', actions: 'Действия' },

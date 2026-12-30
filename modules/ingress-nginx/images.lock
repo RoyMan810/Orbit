@@ -1,4 +1,4 @@
-# Образы ingress-nginx, обновляемые процедурой модуля (acme.sh: плавающий latest, в обновлении не участвует).
+# Образы ingress-nginx, обновляемые процедурой модуля (acme.sh закреплён в шаблонах, в обновлении не участвует).
 # Шаблоны содержат те же строки образ:тег@digest; соответствие проверяет server/test/modules.test.ts.
 images:
   - {image: nginx, tag: 1.30.9, digest: "sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652", role: ingress}
