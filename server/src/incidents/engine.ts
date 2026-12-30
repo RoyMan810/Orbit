@@ -394,6 +394,15 @@ function reconcileGatusImpl(db: Db, ctx: Ctx, point: string, statuses: GatusStat
   for (const c of rows<Check>(db, "SELECT * FROM checks WHERE source = 'gatus'")) {
     if (statuses === null) { setSignal(db, ctx, c.id, point, 'unknown'); reevaluate(db, ctx, c.id); continue; }
     let res = statuses.find((s) => s.key === c.gatus_key)?.results ?? [];
+    const newest = res.at(-1);
+    if (!newest || Date.parse(newest.timestamp ?? '') < staleBefore(ctx, c)) {
+      // без строки сигнала и так «неизвестно»; не заводим её для точек, где проверки нет
+      if (row(db, "SELECT 1 FROM signals WHERE check_id = ? AND point = ? AND state <> 'unknown'", c.id, point)) {
+        setSignal(db, ctx, c.id, point, 'unknown');
+        reevaluate(db, ctx, c.id);
+      }
+      continue;
+    }
     // после сброса сигнала в unknown (закрытие родителя, недоступная точка) верны только результаты позже сброса
     const prev = row<Sig & { changed_at: string }>(db, 'SELECT * FROM signals WHERE check_id = ? AND point = ?', c.id, point);
     if (prev?.state === 'unknown') res = res.filter((r) => Date.parse(r.timestamp ?? '') > Date.parse(prev.changed_at));

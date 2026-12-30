@@ -384,6 +384,41 @@ describe('окна, дребезг, дубли', () => {
   });
 });
 
+describe('Gatus перестал отдавать данные', () => {
+  const ok = (min: number) => [{ key: 'g_a', results: [0, 1].map((i) => ({ success: true, timestamp: new Date(T0 + min * 60_000 + i).toISOString() })) }];
+  const state = (m: number) => monitoringState(db, at(m)).checks.find((c) => c.id === 'svc.a')!.state;
+  beforeEach(() => {
+    db.prepare("UPDATE checks SET gatus_key = 'g_a' WHERE id = 'svc.a'").run();
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(1), p, ok(0));
+    expect(state(1)).toBe('ok');
+  });
+
+  it('проверка пропала из ответа: unknown', () => {
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(2), p, []);
+    expect(state(2)).toBe('unknown');
+  });
+
+  it('результаты старше 10 интервалов: unknown, на границе ещё ok; свежие возвращают ok', () => {
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(10), p, ok(0));
+    expect(state(10)).toBe('ok');
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(11), p, ok(0));
+    expect(state(11)).toBe('unknown');
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(13), p, ok(12));
+    expect(state(13)).toBe('ok');
+    expect(incidents()).toHaveLength(0);
+  });
+
+  it('открытый инцидент не закрывается и повторно не уведомляет', () => {
+    const fail = [{ key: 'g_a', results: fresh(2, 3) }];
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(2), p, fail);
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(20), p, fail);
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(21), p, []);
+    expect(state(21)).toBe('unknown');
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    expect(queue().map((q) => q.kind)).toEqual(['incident.open']);
+  });
+});
+
 describe('приёмники', () => {
   const stackBody = (to: string) => JSON.stringify({ _id: { $oid: 'a1' }, ts: T0, resolved: true, data: { type: 'StackStateChange', data: { name: 'node2-node', server_name: 'node2', from: 'running', to } } });
   async function app() {

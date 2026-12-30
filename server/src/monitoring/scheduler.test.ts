@@ -39,7 +39,7 @@ const exec = vi.fn();
 const listAlerts = vi.fn();
 const listStacks = vi.fn();
 const client = () => ({ executeTerminal: exec, listAlerts, listStacks, getVariable: vi.fn() }) as unknown as MonitorClient;
-const opts = (over = {}) => ({ db, config: { secretsDir: dir, komodoUrl: 'https://komodo.test' }, registry: loadModules(join(root, 'modules')), log, makeClient: client, ...over });
+const opts = (over = {}) => ({ db, config: { secretsDir: dir, komodoUrl: 'https://komodo.test' }, registry: loadModules(join(root, 'modules')), log, makeClient: client, now: () => new Date(Date.parse(T) + 5000), ...over });
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'orbit-mon-'));
