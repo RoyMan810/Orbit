@@ -2,7 +2,7 @@
 import type { Config } from '../config.ts';
 import { placedRoles } from '../render/context.ts';
 import { backupCommand, buildJob, BackupError, labelCommand, validateJob, type BackupJob, type BuiltBackup } from './job.ts';
-import { parseOutcome, type Outcome } from './result.ts';
+import { labelProblem, parseOutcome, type Outcome } from './result.ts';
 import { appliedTopology, BACKUP_TERMINAL, expectedLabel, serviceClient, tryLock, type BackupDeps } from './run.ts';
 import { issueToken, revokeToken, tokenUrl } from './tokens.ts';
 import { msg } from '../util.ts';
@@ -16,8 +16,6 @@ const OP_TIMEOUT_MS = 30 * 60_000;
 const LABEL_TIMEOUT_MS = 2 * 60_000;
 /** Чем занят сервер: попадает в отказ копии по расписанию. */
 const BUSY_REASON: Record<OpMode, string> = { verify: 'идёт проверка копии', restore: 'идёт восстановление', put: 'идёт перенос копии', get: 'идёт перенос копии' };
-// eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 
 export interface OpSpec {
   server: string;
@@ -99,14 +97,13 @@ export async function runOp(d: OpsDeps, spec: OpSpec): Promise<Outcome> {
     const client = await serviceClient(d);
     const expected = expectedLabel(t, d.registry, spec.server);
     if (!expected) throw new BackupError('у стека backup нет образа orbit-backup с тегом');
-    let actual: string | undefined;
+    let bad: string | null;
     try {
-      const l = await client.executeTerminal(spec.server, labelCommand(built), BACKUP_TERMINAL, LABEL_TIMEOUT_MS);
-      actual = l.exitCode === 0 ? l.lines.map((x) => x.replace(ANSI, '').trim()).filter((x) => /^[0-9a-f]{64}$/.test(x)).at(-1) : undefined;
+      bad = labelProblem(await client.executeTerminal(spec.server, labelCommand(built), BACKUP_TERMINAL, LABEL_TIMEOUT_MS), expected);
     } catch (e) {
       throw new BackupError(`Сервер недоступен: ${msg(e)}`);
     }
-    if (!actual?.startsWith(expected)) throw new BackupError(!actual ? 'стек backup не развёрнут на сервере, образ бэкапа не скачан или у него нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для обновления образа');
+    if (bad) throw new BackupError(bad);
     try {
       return parseOutcome(await client.executeTerminal(spec.server, backupCommand(built), BACKUP_TERMINAL, OP_TIMEOUT_MS));
     } catch (e) {

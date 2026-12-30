@@ -4,11 +4,10 @@ import { resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { Db } from '../db/index.ts';
 import { getSetting } from '../setup/index.ts';
-import { msg } from '../util.ts';
+import { msg, stripV } from '../util.ts';
 
 export const COMPAT_FILE = resolve(import.meta.dirname, '../../../installer/compat.yaml');
 export const CONTROLLER_MODULE = 'controller';
-const stripV = (t: string) => t.replace(/^v/, '');
 
 export interface ControllerCompat {
   installer_komodo: string;
@@ -26,6 +25,9 @@ export const isKomodoSameMinor = (tag: string, c = loadControllerCompat()): bool
   const mm = (v: string) => stripV(String(v)).split('.').slice(0, 2).join('.');
   return c.verified.some((v) => v.komodo !== undefined && mm(String(v.komodo)) === mm(tag));
 };
+
+/** Digest образов проверенной версии: берутся из релиза Orbit, а не по тегу из реестра. */
+export const komodoDigests = (tag: string, c = loadControllerCompat()) => c.verified.find((v) => v.komodo !== undefined && stripV(String(v.komodo)) === stripV(tag))?.images;
 
 /** Версия Komodo, которую ставит установщик. */
 export const installerKomodoTag = (c = loadControllerCompat()): string => stripV(String(c.installer_komodo));

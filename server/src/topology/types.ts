@@ -135,6 +135,12 @@ export function storedTopology(db: Db, id: 'applied' | 'topology'): Topology | n
   const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string } | undefined;
   return row ? parseStoredTopology(row.body) : null;
 }
+/** Единственное место записи в drafts поверх прежнего. */
+export function writeDraft(db: Db, id: string, body: unknown, author: string): void {
+  db.prepare(
+    'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
+  ).run(id, JSON.stringify(body), author, new Date().toISOString());
+}
 export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
 
 /** Стек Komodo принятого compose-проекта. */

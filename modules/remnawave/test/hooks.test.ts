@@ -6,7 +6,7 @@ import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
 import { adopt, firewall, grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
-import { fetchSubscription, PanelClient, redactInbound } from '../hooks/lib/panel.ts';
+import { fetchSubscription, PanelClient } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
 
@@ -401,9 +401,6 @@ describe('вспомогательное', () => {
     const { panel, secrets } = await wired();
     const i = { ...input('health', 'node', 'main', t, secrets) };
     expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдена') });
-  });
-  it('redactInbound скрывает закрытые ключи', () => {
-    expect(JSON.stringify(redactInbound({ rawInbound: { privateKey: 'K', certificates: [{ key: 'T' }] } }))).not.toMatch(/"K"|"T"/);
   });
   it('хуки запускаются как процессы: node <файл>, JSON на stdin, вывод JSON (без сети: install panel)', () => {
     const file = resolve(import.meta.dirname, '../hooks/install.ts');

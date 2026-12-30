@@ -74,7 +74,7 @@ export interface PlacedRole {
   role: RoleSpec;
 }
 
-const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
+export const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
 
 /** Имя секретной Variable в Komodo: <МОДУЛЬ>_<ИМЯ> в UPPER_SNAKE, чтобы модули не пересекались. */
 export function variableName(moduleId: string, secret: string): string {

@@ -25,13 +25,13 @@ import type { KomodoClient } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
+import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, komodoDigests, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { changing } from '../busy.ts';
 import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
 import { compareSemver, fetchDigest, isOlder } from './versions.ts';
 import { keysFingerprint, ORBIT_VERSION, readRelease, signedSums, UnsignedRelease, verifySums, type ReleaseDeps } from './orbit-release.ts';
-import { msg, pullLines, shellQuote as q } from '../util.ts';
+import { msg, pullLines, shellQuote as q, stripV } from '../util.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
 export const HOST_UPGRADE_DIR = '/opt/orbit/orbit/data/upgrade';
@@ -69,7 +69,6 @@ const IMAGE_SCRIPT = '/app/server/src/updates/controller-upgrade.sh';
 const RUNNING_PROBE = `C=$(docker ps -q --filter label=com.docker.compose.project=orbit --filter label=com.docker.compose.service=orbit | head -n1); docker inspect -f 'ORBIT_RUNNING={{.Config.Image}} {{.Image}}' "$C"`;
 const SCRIPT = resolve(import.meta.dirname, 'controller-upgrade.sh');
 const STALE_RUNNING_MS = 60 * 60_000;
-const stripV = (t: string) => t.replace(/^v/, '');
 
 export class ControllerRefusal extends Error {
   code: string;
@@ -507,7 +506,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
     const c = loadControllerCompat().sources.komodo.images;
     let core: string, periphery: string;
     try {
-      [core, periphery] = await Promise.all([fetchDigest(d.fetch ?? fetch, c.core, tag), fetchDigest(d.fetch ?? fetch, c.periphery, tag)]);
+      const release = komodoDigests(tag);
+      [core, periphery] = await Promise.all([release?.core ?? fetchDigest(d.fetch ?? fetch, c.core, tag), release?.periphery ?? fetchDigest(d.fetch ?? fetch, c.periphery, tag)]);
     } catch (e) {
       throw new ControllerRefusal('digest_unknown', `Digest образов Komodo ${tag} не получен: ${msg(e)}`);
     }
@@ -687,8 +687,7 @@ async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion:
   setPending(db, null);
   if (p.window_id) db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(p.window_id);
   const done = steps.some((s) => s.step === 'komodo' && s.ok);
-  if (state === 'ok' && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag);
-  else if (state !== 'ok' && done && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag); // Komodo обновлён, сбой позже (Orbit)
+  if ((state === 'ok' || done) && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag); // Komodo мог быть обновлён, сбой позже (Orbit)
   db.prepare('UPDATE procedures SET details = json_set(details, \'$.steps\', json(?), \'$.stage\', \'done\') WHERE id = ?').run(JSON.stringify(steps), p.procedure_id);
   finishProcedure(db, p.procedure_id, state === 'ok' ? 'succeeded' : state, error ?? undefined, true);
   addRevision(db, 'controller-upgrade', state === 'ok' ? 'Контроллер обновлён' : 'Обновление контроллера не удалось', { state, error, steps });
@@ -713,9 +712,9 @@ export interface ServerOutcome { server: string; state: 'updated' | 'current' | 
 let serversRunning = false;
 export const serversUpdating = () => serversRunning;
 
-/** Официальный скрипт установки periphery нужной версии (не проверено). */
+/** Официальный скрипт установки periphery нужной версии (не проверено). Не конвейер: иначе сбой curl даёт код 0, и ошибка видна лишь по таймауту. */
 export const peripheryCommand = (tag: string) =>
-  `S=; [ "$(id -u)" = 0 ] || S=sudo; curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py | $S python3 - --version v${tag}`;
+  `S=; [ "$(id -u)" = 0 ] || S=sudo; P=$(curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py) && [ -n "$P" ] && printf '%s\\n' "$P" | $S python3 - --version v${tag}`;
 
 /**
  * Серверы по одному: скрипт `setup-periphery.py --version` через терминал Komodo. Скрипт перезапускает periphery, терминал при этом закрывается:

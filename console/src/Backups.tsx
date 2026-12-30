@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, NumberInput, Select, Table, TextInput } from '@mantine/core';
 import { api, ApiError, lostRun, useDraft, usePoll } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { fmtBytes, missingTables, numOrUndef, patchBackups, pct, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
+import { fmtBytes, missingTables, numOrUndef, patchBackups, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
 import { Link, LinkButton } from './nav.tsx';
-import { Danger, Panel, UploadBox, useBarRoom, type UploadMessage } from './Operation.tsx';
+import { Danger, Panel, Upload, useBarRoom } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
@@ -92,32 +92,6 @@ function Restore({ kind, id, file, servers, initial, onStarted, onClose }: { kin
 const TELEGRAM: Record<string, StatusKind> = { sent: 'ok', failed: 'fail', disabled: 'disabled' };
 const VERIFY: Record<BackupCopy['verify'], StatusKind> = { ok: 'ok', failed: 'fail', stale: 'stale', never: 'unknown' };
 const tgLabel = (s: string | null) => (s === 'sent' || s === 'failed' || s === 'disabled' ? t.telegram[s] : t.telegram.none);
-
-function Upload({ onDone }: { onDone: () => void }) {
-  const [progress, setProgress] = useState<number | null>(null);
-  const [msg, setMsg] = useState<UploadMessage | null>(null);
-  const xhr = useRef<XMLHttpRequest | null>(null);
-  const send = (f: File) => {
-    setMsg(null);
-    setProgress(0);
-    const x = new XMLHttpRequest();
-    xhr.current = x;
-    x.open('PUT', `/api/transfers/upload?name=${encodeURIComponent(f.name)}`);
-    x.setRequestHeader('Content-Type', 'application/octet-stream');
-    x.upload.onprogress = (e) => setProgress(pct(e.loaded, e.total));
-    x.onload = () => {
-      setProgress(null);
-      if (x.status === 201) { setMsg({ kind: 'ok', text: t.uploadDone }); onDone(); return; }
-      let m = `HTTP ${x.status}`;
-      try { m = (JSON.parse(x.responseText) as { message?: string }).message ?? m; } catch { /* тело не JSON */ }
-      setMsg({ kind: 'fail', text: m });
-    };
-    x.onerror = () => { setProgress(null); setMsg({ kind: 'fail', text: text.offline }); };
-    x.onabort = () => { setProgress(null); setMsg({ kind: 'info', text: t.uploadCancelled }); };
-    x.send(f);
-  };
-  return <UploadBox label={t.uploadLabel} hint={t.uploadHint} value={progress} status={t.uploading(progress ?? 0)} cancel={t.cancel} message={msg} onFile={send} onCancel={() => xhr.current?.abort()} />;
-}
 
 const KEEP = ['daily', 'weekly', 'monthly', 'pre_update'] as const;
 // пояснения под полями: они разной длины, а поля в ряду стоят на одной линии
@@ -286,7 +260,7 @@ export function Backups() {
       {data.orphans.length > 0 && <Section title={t.orphans} hint={t.orphansHint}>{table(data.orphans.map((b) => row(b, true, false)))}</Section>}
 
       <Section title={t.transfers} hint={t.transfersHint}>
-        <Upload onDone={load} />
+        <Upload label={t.uploadLabel} hint={t.uploadHint} method="PUT" url={(f) => `/api/transfers/upload?name=${encodeURIComponent(f.name)}`} texts={{ progress: t.uploading, processing: t.processing, done: t.uploadDone, unknown: t.uploadUnknown }} onDone={load} />
         {failed.transfers && <LoadError onRetry={load}>{failed.transfers}</LoadError>}
         {!transfers ? !failed.transfers && <Loading /> : transfers.length === 0 ? <Empty>{t.noTransfers}</Empty> : (
           <Table>

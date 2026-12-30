@@ -17,7 +17,7 @@ import { formatMessage } from '../notifier/texts.ts';
 import { writeToken } from '../notifier/token.ts';
 import { controllerOptions, ensureControllerDraft } from '../topology/controller.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { registerControllerRestore } from './controller-restore.ts';
+import { readResult, registerControllerRestore } from './controller-restore.ts';
 
 type WizardClient = Pick<
   KomodoClient,
@@ -165,6 +165,7 @@ export async function registerSetup(app: FastifyInstance, config: Config, db: Db
       const s = sess(request);
       const { username, password } = request.body;
       if (getSetting(db, 'setup.step2') === '1') return err(reply, 409, 'already_done', 'Администратор уже создан.');
+      if ((await readResult(config))?.state === 'running') return err(reply, 409, 'restore_running', 'Идёт восстановление контроллера: дождитесь его итога.');
       // Komodo блокирует учётную запись после серии неудачных входов («You have N attempts remaining»), а повтор шага
       // может дать до двух неудачных пробных входов: ограничиваем повторы до обращения к Komodo
       const limitKey = `admin:${request.ip}`;

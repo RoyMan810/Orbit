@@ -33,16 +33,6 @@ export class UnknownOutcomeError extends Error {
   }
 }
 
-const SECRET_KEYS = new Set(['privateKey', 'keyFile', 'key', 'certificate', 'certificateFile', 'password', 'secretKey']);
-/** Убирает закрытые ключи Reality и TLS из rawInbound. */
-export function redactInbound<T>(value: T): T {
-  if (Array.isArray(value)) return value.map(redactInbound) as T;
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, SECRET_KEYS.has(k) ? '[redacted]' : redactInbound(v)])) as T;
-  }
-  return value;
-}
-
 export interface PanelNode {
   uuid: string;
   name: string;

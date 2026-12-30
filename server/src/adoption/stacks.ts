@@ -10,7 +10,7 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { adoptedWithoutBackup, capabilityProvider, missingDataWarnings, noBackupMessage, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedStack } from '../render/render.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { adoptedStackName, isAdopted, type AdoptedProject, type Topology } from '../topology/types.ts';
+import { adoptedStackName, isAdopted, writeDraft, type AdoptedProject, type Topology } from '../topology/types.ts';
 import { msg, shellQuote } from '../util.ts';
 
 export interface AdoptedStack {
@@ -121,9 +121,7 @@ export function readAdoptedStacks(db: Db): AdoptedStack[] {
   return row ? (JSON.parse(row.body) as AdoptedStack[]) : [];
 }
 function writeAdoptedStacks(db: Db, author: string, list: AdoptedStack[]): void {
-  db.prepare(
-    'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-  ).run(DRAFT, JSON.stringify(list), author, new Date().toISOString());
+  writeDraft(db, DRAFT, list, author);
 }
 
 export function adoptedConfig(server: string, a: AdoptedProject, pinned: boolean): StackConfig {

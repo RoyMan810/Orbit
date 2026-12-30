@@ -44,7 +44,7 @@ export function registerUpdates(app: FastifyInstance, d: UpdateRouteDeps) {
             stack: i.stack, server: i.server, project: i.project, level: i.entry.level, pinned: !!i.pin, drifted: i.drifted, seen_at: i.seen_at, built: i.built, tag: i.current?.tag ?? null, digest: i.current?.digest || null,
             outdated: !!available && !!i.current && i.current.tag !== available && !isOlder(available, i.current.tag) && !sameDigest(i.current.digest, v?.available_digest as string | null),
           }));
-          const outdated = (orbit && available && available !== cur?.tag && !sameDigest(cur?.digest, v?.available_digest as string | null)) || adopted.some((x) => x.outdated);
+          const outdated = (orbit && available && available !== cur?.tag && !(cur && isOlder(available, cur.tag)) && !sameDigest(cur?.digest, v?.available_digest as string | null)) || adopted.some((x) => x.outdated);
           return {
             adopted, image: src.image, role: cur?.role ?? '', current_tag: orbit || !adopted.length ? (cur?.tag ?? null) : null, current_digest: orbit || !adopted.length ? (cur?.digest ?? null) : null, pin_id: cur?.pinId ?? null,
             available_tag: available, available_digest: (v?.available_digest as string | null | undefined) ?? null,
