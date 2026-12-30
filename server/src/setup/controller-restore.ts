@@ -189,7 +189,10 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   const warnings: string[] = [];
   const host = new URL(config.komodoPublicUrl).host;
   const komodoHostMatches = (envValue(env, 'KOMODO_HOST') ?? '').replace(/^https?:\/\//, '') === host;
-  if (!komodoHostMatches) warnings.push(`Домен Komodo в архиве (${envValue(env, 'KOMODO_HOST') ?? 'не указан'}) отличается от установленного (${host}): агенты серверов не найдут Core, пока домен не совпадёт.`);
+  if (!komodoHostMatches) {
+    const archived = envValue(env, 'KOMODO_HOST')?.replace(/^https?:\/\//, '');
+    warnings.push(`Агенты серверов подключены к домену ${archived ?? '(в архиве не указан)'}, а этот контроллер установлен с доменом ${host}: связи с серверами не будет.${archived ? ` Установите контроллер заново с --orbit-domain или --komodo-domain ${archived}.` : ''}`);
+  }
 
   // целостность и версия схемы SQLite: Orbit стартует с этой базой
   const check = new DatabaseSync(dbFile, { readOnly: true });

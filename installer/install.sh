@@ -20,7 +20,7 @@ usage() {
   cat <<USAGE
 Использование: install.sh [параметры]
   --orbit-domain <домен>    домен Orbit
-  --komodo-domain <домен>   домен Komodo
+  --komodo-domain <домен>   отдельный домен для агентов серверов; нужен только при восстановлении копии контроллера с двумя доменами
   --acme-email <email>      выпуск сертификата Let's Encrypt (HTTP-01)
   --acme-staging            выпуск на staging Let's Encrypt (проверка на VPS; сертификат не доверенный)
   --tls-cert <файл> --tls-key <файл>   свой сертификат и ключ (PEM) вместо ACME
@@ -150,7 +150,7 @@ render() { # render шаблон -> stdout; все @@KEY@@ должны быть
 
 dc() { docker compose -p orbit -f "$ROOT/orbit/compose.yaml" "$@"; }
 
-# Свой сертификат: покрывает оба домена, ключ от него. Код выхода -checkhost зависит от версии openssl, поэтому разбирается текст
+# Свой сертификат: покрывает домен Orbit и отдельный домен Komodo, если он задан, ключ от него. Код выхода -checkhost зависит от версии openssl, поэтому разбирается текст
 check_cert() {
   local d pub
   pub=$(openssl x509 -noout -pubkey -in "$TLS_CERT" 2>/dev/null) || die "--tls-cert: не сертификат PEM: $TLS_CERT"
@@ -167,13 +167,14 @@ print_snippet() {
 
 --------------------------------------------------------------------
 Порты 80/443 заняты, свой nginx не ставлю. Добавьте в http-контекст вашего nginx
-(пути к сертификату, покрывающему оба домена, укажите свои), затем nginx -t и reload.
+(пути к сертификату, покрывающему домены ниже, укажите свои), затем nginx -t и reload.
 Чтобы вместо этого поставить nginx Orbit: освободите порты, удалите /opt/orbit/.orbit-installed и
 /opt/orbit/gatus/.orbit-installed и повторите установщик. Только сразу после первой установки,
 пока Orbit не настроен: установщик заново создаст файлы контроллера и вернёт версии своего релиза.
 --------------------------------------------------------------------
 TXT
   render "$TPL/nginx-sites.conf"
+  [ "$ORBIT_DOMAIN" = "$KOMODO_DOMAIN" ] || render "$TPL/nginx-komodo.conf"
 }
 
 # Имя сервера контроллера в Komodo и id в топологии Orbit: по hostname, приведённому к виду id (строчные, цифры, дефис)
@@ -194,12 +195,14 @@ if [ -z "$INSTALLED" ] && [ -z "$ORBIT_IMAGE" ] && [ -z "$ORBIT_IMAGE_FILE" ]; t
   ORBIT_IMAGE=$(<"$IMAGE_REF")
 fi
 ask ORBIT_DOMAIN "Домен Orbit"
-ask KOMODO_DOMAIN "Домен Komodo"
+# агенты серверов подключаются через домен Orbit; отдельный домен задаётся только параметром
+KOMODO_DOMAIN=${KOMODO_DOMAIN:-$ORBIT_DOMAIN}
 # браузер и nginx работают со строчными: с заглавными не совпали бы Origin и каталог сертификата
 ORBIT_DOMAIN=${ORBIT_DOMAIN,,}; KOMODO_DOMAIN=${KOMODO_DOMAIN,,}
 valid_domain "$ORBIT_DOMAIN" || die "некорректный домен Orbit: $ORBIT_DOMAIN"
 valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo: $KOMODO_DOMAIN"
-[ "$ORBIT_DOMAIN" != "$KOMODO_DOMAIN" ] || die "домены Orbit и Komodo должны различаться"
+KOMODO_ARGS=()
+[ "$ORBIT_DOMAIN" = "$KOMODO_DOMAIN" ] || KOMODO_ARGS=(--komodo-domain "$KOMODO_DOMAIN")
 [ -z "$ORBIT_IMAGE" ] || [[ $ORBIT_IMAGE =~ ^[A-Za-z0-9./:_@-]+$ ]] || die "некорректный образ: $ORBIT_IMAGE"
 [ -z "$ACME_EMAIL" ] || [[ $ACME_EMAIL =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] || die "некорректный --acme-email: $ACME_EMAIL"
 
@@ -304,7 +307,7 @@ if [ -z "$INSTALLED" ]; then
   (umask 077; render "$TPL/komodo.compose.env" > "$ROOT/komodo/compose.env")
   render "$TPL/komodo.compose.yaml" > "$ROOT/komodo/ferretdb.compose.yaml"
   # compose Orbit рендерит сам образ Orbit: тот же рендер использует обновление контроллера
-  ORBIT_ARGS=(--image "$ORBIT_IMAGE" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --server-name "$SERVER_NAME"
+  ORBIT_ARGS=(--image "$ORBIT_IMAGE" --orbit-domain "$ORBIT_DOMAIN" "${KOMODO_ARGS[@]}" --server-name "$SERVER_NAME"
     --cert-mode "$CERT_MODE" --acme-email "$ACME_EMAIL" --acme-server "$ACME_SERVER")
   [ -z "$TLS_CA" ] || ORBIT_ARGS+=(--ca)
   [ "$IPV6" = 1 ] || ORBIT_ARGS+=(--no-ipv6)
@@ -332,7 +335,7 @@ if [ "$OWN_INGRESS" = 1 ]; then
   else
     log "Рендер ingress контроллера (модуль ingress-nginx) в $INGRESS"
     mkdir -p "$INGRESS"
-    RENDER_ARGS=(--out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" --cert-mode "$CERT_MODE")
+    RENDER_ARGS=(--out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" "${KOMODO_ARGS[@]}" --cert-mode "$CERT_MODE")
     [ "$IPV6" = 1 ] || RENDER_ARGS+=(--no-ipv6)
     if [ "$CERT_MODE" = acme_http01 ]; then RENDER_ARGS+=(--acme-email "$ACME_EMAIL" --acme-server "$ACME_SERVER"); fi
     # от root: каталог принадлежит root, файлы стека пишет и Komodo (root)
@@ -381,7 +384,7 @@ else
   mkdir -p "$GATUS"
   # секрет передаётся окружением (-e без значения), а не аргументом: аргументы видны в списке процессов
   ORBIT_HOOK_GATUS="$HOOK_GATUS" docker run --rm --user 0:0 -e ORBIT_HOOK_GATUS -v "$GATUS:/out" "$ORBIT_IMAGE" node server/src/cli/render-controller-gatus.ts \
-    --out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" --komodo-domain "$KOMODO_DOMAIN" || die "не удалось отрендерить Gatus контроллера"
+    --out /out --server-name "$SERVER_NAME" --orbit-domain "$ORBIT_DOMAIN" "${KOMODO_ARGS[@]}" || die "не удалось отрендерить Gatus контроллера"
   # скачивание отдельно от запуска: при сбое ни один контейнер стека не создаётся
   log "Скачивание образов Gatus и пробы"
   # --policy missing: образы, уже лежащие локально, не запрашиваются, и сбой реестра им не мешает

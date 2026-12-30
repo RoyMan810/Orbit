@@ -236,6 +236,16 @@ describe.skipIf(!hasTools)('install.sh: образы и compose Orbit', { timeou
     expect(log()).toContain('compose -p orbit -f');
   });
 
+  it('один домен: рендеру отдельный домен Komodo не передаётся, Komodo и агенты получают домен Orbit', () => {
+    release();
+    const x = install(['--komodo-domain', 'o.example.com']);
+    expect(x.status, x.stderr).toBe(0);
+    expect(log()).toContain('render-controller-ingress.ts');
+    expect(log()).not.toContain('--komodo-domain');
+    expect(compose()).toContain('KOMODO_PUBLIC_URL: https://o.example.com\n');
+    expect(readFileSync(join(dir, 'opt/komodo/compose.env'), 'utf8')).toContain('KOMODO_HOST=https://o.example.com\n');
+  });
+
   it('образ так и не скачался: названо что и что повтор безопасен, ничего не запущено', () => {
     release();
     const x = install([], { STUB_PULL_FAIL: '99' });

@@ -92,6 +92,8 @@ describe('проверка архива контроллера', () => {
     const info = await inspect({ host: 'https://other.test', counts: null });
     expect(info.komodoHostMatches).toBe(false);
     expect(info.warnings).toHaveLength(2);
+    // как исправить: домен задаётся только при установке
+    expect(info.warnings[0]).toContain('--komodo-domain other.test');
   });
   it('без дампа km: отказ', async () => expect(await refusalOf(inspect({ dump: false }))).toBe('no_dump'));
   it('копия сервиса (scope svc): отказ', async () => expect(await refusalOf(inspect({ scope: 'svc' }))).toBe('wrong_scope'));

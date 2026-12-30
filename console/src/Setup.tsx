@@ -146,7 +146,7 @@ export function Setup() {
           </form>
         )}
         <Hint>{t.domains}</Hint>
-        <Facts items={[[t.orbitDomain, <strong key="orbit">{state.orbitDomain}</strong>], [t.komodoHost, <strong key="komodo">{state.komodoHost}</strong>]]} />
+        <Facts items={[[t.orbitDomain, <strong key="orbit">{state.orbitDomain}</strong>], ...(state.komodoHost === state.orbitDomain ? [] : [[t.komodoHost, <strong key="komodo">{state.komodoHost}</strong>] as [string, React.ReactNode]])]} />
 
         <ol className={c.steps}>
           <Step n={1} title={t.adminStep} state={stepOf(adminDone, true)}>

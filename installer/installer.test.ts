@@ -18,7 +18,7 @@ describe('installer', () => {
     execFileSync('bash', ['-n', join(dir, 'install.sh')]);
   });
 
-  // выполняется кусок настоящего скрипта: от вопроса о домене до проверки различия доменов
+  // выполняется кусок настоящего скрипта: от вопроса о домене до проверки доменов
   const askDomains = (orbit: string, komodo: string) => {
     const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
     const fn = (re: RegExp) => re.exec(sh)![0];
@@ -27,15 +27,18 @@ describe('installer', () => {
       'die() { echo die >&2; exit 1; }',
       fn(/^ask\(\) \{[\s\S]*?\n\}$/m),
       fn(/^valid_domain\(\).*$/m),
-      fn(/^ask ORBIT_DOMAIN [\s\S]*?^\[ "\$ORBIT_DOMAIN" != .*$/m),
+      fn(/^ask ORBIT_DOMAIN [\s\S]*?^valid_domain "\$KOMODO_DOMAIN" .*$/m),
       'echo "$ORBIT_DOMAIN $KOMODO_DOMAIN"',
     ].join('\n');
     return spawnSync('bash', ['-s'], { input: script, encoding: 'utf8', env: { ...process.env, ORBIT_DOMAIN: orbit, KOMODO_DOMAIN: komodo } });
   };
   it.skipIf(!hasBash)('домены приводятся к нижнему регистру до проверок', () => {
     expect(askDomains('Orbit.Example.COM', 'Komodo.Example.com').stdout).toBe('orbit.example.com komodo.example.com\n');
-    // различающиеся только регистром домены совпадают
-    expect(askDomains('A.example.com', 'a.example.com').status).not.toBe(0);
+    // домен Komodo не спрашивается: без него и при равных доменах всё идёт через домен Orbit
+    expect(askDomains('Orbit.Example.COM', '').stdout).toBe('orbit.example.com orbit.example.com\n');
+    const same = askDomains('A.example.com', 'a.example.com');
+    expect([same.status, same.stdout]).toEqual([0, 'a.example.com a.example.com\n']);
+    expect(askDomains('orbit.example.com', 'komodo').status).not.toBe(0);
   });
 
   it.skipIf(!hasBash)('часы: предупреждение только при явном «не синхронизированы»', () => {
@@ -53,10 +56,12 @@ describe('installer', () => {
       pair('good', 'DNS:*.example.com');
       pair('foreign', 'DNS:orbit.example.com,DNS:komodo.other.com');
       const fn = /^check_cert\(\) \{[\s\S]*?\n\}$/m.exec(readFileSync(join(dir, 'install.sh'), 'utf8'))?.[0];
-      const check = (cert: string, key: string) => spawnSync('bash', ['-s'], { cwd: tmp, encoding: 'utf8', input:
-        `set -euo pipefail\ndie() { echo "$*"; exit 1; }\nTLS_CERT=${cert} TLS_KEY=${key} ORBIT_DOMAIN=orbit.example.com KOMODO_DOMAIN=komodo.example.com\n${fn}\ncheck_cert\necho ok` }).stdout.trim();
+      const check = (cert: string, key: string, komodo = 'komodo.example.com') => spawnSync('bash', ['-s'], { cwd: tmp, encoding: 'utf8', input:
+        `set -euo pipefail\ndie() { echo "$*"; exit 1; }\nTLS_CERT=${cert} TLS_KEY=${key} ORBIT_DOMAIN=orbit.example.com KOMODO_DOMAIN=${komodo}\n${fn}\ncheck_cert\necho ok` }).stdout.trim();
       expect(check('good.pem', 'good.key')).toBe('ok');
       expect(check('foreign.pem', 'foreign.key')).toContain('komodo.example.com');
+      // один домен: сертификату хватает имени Orbit
+      expect(check('foreign.pem', 'foreign.key', 'orbit.example.com')).toBe('ok');
       expect(check('good.pem', 'foreign.key')).toContain('ключ не подходит');
       expect(check('good.key', 'good.key')).toContain('не сертификат');
     } finally {
@@ -100,8 +105,7 @@ describe('installer', () => {
   });
 
   it('фрагмент для чужого nginx: большие копии и образ проходят, секреты путей не попадают в журналы', () => {
-    const conf = read('nginx-sites.conf');
-    const orbit = conf.slice(conf.indexOf('server_name @@ORBIT_DOMAIN@@'), conf.indexOf('server_name @@KOMODO_DOMAIN@@'));
+    const orbit = read('nginx-sites.conf');
     for (const d of ['client_max_body_size 0;', 'proxy_request_buffering off;', 'proxy_read_timeout 20m;']) expect(orbit).toContain(d);
     for (const path of ['/hooks/', '/api/backup/']) {
       const block = new RegExp(`location ${path} \\{[^}]*\\}`).exec(orbit)?.[0];
@@ -109,6 +113,9 @@ describe('installer', () => {
       expect(block, path).toContain('error_log /var/log/nginx/error.log crit;');
       expect(block, path).toContain(`proxy_pass http://127.0.0.1:8080${path};`);
     }
+    // агенты Komodo: только точный путь
+    expect(orbit).toMatch(/location = \/ws\/periphery \{\s+proxy_pass http:\/\/127\.0\.0\.1:9120\/ws\/periphery;\s+\}/);
+    expect(orbit.match(/:9120/g)).toHaveLength(1);
     // свой proxy_set_header в location отменил бы унаследованные от server
     expect(orbit.slice(orbit.indexOf('location /'))).not.toContain('proxy_set_header');
   });
@@ -175,6 +182,16 @@ describe('installer', () => {
     expect(yaml.slice(yaml.indexOf('  periphery:'))).toMatch(/^\s+- \/opt:\/opt$/m);
   });
 
+  it.skipIf(!hasBash)('фрагмент для чужого nginx: сайт Komodo только при отдельном домене', () => {
+    const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
+    const fn = (name: string) => new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?\\n\\}$`, 'm').exec(sh)![0];
+    const snippet = (komodo: string) => spawnSync('bash', ['-s'], { cwd: dir, encoding: 'utf8', input: [
+      'set -euo pipefail', 'die() { echo "$*" >&2; exit 1; }', 'TPL=templates', `ORBIT_DOMAIN=orbit.example.com KOMODO_DOMAIN=${komodo}`, 'declare -A VARS=([ORBIT_DOMAIN]=$ORBIT_DOMAIN [KOMODO_DOMAIN]=$KOMODO_DOMAIN [LISTEN6_443]=)',
+      fn('render'), fn('print_snippet'), 'print_snippet'].join('\n') }).stdout;
+    expect(snippet('orbit.example.com').match(/server_name \S+/g)).toEqual(['server_name orbit.example.com;']);
+    expect(snippet('komodo.example.com').match(/server_name \S+/g)).toEqual(['server_name orbit.example.com;', 'server_name komodo.example.com;']);
+  });
+
   it('все поля @@KEY@@ шаблонов определены в VARS установщика', () => {
     const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
     // orbit.compose.yaml рендерит не bash, а render-controller-orbit.ts (свой тест рядом с CLI)
@@ -191,8 +208,7 @@ describe('installer', () => {
     expect(compose).toContain('KOMODO_PUBLIC_URL: https://@@KOMODO_DOMAIN@@');
     expect(compose).not.toContain('extra_hosts');
     expect(compose).toContain('user: "10001:10001"');
-    const sites = read('nginx-sites.conf');
-    expect(sites.slice(sites.indexOf('server_name @@KOMODO_DOMAIN@@'))).toContain('allow 127.0.0.1;');
+    expect(read('nginx-komodo.conf')).toMatch(/server_name @@KOMODO_DOMAIN@@;[\s\S]*allow 127\.0\.0\.1;[\s\S]*deny all;/);
   });
 
   it('образы закреплены по digest или помечены TODO(digest)', () => {

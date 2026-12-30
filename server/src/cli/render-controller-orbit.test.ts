@@ -31,6 +31,13 @@ describe('render-controller-orbit', () => {
     expect(orbit(first).environment.ORBIT_IPV6).toBe(flags.includes('--no-ipv6') ? '0' : '1');
   });
 
+  it('без --komodo-domain агенты получают домен Orbit; --from сохраняет отдельный домен старой установки', () => {
+    const one = renderControllerOrbit(['--image', OLD, '--orbit-domain', 'o.example.com', '--server-name', 'ctl', '--cert-mode', 'custom']);
+    expect(orbit(one).environment.KOMODO_PUBLIC_URL).toBe('https://o.example.com');
+    expect(orbit(from(one, NEW)).environment.KOMODO_PUBLIC_URL).toBe('https://o.example.com');
+    expect(orbit(from(install(), NEW)).environment.KOMODO_PUBLIC_URL).toBe('https://k.example.com');
+  });
+
   it('--from с новым образом меняет только две строки образа', () => {
     const first = install('--ca');
     expect(from(first, NEW)).toBe(first.replaceAll(OLD, NEW));
