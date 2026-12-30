@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApiError, lostRun, saveDraft } from './api.ts';
+import { ApiError, lostRun, runningProcedure, saveDraft } from './api.ts';
 import type { Topology } from './lib.ts';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -23,6 +23,15 @@ it('потерянный ответ на запуск: идущая процед
   expect(await lostRun(new ApiError(504, {}), 'backup.verify')).toEqual({ id: null });
   expect(await lostRun(new ApiError(409, { error: 'busy' }), 'apply')).toBeNull();
   expect(await lostRun(new ApiError(502, { error: 'komodo_unavailable' }), 'apply')).toBeNull();
+});
+
+it('применение принято, но в журнал ещё не записано: ждём запись; без применения не ждём', async () => {
+  const reply = (applying: boolean, procedures: object[] = []) => ({ ok: true, json: async () => ({ procedures, applying }) });
+  const fetchMock = vi.fn().mockResolvedValueOnce(reply(true)).mockResolvedValueOnce(reply(true, [{ id: 9, kind: 'apply', status: 'running' }])).mockResolvedValue(reply(false));
+  vi.stubGlobal('fetch', fetchMock);
+  expect(await runningProcedure('apply', 0)).toBe(9);
+  expect(await runningProcedure('apply', 0)).toBeNull();
+  expect(fetchMock).toHaveBeenCalledTimes(3);
 });
 
 it('обрыв сети даёт понятное сообщение, а не «Failed to fetch»', async () => {
