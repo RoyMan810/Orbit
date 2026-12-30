@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { runApply } from '../apply/apply.ts';
+import { KomodoError } from '../komodo/client.ts';
 import { openDb } from '../db/index.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 import { loadModules } from '../modules/registry.ts';
@@ -397,6 +398,19 @@ describe('связка с планом и применением', () => {
 });
 
 describe('секреты ролей для фоновых хуков', () => {
+  it('502 от GetVariable не стирает прежний файл; «no variable found» пропускается', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'orbit-secrets-'));
+    const reg = withHook();
+    reg.get('monitoring-gatus')!.roles.monitoring.checks_secrets = ['HOOK_GATUS'];
+    const sync = (getVariable: (name: string) => Promise<unknown>) => syncRoleSecrets({ client: { getVariable } as never, registry: reg, topology: t3(), secretsDir: dir });
+    const read = () => readRoleSecrets(dir, 'mon', 'monitoring-gatus', 'monitoring');
+    await sync(async (name) => ({ name, value: 'keep-me' }));
+    await expect(sync(async () => { throw new KomodoError('/read', 502, 'Bad Gateway'); })).rejects.toThrow('502');
+    expect(await read()).toEqual({ HOOK_GATUS: 'keep-me' });
+    await sync(async () => { throw new KomodoError('/read', 500, 'no variable found with given name'); });
+    expect(await read()).toEqual({});
+  });
+
   it('пишутся в roles/<сервер>.<модуль>.<роль>.json (600), устаревшие файлы удаляются', async () => {
     const k = fakeKomodo();
     k.variables.set('MONITORING_GATUS_HOOK_GATUS', 'real-secret-value');
