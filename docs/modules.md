@@ -41,7 +41,6 @@ demo-page/
 | `roles` | Роли модуля. Без ролей нужен `provides` |
 | `requires`, `provides` | Возможности: `capability` (например `remnawave.api`), у `requires` ещё `min`, `secret`, `scopes` |
 | `config_schema` | Файл JSON Schema параметров модуля |
-| `checks` | Файл проверок Gatus для модуля (только `endpoints`) |
 | `detect` | Признаки для принятия существующей установки. Нужно только для принятия |
 | `hooks` | Файлы хуков по именам (раздел 5) |
 | `monitoring` | Только для модуля точки наблюдения: имена секретов приёмника и цели пробы, роль веба |
@@ -207,7 +206,7 @@ data: {volumes: [app_db_data], secrets: [POSTGRES_PASSWORD]}
 
 ### Проверки Gatus
 
-- Шаблон `checks` в роли и `checks` в модуле: только `endpoints`. Общие настройки Gatus в ядре.
+- Шаблон `checks` в роли: только `endpoints`. Общие настройки Gatus в ядре.
 - Сигналы для Gatus, которые Orbit считает сам, возвращает хук `checks`.
 
 ## 8. Ротация секретов (grant_rotation, tokens)
