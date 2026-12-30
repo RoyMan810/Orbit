@@ -377,6 +377,10 @@ describe('вспомогательное', () => {
     expect(hasWorkingConfigs(vless('0.0.0.0', 1))).toBe(false);
     expect(hasWorkingConfigs(vless('a.example.com'))).toBe(true);
     expect(hasWorkingConfigs(JSON.stringify({ outbounds: [{ protocol: 'trojan', settings: { servers: [{ address: 'b.example.com', port: 443 }] } }] }))).toBe(true);
+    // Hysteria 2: адрес прямо в settings
+    const hy2 = (address: string, port: number) => JSON.stringify([{ outbounds: [{ protocol: 'hysteria', settings: { version: 2, address, port } }] }]);
+    expect(hasWorkingConfigs(hy2('c.example.com', 443))).toBe(true);
+    expect(hasWorkingConfigs(hy2('0.0.0.0', 1))).toBe(false);
     // заглушка с dns.servers и freedom не даёт ложного ok
     const stub = { dns: { servers: ['8.8.8.8', { address: '1.1.1.1', port: 53 }] }, outbounds: [{ protocol: 'freedom', settings: { address: 'x.example.com' } }, { protocol: 'vless', settings: { vnext: [{ address: '0.0.0.0', port: 1 }] } }] };
     expect(hasWorkingConfigs(JSON.stringify([stub]))).toBe(false);

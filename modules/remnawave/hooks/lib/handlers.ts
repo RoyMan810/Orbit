@@ -262,7 +262,7 @@ export const wire: Handler = async (input, deps) => {
 // ---- health
 
 /** Рабочие конфигурации в Xray JSON подписки: прокси-outbounds с адресом не 0.0.0.0 (заглушка панели: vless://0000…@0.0.0.0:1).
- * Смотрим только outbounds[].settings.vnext[].address и settings.servers[].address; dns.servers и др. адреса не считаются.
+ * Смотрим только outbounds[].settings.address (Hysteria 2), settings.vnext[].address и settings.servers[].address; dns.servers и др. адреса не считаются.
  * TODO(не проверено): формат живого ответа /json (массив конфигураций с outbounds) не проверен. */
 export function hasWorkingConfigs(body: string): boolean | null {
   let json: unknown;
@@ -273,9 +273,9 @@ export function hasWorkingConfigs(body: string): boolean | null {
   }
   let real = false;
   const proxy = (o: unknown) => {
-    const ob = o as { protocol?: string; settings?: { vnext?: { address?: unknown; port?: unknown }[]; servers?: { address?: unknown; port?: unknown }[] } };
+    const ob = o as { protocol?: string; settings?: { address?: unknown; port?: unknown; vnext?: { address?: unknown; port?: unknown }[]; servers?: { address?: unknown; port?: unknown }[] } };
     if (['freedom', 'blackhole', 'dns'].includes(ob?.protocol ?? '')) return;
-    for (const e of [...(ob?.settings?.vnext ?? []), ...(ob?.settings?.servers ?? [])]) {
+    for (const e of [ob?.settings, ...(ob?.settings?.vnext ?? []), ...(ob?.settings?.servers ?? [])]) {
       if (typeof e?.address === 'string' && e.address && e.address !== '0.0.0.0' && e.port !== 1) real = true;
     }
   };
