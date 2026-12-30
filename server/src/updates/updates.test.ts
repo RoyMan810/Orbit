@@ -190,6 +190,19 @@ describe('планирование и совместимость', () => {
     expect((await planUpdate(d, { ...req, confirm_unverified: true })).verified).toBe(false);
     expect(await refusal(planUpdate(d, { ...req, confirm_unverified: true, auto: true }))).toBe('unverified');
   });
+  it('роль с миграциями не понижается ни возвратом к images.lock, ни тегом; роль без миграций понизить можно', async () => {
+    await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 });
+    await update();
+    const core = { module: 'test-upd', image: 'ghcr.io/example/core' };
+    expect(await refusal(planUpdate(deps(), core))).toBe('downgrade');
+    expect(await refusal(planUpdate(deps(), { ...core, tag: 'v1.0.0', digest: D2 }))).toBe('downgrade');
+    expect((await planUpdate(deps(), { module: 'test-upd', image: 'example/web' })).to.tag).toBe('1.0.0');
+  });
+  it('после «Решено вручную» возврат к версии, с которой шло обновление, разрешён: образ администратор уже вернул', async () => {
+    const { id } = await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 });
+    db.prepare("UPDATE procedures SET details = json_set(details, '$.resolved_manually', json('true')) WHERE id = ?").run(id);
+    expect((await planUpdate(deps(), { module: 'test-upd', image: 'ghcr.io/example/core' })).to.tag).toBe('v1.0.0');
+  });
   it('плавающий тег только при allow_latest; digest при этом запоминается', async () => {
     const d = deps();
     const req = { module: 'test-upd', image: 'example/web', tag: 'latest', digest: D1, confirm_unverified: true };
@@ -473,6 +486,11 @@ describe('API', () => {
     db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'core', 'ghcr.io/example/core', 'v1.0.0', '', 'v1.1.0', ?, 1, 'x')").run('sha256:' + 'b'.repeat(64));
     const r = (await (await app()).inject('/api/updates')).json() as { modules: { roles: { role: string; images: { status: string }[] }[] }[] };
     expect(r.modules[0].roles.find((x) => x.role === 'core')!.images[0].status).toBe('current');
+  });
+  it('GET: найденная прошлой проверкой версия старее действующей обновлением не предлагается', async () => {
+    db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'web', 'example/web', '0.9.0', ?, '0.9.5', ?, 1, 'x')").run(OLD_WEB, D1);
+    const r = (await (await app()).inject({ method: 'GET', url: '/api/updates' })).json() as { modules: { roles: { images: { image: string; status: string }[] }[] }[] };
+    expect(r.modules[0].roles.flatMap((x) => x.images).find((i) => i.image === 'example/web')!.status).toBe('current');
   });
   it('GET: образ роли, не размещённой ни на одном сервере, получает статус «не используется»', async () => {
     const t = topo();

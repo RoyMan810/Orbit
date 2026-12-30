@@ -180,6 +180,10 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
       throw new UpdateRefusal('role_secrets_missing', `Секреты роли ${s.module}.${s.role} (сервер ${s.server}) для обновления в фоне не сохранены (${lack.join(', ')}): примените план от имени администратора, шаг «записать файлы ролей» их сохранит.`);
     }
   }
+  // прежний образ на мигрированной базе не запускают; откат с восстановлением копии идёт мимо плана (rollbackDeploy)
+  if (isOlder(to.tag, cur.tag) && stacks.some((s) => migrates(d, s.module, s.role)) && !returnedByHand(d.db, req.module, req.image, to.digest)) {
+    throw new UpdateRefusal('downgrade', `Понизить ${cur.tag} до ${to.tag} нельзя: роль мигрирует базу данных при старте, прежний образ на ней не запускают. Восстановите данные из копии, снятой до обновления.`);
+  }
   const names = new Set(stacks.map((s) => s.name));
   let plan: Plan;
   try {
@@ -221,6 +225,13 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   };
   out.hash = createHash('sha256').update(JSON.stringify({ ...out, _pins: undefined, _adopted: undefined, hash: undefined })).digest('hex');
   return out;
+}
+
+/** «Решено вручную» по последнему обновлению образа: прежний образ и данные администратор уже вернул, снятие закрепления лишь догоняет это. */
+function returnedByHand(db: Db, module: string, image: string, digest: string): boolean {
+  const row = db.prepare("SELECT details FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? AND json_extract(details, '$.image') = ? ORDER BY id DESC LIMIT 1").get(module, image) as { details: string } | undefined;
+  const det = row ? (JSON.parse(row.details) as { resolved_manually?: boolean; from?: { digest: string } }) : null;
+  return !!det?.resolved_manually && det.from?.digest === digest;
 }
 
 /** Версия, которую закрепит запрос stack: та же, что работает; у собранного на сервере образа опубликованный образ этой версии. */
