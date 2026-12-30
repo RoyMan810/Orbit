@@ -197,6 +197,18 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false });
   });
 
+  it('каталог состояния установщика отдаётся Orbit до метки .saved: после обрыва chown повторяется', () => {
+    // скрипт не root в тесте: id и chown подменяются
+    put(join(stubs, 'id'), '#!/bin/bash\necho 0\n');
+    put(join(stubs, 'chown'), '#!/bin/bash\n[[ "$*" == *installer-state ]] || exit 0\n[ -e "${@: -1}/.saved" ] && echo late >>"$STUB_LOG" || echo early >>"$STUB_LOG"\n');
+    chmodSync(join(stubs, 'id'), 0o755);
+    chmodSync(join(stubs, 'chown'), 0o755);
+    const { log, result } = run();
+    expect(result.state).toBe('ok');
+    expect(log).toMatch(/^early$/m);
+    expect(log).not.toMatch(/^late$/m);
+  });
+
   it('том БД остался после down -v: отказ (восстановление только в пустую БД)', () => {
     const { result, log } = run({ STUB_VOL_EXISTS: '0' });
     expect(result).toMatchObject({ state: 'failed' });

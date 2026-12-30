@@ -105,10 +105,11 @@ write_result running
 
 # Состояние установщика (compose.env и secrets Komodo) сохраняется один раз: при сбое шагов 1-6 оно возвращается.
 SAVED=$DIR/installer-state
+# own до метки: каталог восстановления убирает Orbit (uid 10001), а после метки прерванный chown не повторился бы
 if [ ! -e "$SAVED/.saved" ]; then
-  { mkdir -p "$SAVED/secrets" && cp -a "$KOMODO/compose.env" "$SAVED/compose.env" && cp -a "$KOMODO/secrets/." "$SAVED/secrets/" && : >"$SAVED/.saved"; } \
+  { mkdir -p "$SAVED/secrets" && cp -a "$KOMODO/compose.env" "$SAVED/compose.env" && cp -a "$KOMODO/secrets/." "$SAVED/secrets/" \
+    && own "$SAVED" && : >"$SAVED/.saved"; } \
     || { write_result failed "не удалось сохранить состояние установщика: ничего не изменено"; exit 1; }
-  own "$SAVED" # каталог восстановления убирает Orbit (uid 10001), иначе EACCES
 fi
 rollback_installer() {
   mkdir -p "$KOMODO/secrets" && install -m 600 "$SAVED/compose.env" "$KOMODO/compose.env" \
