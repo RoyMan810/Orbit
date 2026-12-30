@@ -86,6 +86,19 @@ orbit.example.com {
             header_up X-Forwarded-Port 443
         }
     }
+    @port0 {
+        path /ws/periphery
+        expression `{http.request.uri.path} == "/ws/periphery"`
+    }
+    handle @port0 {
+        reverse_proxy http://127.0.0.1:9120 {
+            header_up X-Real-IP {remote_host}
+            header_up X-Forwarded-Host {host}
+            header_up X-Forwarded-Port 443
+            # Агенты Komodo не рвутся при reload
+            stream_close_delay 5m
+        }
+    }
     handle {
         @denied not remote_ip 198.51.100.7 2001:db8::/32 203.0.113.11
         respond @denied 403

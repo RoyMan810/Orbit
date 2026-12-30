@@ -31,6 +31,8 @@ export interface IngressSite {
   routes: { path: string; upstream: string; strip_prefix: boolean }[];
   /** Пути без allow/deny к тому же upstream (приёмники); остаток пути в журнале доступа маскируется. */
   open_paths: string[];
+  /** Точные пути без allow/deny на другой порт роли (expose.open_ports). */
+  open_ports: { path: string; upstream: string }[];
   /** expose.large_uploads: ingress не ограничивает и не буферизует тело запроса. */
   large_uploads: boolean;
 }
@@ -272,7 +274,7 @@ export function buildContext(topology: Topology, registry: ModuleRegistry, serve
           return port === undefined ? [] : [{ path: r.path, upstream: `http://127.0.0.1:${port}`, strip_prefix: r.strip_prefix ?? false }];
         });
         routes.sort((a, b) => b.path.length - a.path.length);
-        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted, routes, open_paths: e.open_paths ?? [], large_uploads: !!e.large_uploads });
+        sites.push({ domain, domain_key: e.domain_key, upstream: `http://127.0.0.1:${portOf(p, e)}`, kind: e.kind, role: p.name, module: p.moduleId ?? CORE_MODULE, allow, restricted, routes, open_paths: e.open_paths ?? [], open_ports: (e.open_ports ?? []).map((o) => ({ path: o.path, upstream: `http://127.0.0.1:${o.port}` })), large_uploads: !!e.large_uploads });
       }
     }
     sites.sort((a, b) => (a.domain < b.domain ? -1 : a.domain > b.domain ? 1 : 0));
