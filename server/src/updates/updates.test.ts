@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import Fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
@@ -7,6 +7,7 @@ import { applyLock, runApply } from '../apply/apply.ts';
 import { registerPlan } from '../plan/routes.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { BackupError } from '../backup/job.ts';
+import { KomodoError } from '../komodo/client.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames } from '../plan/plan.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
@@ -258,6 +259,39 @@ describe('процедура обновления', () => {
     expect(JSON.parse(proc(id).details).window_id).toBeTypeOf('number');
     expect(notified('update.result')[0]).toMatchObject({ result: 'needs_restore', backup_id: 42 });
     expect(formatMessage('update.result', notified('update.result')[0], 'orbit.example.com')).toContain('#42');
+  });
+  describe('роль с migrates_on_start: сбой до выкатки', () => {
+    const core = (over: Partial<UpdateDeps> = {}) => update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 }, over);
+    const down = () => new KomodoError('/x', 500, 'сбой Komodo');
+    /** Контейнер не тронут: восстанавливать базу из копии не нужно. */
+    const untouched = ({ id, result }: { id: number; result: string }) => {
+      expect(result).toBe('failed');
+      expect(nonDeploy('main-core')).toBe(0);
+      expect(webFile('main-core')).toContain('core:v1.0.0@');
+      expect(readPins(db)).toEqual([]);
+      expect(windows()).toBe(0);
+      expect(JSON.parse(proc(id).details).needs_restore).toBeUndefined();
+      expect(notified('update.result')[0]).toMatchObject({ result: 'failed' });
+    };
+    it('план выкатки не построен', async () => {
+      // Komodo перестал отвечать после бэкапа, когда план обновления уже подтверждён
+      untouched(await core({ backup: async () => { k.api.listVariables.mockRejectedValue(down()); return { ok: true, backupId: 7 }; } }));
+    });
+    it('файл не записан', async () => {
+      k.api.writeStackFileContents.mockRejectedValue(down());
+      untouched(await core());
+    });
+    it('хук upgrade_pre отказал', async () => {
+      registry.get('test-upd')!.hooks = { upgrade_pre: relative(registry.dirOf('test-upd'), resolve(import.meta.dirname, '../../test/fixtures/hooks/exit3.ts')) };
+      untouched(await core());
+    });
+    it('отказ самого деплоя: контейнер мог запуститься с новой версией, решение остаётся за администратором', async () => {
+      k.api.deployStack.mockRejectedValue(down());
+      const { result } = await core();
+      expect(result).toBe('needs_restore');
+      expect(readPins(db)).toHaveLength(1);
+      expect(windows()).toBe(1);
+    });
   });
   it('без успешного бэкапа роль с миграциями не обновляется', async () => {
     const { result, id } = await update({ image: 'ghcr.io/example/core', tag: 'v1.1.0', digest: D2 }, { backup: async () => ({ ok: false, error: 'нет ключа' }) });
