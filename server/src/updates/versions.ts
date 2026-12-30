@@ -231,12 +231,12 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
       notifyAvailable(d.db, moduleId, src.image);
     }
   }
-  if (!sum.rate_limited) {
-    // Komodo могли обновить не через Orbit: записанная версия тогда устарела бы и предложила не тот релиз
-    const live = d.komodoVersion ? await d.komodoVersion().then(stripV, () => null) : null;
-    if (live) setSetting(d.db, 'controller.komodo_tag', live); // новый Orbit знает лишь версию своего установщика, а Core мог остаться прежним
-    if ((await checkController(d, live ?? controllerKomodoTag(d.db), f)).error) sum.errors++;
-  }
+  // Komodo могли обновить не через Orbit: записанная версия тогда устарела бы и предложила не тот релиз
+  const live = d.komodoVersion ? await d.komodoVersion().then(stripV, () => null) : null;
+  if (live) setSetting(d.db, 'controller.komodo_tag', live); // новый Orbit знает лишь версию своего установщика, а Core мог остаться прежним
+  // после лимита GitHub больше не спрашиваем, но контроллер получает ошибку, а не прежнее «актуально»; проверенной версии GitHub не нужен
+  const limited: Fetch = (url, init) => (String(url).startsWith('https://api.github.com/') ? Promise.resolve(new Response(null, { status: 429 })) : f(url, init));
+  if ((await checkController(d, live ?? controllerKomodoTag(d.db), sum.rate_limited ? limited : f)).error) sum.errors++;
   return sum;
 }
 

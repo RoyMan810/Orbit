@@ -174,8 +174,10 @@ describe('источники версий', () => {
     expect(notified('update.available')).toHaveLength(3); // два модуля и контроллер; повторная проверка не шлёт
     fail = true;
     calls = 0;
-    expect(await checkVersions(base)).toMatchObject({ errors: 2, rate_limited: true });
+    // Core новее всех проверенных версий: проверка контроллера без GitHub невозможна и не должна выглядеть «актуально»
+    expect(await checkVersions({ ...base, komodoVersion: async () => '99.0.0' })).toMatchObject({ errors: 3, rate_limited: true });
     expect(calls).toBe(1); // после лимита GitHub больше не спрашиваем
+    expect(db.prepare("SELECT error FROM versions WHERE module = 'controller'").get()).toMatchObject({ error: expect.stringContaining('лимит') });
     expect(db.prepare("SELECT * FROM versions WHERE image = 'example/web'").get()).toMatchObject({ available_tag: '1.1.0', error: expect.stringContaining('лимит') });
     expect(formatMessage('update.available', notified('update.available')[0])).toMatch(/Сейчас: *<\/code> <code>1\.0\.0[^]*Доступна: *<\/code> <b>1\.1\.0/);
   });
