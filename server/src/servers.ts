@@ -8,7 +8,7 @@ import { addRevision, finishProcedure, startProcedure } from './journal.ts';
 import { isUnknownOutcome, needsRelogin, RELOGIN, type KomodoClient, type StackApi } from './komodo/client.ts';
 import type { ModuleRegistry } from './modules/registry.ts';
 import { dropRoleSecrets } from './monitoring/role-secrets.ts';
-import { CONTROLLER_REFUSAL, deleteDetachedStacks, deleteServer, finishRemoval, forgetRefusal, hasServices, interruptedForget, isController, knownStacks } from './removal.ts';
+import { deleteDetachedStacks, deleteServer, finishRemoval, forgetRefusal, hasServices, identityRefusal, interruptedForget, knownStacks } from './removal.ts';
 import { installedDomains } from './topology/controller.ts';
 import { appliedTopology } from './topology/types.ts';
 import { msg } from './util.ts';
@@ -196,13 +196,17 @@ export function registerServers(app: FastifyInstance, config: Config, db: Db, re
         if (confirm !== name) {
           return reply.code(400).send({ error: 'confirm_mismatch', message: 'Для удаления введите имя сервера' });
         }
-        if (config.controller?.serverName === name || isController(db, name)) return reply.code(409).send(CONTROLLER_REFUSAL);
+        const stacks = await client.listStacks().catch(() => null);
+        const identity = identityRefusal({ db, registry, controllerServer: config.controller?.serverName }, { id, name }, stacks ?? []);
+        if (identity) return reply.code(409).send(identity);
         const state = found ? mapState(found.info?.state) : 'offline';
-        if ((state === 'online' || state === 'unknown') && hasServices(db, registry, name)) {
+        if ((state === 'online' || state === 'unknown') && hasServices(db, registry, { id, name }, stacks)) {
           return reply.code(409).send(state === 'online'
             ? { error: 'has_services', message: `Сервер ${name} в сети, и на нём есть сервисы. Уберите его из черновика и примените план: Orbit остановит сервисы, после этого сервер можно отключить.` }
             : { error: 'state_unknown', message: `Komodo не сообщил, в сети ли сервер ${name}, а на нём есть сервисы. Повторите, когда состояние станет известно.` });
         }
+        // без списка стеков не узнать, не переименован ли это работающий сервер
+        if (!stacks) return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не ответил' });
         const refusal = forget ? forgetRefusal(db, registry, name, installedDomains(config)) : null;
         if (refusal) return reply.code(409).send({ error: 'still_needed', message: refusal });
         const proc = startProcedure(db, 'server.delete', author, { id, name, ...(forget ? { forget } : {}) });
@@ -211,6 +215,7 @@ export function registerServers(app: FastifyInstance, config: Config, db: Db, re
         } catch (e) {
           if (isUnknownOutcome(e)) finishProcedure(db, proc, 'unknown');
           else finishProcedure(db, proc, 'failed', needsRelogin(e) ? RELOGIN : msg(e));
+          if (needsRelogin(e)) return reply.code(403).send({ error: 'relogin_required', message: RELOGIN });
           return reply.code(502).send({ error: 'komodo_unavailable', message: 'Не удалось удалить сервер в Komodo' });
         }
         if (forget) {

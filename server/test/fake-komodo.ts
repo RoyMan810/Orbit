@@ -23,6 +23,8 @@ export function fakeKomodo() {
       return fn(...a);
     });
   const stack = (n: string) => stacks.get(n)!;
+  // Komodo принимает имя сервера, а в списке отдаёт id (dev/docs/m2/stand-results.md)
+  const serverId = (v: unknown) => (v ? `id-${String(v)}` : '');
   const deploy = (n: string) => {
     stack(n).deployed = new Map(stack(n).files);
     stack(n).running = true;
@@ -30,7 +32,7 @@ export function fakeKomodo() {
   };
 
   const api = {
-    listStacks: rec('listStacks', () => [...stacks.entries()].map(([name, s]) => ({ id: `id-${name}`, name, info: { state: s.running ? 'running' : 'down', project_missing: !s.running } }))),
+    listStacks: rec('listStacks', () => [...stacks.entries()].map(([name, s]) => ({ id: `id-${name}`, name, info: { state: s.running ? 'running' : 'down', project_missing: !s.running, server_id: serverId(s.config.server_id) } }))),
     getStack: rec('getStack', (n: string) => ({
       name: n,
       config: structuredClone(stack(n).config),

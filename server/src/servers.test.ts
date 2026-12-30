@@ -25,6 +25,7 @@ beforeEach(async () => {
   api = {
     getVersion: vi.fn().mockResolvedValue({ version: '2.3.4' }),
     listServers: vi.fn().mockResolvedValue([{ id: 'i1', name: 'edge', info: { state: 'Ok', version: 'v2.3.4', err: null } }]),
+    listStacks: vi.fn().mockResolvedValue([]),
     deleteServer: vi.fn().mockResolvedValue({}),
     createOnboardingKey: vi.fn().mockResolvedValue({ private_key: SECRET, created: { public_key: 'PUB1', name: 'orbit-n1', onboarded: [] } }),
     listOnboardingKeys: vi.fn().mockResolvedValue([]),

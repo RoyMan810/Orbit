@@ -625,6 +625,86 @@ describe('убрать сервер', () => {
     expect(k.api.deleteServer).not.toHaveBeenCalled();
     expect(ids('applied')).toEqual(['main', 'sub']);
   });
+  it('сервер Orbit из настроек установки: 409, даже если контроллера нет ни в применённом, ни в черновике', async () => {
+    await app.close();
+    await start({ ...config, controller: { serverName: 'sub', certMode: 'custom' } });
+    await deploy();
+    await setDraft(withoutSub());
+    k.calls.length = 0;
+    const { res } = await remove();
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ error: 'controller' });
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+    expect(stops()).toEqual([]);
+  });
+  /** Сервер переименован в Komodo: id прежний, стеки по-прежнему привязаны к нему. */
+  const rename = async (from: string, to: string, state = 'Ok') => {
+    const list = await k.api.listServers();
+    k.api.listServers.mockImplementation(async () => list.map((s) => (s.name === from ? { ...s, name: to, info: { state } } : s)));
+  };
+  it.each(['Ok', 'NotOk'])('переименован в Komodo (%s): 409 во всех маршрутах, прежнее имя названо', async (state) => {
+    await deploy();
+    await rename('sub', 'renamed', state);
+    k.calls.length = 0;
+    const byId = (body: object) => send('DELETE', '/api/servers/id-sub', { confirm: 'renamed', ...body });
+    const answers = [await byId({}), await byId({ forget: true }), (await remove('renamed')).res];
+    await setDraft(withoutSub());
+    answers.push((await remove('sub')).res);
+    for (const res of answers) {
+      expect(res.statusCode, res.body).toBe(409);
+      expect(res.json()).toMatchObject({ error: 'renamed', message: expect.stringContaining('sub') });
+    }
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+    expect(stops()).toEqual([]);
+    expect(ids('applied')).toEqual(['main', 'sub']);
+  });
+  it('сервер Orbit переименован в Komodo: тот же запрет', async () => {
+    await deploy();
+    await rename('main', 'renamed', 'NotOk');
+    for (const res of [await send('DELETE', '/api/servers/id-main', { confirm: 'renamed', forget: true }), (await remove('renamed')).res]) expect(res.json()).toMatchObject({ error: 'controller' });
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+  });
+  it('на место переименованного подключён новый с прежним именем: сервисы чужой записи не останавливаются', async () => {
+    await deploy();
+    await rename('sub', 'renamed');
+    const list = await k.api.listServers();
+    k.api.listServers.mockImplementation(async () => [...list, { id: 'id-new', name: 'sub', info: { state: 'Ok' } }]);
+    await setDraft(withoutSub());
+    expect((await remove('sub')).res.json()).toMatchObject({ error: 'renamed' });
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+  });
+  it('стек удалён в Komodo вручную, имя осталось в учёте: сервер отключается', async () => {
+    await deploy();
+    await setDraft(withoutSub());
+    expect((await applyNow(true)).status).toBe('succeeded');
+    db.prepare("UPDATE drafts SET body = '[\"main-ingress\",\"main-test-panel\",\"sub-test-sub\"]' WHERE id = 'orbit_stacks'").run();
+    expect((await getPlan()).steps).toEqual([]);
+    // список стеков не получен: удалять нельзя, учёту верим как раньше
+    k.api.listStacks.mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect((await forget('sub', {})).json()).toMatchObject({ error: 'has_services' });
+    expect((await forget('sub', {})).statusCode).toBe(200);
+    expect(k.api.deleteServer).toHaveBeenCalledTimes(1);
+  });
+  it('список стеков не получен, сервер выглядит ненастроенным: 502, запись цела', async () => {
+    await deploy();
+    k.api.listStacks.mockRejectedValueOnce(new TypeError('fetch failed'));
+    expect((await forget('node1', {})).statusCode).toBe(502);
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+  });
+  it('Komodo требует недавнего входа: DELETE отвечает 403, итог процедуры говорит войти снова', async () => {
+    const relogin = new KomodoError('/write/DeleteServer', 403, '{"error":"Reauthentication required"}');
+    await deploy();
+    k.api.deleteServer.mockRejectedValueOnce(relogin);
+    const res = await forget('node1', {});
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ error: 'relogin_required', message: expect.stringContaining('войдите снова') });
+    await setDraft(withoutSub());
+    k.api.deleteServer.mockRejectedValueOnce(relogin);
+    const r = await remove();
+    expect(r.status).toBe('failed');
+    expect(r.error).toMatch(/^План выполнен, но сервер sub не отключён\. Komodo разрешает .* войдите снова и повторите\.$/);
+    expect((await remove()).status).toBe('succeeded');
+  });
   it('неизвестный сервер: 404', async () => {
     await deploy();
     expect((await remove('nope')).res.statusCode).toBe(404);
@@ -684,6 +764,25 @@ describe('убрать сервер', () => {
       expect(db.prepare('SELECT stack FROM unfinished_stacks').all()).toEqual([]);
       expect(db.prepare('SELECT server FROM firewall_apply').all()).toEqual([{ server: 'main' }]);
       expect(JSON.stringify(db.prepare("SELECT body AS v FROM drafts UNION ALL SELECT value FROM settings").all())).not.toMatch(/\bsub\b(?!\.example)/);
+      expect((await getPlan()).steps).toEqual([]);
+    });
+    it('сервер ещё нужен другим: исправить черновик, применить, забыть', async () => {
+      const t = open();
+      t.servers = [{ id: 'main', roles: ['controller', 'ingress'], ingress: 'test' }, { id: 'a', address: '203.0.113.13', roles: ['ingress', 'test-panel'], ingress: 'test' }, t.servers[1]];
+      await deploy(t);
+      stateOf('a', 'NotOk');
+      expect((await forget('a')).json()).toMatchObject({ error: 'still_needed' });
+      const next = structuredClone(t);
+      next.servers.splice(1, 1);
+      next.servers[0].roles.push('test-panel');
+      await setDraft(next);
+      expect((await forget('a')).json()).toMatchObject({ error: 'still_needed' }); // ещё не применено
+      expect((await applyNow(true)).status).toBe('succeeded');
+      expect(ids('applied')).toContain('a');
+      const res = await forget('a');
+      expect(res.statusCode, res.body).toBe(200);
+      expect(ids('applied').sort()).toEqual(['main', 'sub']);
+      expect(topology('applied').domains.panel).toBe('panel.example.com');
       expect((await getPlan()).steps).toEqual([]);
     });
     it('принятая установка: следующий план не предлагает её снять, привязанный стек не удаляется', async () => {

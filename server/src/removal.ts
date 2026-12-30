@@ -62,13 +62,18 @@ export function hasOtherChanges(applied: Topology | null, draft: Topology, regis
   return !isDeepStrictEqual(comparable(next), comparable(draft));
 }
 
-export const isController = (db: Db, name: string): boolean =>
-  (['applied', 'topology'] as const).some((id) => storedTopology(db, id)?.servers.some((s) => s.id === name && s.roles.includes('controller')));
-export const CONTROLLER_REFUSAL = { error: 'controller', message: 'Этот сервер убрать нельзя: на нём работает сам Orbit.' };
+export interface RemovalDeps { db: Db; registry: ModuleRegistry; /** Имя сервера Orbit из настроек установки. */ controllerServer?: string }
+interface Refusal { error: string; message: string }
+
+/** На этом сервере работает сам Orbit: по настройкам установки, применённому или черновику. */
+const isController = ({ db, controllerServer }: RemovalDeps, name: string): boolean =>
+  name === controllerServer || (['applied', 'topology'] as const).some((id) => storedTopology(db, id)?.servers.some((s) => s.id === name && s.roles.includes('controller')));
+const CONTROLLER_REFUSAL: Refusal = { error: 'controller', message: 'Этот сервер убрать нельзя: на нём работает сам Orbit.' };
 
 /** Почему план с этим черновиком нельзя применить как «Убрать сервер»; null: можно. */
-export function removalRefusal(db: Db, registry: ModuleRegistry, name: string): { error: string; message: string } | null {
-  if (isController(db, name)) return CONTROLLER_REFUSAL;
+export function removalRefusal(d: RemovalDeps, name: string): Refusal | null {
+  const { db, registry } = d;
+  if (isController(d, name)) return CONTROLLER_REFUSAL;
   const draft = storedTopology(db, 'topology') ?? emptyTopology();
   if (draft.servers.some((s) => s.id === name)) return { error: 'still_in_draft', message: `Сервер ${name} ещё есть в черновике. Уберите его из черновика, сохраните и повторите.` };
   if (hasOtherChanges(appliedTopology(db), draft, registry, name)) return { error: 'other_changes', message: 'В черновике есть и другие изменения. Сначала примените или отмените их, затем убирайте сервер.' };
@@ -107,10 +112,38 @@ function ownStacks(db: Db, registry: ModuleRegistry, applied: Topology | null, n
 const adoptedOf = (db: Db, applied: Topology | null, name: string): AdoptedStack[] =>
   [...readAdoptedStacks(db).filter((x) => !x.released), ...adoptedStacks(applied)].filter((x) => x.server === name);
 
-/** На сервере есть то, что Orbit применял: пока он отвечает, это нужно остановить планом. */
-export function hasServices(db: Db, registry: ModuleRegistry, name: string): boolean {
+type KomodoStacks = Awaited<ReturnType<StackApi['listStacks']>>;
+
+/** Имя стека Orbit -> имя сервера, под которым его знает Orbit. */
+function stackOwners(db: Db, registry: ModuleRegistry): Map<string, string> {
   const applied = appliedTopology(db);
-  return !!applied?.servers.find((s) => s.id === name)?.roles.length || ownStacks(db, registry, applied, name).length > 0 || adoptedOf(db, applied, name).length > 0;
+  const roles = registry.list().flatMap((m) => Object.keys(m.roles)).sort((a, b) => b.length - a.length);
+  const out = new Map<string, string>();
+  for (const n of readOrbitStacks(db)) {
+    const role = roles.find((r) => n.endsWith(`-${r}`));
+    if (role) out.set(n, n.slice(0, -role.length - 1));
+  }
+  for (const s of applied?.servers ?? []) for (const n of ownStacks(db, registry, applied, s.id)) out.set(n, s.id);
+  for (const x of [...readAdoptedStacks(db).filter((y) => !y.released), ...adoptedStacks(applied)]) out.set(x.stack, x.server);
+  return out;
+}
+
+/** Тот ли это сервер, за который его принимает Orbit: имя в Komodo можно сменить, а привязка стеков (id сервера) остаётся. Общая проверка обоих маршрутов. */
+export function identityRefusal(d: RemovalDeps, server: { id: string | null; name: string }, stacks: KomodoStacks): Refusal | null {
+  const owners = stackOwners(d.db, d.registry);
+  const bound = stacks.flatMap((s) => (s.info?.server_id && owners.has(s.name) ? [{ mine: s.info.server_id === server.id, owner: owners.get(s.name)! }] : []));
+  if ([server.name, ...bound.filter((b) => b.mine).map((b) => b.owner)].some((n) => isController(d, n))) return CONTROLLER_REFUSAL;
+  const other = bound.find((b) => b.mine !== (b.owner === server.name));
+  return other ? { error: 'renamed', message: `Сервисы сервера ${other.owner} в Komodo привязаны к серверу с другим именем: похоже, его переименовали. Верните ему в Komodo имя ${other.owner} и повторите.` } : null;
+}
+
+/** На сервере есть то, что Orbit применял: пока он отвечает, это нужно остановить планом. stacks: null, если Komodo их не отдал, тогда верим учёту. */
+export function hasServices(db: Db, registry: ModuleRegistry, { id, name }: { id: string; name: string }, stacks: KomodoStacks | null): boolean {
+  const applied = appliedTopology(db);
+  const own = ownStacks(db, registry, applied, name);
+  // стек, удалённый в Komodo вручную, план уже не остановит: ждать его незачем
+  const live = stacks ? stacks.some((s) => own.includes(s.name) || (s.info?.server_id === id && readOrbitStacks(db).includes(s.name))) : own.length > 0;
+  return !!applied?.servers.find((s) => s.id === name)?.roles.length || live || adoptedOf(db, applied, name).length > 0;
 }
 
 /** Все стеки сервера, о которых знает Orbit: их записи в Komodo после удаления сервера никому не нужны. */

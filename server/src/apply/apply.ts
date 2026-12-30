@@ -719,7 +719,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     } catch (e) {
       status = isUnknownOutcome(e) ? 'unknown' : 'failed';
       const why = needsRelogin(e) ? RELOGIN : scrub(msg(e));
-      error = `План выполнен, но сервер ${d.removeServer.name} не отключён. Повторите «Убрать сервер». Причина: ${why}`;
+      error = `План выполнен, но сервер ${d.removeServer.name} не отключён. ${needsRelogin(e) ? why : `Повторите «Убрать сервер». Причина: ${why}`}`;
       emit({ ...step, state: 'error', message: why });
     }
   }

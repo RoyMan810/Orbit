@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { applyLock, loadRoleSecrets, readHealth, readOrbitStacks, readUnfinished, runApply, type ApplyEvent } from '../apply/apply.ts';
 import { changing } from '../busy.ts';
-import { deleteServer, finishRemoval, interruptedRemoval, removalRefusal, removedText } from '../removal.ts';
+import { deleteServer, finishRemoval, identityRefusal, interruptedRemoval, removalRefusal, removedText } from '../removal.ts';
 import { mapState, type ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
@@ -35,6 +35,8 @@ export interface PlanOptions {
   secretsDir?: string;
   /** Домены, заданные при установке (см. validateTopology). */
   installed?: InstalledDomains;
+  /** Имя сервера Orbit в Komodo, заданное при установке: его нельзя убрать. */
+  controllerServer?: string;
   hook?: RunOptions;
   poll?: { intervalMs?: number; timeoutMs?: number };
 }
@@ -66,6 +68,7 @@ export async function runOptionsHook(d: { db: Db; registry: ModuleRegistry; make
 
 export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: PlanOptions = {}) {
   const runs = new Map<number, Run>();
+  const removal = { db, registry, controllerServer: opts.controllerServer };
 
   const readTopology = (id: 'applied' | 'topology') => storedTopology(db, id);
 
@@ -154,7 +157,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       try {
         const name = request.body.remove_server;
         // computePlan читает черновик и applied сразу, до первого await: проверено то же, что попадёт в план
-        const refusal = name === undefined ? null : removalRefusal(db, registry, name);
+        const refusal = name === undefined ? null : removalRefusal(removal, name);
         if (refusal) {
           applyLock.running = false;
           return reply.code(409).send(refusal);
@@ -172,6 +175,16 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         if (name !== undefined) {
           const found = r.servers.find((s) => s.name === name);
           const placed = !!r.applied?.servers.some((s) => s.id === name);
+          const stacks = await r.client.listStacks().catch(() => null);
+          if (!stacks) {
+            applyLock.running = false;
+            return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не ответил, сервер не тронут' });
+          }
+          const identity = identityRefusal(removal, { id: found?.id ?? null, name }, stacks);
+          if (identity) {
+            applyLock.running = false;
+            return reply.code(409).send(identity);
+          }
           if (!found && !placed && !interruptedRemoval(db, name)) {
             applyLock.running = false;
             return reply.code(404).send({ error: 'not_found', message: 'Такого сервера нет' });
