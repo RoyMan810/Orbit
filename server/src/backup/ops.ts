@@ -14,6 +14,8 @@ export type OpMode = 'verify' | 'restore' | 'put' | 'get';
 
 const OP_TIMEOUT_MS = 30 * 60_000;
 const LABEL_TIMEOUT_MS = 2 * 60_000;
+/** Чем занят сервер: попадает в отказ копии по расписанию. */
+const BUSY_REASON: Record<OpMode, string> = { verify: 'идёт проверка копии', restore: 'идёт восстановление', put: 'идёт перенос копии', get: 'идёт перенос копии' };
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 
@@ -81,7 +83,7 @@ export async function runOp(d: OpsDeps, spec: OpSpec): Promise<Outcome> {
   if (!t) throw new BackupError('топология ещё не применена');
   const domain = d.config.orbitDomain;
   if (!domain) throw new BackupError('ORBIT_DOMAIN не задан: у контроллера нет адреса для одноразовых ссылок');
-  const unlock = spec.locked ? () => undefined : tryLock(spec.server);
+  const unlock = spec.locked ? () => undefined : tryLock(spec.server, BUSY_REASON[spec.mode]);
   if (!unlock) throw new BackupError(`на сервере "${spec.server}" уже выполняется бэкап или другая операция с копиями`);
   const tokens: string[] = [];
   try {

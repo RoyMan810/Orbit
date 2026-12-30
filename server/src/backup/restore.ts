@@ -226,7 +226,7 @@ export async function startRestore(d: RestoreDeps, src: RestoreSource, opts: Res
   if (why) throw new RestoreRefusal('busy', `Идёт ${why}: восстановление можно начать после.`);
   if (copy.server && copy.server !== plan.target && isBusy(copy.server)) throw new RestoreRefusal('busy', 'На сервере-источнике идёт бэкап или другая операция с копиями.');
   // замок цели держится всю процедуру: перенос, pre_restore, restore, health (иначе между шагами мог бы начаться бэкап)
-  const unlock = tryLock(plan.target);
+  const unlock = tryLock(plan.target, 'идёт восстановление');
   if (!unlock) throw new RestoreRefusal('busy', 'На сервере идёт бэкап или другая операция с копиями.');
   restoring.add(plan.target);
   const release = () => {

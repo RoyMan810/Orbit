@@ -21,6 +21,7 @@ import { KEY_FILE, readPrivateKey } from './key.ts';
 import { buildOp, runOp } from './ops.ts';
 import { planRestore, registerRestore, startRestore, type RestoreDeps } from './restore.ts';
 import { expectedLabel, isBusy, startBackup } from './run.ts';
+import { runScheduledBackups } from './scheduler.ts';
 import { issueToken, maskBackupUrl, redeemToken, resetTokens, TOKEN_TTL_MS } from './tokens.ts';
 import { cleanupTransfers, MAX_TRANSFER_BYTES, receiveFile, registerTransfer, TRANSFER_MAX_AGE_MS } from './transfer.ts';
 import { backupWarnings, startVerify, verifyState } from './verify.ts';
@@ -342,6 +343,29 @@ describe('ежемесячная проверка', () => {
     expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key']);
     db.prepare("DELETE FROM settings WHERE key = 'telegram.chat_id'").run();
     expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key', 'no_telegram']);
+  });
+});
+
+describe('копия по расписанию при занятом сервере', () => {
+  it.each([
+    ['идёт проверка копии', async () => startVerify(deps(), 'main', 'a').done],
+    ['идёт восстановление', async (id: number) => (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip' }, 'a')).done],
+  ])('%s: отказ в журнале и в очереди', async (why, start) => {
+    const id = addCopy();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    handler = async (server, job) => {
+      if (server === 'main' && job.mode !== 'run') await gate;
+      return { ok: true };
+    };
+    const op = start(id);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await runScheduledBackups(deps(), NOW);
+    const errors = (db.prepare("SELECT error FROM procedures WHERE kind = 'backup.run' AND status = 'failed'").all() as { error: string }[]).map((x) => x.error);
+    release();
+    await op;
+    expect(errors).toContain(`на сервере "main" ${why}, копия не запущена`);
+    expect(db.prepare("SELECT count(*) n FROM notify_queue WHERE kind = 'backup.failed' AND payload LIKE ?").get(`%${why}%`)).not.toEqual({ n: 0 });
   });
 });
 
