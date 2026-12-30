@@ -13,7 +13,7 @@ export function fixFor(i: Issue, t: Topology, ctx: FixContext): Fix | null {
   // ошибка на том же поле означает «источники не заданы»: там выбор за человеком
   if (ssh && i.rule === 'R6' && i.severity === 'warning') {
     const me = ctx.myAddress;
-    return me ? { label: text.fixes.onlyMine, warn: text.fixes.onlyMineWarn(me), apply: (x) => setSshAllow(x, ssh, [me]) } : null;
+    return me ? { label: text.fixes.onlyMine, warn: (me.includes(':') ? text.fixes.onlyMineWarn6 : text.fixes.onlyMineWarn)(me), apply: (x) => setSshAllow(x, ssh, [me]) } : null;
   }
   const n = ADDRESS_PATH.exec(i.path)?.[1];
   if (n !== undefined) {
@@ -23,6 +23,10 @@ export function fixFor(i: Issue, t: Topology, ctx: FixContext): Fix | null {
   }
   const point = /^monitoring\.points\[(\d+)\]$/.exec(i.path)?.[1];
   if (point !== undefined && i.rule === 'R6') {
+    // замечание могло устареть: по номеру после правки лежит уже другая точка. server нет у точки на несуществующем сервере
+    const id = t.monitoring?.points?.[Number(point)];
+    const same = i.server ? id === i.server : id !== undefined && !t.servers.some((s) => s.id === id);
+    if (!same) return null;
     return { label: text.fixes.dropPoint, apply: (x) => patchMonitoring(x, { points: (x.monitoring?.points ?? []).filter((_, k) => k !== Number(point)) }) };
   }
   return null;

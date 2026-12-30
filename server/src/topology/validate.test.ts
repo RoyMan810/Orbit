@@ -674,3 +674,32 @@ describe('тексты замечаний', () => {
     expect(check(t).length).toBeGreaterThan(4);
   });
 });
+
+describe('ошибки формы называют поле', () => {
+  const real = loadModules(join(import.meta.dirname, '../../../modules'));
+  const messages = (t: Topology, r = real) => validateTopology(t, r).map((i) => i.message).join('\n');
+  it('обязательный параметр модуля и роли: название из схемы', () => {
+    const t = singleServer();
+    t.servers = [{ id: 'n1', address: '203.0.113.5', roles: ['node'] }];
+    t.modules = { remnawave: {}, bedolaga: {} };
+    const out = messages(t);
+    expect(out).toContain('Bedolaga: не заполнено «Telegram ID администраторов».');
+    expect(out).toContain('не заполнено «Профиль конфигурации ноды».');
+  });
+  it('поля топологии: у каждого пропуска своя строка', () => {
+    const t = twoServers();
+    t.links = [{ id: 'a', from: 'ru1', to: 'de1' } as never];
+    const out = validateTopology(t, reg).map((i) => i.message);
+    expect(out).toContain('Каскад: не заполнено «порт каскада».');
+    expect(out).toContain('Каскад: не заполнено «протокол».');
+    expect(new Set(out).size).toBe(out.length);
+  });
+  it('значение вне формата и лишний ключ из файла', () => {
+    const t = twoServers() as Topology & { zzz?: number };
+    t.links[0].bridge_port = 0;
+    t.zzz = 1;
+    const out = messages(t, reg);
+    expect(out).toContain('Каскад: «порт каскада» — нужно значение не меньше 1.');
+    expect(out).toContain('Лишняя настройка «zzz».');
+  });
+});

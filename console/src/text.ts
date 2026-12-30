@@ -11,6 +11,7 @@ export const text = {
   fixes: {
     onlyMine: 'Разрешить только мой адрес',
     onlyMineWarn: (a: string) => `Ваш адрес ${a}. Если он сменится, вход по SSH закроется; исправить можно в Orbit.`,
+    onlyMineWarn6: (a: string) => `Ваш адрес ${a} — это IPv6. Если к серверам вы ходите по IPv4, вход по SSH закроется сразу; исправить можно в Orbit.`,
     fill: 'Подставить', fillWarn: (a: string) => `Прочитан с сервера: ${a}`,
     dropPoint: 'Убрать точку',
   },

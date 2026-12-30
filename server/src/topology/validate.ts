@@ -47,12 +47,22 @@ export const sshPort = (t: Topology, id: string): number => t.firewall.per_serve
 
 const AREAS: Record<string, string> = { domains: 'Домен', servers: 'Сервер', links: 'Каскад', firewall: 'Правила доступа', modules: 'Настройки модуля', backups: 'Бэкапы', monitoring: 'Мониторинг', maintenance: 'Окно обновления', notifications: 'Уведомления' };
 
+/** Названия полей топологии для ошибок формы: рядом с ошибкой пропуска поля нет, а при импорте файла нет и формы. */
+const FIELDS: Record<string, string> = {
+  version: 'версия', servers: 'серверы', modules: 'модули', domains: 'домены', links: 'каскады', firewall: 'правила доступа',
+  id: 'имя', address: 'адрес', roles: 'роли', ingress: 'веб-сервер', adopted: 'принятые установки', adopted_static: 'принятые сайты', role_config: 'параметры роли',
+  project: 'проект', run_directory: 'каталог проекта', files: 'файлы Compose', level: 'уровень управления', containers: 'контейнеры', database: 'база данных', container: 'контейнер', user: 'пользователь', image: 'образ', paths: 'пути к данным', role: 'роль', root: 'каталог сайта',
+  auto_update: 'автообновление', allow_latest: 'разрешить latest', config: 'настройки модуля',
+  kind: 'вид связи', from: 'откуда', to: 'куда', outbound: 'протокол', bridge_port: 'порт каскада', expected_exit_ip: 'ожидаемый адрес выхода', thresholds: 'пороги', failure: 'сбоев до тревоги', success: 'успехов до восстановления', service_user: 'пользователь проверки',
+  ssh: 'SSH', port: 'порт', proto: 'протокол', allow_from: 'разрешённые адреса', admin_allow_from: 'адреса администратора', per_server: 'правила серверов', manage: 'управление файрволом', delete_foreign: 'удаляемые правила', close_published: 'закрытые порты',
+  schedule: 'расписание', retention: 'сколько копий хранить', daily: 'ежедневные копии', weekly: 'еженедельные копии', monthly: 'ежемесячные копии', pre_update: 'копии перед обновлением', local_dir: 'каталог копий', telegram: 'копии в Telegram',
+  update_window_minutes: 'окно обновления', points: 'точки наблюдения', interval_seconds: 'интервал проверок', deadman_url: 'адрес «мёртвого человека»',
+};
+
 /** Ошибка схемы словами интерфейса: без имён полей и шаблонов из кода. */
 function plain(e: { keyword: string; params: unknown }): string {
   const p = e.params as { limit?: number };
   switch (e.keyword) {
-    case 'required': return 'не заполнено обязательное поле.';
-    case 'additionalProperties': return 'есть лишняя настройка.';
     case 'anyOf': return 'нужен IP-адрес или подсеть.';
     case 'pattern':
     case 'format': return 'формат значения не подходит.';
@@ -71,11 +81,24 @@ function plain(e: { keyword: string; params: unknown }): string {
   }
 }
 
-/** «Название»: поля из схемы параметров; пустая строка, если названия нет. */
-function fieldTitle(schema: Record<string, unknown> | undefined, instancePath: string): string {
+/** Название поля по схеме параметров модуля или роли. */
+function schemaTitle(schema: Record<string, unknown> | undefined, instancePath: string): string | undefined {
   let node = schema as { title?: unknown; properties?: Record<string, unknown>; additionalProperties?: unknown; items?: unknown } | undefined;
   for (const key of instancePath.split('/').slice(1)) node = (node?.properties?.[key] ?? (/^\d+$/.test(key) ? node?.items : node?.additionalProperties)) as typeof node;
-  return instancePath && typeof node?.title === 'string' ? `«${node.title}» — ` : '';
+  return instancePath && typeof node?.title === 'string' ? node.title : undefined;
+}
+
+/** Ошибка вместе с полем: у пропущенного и лишнего поля путь ajv указывает на родителя, имя берётся из params. */
+function fieldError(e: { keyword: string; instancePath: string; params: unknown }, title: (instancePath: string) => string | undefined): string {
+  const p = e.params as { missingProperty?: string; additionalProperty?: string };
+  if (e.keyword === 'required') {
+    const name = title(`${e.instancePath}/${p.missingProperty}`);
+    return name ? `не заполнено «${name}».` : 'не заполнено обязательное поле.';
+  }
+  // лишний ключ написал сам пользователь: это его значение, а не имя из кода
+  if (e.keyword === 'additionalProperties') return `лишняя настройка «${String(p.additionalProperty).slice(0, 40)}».`;
+  const name = title(e.instancePath);
+  return name ? `«${name}» — ${plain(e)}` : plain(e);
 }
 
 function schemaIssues(t: unknown): Issue[] {
@@ -87,12 +110,16 @@ function schemaIssues(t: unknown): Issue[] {
     const path = at.join('.').replace(/\.(\d+)/g, '[$1]') || '(корень)';
     const area = AREAS[at[0]];
     const server = at[0] === 'servers' ? (t as { servers?: { id?: unknown }[] }).servers?.[Number(at[1])]?.id : undefined;
-    const text = plain(e);
+    // ключ в domains задаёт пользователь: по словарю он не ищется
+    const text = fieldError(e, (p) => {
+      const key = p.split('/').pop()!;
+      return at[0] !== 'domains' && Object.hasOwn(FIELDS, key) ? FIELDS[key] : undefined;
+    });
     return {
       rule: 'schema' as const,
       severity: 'error' as const,
       path,
-      message: area ? `${area}: ${text}` : text,
+      message: area ? `${area}: ${text}` : text[0].toUpperCase() + text.slice(1),
       hint: 'Исправьте значение.',
       ...(typeof server === 'string' ? { server } : {}),
     };
@@ -179,8 +206,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry, installe
     for (const [i, e] of errors.entries()) {
       if (secretErrors[i] || (e.keyword === 'if' && secretErrors.some(Boolean))) continue;
       const where = fmtPath(e);
-      const field = fieldTitle(registry.configSchema(id), e.instancePath);
-      add('schema', `modules.${id}.config${where ? '.' + where : ''}`, `${moduleTitle(id)}: ${field}${plain(e)}`, 'Исправьте настройку модуля.');
+      add('schema', `modules.${id}.config${where ? '.' + where : ''}`, `${moduleTitle(id)}: ${fieldError(e, (p) => schemaTitle(registry.configSchema(id), p))}`, 'Исправьте настройку модуля.');
     }
   }
 
@@ -260,8 +286,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry, installe
       for (const e of registry.validateRoleConfig(p.moduleId, rn, structuredClone(cfg ?? {}))) {
         if (isAdopted(s, rn) && !notRequired(e)) continue;
         const where = fmtPath(e);
-        const field = fieldTitle(registry.roleConfigSchema(p.moduleId, rn), e.instancePath);
-        add('schema', `${path}${where ? '.' + where : ''}`, `${titleOf(rn, p.moduleId)}: ${field}${plain(e)}`, 'Исправьте параметр роли.', s.id);
+        add('schema', `${path}${where ? '.' + where : ''}`, `${titleOf(rn, p.moduleId)}: ${fieldError(e, (x) => schemaTitle(registry.roleConfigSchema(p.moduleId!, rn), x))}`, 'Исправьте параметр роли.', s.id);
       }
     }
   });
@@ -323,7 +348,8 @@ export function validateTopology(t: Topology, registry: ModuleRegistry, installe
     const label = (u: { role: string; moduleId?: string }) => (u.role.startsWith('каскад ') ? u.role : titleOf(u.role, u.moduleId));
     const knobPlace = (u: { role: string; configKey?: string; moduleId?: string; roleLevel?: boolean }) => {
       const schema = u.roleLevel ? registry.roleConfigSchema(u.moduleId!, u.role) : registry.configSchema(u.moduleId!);
-      return fieldTitle(schema, `/${u.configKey}`).replace(' — ', ' ') + (u.roleLevel ? `в параметрах роли ${titleOf(u.role, u.moduleId)}` : `в настройках модуля ${moduleTitle(u.moduleId!)}`);
+      const name = schemaTitle(schema, `/${u.configKey}`);
+      return (name ? `«${name}» ` : '') + (u.roleLevel ? `в параметрах роли ${titleOf(u.role, u.moduleId)}` : `в настройках модуля ${moduleTitle(u.moduleId!)}`);
     };
     for (const [key, users] of taken) {
       if (users.length > 1) {
