@@ -5,7 +5,7 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { KomodoError } from '../komodo/client.ts';
 import type { ClientFactory } from '../servers.ts';
 import { controllerOptions, ensureControllerDraft } from './controller.ts';
-import { emptyTopology, parseStoredTopology, storedTopology, type Topology } from './types.ts';
+import { emptyTopology, parseStoredTopology, storedTopology, writeDraft, type Topology } from './types.ts';
 import { effectiveVersions, type RevisionVersions } from '../updates/pins.ts';
 import { buildCandidate } from './candidate.ts';
 import { saveVariable } from '../apply/apply.ts';
@@ -51,9 +51,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
     // ничего не записалось: сохранять нечего; записалась часть: черновик с новым rev у записанных, чтобы план перезапустил роли
     if (writes.length && !done.length) return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не принял секрет, черновик не сохранён. Повторите сохранение.' });
     const topology = sealSecrets(merged, done, failed, prev);
-    db.prepare(
-      'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-    ).run(DRAFT_ID, JSON.stringify(topology), request.session!.username, new Date().toISOString());
+    writeDraft(db, DRAFT_ID, topology, request.session!.username);
     if (failed.length) {
       const fields = failed.map((w) => `${w.path.join('.')} (модуль ${w.moduleId})`).join(', ');
       return reply.code(502).send({ error: 'komodo_partial', message: `Черновик сохранён, но Komodo не принял секреты: ${fields}. Введите их снова и сохраните.`, failed: failed.map((w) => ({ module: w.moduleId, path: w.path })), topology });

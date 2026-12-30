@@ -24,7 +24,7 @@ import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import { effectiveVersions } from '../updates/pins.ts';
 import { maskDeadman } from '../topology/secrets.ts';
-import type { Topology } from '../topology/types.ts';
+import { writeDraft, type Topology } from '../topology/types.ts';
 import { msg, pullLines, shellQuote as q } from '../util.ts';
 
 export type ApplyEvent =
@@ -146,9 +146,7 @@ export function readOrbitStacks(db: Db): string[] {
 }
 
 function writeOrbitStacks(db: Db, author: string, names: string[]): void {
-  db.prepare(
-    'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-  ).run('orbit_stacks', JSON.stringify([...new Set(names)].sort()), author, new Date().toISOString());
+  writeDraft(db, 'orbit_stacks', [...new Set(names)].sort(), author);
 }
 
 /** Последние результаты health по стеку для плана. */
@@ -691,9 +689,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     const [was, now] = maskDeadman(d.applied, next);
     const before = was ? JSON.stringify(was, null, 2) : '';
     const after = JSON.stringify(now, null, 2);
-    db.prepare(
-      'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-    ).run('applied', JSON.stringify(next), d.author, new Date().toISOString());
+    writeDraft(db, 'applied', next, d.author);
     addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) }, { topology: next, versions: effectiveVersions(db, registry) });
   }
   // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры

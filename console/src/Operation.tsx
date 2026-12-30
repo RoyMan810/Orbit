@@ -1,6 +1,8 @@
 // Общие части Бэкапов и Обновлений: блок операции с планом, опасное подтверждение, загрузка файла.
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, FileButton, Progress } from '@mantine/core';
+import { pct } from './lib.ts';
+import { text } from './text.ts';
 import { Hint, Ic, Loading, Notice } from './ui/ui.tsx';
 import c from './Operation.module.css';
 
@@ -25,25 +27,55 @@ export const Danger = ({ title, children, actions }: { title: string; children?:
   </div>
 );
 
-export interface UploadMessage { kind: 'ok' | 'fail' | 'unknown' | 'info'; text: string }
+interface UploadMessage { kind: 'ok' | 'fail' | 'unknown' | 'info'; text: string }
 
-/** Выбор файла и ход загрузки. value null: загрузки нет; processing: файл передан, ждём ответ сервера. */
-export function UploadBox({ label, hint, accept, value, status, processing, cancel, message, onFile, onCancel }: {
-  label: string; hint?: string; accept?: string; value: number | null; status: string; processing?: boolean; cancel: string; message: UploadMessage | null; onFile: (f: File) => void; onCancel: () => void;
+/** Выбор файла, ход загрузки и итог. Связь пропала после передачи файла: сервер мог его принять, исход неизвестен. */
+export function Upload({ label, hint, accept, method, url, check, texts, onDone }: {
+  label: string; hint?: string; accept?: string; method: 'POST' | 'PUT'; url: (f: File) => string; check?: (f: File) => string | null;
+  texts: { progress: (pct: number) => string; processing: string; done: string; unknown: string }; onDone: () => void;
 }) {
+  const [progress, setProgress] = useState<number | null>(null);
+  const [sent, setSent] = useState(false);
+  const [message, setMessage] = useState<UploadMessage | null>(null);
+  const xhr = useRef<XMLHttpRequest | null>(null);
   const reset = useRef<() => void>(null);
+  const send = (f: File) => {
+    const bad = check?.(f);
+    if (bad) { setMessage({ kind: 'fail', text: bad }); return; }
+    setMessage(null);
+    setProgress(0);
+    setSent(false);
+    let transferred = false;
+    const x = new XMLHttpRequest();
+    xhr.current = x;
+    x.open(method, url(f));
+    x.setRequestHeader('Content-Type', 'application/octet-stream');
+    x.upload.onprogress = (e) => setProgress(pct(e.loaded, e.total));
+    x.upload.onload = () => { transferred = true; setSent(true); };
+    const lost = (m: UploadMessage) => { setProgress(null); setMessage(transferred ? { kind: 'unknown', text: texts.unknown } : m); if (transferred) onDone(); };
+    x.onload = () => {
+      setProgress(null);
+      if (x.status === 201) { setMessage({ kind: 'ok', text: texts.done }); onDone(); return; }
+      let m = `HTTP ${x.status}`;
+      try { m = (JSON.parse(x.responseText) as { message?: string }).message ?? m; } catch { /* тело не JSON */ }
+      setMessage({ kind: 'fail', text: m });
+    };
+    x.onerror = () => lost({ kind: 'fail', text: text.offline });
+    x.onabort = () => lost({ kind: 'info', text: text.backups.uploadCancelled });
+    x.send(f);
+  };
   return (
     <div className={c.upload}>
-      {value === null ? (
+      {progress === null ? (
         <div className={c.progress}>
           {/* сброс: тот же файл можно выбрать ещё раз */}
-          <FileButton accept={accept} resetRef={reset} onChange={(f) => { if (f) onFile(f); reset.current?.(); }}>{(p) => <Button {...p} leftSection={<Ic name="upload" />}>{label}</Button>}</FileButton>
+          <FileButton accept={accept} resetRef={reset} onChange={(f) => { if (f) send(f); reset.current?.(); }}>{(p) => <Button {...p} leftSection={<Ic name="upload" />}>{label}</Button>}</FileButton>
           {hint && <Hint>{hint}</Hint>}
         </div>
       ) : (
         <div className={c.progress}>
-          {processing ? <Loading>{status}</Loading> : <><Progress className={c.bar} value={value} aria-label={label} />{status}</>}
-          <Button onClick={onCancel}>{cancel}</Button>
+          {sent ? <Loading>{texts.processing}</Loading> : <><Progress className={c.bar} value={progress} aria-label={label} />{texts.progress(progress)}</>}
+          <Button onClick={() => xhr.current?.abort()}>{sent ? text.updates.ctl.stopWaiting : text.updates.cancel}</Button>
         </div>
       )}
       {message && <Notice kind={message.kind}>{message.text}</Notice>}

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, FileInput, Select, Table } from '@mantine/core';
 import { api, ApiError, useAction } from './api.ts';
-import { canPlanController, fmtBytes, isImageFile, needsUnsignedOk, orbitReleaseView, pct, updateOutcome, watchStep, when, type OrbitKind, type OrbitState, type UpdateWatch } from './lib.ts';
-import { Danger, Panel, UploadBox, type UploadMessage } from './Operation.tsx';
+import { canPlanController, fmtBytes, isImageFile, needsUnsignedOk, orbitReleaseView, updateOutcome, watchStep, when, type OrbitKind, type OrbitState, type UpdateWatch } from './lib.ts';
+import { Danger, Panel, Upload } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
@@ -23,39 +23,6 @@ interface CtlState {
   servers_error: string | null;
 }
 interface CtlPlan { komodo: { from: string; to: { tag: string }; verified: boolean } | null; orbit: { to: { tag: string; version: string }; signed: boolean; compose_diff: string[] } | null; window_minutes: number; steps: { id: string; summary: string; dangerous: boolean }[]; hash: string }
-
-function Upload({ onDone }: { onDone: () => void }) {
-  const [progress, setProgress] = useState<number | null>(null);
-  const [msg, setMsg] = useState<UploadMessage | null>(null);
-  const xhr = useRef<XMLHttpRequest | null>(null);
-  const [sent, setSent] = useState(false);
-  const send = (f: File) => {
-    if (!isImageFile(f.name)) { setMsg({ kind: 'fail', text: t.badExtension }); return; }
-    setMsg(null);
-    setProgress(0);
-    setSent(false);
-    let transferred = false;
-    const x = new XMLHttpRequest();
-    xhr.current = x;
-    x.open('POST', '/api/updates/controller/orbit-image');
-    x.setRequestHeader('Content-Type', 'application/octet-stream');
-    x.upload.onprogress = (e) => setProgress(pct(e.loaded, e.total));
-    x.upload.onload = () => { transferred = true; setSent(true); };
-    // связь пропала или ожидание прервано после передачи: образ мог загрузиться
-    const lost = (m: UploadMessage) => { setProgress(null); setMsg(transferred ? { kind: 'unknown', text: t.uploadUnknown } : m); if (transferred) onDone(); };
-    x.onload = () => {
-      setProgress(null);
-      if (x.status === 201) { setMsg({ kind: 'ok', text: t.uploaded }); onDone(); return; }
-      let m = `HTTP ${x.status}`;
-      try { m = (JSON.parse(x.responseText) as { message?: string }).message ?? m; } catch { /* тело не JSON */ }
-      setMsg({ kind: 'fail', text: m });
-    };
-    x.onerror = () => lost({ kind: 'fail', text: text.offline });
-    x.onabort = () => lost({ kind: 'info', text: text.backups.uploadCancelled });
-    x.send(f);
-  };
-  return <UploadBox label={t.upload} accept=".tar,.tar.gz,.tgz,.gz" value={progress} processing={sent} status={sent ? t.processing : t.uploading(progress ?? 0)} cancel={sent ? t.stopWaiting : text.updates.cancel} message={msg} onFile={send} onCancel={() => xhr.current?.abort()} />;
-}
 
 /** Подпись файла образа у контроллера без интернета: SHA256SUMS и SHA256SUMS.sig из релиза. */
 function Signature({ image, disabled, onDone }: { image: CtlImage; disabled: boolean; onDone: () => void }) {
@@ -267,7 +234,7 @@ export function ControllerUpdates({ revision }: { revision: number }) {
             </Table.Tbody>
           </Table>
         )}
-        <Upload onDone={() => void load()} />
+        <Upload label={t.upload} accept=".tar,.tar.gz,.tgz,.gz" method="POST" url={() => '/api/updates/controller/orbit-image'} check={(f) => (isImageFile(f.name) ? null : t.badExtension)} texts={{ progress: t.uploading, processing: t.processing, done: t.uploaded, unknown: t.uploadUnknown }} onDone={() => void load()} />
       </div>
 
       {!busy && !planned && canChoose && (

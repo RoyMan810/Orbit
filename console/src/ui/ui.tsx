@@ -76,12 +76,12 @@ export function IconButton({ icon, label, ...rest }: { icon: IconName; label: st
 }
 
 /** Команда, ключ или коды: моноширинный блок с копированием. */
-export function CopyBlock({ value, copyLabel = t.copy, onCopied }: { value: string; copyLabel?: string; onCopied?: () => void }) {
+export function CopyBlock({ value, copyLabel = t.copy }: { value: string; copyLabel?: string }) {
   const [state, setState] = useState<'copied' | 'failed' | null>(null);
   return (
     <div className={c.copy}>
       <pre>{value}</pre>
-      <Button leftSection={<Ic name="copy" />} onClick={() => void navigator.clipboard.writeText(value).then(() => { setState('copied'); onCopied?.(); }, () => setState('failed'))}>{state === 'copied' ? t.copied : copyLabel}</Button>
+      <Button leftSection={<Ic name="copy" />} onClick={() => void navigator.clipboard.writeText(value).then(() => setState('copied'), () => setState('failed'))}>{state === 'copied' ? t.copied : copyLabel}</Button>
       {state === 'failed' && <span role="alert" className={c.hint}>{t.copyFailed}</span>}
     </div>
   );

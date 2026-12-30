@@ -1,5 +1,6 @@
 // Разбор итога контейнера бэкапа: последняя JSON-строка вывода терминала (job.schema.json, definitions/result).
 import { validateResult } from './job.ts';
+import { plain } from '../util.ts';
 
 export interface BackupResult {
   ok: boolean;
@@ -20,14 +21,19 @@ export interface BackupResult {
 }
 export type Outcome = { state: 'ok' | 'failed'; result: BackupResult } | { state: 'unknown'; detail: string };
 
-// eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+
+/** Метка исходников образа бэкапа на сервере: чем плоха относительно ожидаемой; null, если совпала. */
+export function labelProblem(run: { lines: string[]; exitCode: number | null }, expected: string): string | null {
+  const actual = run.exitCode === 0 ? run.lines.map(plain).filter((x) => /^[0-9a-f]{64}$/.test(x)).at(-1) : undefined;
+  if (!actual) return 'стек backup не развёрнут на сервере, образ бэкапа не скачан или у него нет метки: примените план';
+  return actual.startsWith(expected) ? null : 'образ бэкапа на сервере не совпадает с модулем: примените план для обновления образа';
+}
 
 /** Нет маркера кода выхода или нет JSON: исход неизвестен, а не успех. */
 export function parseOutcome(run: { lines: string[]; exitCode: number | null }): Outcome {
   if (run.exitCode === null) return { state: 'unknown', detail: 'код выхода не получен' };
   for (const raw of [...run.lines].reverse()) {
-    const line = raw.replace(ANSI, '').trim();
+    const line = plain(raw);
     if (!line.startsWith('{')) continue;
     try {
       const j: unknown = JSON.parse(line);
