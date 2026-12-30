@@ -6,17 +6,21 @@ import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyLock } from '../apply/apply.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { markInterruptedProcedures } from '../journal.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
+import { registerPlan } from '../plan/routes.ts';
 import { setSetting } from '../setup/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
+import { startControllerUpdate, updateServers } from '../updates/controller.ts';
+import { claimModule } from '../updates/module-update.ts';
 import { backupCommand } from './job.ts';
 import { KEY_FILE, readPrivateKey } from './key.ts';
 import { buildOp, runOp } from './ops.ts';
 import { planRestore, registerRestore, startRestore, type RestoreDeps } from './restore.ts';
-import { expectedLabel, isBusy } from './run.ts';
+import { expectedLabel, isBusy, startBackup } from './run.ts';
 import { issueToken, maskBackupUrl, redeemToken, resetTokens, TOKEN_TTL_MS } from './tokens.ts';
 import { cleanupTransfers, MAX_TRANSFER_BYTES, receiveFile, registerTransfer, TRANSFER_MAX_AGE_MS } from './transfer.ts';
 import { backupWarnings, startVerify, verifyState } from './verify.ts';
@@ -562,5 +566,78 @@ describe('восстановление', () => {
     const id = addCopy();
     await (await startRestore(deps({ health: async () => ({ ok: false, detail: 'RestartCount растёт' }) }), { kind: 'backup', id }, { preRestore: 'skip' }, 'admin')).done;
     expect(db.prepare("SELECT status, error FROM procedures WHERE kind = 'backup.restore'").get()).toMatchObject({ status: 'failed', error: expect.stringContaining('RestartCount') });
+  });
+});
+
+describe('операции, меняющие серверы, не идут одновременно', () => {
+  /** Чем отвечает каждый вход: null = не отказал из-за другой операции. */
+  const tryApply = async () => {
+    const app = Fastify();
+    app.addHook('onRequest', async (r) => { (r as { session?: object }).session = { jwt: 'j', username: 'admin' }; });
+    registerPlan(app, db, registry, () => ({}) as never);
+    const r = await app.inject({ method: 'POST', url: '/api/apply', payload: { hash: 'x' } });
+    await app.close();
+    return r.statusCode === 409 ? (r.json() as { message: string }).message : null;
+  };
+  const text = (p: () => unknown) => Promise.resolve().then(p).then(() => null, (e: unknown) => ((e as { code?: string }).code === 'busy' ? (e as Error).message : null));
+  const tryModule = () => text(() => claimModule(db, 'm')());
+  const tryController = () => text(() => startControllerUpdate({ db, config: {} } as never, {} as never, 'admin'));
+  const tryServers = () => text(() => updateServers({ db, client: { getVersion: async () => { throw new Error('down'); } } } as never, 'admin'));
+  const tryRestore = async () => {
+    const id = addCopy({ file: 'main-svc-daily-20261215T030000Z.tar.gz.age' });
+    return text(async () => (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip' }, 'admin')).done);
+  };
+  /** Держит команду на сервере до open(). */
+  const gate = () => {
+    let open!: () => void;
+    const wait = new Promise<void>((r) => (open = r));
+    handler = async () => (await wait, { ok: true, file: FILE, bytes: 5, sha256: 'a'.repeat(64), files: [] });
+    return open;
+  };
+
+  it('идёт восстановление: применение, обновления модуля, контроллера и серверов отказывают, после него доступны', async () => {
+    const open = gate();
+    const { done } = await startRestore(deps(), { kind: 'backup', id: addCopy() }, { preRestore: 'skip' }, 'admin');
+    for (const attempt of [tryApply, tryModule, tryController, tryServers]) expect(await attempt(), attempt.name).toContain('восстановление');
+    open();
+    await done;
+    for (const attempt of [tryApply, tryModule, tryServers]) expect(await attempt(), attempt.name).toBeNull();
+  });
+  it('восстановление (в том числе откат обновления) отказывает во время применения и любого обновления, на сервер ничего не уходит', async () => {
+    applyLock.running = true;
+    try { expect(await tryRestore()).toContain('применение'); } finally { applyLock.running = false; }
+    const release = claimModule(db, 'm');
+    try { expect(await tryRestore()).toContain('обновление модуля'); } finally { release(); }
+    setSetting(db, 'controller.upgrade_pending', JSON.stringify({ procedure_id: 1 }));
+    expect(await tryRestore()).toContain('обновление контроллера');
+    db.prepare("DELETE FROM settings WHERE key = 'controller.upgrade_pending'").run();
+    expect(calls).toEqual([]);
+    expect(isBusy('main')).toBe(false);
+    expect(await tryRestore()).toBeNull();
+  });
+  it('идёт обновление серверов: применение, обновление модуля и восстановление отказывают', async () => {
+    let fail!: (e: Error) => void;
+    const running = updateServers({ db, client: { getVersion: () => new Promise((_, no) => (fail = no)) } } as never, 'admin').catch(() => null);
+    try {
+      for (const attempt of [tryApply, tryModule, tryRestore]) expect(await attempt(), attempt.name).toContain('обновление серверов');
+    } finally {
+      fail(new Error('down'));
+      await running;
+    }
+  });
+  it('обновление серверов не начинается во время применения и обновления модуля', async () => {
+    applyLock.running = true;
+    try { expect(await tryServers()).toContain('применение'); } finally { applyLock.running = false; }
+    const release = claimModule(db, 'm');
+    try { expect(await tryServers()).toContain('обновление модуля'); } finally { release(); }
+  });
+  it('обычный бэкап: контроллер и серверы не обновляются (перезапуск оборвал бы копию), применение разрешено', async () => {
+    const open = gate();
+    const { done } = startBackup(deps(), 'main', 'manual', 'admin');
+    expect(await tryController()).toContain('бэкап');
+    expect(await tryServers()).toContain('бэкап');
+    expect(await tryApply()).toBeNull();
+    open();
+    await done;
   });
 });

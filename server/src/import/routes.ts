@@ -18,8 +18,7 @@ import type { ExportService } from '../export/service.ts';
 import { applyLock } from '../apply/apply.ts';
 import { HookError, HookUnknownError } from '../hooks/runner.ts';
 import { KomodoError } from '../komodo/client.ts';
-import { isUpgrading } from '../updates/controller.ts';
-import { anyUpdating } from '../updates/module-update.ts';
+import { changing } from '../busy.ts';
 import { addRevision } from '../journal.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { runOptionsHook } from '../plan/routes.ts';
@@ -174,7 +173,8 @@ export function registerImport(app: FastifyInstance, d: ImportDeps) {
     '/api/import/settings',
     { schema: { body: { type: 'object', additionalProperties: false, required: ['hash', 'confirm'], properties: { hash: { type: 'string' }, confirm: { const: true }, confirm_unverified: { type: 'boolean' } } } } },
     async (request, reply) => run(reply, () => {
-      if (applyLock.running || anyUpdating() || isUpgrading(db)) throw new ImportError('busy', 'Идёт применение или обновление: настройки импорта применяются после него.', 409);
+      const why = changing(db);
+      if (why) throw new ImportError('busy', `Идёт ${why}: настройки импорта применяются после.`, 409);
       const input = settingsInput();
       const diff = settingsDiff(input);
       if (diff.hash !== request.body.hash) throw new ImportError('plan_stale', 'Настройки изменились, посмотрите различия заново.', 409);

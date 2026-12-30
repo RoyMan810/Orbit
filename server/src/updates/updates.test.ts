@@ -382,7 +382,7 @@ describe('процедура обновления', () => {
     expect(anyUpdating()).toBe(true);
     const res = await app.inject({ method: 'POST', url: '/api/apply', payload: { hash: 'x' } });
     expect(res.statusCode).toBe(409);
-    expect(res.json().error).toBe('update_running');
+    expect(res.json()).toMatchObject({ error: 'busy', message: expect.stringContaining('обновление модуля') });
     release();
     await a.done;
     expect(anyUpdating()).toBe(false);

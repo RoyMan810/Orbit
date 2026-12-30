@@ -16,7 +16,8 @@ import { readFile } from 'node:fs/promises';
 import { BackupError, FILE_PATTERN } from './job.ts';
 import { hasKey, readPrivateKey } from './key.ts';
 import { buildOp, runOp, type OpsDeps } from './ops.ts';
-import { appliedTopology, isBusy, startBackup, tryLock } from './run.ts';
+import { appliedTopology, isBusy, restoring, startBackup, tryLock } from './run.ts';
+import { changing } from '../busy.ts';
 import { isAdopted } from '../topology/types.ts';
 import { backupServers } from './scheduler.ts';
 import { getTransfer, pullFromServer, pushToServer, removeFromTarget, type TransferRow } from './transfer.ts';
@@ -221,19 +222,26 @@ function regrantOf(d: RestoreDeps, all: ReturnType<typeof placedRoles>, p: Retur
 export async function startRestore(d: RestoreDeps, src: RestoreSource, opts: RestoreOptions, author: string): Promise<{ id: number; done: Promise<void> }> {
   const plan = await planRestore(d, src, opts.server, opts.preRestore, opts.roles);
   const copy = loadCopy(d, src);
+  const why = changing(d.db, 'restore');
+  if (why) throw new RestoreRefusal('busy', `Идёт ${why}: восстановление можно начать после.`);
   if (copy.server && copy.server !== plan.target && isBusy(copy.server)) throw new RestoreRefusal('busy', 'На сервере-источнике идёт бэкап или другая операция с копиями.');
   // замок цели держится всю процедуру: перенос, pre_restore, restore, health (иначе между шагами мог бы начаться бэкап)
   const unlock = tryLock(plan.target);
   if (!unlock) throw new RestoreRefusal('busy', 'На сервере идёт бэкап или другая операция с копиями.');
+  restoring.add(plan.target);
+  const release = () => {
+    restoring.delete(plan.target);
+    unlock();
+  };
   let id: number;
   try {
     id = startProcedure(d.db, 'backup.restore', author, { file: plan.file, source: copy.server, target: plan.target, roles: plan.roles, backup_id: copy.backupId });
     addRevision(d.db, author, `Бэкапы: восстановление ${plan.file} на ${plan.target}`, { procedure: id, plan });
   } catch (e) {
-    unlock();
+    release();
     throw e;
   }
-  const done = execute(d, copy, plan, id, author, opts).catch((e: unknown) => d.log.error({ err: msg(e) }, 'восстановление: непредвиденный сбой')).finally(unlock);
+  const done = execute(d, copy, plan, id, author, opts).catch((e: unknown) => d.log.error({ err: msg(e) }, 'восстановление: непредвиденный сбой')).finally(release);
   return { id, done };
 }
 

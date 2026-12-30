@@ -49,6 +49,9 @@ export interface BackupDeps {
 /** Серверы с запущенным бэкапом: два бэкапа одного сервера одновременно не запускаются. */
 const busy = new Map<string, string>(); // сервер -> чем занят, если не копией
 export const isBusy = (server: string) => busy.has(server);
+export const anyBusy = () => busy.size > 0;
+/** Серверы, на которых идёт восстановление (в том числе откат обновления). */
+export const restoring = new Set<string>();
 /** Общий замок сервера для проверки, восстановления и переноса копий (терминал orbit-backup один): null, если занят. */
 export function tryLock(server: string, why = ''): (() => void) | null {
   if (busy.has(server)) return null;

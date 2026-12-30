@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import { BackupError } from '../backup/job.ts';
-import { appliedTopology, type BackupDeps } from '../backup/run.ts';
+import { anyBusy, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -26,8 +26,8 @@ import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
-import { applyLock } from '../apply/apply.ts';
-import { anyUpdating, DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
+import { changing } from '../busy.ts';
+import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
 import { compareSemver, fetchDigest, isOlder } from './versions.ts';
 import { keysFingerprint, ORBIT_VERSION, readRelease, signedSums, UnsignedRelease, verifySums, type ReleaseDeps } from './orbit-release.ts';
@@ -527,6 +527,12 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
 }
 
 // ---------------------------------------------------------------- запуск
+/** Перезапуск Core или агентов оборвал бы идущие выкатки, восстановление и бэкапы. */
+function refuseChanging(db: Db): void {
+  const why = changing(db) ?? (anyBusy() ? 'бэкап или другая операция с копиями' : null);
+  if (why) throw new ControllerRefusal('busy', `Идёт ${why}: обновление можно начать после.`);
+}
+
 /**
  * Окно обслуживания и копия контроллера, затем скрипт на хосте. Возвращает id процедуры сразу; дальше идёт фоном, итог пишет finalizeUpgrade
  * (после перезапуска Orbit или по таймеру). Без успешной копии юнит не запускается.
@@ -534,8 +540,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
 export function startControllerUpdate(d: ControllerDeps, plan: ControllerPlan, author: string): { id: number; done: Promise<void> } {
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Обновление контроллера уже идёт.');
   if (loading) throw new ControllerRefusal('busy', 'Идёт загрузка образа Orbit: обновление после неё.');
-  // перезапуск Core оборвал бы идущие выкатки
-  if (applyLock.running || anyUpdating() || serversRunning) throw new ControllerRefusal('busy', 'Идёт применение или обновление модуля либо серверов: контроллер обновляется после него.');
+  refuseChanging(d.db);
   starting = true;
   const id = startProcedure(d.db, 'controller.update', author, { plan: { komodo: plan.komodo, orbit: plan.orbit?.to ?? null }, stage: 'backup' });
   const stage = (s: string) => d.db.prepare("UPDATE procedures SET details = json_set(details, '$.stage', ?) WHERE id = ?").run(s, id);
@@ -706,6 +711,7 @@ export function startUpgradeWatcher(db: Db, config: Pick<Config, 'dataDir'>, log
 // ---------------------------------------------------------------- periphery серверов
 export interface ServerOutcome { server: string; state: 'updated' | 'current' | 'skipped' | 'failed' | 'unknown'; detail?: string }
 let serversRunning = false;
+export const serversUpdating = () => serversRunning;
 
 /** Официальный скрипт установки periphery нужной версии (не проверено). */
 export const peripheryCommand = (tag: string) =>
@@ -718,7 +724,7 @@ export const peripheryCommand = (tag: string) =>
  */
 export async function updateServers(d: ControllerDeps, author: string): Promise<{ id: number; done: Promise<ServerOutcome[]> }> {
   if (serversRunning) throw new ControllerRefusal('busy', 'Обновление серверов уже идёт.');
-  if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Идёт обновление контроллера: серверы обновляются после него.');
+  refuseChanging(d.db);
   const t = appliedTopology(d.db);
   if (!t) throw new ControllerRefusal('not_applied', 'Топология ещё не применена.');
   serversRunning = true; // до первого await: два запроса подряд не пройдут оба
