@@ -332,16 +332,16 @@ describe('окна, дребезг, дубли', () => {
     expect(queue().at(-1)).toMatchObject({ kind: 'incident.close', reason: 'проверка снята' });
   });
 
-  it('tick удаляет события и отправленные уведомления старше 30 дней', () => {
+  it('tick удаляет события и уведомления старше 30 дней, в том числе недоставленные', () => {
     const day = (n: number) => new Date(T0 - n * 86_400_000).toISOString();
     for (const n of [31, 29]) {
       db.prepare("INSERT INTO events (source, dedup_key, received_at, payload) VALUES ('gatus', ?, ?, '{}')").run(String(n), day(n));
-      db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at, sent_at) VALUES ('test', '{}', ?, 'x', ?)").run(String(n), day(n));
+      db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at, sent_at) VALUES ('test', '{}', ?, 'x', ?)").run(day(n), day(n));
     }
-    db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at) VALUES ('test', '{}', 'unsent', 'x')").run();
+    for (const n of [31, 1]) db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at) VALUES ('test', '{}', ?, 'x')").run(day(n));
     tick(db, at(0));
     expect(db.prepare('SELECT dedup_key AS k FROM events').all()).toEqual([{ k: '29' }]);
-    expect(db.prepare('SELECT created_at AS k FROM notify_queue ORDER BY id').all()).toEqual([{ k: '29' }, { k: 'unsent' }]);
+    expect(db.prepare('SELECT created_at AS k FROM notify_queue ORDER BY id').all()).toEqual([{ k: day(29) }, { k: day(1) }]);
   });
 
   it('pruneOrbit: проверка, которую держит открытый инцидент, снимается с закрытием «проверка снята» и уведомлением', () => {

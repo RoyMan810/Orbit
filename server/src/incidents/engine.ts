@@ -33,7 +33,7 @@ interface Sig { check_id: string; point: string; state: 'ok' | 'fail' | 'unknown
 interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; started_at: string; closed_at: string | null; parent_id: number | null }
 
 const FLAP_MS = 10 * 60_000;
-/** Срок хранения входящих событий и отправленных уведомлений; инциденты не удаляются. */
+/** Срок хранения входящих событий и уведомлений; инциденты не удаляются. */
 const KEEP_MS = 30 * 86_400_000;
 /** Сколько интервалов проверки прежний итог считается свежим: пропущенный проход не должен давать мигание. */
 const STALE_INTERVALS = 10;
@@ -385,7 +385,7 @@ function tickImpl(db: Db, ctx: Ctx): void {
     SELECT 1 FROM incident_signals s JOIN checks c ON c.id = s.check_id WHERE s.incident_id = i.id AND s.role IN ('cause', 'member'))`)) closeIncident(db, ctx, inc, 'проверка снята');
   const old = iso(new Date(ctx.now.getTime() - KEEP_MS));
   db.prepare('DELETE FROM events WHERE received_at < ?').run(old);
-  db.prepare('DELETE FROM notify_queue WHERE sent_at < ?').run(old);
+  db.prepare('DELETE FROM notify_queue WHERE created_at < ?').run(old); // по created_at: у недоставленных sent_at пуст
 }
 
 // ---------- сверка ----------
