@@ -16,6 +16,26 @@ describe('installer', () => {
     execFileSync('bash', ['-n', join(dir, 'install.sh')]);
   });
 
+  // выполняется кусок настоящего скрипта: от вопроса о домене до проверки различия доменов
+  const askDomains = (orbit: string, komodo: string) => {
+    const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
+    const fn = (re: RegExp) => re.exec(sh)![0];
+    const script = [
+      'set -euo pipefail',
+      'die() { echo die >&2; exit 1; }',
+      fn(/^ask\(\) \{[\s\S]*?\n\}$/m),
+      fn(/^valid_domain\(\).*$/m),
+      fn(/^ask ORBIT_DOMAIN [\s\S]*?^\[ "\$ORBIT_DOMAIN" != .*$/m),
+      'echo "$ORBIT_DOMAIN $KOMODO_DOMAIN"',
+    ].join('\n');
+    return spawnSync('bash', ['-s'], { input: script, encoding: 'utf8', env: { ...process.env, ORBIT_DOMAIN: orbit, KOMODO_DOMAIN: komodo } });
+  };
+  it.skipIf(!hasBash)('домены приводятся к нижнему регистру до проверок', () => {
+    expect(askDomains('Orbit.Example.COM', 'Komodo.Example.com').stdout).toBe('orbit.example.com komodo.example.com\n');
+    // различающиеся только регистром домены совпадают
+    expect(askDomains('A.example.com', 'a.example.com').status).not.toBe(0);
+  });
+
   it('UFW включён без правила для 443: подсказка перед ссылкой на мастер, правила не меняются', () => {
     const script = readFileSync(join(dir, 'install.sh'), 'utf8');
     const i = script.indexOf('UFW_STATUS=$(LC_ALL=C LANGUAGE=C ufw status');

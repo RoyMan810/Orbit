@@ -66,6 +66,9 @@ describe('loadConfig', () => {
     expect(() => loadConfig({ KOMODO_URL: 'http://127.0.0.1:9120', KOMODO_PUBLIC_URL: 'http://k.test' })).toThrow(/KOMODO_PUBLIC_URL/);
     expect(() => loadConfig({ KOMODO_URL: 'http://127.0.0.1.evil.test', KOMODO_PUBLIC_URL: 'https://k.test' })).toThrow(/KOMODO_URL/);
   });
+  it('ORBIT_DOMAIN приводится к нижнему регистру: браузер шлёт Origin строчными', () => {
+    expect(loadConfig({ KOMODO_URL: 'https://k.test', ORBIT_DOMAIN: 'Orbit.Example.com' }).orbitDomain).toBe('orbit.example.com');
+  });
   it('по умолчанию слушает 127.0.0.1', () => {
     expect(loadConfig({ KOMODO_URL: 'https://k.test' }).host).toBe('127.0.0.1');
   });

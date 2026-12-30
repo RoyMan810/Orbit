@@ -182,6 +182,8 @@ if [ -z "$INSTALLED" ] && [ -z "$ORBIT_IMAGE" ] && [ -z "$ORBIT_IMAGE_FILE" ]; t
 fi
 ask ORBIT_DOMAIN "Домен Orbit"
 ask KOMODO_DOMAIN "Домен Komodo"
+# браузер и nginx работают со строчными: с заглавными не совпали бы Origin и каталог сертификата
+ORBIT_DOMAIN=${ORBIT_DOMAIN,,}; KOMODO_DOMAIN=${KOMODO_DOMAIN,,}
 valid_domain "$ORBIT_DOMAIN" || die "некорректный домен Orbit: $ORBIT_DOMAIN"
 valid_domain "$KOMODO_DOMAIN" || die "некорректный домен Komodo: $KOMODO_DOMAIN"
 [ "$ORBIT_DOMAIN" != "$KOMODO_DOMAIN" ] || die "домены Orbit и Komodo должны различаться"
