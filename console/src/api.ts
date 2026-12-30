@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { setDirty } from './nav.tsx';
-import type { Issue, ModuleInfo, Topology } from './lib.ts';
+import { updateOutcome, type Issue, type ModuleInfo, type Topology } from './lib.ts';
 import { text } from './text.ts';
 
 export class ApiError extends Error {
@@ -29,6 +29,25 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
   }
   if (!r.ok) throw new ApiError(r.status, data);
   return data as T;
+}
+
+/** id идущей процедуры этого вида по журналу; null: такой нет или журнал не прочитан. */
+export const runningProcedure = (kind: string): Promise<number | null> =>
+  api<{ procedures: { id: number; kind: string; status: string }[] }>('/api/journal').then((j) => j.procedures.find((p) => p.kind === kind && p.status === 'running')?.id ?? null, () => null);
+
+/** Ошибка запуска. null: сервер ясно отказал. Иначе ответ потерян и операция могла начаться: id идущей из журнала. */
+export async function lostRun(e: unknown, kind: string): Promise<{ id: number | null } | null> {
+  const x = e instanceof ApiError ? e : undefined;
+  return updateOutcome(x?.status, x?.body.error) === 'refused' ? null : { id: await runningProcedure(kind) };
+}
+
+/** Пока на сервере идёт операция, список перечитывается: иначе «идёт» висит до перезагрузки страницы. */
+export function usePoll(active: boolean, load: () => unknown) {
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => void load(), 5000);
+    return () => clearInterval(timer);
+  }, [active, load]);
 }
 
 /** Сохраняет черновик; возвращает то, что хранит сервер (секреты как маркеры): им заменяют состояние Console. */

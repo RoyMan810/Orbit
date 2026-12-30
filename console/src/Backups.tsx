@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, NumberInput, Select, Table, TextInput } from '@mantine/core';
-import { api, ApiError, useDraft } from './api.ts';
+import { api, ApiError, lostRun, useDraft, usePoll } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { fmtBytes, missingTables, numOrUndef, patchBackups, pct, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
 import { Link, LinkButton } from './nav.tsx';
@@ -17,16 +17,18 @@ const t = text.backups;
 interface RestorePlan { file: string; source_server: string | null; target: string; transfer: boolean; roles: string[]; stop: string[]; replaced: { postgres: string[]; volumes: string[] }; files_compared: string[]; files_replaced: string[]; hash: string; pre_restore: string; warnings: string[]; steps: string[] }
 
 /** Восстановление: план -> опасное подтверждение -> ход. Для копии сервера (kind=backups) и файла в Orbit (kind=transfers). */
-function Restore({ kind, id, file, servers, initial, onClose }: { kind: 'backups' | 'transfers'; id: number; file: string; servers: string[]; initial: string; onClose: () => void }) {
+function Restore({ kind, id, file, servers, initial, onStarted, onClose }: { kind: 'backups' | 'transfers'; id: number; file: string; servers: string[]; initial: string; onStarted: () => void; onClose: () => void }) {
   const [target, setTarget] = useState(initial);
   const [skip, setSkip] = useState(false);
   const [plan, setPlan] = useState<RestorePlan | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [proc, setProc] = useState<number | null>(null);
+  const [unsure, setUnsure] = useState<string | null>(null);
   const body = (extra: object) => ({ ...(target ? { server: target } : {}), ...(skip ? { skip_pre_restore: true } : {}), ...extra });
   const send = async (fn: () => Promise<void>) => {
     setErr(null);
+    setUnsure(null);
     setBusy(true);
     try {
       await fn();
@@ -35,11 +37,28 @@ function Restore({ kind, id, file, servers, initial, onClose }: { kind: 'backups
     }
     setBusy(false);
   };
+  const load = async () => setPlan((await api<{ plan: RestorePlan }>(`/api/${kind}/${id}/restore`, 'POST', body({}))).plan);
   const show = () => {
     setPlan(null);
-    return send(async () => setPlan((await api<{ plan: RestorePlan }>(`/api/${kind}/${id}/restore`, 'POST', body({}))).plan));
+    return send(load);
   };
-  const run = () => send(async () => setProc((await api<{ procedure_id: number }>(`/api/${kind}/${id}/restore`, 'POST', body({ confirm: true, confirm_dangerous: true, hash: plan?.hash }))).procedure_id));
+  const run = () => send(async () => {
+    try {
+      setProc((await api<{ procedure_id: number }>(`/api/${kind}/${id}/restore`, 'POST', body({ confirm: true, confirm_dangerous: true, hash: plan?.hash }))).procedure_id);
+    } catch (e) {
+      if (e instanceof ApiError && e.body.error === 'plan_stale') {
+        setPlan(null);
+        await load();
+        return setErr(text.updates.planStale);
+      }
+      const lost = await lostRun(e, 'backup.restore');
+      if (!lost) throw e;
+      setUnsure(text.proc.lostStart(lost.id !== null));
+      if (lost.id !== null) setProc(lost.id);
+      else setPlan(null);
+    }
+    onStarted();
+  });
   const list = (label: string, items: string[]): [string, string][] => (items.length ? [[label, items.join(', ')]] : []);
   return (
     <Panel title={t.restoreTitle(file)} actions={<Button onClick={onClose}>{t.close}</Button>}>
@@ -50,7 +69,8 @@ function Restore({ kind, id, file, servers, initial, onClose }: { kind: 'backups
           {proc === null && !plan && <Button type="submit" variant="filled" leftSection={<Ic name="plan" />} loading={busy} disabled={!target}>{t.showPlan}</Button>}
         </Stack>
       </form>
-      {err && <Notice kind="fail">{err}</Notice>}
+      {err && <Notice kind={err === text.updates.planStale ? 'warn' : 'fail'}>{err}</Notice>}
+      {unsure && <Notice kind="unknown">{unsure}</Notice>}
       {plan && proc === null && (
         <>
           <Facts items={[
@@ -158,6 +178,7 @@ export function Backups() {
   const [failed, setFailed] = useState<Partial<Record<Source, string>>>({});
   const [err, setErr] = useState<string | null>(null);
   const [proc, setProc] = useState<number | null>(null);
+  const [unsure, setUnsure] = useState<string | null>(null);
   const [restore, setRestore] = useState<{ kind: 'backups' | 'transfers'; id: number; file: string; server: string } | null>(null);
   const load = useCallback(() => {
     const get = <T,>(key: Source, url: string, set: (v: T) => void) => {
@@ -169,9 +190,11 @@ export function Backups() {
     get<{ transfers: TransferItem[] }>('transfers', '/api/transfers', (r) => setTransfers(r.transfers));
   }, []);
   useEffect(() => void load(), [load]);
+  usePoll(!!data?.servers.some((s) => s.running), load);
 
   const act = async (fn: () => Promise<unknown>) => {
     setErr(null);
+    setUnsure(null);
     try {
       await fn();
     } catch (e) {
@@ -179,7 +202,16 @@ export function Backups() {
     }
     load();
   };
-  const start = (url: string, body: object) => act(async () => setProc((await api<{ procedure_id: number }>(url, 'POST', body)).procedure_id));
+  const start = (kind: 'run' | 'verify' | 'fetch', url: string, body: object) => act(async () => {
+    try {
+      setProc((await api<{ procedure_id: number }>(url, 'POST', body)).procedure_id);
+    } catch (e) {
+      const lost = await lostRun(e, `backup.${kind}`);
+      if (!lost) throw e;
+      setUnsure(text.proc.lostStart(lost.id !== null));
+      if (lost.id !== null) setProc(lost.id);
+    }
+  });
   const remove = (b: BackupCopy, force: boolean) => act(async () => {
     if (!(await ask({ ...(force ? t.recordAsk(b.file, false) : t.removeAsk(b.file, b.telegram_status === 'sent')), danger: true }))) return;
     try {
@@ -214,7 +246,7 @@ export function Backups() {
         <Table.Td>
           <div className={c.actions}>
             {!orphan && b.scope === 'service' && <Button size="xs" aria-label={`${t.restore}: ${b.file}`} disabled={running} onClick={() => setRestore({ kind: 'backups', id: b.id, file: b.file, server: b.server })}>{t.restore}</Button>}
-            {!orphan && <IconButton icon="fetch" label={`${t.fetch}: ${b.file}`} disabled={running} onClick={() => void start(`/api/backups/${b.id}/fetch`, {})} />}
+            {!orphan && <IconButton icon="fetch" label={`${t.fetch}: ${b.file}`} disabled={running} onClick={() => void start('fetch', `/api/backups/${b.id}/fetch`, {})} />}
             <IconButton icon="remove" color="fail" label={`${orphan ? t.removeRecord : t.remove}: ${b.file}`} disabled={running && !orphan} onClick={() => void remove(b, orphan)} />
           </div>
         </Table.Td>
@@ -230,6 +262,7 @@ export function Backups() {
   return (
     <Page title={text.nav.backups} intro={t.intro}>
       {err && <Notice kind="fail">{err}</Notice>}
+      {unsure && <Notice kind="unknown">{unsure}</Notice>}
       {failed.copies && <Notice kind="unknown" action={<Button leftSection={<Ic name="refresh" />} onClick={load}>{text.ui.retry}</Button>}>{t.refreshFailed(failed.copies)}</Notice>}
       {failed.warns && <Notice kind="unknown">{t.warnsUnknown(failed.warns)}</Notice>}
       {warns.length > 0 && (
@@ -238,14 +271,14 @@ export function Backups() {
         </Notice>
       )}
       {proc !== null && <Procedure id={proc} onDone={load} />}
-      {restore && <Restore key={`${restore.kind}${restore.id}`} {...restore} servers={serverIds} initial={restore.server} onClose={() => { setRestore(null); load(); }} />}
+      {restore && <Restore key={`${restore.kind}${restore.id}`} {...restore} servers={serverIds} initial={restore.server} onStarted={load} onClose={() => { setRestore(null); load(); }} />}
       {data.servers.length === 0 && <Empty action={<LinkButton href="/modules">{t.toModules}</LinkButton>}>{t.noServers}</Empty>}
       {data.servers.map((s) => (
         <Section key={s.server} title={s.server} actions={<>
           {s.running && <Status kind="running">{t.running}</Status>}
-          <Button leftSection={<Ic name="check" />} disabled={s.running || s.backups.length === 0} onClick={() => void start('/api/backups/verify', { server: s.server })}>{t.verifyNow}</Button>
-          {s.controller && <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('/api/backups/run', { server: s.server, scope: 'ctl' })}>{t.runCtl}</Button>}
-          <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('/api/backups/run', { server: s.server, scope: 'svc' })}>{t.runSvc}</Button>
+          <Button leftSection={<Ic name="check" />} disabled={s.running || s.backups.length === 0} onClick={() => void start('verify', '/api/backups/verify', { server: s.server })}>{t.verifyNow}</Button>
+          {s.controller && <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('run', '/api/backups/run', { server: s.server, scope: 'ctl' })}>{t.runCtl}</Button>}
+          <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('run', '/api/backups/run', { server: s.server, scope: 'svc' })}>{t.runSvc}</Button>
         </>}>
           {s.backups.length === 0 ? <Empty>{t.noCopies}</Empty> : table(s.backups.map((b) => row(b, false, s.running)))}
         </Section>

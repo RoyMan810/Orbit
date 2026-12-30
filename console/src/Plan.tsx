@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, PasswordInput } from '@mantine/core';
-import { api, ApiError, DRAFT_CHANGED } from './api.ts';
+import { api, ApiError, DRAFT_CHANGED, lostRun, runningProcedure } from './api.ts';
 import { Diff } from './Diff.tsx';
 import { IssueList } from './Issues.tsx';
 import { groupSteps, type Issue } from './lib.ts';
@@ -57,6 +57,7 @@ export function Plan() {
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const source = useRef<EventSource | null>(null);
+  const gone = useRef(false);
 
   const load = useCallback(async () => {
     setError(null);
@@ -81,22 +82,20 @@ export function Plan() {
   }, []);
   // после перезагрузки страницы подключаемся к идущему применению (процедура 'running' в журнале)
   useEffect(() => {
+    let alive = true;
+    gone.current = false;
     void load();
-    api<{ procedures: { id: number; kind: string; status: string }[] }>('/api/journal').then(
-      (j) => {
-        const run = j.procedures.find((p) => p.kind === 'apply' && p.status === 'running');
-        if (run) {
-          setBusy(true);
-          setNotice(t.attached);
-          follow(run.id);
-        }
-      },
-      () => undefined,
-    );
-    return () => source.current?.close();
+    void runningProcedure('apply').then((id) => {
+      if (!alive || id === null) return;
+      setBusy(true);
+      setNotice(t.attached);
+      follow(id);
+    });
+    return () => { alive = false; gone.current = true; source.current?.close(); };
   }, [load]);
 
   const follow = (id: number) => {
+    if (gone.current) return; // ушли с экрана, пока ждали ответ: поток некому закрыть
     const es = new EventSource(`/api/procedures/${id}/events`);
     source.current = es;
     es.onmessage = (m) => {
@@ -105,7 +104,7 @@ export function Plan() {
         setResult(e);
         setBusy(false);
         es.close();
-        setNotice((n) => (n === t.attached ? null : n));
+        setNotice((n) => (n === t.attached || n === text.proc.lostStart(true) ? null : n));
         dispatchEvent(new Event(DRAFT_CHANGED));
         void load(); // показанный план уже применён или изменился
       } else setEvents((x) => [...x, e]);
@@ -129,8 +128,13 @@ export function Plan() {
       if (r.warnings?.length) setNotice(r.warnings.join('; '));
       follow(r.procedure_id);
     } catch (e) {
-      setBusy(false);
-      if (e instanceof ApiError && e.status === 409 && Array.isArray(e.body.issues)) {
+      const lost = await lostRun(e, 'apply');
+      setBusy(lost !== null && lost.id !== null);
+      if (lost) {
+        setNotice(text.proc.lostStart(lost.id !== null));
+        if (lost.id !== null) follow(lost.id);
+        else await load();
+      } else if (e instanceof ApiError && e.status === 409 && Array.isArray(e.body.issues)) {
         setIssues(e.body.issues as Issue[]);
         setError(t.invalid);
       } else if (e instanceof ApiError && e.status === 409 && e.body.error === 'plan_stale') {
@@ -172,7 +176,7 @@ export function Plan() {
           {result.error}
         </Notice>
       )}
-      {notice && <Notice kind={notice === t.lost ? 'unknown' : 'info'}>{notice}</Notice>}
+      {notice && <Notice kind={notice === t.lost || notice === text.proc.lostStart(true) || notice === text.proc.lostStart(false) ? 'unknown' : 'info'}>{notice}</Notice>}
       {(progress.length > 0 || busy) && (
         <Section title={busy ? t.running : t.steps}>
           {progress.length === 0 && <Loading>{t.waiting}</Loading>}

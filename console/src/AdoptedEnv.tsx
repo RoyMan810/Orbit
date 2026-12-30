@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Button, PasswordInput, Select, TextInput } from '@mantine/core';
-import { api, ApiError } from './api.ts';
+import { api, ApiError, lostRun } from './api.ts';
 import { Diff } from './Diff.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
@@ -19,6 +19,7 @@ export function AdoptedEnv({ stack, restore, onClose }: { stack: string; restore
   const [proc, setProc] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [unsure, setUnsure] = useState<string | null>(null);
   const url = `/api/adoption/env/${encodeURIComponent(stack)}`;
   const load = () => {
     setErr(null);
@@ -29,6 +30,7 @@ export function AdoptedEnv({ stack, restore, onClose }: { stack: string; restore
   };
   const post = async (confirm: boolean) => {
     setErr(null);
+    setUnsure(null);
     setBusy(true);
     try {
       const r = await api<{ plan?: EnvPlan; procedure_id?: number }>(url, 'POST', { ...(restore ? { restore } : { set: form }), ...(confirm ? { confirm: true, confirm_dangerous: true, hash: plan!.hash } : {}) });
@@ -40,7 +42,10 @@ export function AdoptedEnv({ stack, restore, onClose }: { stack: string; restore
         await post(false);
         return setErr((m) => m ?? t.stale);
       }
-      setErr((e as Error).message);
+      const lost = confirm ? await lostRun(e, 'adopted.env') : null;
+      if (!lost) return setErr((e as Error).message);
+      setUnsure(text.proc.lostStart(lost.id !== null));
+      setProc(lost.id);
     } finally {
       setBusy(false);
     }
@@ -56,7 +61,8 @@ export function AdoptedEnv({ stack, restore, onClose }: { stack: string; restore
     <section className={c.panel}>
       <h3>{restore ? t.restoreTitle(restore) : t.title}: {stack}</h3>
       {err && (data || restore ? <Notice kind="fail" title={t.failed}>{err}</Notice> : <LoadError onRetry={load}>{err}</LoadError>)}
-      {!data && !plan && !err && <Loading>{t.loading}</Loading>}
+      {unsure && <Notice kind="unknown">{unsure}</Notice>}
+      {!data && !plan && !err && !unsure && proc === null && <Loading>{t.loading}</Loading>}
       {data?.refusal && <Notice kind="warn" title={t.refused}>{data.refusal}</Notice>}
       {data && !data.refusal && proc === null && (data.params.length === 0 ? <p>{t.noParams}</p> : (
         <form onSubmit={(e) => { e.preventDefault(); void post(false); }}>
