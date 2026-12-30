@@ -20,8 +20,7 @@ import { KOMODO_HOOK_VARIABLE } from '../monitoring/collect.ts';
 import { buildContext, capabilityProvider, grantNeeds, placedRoles, variableName } from '../render/context.ts';
 import { getSetting, SERVICE_USER } from '../setup/index.ts';
 import { appliedTopology, isAdopted, type Topology } from '../topology/types.ts';
-import { anyUpdating } from '../updates/module-update.ts';
-import { isUpgrading } from '../updates/controller.ts';
+import { changing } from '../busy.ts';
 import { msg } from '../util.ts';
 import { gatusHook, noteRotated, readHookRotation, readRotatedAt, readTokens, FOREIGN_TOKEN, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenLabel, tokenReplaced, tokenRevoked, type TokenRecord, unrevoked, writeHookRotation } from './state.ts';
 
@@ -267,7 +266,8 @@ export async function rotateSecret(d: SecretsDeps, id: string, jwt: string, auth
       if (!unlock) throw new SecretError(409, 'busy', 'Идёт бэкап или восстановление: перевыпуск после них');
       locks.push(unlock);
     }
-    if (applyLock.running || anyUpdating() || isUpgrading(d.db)) throw new SecretError(409, 'busy', 'Идёт применение или обновление: перевыпуск после них');
+    const why = changing(d.db);
+    if (why) throw new SecretError(409, 'busy', `Идёт ${why}: перевыпуск после.`);
     if (getSetting(d.db, 'import.state')) throw new SecretError(409, 'busy', 'Идёт импорт конфигурации: перевыпуск после него');
     return await startRotation(d, id, jwt, author, t);
   } finally {

@@ -1,21 +1,54 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import Form from '@rjsf/core';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import type CoreForm from '@rjsf/core';
+import { Form, Templates } from '@rjsf/mantine';
+import { Button } from '@mantine/core';
 import validator from './validator.ts';
-import type { IconButtonProps, RJSFSchema } from '@rjsf/utils';
+import { englishStringTranslator, TranslatableString, type BaseInputTemplateProps, type FieldErrorProps, type IconButtonProps, type RJSFSchema } from '@rjsf/utils';
 import { api } from './api.ts';
-import { applyOptions, dropSecretErrors, hideMarkers, restoreMarkers, secretUiSchema } from './lib.ts';
+import { applyOptions, dropSecretErrors, hideMarkers, restoreMarkers, ruFormError, secretUiSchema } from './lib.ts';
 import { text } from './text.ts';
+import type { IconName } from './ui/icons.ts';
+import { Ic, IconButton, Notice } from './ui/ui.tsx';
+import c from './SchemaForm.module.css';
+
+const t = text.form;
+
+type ButtonProps = Pick<IconButtonProps, 'onClick' | 'disabled'>;
+// свои кнопки: у темы другой набор иконок, а подписи английские
+const icon = (name: IconName, label: string) => ({ onClick, disabled }: ButtonProps) => <IconButton icon={name} label={label} disabled={disabled} onClick={onClick as () => void} />;
+const AddButton = ({ onClick, disabled }: ButtonProps) => <Button type="button" leftSection={<Ic name="add" />} disabled={disabled} onClick={onClick}>{t.add}</Button>;
+
+/** Очищенное числовое поле Mantine отдаёт пустой строкой, схема ждёт отсутствие значения. */
+const ThemeInput = Templates.BaseInputTemplate!;
+const BaseInput = (p: BaseInputTemplateProps) => <ThemeInput {...p} onChange={(v: unknown) => p.onChange(v === '' ? p.options.emptyValue : v)} />;
+
+/** Ошибку поля показывает сам ввод; у объектов и списков ввода нет, тема их ошибки прячет. */
+function FieldErrors({ errors, schema }: FieldErrorProps) {
+  const items = schema.items as RJSFSchema | undefined;
+  const container = schema.type === 'object' || (schema.type === 'array' && !(schema.uniqueItems && items?.enum));
+  return errors?.length && container ? <ul role="alert" className={c.errors}>{errors.map((e, i) => <li key={i}>{e}</li>)}</ul> : null;
+}
+const templates = {
+  BaseInputTemplate: BaseInput, FieldErrorTemplate: FieldErrors,
+  ButtonTemplates: { AddButton, RemoveButton: icon('remove', t.remove), MoveUpButton: icon('up', t.up), MoveDownButton: icon('down', t.down), CopyButton: icon('copy', t.copy), ClearButton: icon('remove', t.clear) },
+};
+const translate = (s: TranslatableString, params?: string[]) => {
+  if (s === TranslatableString.KeyLabel) return t.key;
+  if (s === TranslatableString.NewStringDefault) return t.newValue;
+  if (s === TranslatableString.YesLabel) return t.yes;
+  if (s === TranslatableString.NoLabel) return t.no;
+  if (s === TranslatableString.ArrayItemTitle) return t.item;
+  if (s === TranslatableString.EmptyArray) return t.emptyArray;
+  return englishStringTranslator(s, params);
+};
 
 /**
  * Форма параметров по JSON Schema (RJSF). Перед показом запрашивает хук options и подставляет значения как enum/oneOf.
  * Ошибка хука показывается текстом, форма остаётся доступной.
  */
-// Кнопки темы core рисуют значки без текста (шрифта значков в Console нет), поэтому кнопка пустая: подписываем словами
-const textButton = (label: string) => (p: IconButtonProps) => <button type="button" id={p.id} className={p.className} onClick={p.onClick} disabled={p.disabled} title={p.title}>{label}</button>;
-const buttons = { ButtonTemplates: { AddButton: textButton('Добавить'), RemoveButton: textButton('Убрать'), MoveUpButton: textButton('Выше'), MoveDownButton: textButton('Ниже'), CopyButton: textButton('Копировать') } };
-
 export function SchemaForm(props: { schema: Record<string, unknown>; module: string; role?: string; server?: string; value: Record<string, unknown> | undefined; onChange: (v: Record<string, unknown>) => void }) {
   const { schema, module, role = '', server = '' } = props;
+  const id = useId(); // форм на экране несколько: без своего id подписи ведут в поля первой
   const [options, setOptions] = useState<Record<string, unknown>>({});
   const [optError, setOptError] = useState<string | null>(null);
   // RJSF сообщает onChange уже при показе (подставляет default из схемы); до действия пользователя черновик не трогаем, иначе он «изменён» без правок.
@@ -36,24 +69,32 @@ export function SchemaForm(props: { schema: Record<string, unknown>; module: str
   }, [module, role, server]);
 
   const effective = useMemo(() => applyOptions(schema, options) as RJSFSchema, [schema, options]);
+  // RJSF 6.11 при смене схемы без смены данных сбрасывает ошибки и не проверяет заново: неверное значение выглядело бы верным
+  const form = useRef<CoreForm>(null);
+  useEffect(() => { form.current?.validateForm(); }, [effective]);
   // секреты (writeOnly): в форме без маркеров, при изменении маркеры возвращаются, если поле осталось пустым
   const uiSchema = useMemo(
     () => ({ ...secretUiSchema(schema, props.value, { set: text.modules.secretSet, hidden: text.modules.secretHidden }), 'ui:submitButtonOptions': { norender: true } }),
     [schema, props.value],
   );
   return (
-    <div onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch} onChangeCapture={touch}>
-      {optError && <p role="alert">{text.modules.optionsFailed}: {optError}</p>}
+    <div className={c.form} onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch} onChangeCapture={touch}>
+      {optError && <Notice kind="warn" title={text.modules.optionsFailed}>{optError}</Notice>}
       <Form
+        ref={form}
+        onError={() => {}} // ошибки уже у полей, без обработчика RJSF пишет их в консоль браузера
+        idPrefix={id}
         schema={effective}
         validator={validator}
         formData={(hideMarkers(props.value ?? {}) as Record<string, unknown>)}
         onChange={(e) => touched.current && props.onChange(restoreMarkers(e.formData ?? {}, props.value) as Record<string, unknown>)}
-        transformErrors={(errors) => dropSecretErrors(errors, props.value)}
+        transformErrors={(errors) => dropSecretErrors(errors, props.value).map(ruFormError)}
         uiSchema={uiSchema}
         liveValidate
         showErrorList={false}
-        templates={buttons}
+        templates={templates}
+        translateString={translate}
+        tagName="div"
         experimental_defaultFormStateBehavior={{ constAsDefaults: 'skipOneOf' }}
       />
     </div>

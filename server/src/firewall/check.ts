@@ -40,19 +40,20 @@ export function expectations(f: FirewallInfo, address: string, monitorAddress: s
     else if (monitor && coversAddr(r.from, monitor)) skipped.add(key);
     else if (!byKey.has(key)) byKey.set(key, { address, port: r.port, proto: r.proto, expect: 'closed' });
   }
-  for (const p of f.state?.docker?.published ?? []) {
+  // порт на другом адресе сервера (частная сеть) по этому адресу не отвечает: снаружи его не проверить
+  const published = (f.state?.docker?.published ?? []).filter((p) => ANY_HOST.has(p.host_ip) || canonAddr(p.host_ip) === canonAddr(address));
+  for (const p of published) {
     const key = `${p.port}/${p.proto}`;
     // чужой nginx или Caddy в контейнере; порт, который своё правило UFW открывает только части адресов, Docker открывает всем
     const allow = f.state!.rules.filter((r) => r.port === p.port && (r.proto === p.proto || r.proto === 'any') && /^ufw (allow|limit)\b/.test(r.raw));
     const limited = allow.length > 0 && allow.every((r) => r.from !== null);
     if (p.proto === 'tcp' && (p.port === 80 || p.port === 443) && !limited) continue;
-    if (ANY_HOST.has(p.host_ip) && !byKey.has(key) && !skipped.has(key)) byKey.set(key, { address, port: p.port, proto: p.proto, expect: 'closed' });
+    if (!byKey.has(key) && !skipped.has(key)) byKey.set(key, { address, port: p.port, proto: p.proto, expect: 'closed' });
   }
   // close_published: опубликованный порт закрыт DOCKER-USER, даже если правило UFW открывает его всем
   for (const c of f.close ?? []) {
     const key = `${c.port}/${c.proto}`;
-    const published = f.state?.docker?.published.some((p) => p.port === c.port && p.proto === c.proto);
-    if (!published && (byKey.get(key)?.expect === 'open' || skipped.has(key))) continue;
+    if (!published.some((p) => p.port === c.port && p.proto === c.proto) && (byKey.get(key)?.expect === 'open' || skipped.has(key))) continue;
     skipped.delete(key); // правило UFW для мониторинга на порт Docker не действует
     if (monitor && c.allow_from.some((a) => coversAddr(ruleSource(a) ?? monitor, monitor))) byKey.delete(key);
     else byKey.set(key, { address, port: c.port, proto: c.proto, expect: 'closed' });

@@ -88,6 +88,19 @@ describe('вход', () => {
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
   });
 
+  it('Komodo недоступен: 502, сессия цела', async () => {
+    const cookies = await session();
+    vi.advanceTimersByTime(31_000);
+    komodo.getUser.mockRejectedValue(new TypeError('fetch failed'));
+    for (const url of ['/api/journal', '/api/auth/me']) {
+      const res = await app.inject({ url, cookies });
+      expect(res.statusCode, url).toBe(502);
+      expect(res.json()).toMatchObject({ error: 'komodo_unavailable' });
+    }
+    komodo.getUser.mockResolvedValue(ADMIN);
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(200);
+  });
+
   it.each([{ admin: false }, { enabled: false }])('права сняты (%o): сессия завершается', async (patch) => {
     const cookies = await session();
     vi.advanceTimersByTime(31_000);
@@ -238,6 +251,16 @@ describe('Origin', () => {
     expect((await send('https://evil.test')).statusCode).toBe(403);
     expect((await send('https://orbit.test')).statusCode).toBe(200);
     expect((await strict.inject('/api/health')).statusCode).toBe(200);
+    await strict.close();
+  });
+});
+
+describe('Origin: регистр домена', () => {
+  it('домен из окружения с заглавными принимает строчный Origin', async () => {
+    const { orbitDomain } = loadConfig({ KOMODO_URL: 'https://komodo.test', ORBIT_DOMAIN: 'Orbit.Test' });
+    const strict = await buildApp({ ...config, orbitDomain }, undefined, komodo as unknown as KomodoDeps);
+    const res = await strict.inject({ method: 'POST', url: '/api/auth/login', payload: body, headers: { origin: 'https://orbit.test' } });
+    expect(res.statusCode).toBe(200);
     await strict.close();
   });
 });

@@ -1,12 +1,17 @@
 import { useEffect, useState } from 'react';
+import { Button, Table } from '@mantine/core';
 import { api, ApiError } from './api.ts';
 import { labelled, rotateFailure, rotateSuccess, when, type RotateOutcome, type SecretItem } from './lib.ts';
-import { Link } from './nav.tsx';
+import { LinkButton } from './nav.tsx';
 import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { Empty, Hint, Ic, Loading, LoadError, Notice, Section, Status } from './ui/ui.tsx';
+import c from './Secrets.module.css';
 
 const t = text.secrets;
 const DOC = 'https://github.com/RoyMan810/Orbit/blob/main/docs/secrets.md';
-const COLORS = { done: '#1b5e20', planned: '#1b5e20', incomplete: '#8a6d00', unknown: '#8a6d00', error: '#b00020' } as const;
+// planned это ещё не смена ключа: показываем как черновик, а не как успех
+const KIND = { done: 'ok', planned: 'draft', incomplete: 'warn', unknown: 'unknown', error: 'fail' } as const;
 
 /**
  * Раздел «Секреты»: значений секретов здесь нет, только состояние и перевыпуск.
@@ -24,7 +29,9 @@ export function Secrets({ revision }: { revision: number }) {
   useEffect(() => void load(), [revision]);
 
   const rotate = async (s: SecretItem) => {
-    if (!window.confirm(t.confirm(s.title, s.used_by, s.apply!))) return;
+    // первая строка текста это сам вопрос, остальные говорят, что произойдёт
+    const [title, ...what] = t.confirm(s.title, s.used_by, s.apply!).split('\n').filter(Boolean);
+    if (!(await ask({ title, what: what.map((x) => <p key={x}>{x}</p>), undo: t.undo[s.apply!], ok: t.rotate, danger: true }))) return;
     setBusy(s.id);
     setResult(null);
     try {
@@ -39,45 +46,42 @@ export function Secrets({ revision }: { revision: number }) {
   };
 
   return (
-    <section>
-      <h3>{t.title}</h3>
-      <p>{t.intro}</p>
-      {loadError && <p role="alert">{t.loadFailed}: {loadError} <button onClick={() => void load()}>{t.reload}</button></p>}
-      {busy && <p role="status">{t.working}</p>}
+    <Section title={t.title} hint={t.intro}>
+      {loadError && <LoadError onRetry={() => void load()}>{t.loadFailed}: {loadError}</LoadError>}
+      {busy && <Loading>{t.working}</Loading>}
       {result && (
-        <p role={result.kind === 'done' || result.kind === 'planned' ? 'status' : 'alert'} style={{ color: COLORS[result.kind] }}>
-          <strong>{result.title}.</strong> {labelled(t.result[result.kind], result.text)}
-          {result.kind === 'unknown' && <> <button onClick={() => void load()}>{t.refresh}</button></>}
-          {result.kind === 'planned' && <> <Link href="/plan">{t.toPlan}</Link></>}
-        </p>
+        <Notice kind={KIND[result.kind]} title={result.title}
+          action={result.kind === 'unknown' ? <Button leftSection={<Ic name="refresh" />} onClick={() => void load()}>{t.refresh}</Button> : result.kind === 'planned' && <LinkButton href="/plan" leftSection={<Ic name="plan" />}>{t.toPlan}</LinkButton>}>
+          {labelled(t.result[result.kind], result.text)}
+        </Notice>
       )}
-      {!items && !loadError && <p>{text.loading}</p>}
-      {items && (
-        <table>
-          <thead><tr>{t.columns.map((c) => <th key={c} scope="col">{c}</th>)}</tr></thead>
-          <tbody>
+      {!items && !loadError && <Loading />}
+      {items?.length === 0 && <Empty>{t.empty}</Empty>}
+      {items && items.length > 0 && (
+        <Table className={c.table}>
+          <Table.Thead><Table.Tr>{t.columns.map((x) => <Table.Th key={x} scope="col">{x}</Table.Th>)}</Table.Tr></Table.Thead>
+          <Table.Tbody>
             {items.map((s) => (
-              <tr key={s.id}>
-                <th scope="row">{s.title}</th>
-                <td>{s.what}</td>
-                <td>{s.used_by}</td>
-                <td>{s.rotated_at ? when(s.rotated_at) : t.never}</td>
-                <td>
-                  {s.reason && <div>{s.reason}</div>}
-                  {s.pending && <div style={{ color: COLORS.incomplete }}>{s.pending}</div>}
+              <Table.Tr key={s.id}>
+                <Table.Td className={c.name}><strong>{s.title}</strong><Hint>{s.what}</Hint></Table.Td>
+                <Table.Td>{s.used_by}</Table.Td>
+                <Table.Td>{s.rotated_at ? when(s.rotated_at) : <Hint>{t.never}</Hint>}</Table.Td>
+                <Table.Td>
+                  {s.pending && <div><Status kind="warn">{t.waiting}</Status><div>{s.pending}</div></div>}
+                  {s.reason && <div><Status kind="disabled">{s.method === 'procedure' ? t.manualState : t.blocked}</Status><div><Hint>{s.reason}</Hint></div></div>}
                   {!s.reason && !s.pending && t.ready}
-                </td>
-                <td>
+                </Table.Td>
+                <Table.Td>
                   {s.method === 'procedure' ? <>{t.manual} <a href={DOC} target="_blank" rel="noreferrer" aria-label={`${t.doc}: ${s.title}`}>{t.doc}</a></>
                     // ключ экспорта меняется в своём разделе: там предупреждения и новая открытая часть
                     : s.action?.path === '/api/export/key' ? <a href="#export-git">{t.toExport}</a>
-                      : <button disabled={!s.available || busy !== null} aria-label={`${t.rotate}: ${s.title}`} onClick={() => void rotate(s)}>{t.rotate}</button>}
-                </td>
-              </tr>
+                      : <Button disabled={!s.available || busy !== null} aria-label={`${t.rotate}: ${s.title}`} onClick={() => void rotate(s)}>{t.rotate}</Button>}
+                </Table.Td>
+              </Table.Tr>
             ))}
-          </tbody>
-        </table>
+          </Table.Tbody>
+        </Table>
       )}
-    </section>
+    </Section>
   );
 }

@@ -143,6 +143,8 @@ describe('validateTopology: прочие правила', () => {
     const rules = check(t).map((i) => `${i.rule}:${i.path}`);
     expect(rules).toContain('R1:servers[0].roles[4]');
     expect(rules).toContain('R1:servers[0].roles[3]');
+    t.servers[0].roles[4] = 'constructor';
+    expect(check(t).map((i) => `${i.rule}:${i.path}`)).toContain('R1:servers[0].roles[4]');
   });
   it('R4: expose без ingress и неизвестный тип ingress', () => {
     const t = singleServer();
@@ -414,6 +416,11 @@ describe('link-from, мониторинг, схема', () => {
     t.domains.panel = 'mon.example.com';
     expect(check(t).some((i) => i.rule === 'R6' && i.message.includes('mon.example.com'))).toBe(true);
   });
+  it('старый черновик с notifications.panel_notifications читается, поле отбрасывается', () => {
+    const t = parseStoredTopology(JSON.stringify({ ...twoServers(), notifications: { panel_notifications: true, deadman_url: 'https://hc.example/p' } }));
+    expect(t.notifications).toEqual({ deadman_url: 'https://hc.example/p' });
+    expect(check({ ...twoServers(), notifications: { panel_notifications: true } } as Topology).some((i) => i.rule === 'schema')).toBe(true);
+  });
   it('старый черновик с maintenance.windows читается без ошибки', () => {
     const t = parseStoredTopology(JSON.stringify({ ...twoServers(), maintenance: { update_window_minutes: 30, windows: [{}] } }));
     expect(t.maintenance).toEqual({ update_window_minutes: 30 });
@@ -431,7 +438,7 @@ describe('link-from, мониторинг, схема', () => {
 
 describe('validateTopology: расписание бэкапов и тексты схемы', () => {
   const withBackups = (backups: object) => ({ ...singleServer(), backups }) as unknown as Topology;
-  it.each(['каждый день', '0 3 * *', '61 * * * *'])('неверное расписание "%s"', (schedule) => expect(check(withBackups({ schedule }))).toMatchObject([{ severity: 'error', path: 'backups.schedule', message: expect.stringContaining('Неверное расписание бэкапов') }]));
+  it.each(['каждый день', '0 3 * *', '61 * * * *', '0 3 31 2 *'])('неверное расписание "%s"', (schedule) => expect(check(withBackups({ schedule }))).toMatchObject([{ severity: 'error', path: 'backups.schedule', message: expect.stringContaining('Неверное расписание бэкапов') }]));
   it('верное расписание', () => expect(check(withBackups({ schedule: '0 */6 * * *' }))).toEqual([]));
   it('ошибка схемы по-русски', () => {
     const t = { ...singleServer(), maintenance: { update_window_minutes: -5 } } as unknown as Topology;

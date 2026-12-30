@@ -1,10 +1,10 @@
 import { isIP } from 'node:net';
 import { posix } from 'node:path';
 import { ajvText, createAjv } from '../ajv.ts';
-import { parseCron } from '../backup/cron.ts';
+import { nextRun } from '../backup/cron.ts';
 import { msg } from '../util.ts';
 import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
-import { autoRoles, capabilityProvider, effectiveRoles, grantNeeds, placedRoles } from '../render/context.ts';
+import { asList, autoRoles, capabilityProvider, effectiveRoles, grantNeeds, placedRoles } from '../render/context.ts';
 import { BUILTIN_ROLES } from './builtin.ts';
 import { configForCheck } from './secrets.ts';
 import schema from './topology.schema.json' with { type: 'json' };
@@ -44,7 +44,6 @@ export const sshSources = (t: Topology, id: string): string[] => t.firewall.per_
 /** Порт SSH сервера: per_server, затем общий, иначе 22. */
 export const sshPort = (t: Topology, id: string): number => t.firewall.per_server?.[id]?.ssh?.port ?? t.firewall.ssh?.port ?? 22;
 
-const asList = <T>(x: T | T[] | undefined): T[] => (x === undefined ? [] : Array.isArray(x) ? x : [x]);
 
 function schemaIssues(t: unknown): Issue[] {
   validateShape(t);
@@ -76,7 +75,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
 
   if (t.backups?.schedule !== undefined) {
     try {
-      parseCron(t.backups.schedule);
+      if (!nextRun(t.backups.schedule, new Date())) throw new Error('в ближайший год не сработает ни разу');
     } catch (e) {
       add('schema', 'backups.schedule', `Неверное расписание бэкапов: ${msg(e)}.`, 'Укажите пять полей cron: минуты, часы, день месяца, месяц, день недели. Например 0 3 * * * = каждый день в 03:00.');
     }

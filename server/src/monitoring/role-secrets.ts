@@ -3,7 +3,7 @@
 // В файл попадают только секреты, объявленные у роли в checks_secrets. Не в SQLite, не в журнал, не в лог, не в план.
 import { chmod, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { KomodoError, type StackApi } from '../komodo/client.ts';
+import { missingVariable, type StackApi } from '../komodo/client.ts';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { PlanError } from '../plan/plan.ts';
@@ -110,7 +110,7 @@ export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>
         secrets[key] = value;
       } catch (e) {
         // Variable ещё нет (до wire): в файл не попадает, следующее применение дополнит
-        if (!(e instanceof KomodoError)) throw e;
+        if (!missingVariable(e)) throw e;
       }
     }
     await write(d.secretsDir, r.file, secrets);

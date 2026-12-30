@@ -1,22 +1,28 @@
 import { createHash } from 'node:crypto';
 import { createAndConfirm } from '../../test/backup-key.ts';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { applyLock } from '../apply/apply.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { markInterruptedProcedures } from '../journal.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
+import { registerPlan } from '../plan/routes.ts';
+import { writeMarker } from '../setup/controller-restore.ts';
 import { setSetting } from '../setup/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
+import { startControllerUpdate, updateServers } from '../updates/controller.ts';
+import { claimModule } from '../updates/module-update.ts';
 import { backupCommand } from './job.ts';
 import { KEY_FILE, readPrivateKey } from './key.ts';
 import { buildOp, runOp } from './ops.ts';
 import { planRestore, registerRestore, startRestore, type RestoreDeps } from './restore.ts';
-import { expectedLabel, isBusy } from './run.ts';
+import { expectedLabel, isBusy, startBackup } from './run.ts';
+import { runScheduledBackups } from './scheduler.ts';
 import { issueToken, maskBackupUrl, redeemToken, resetTokens, TOKEN_TTL_MS } from './tokens.ts';
 import { cleanupTransfers, MAX_TRANSFER_BYTES, receiveFile, registerTransfer, TRANSFER_MAX_AGE_MS } from './transfer.ts';
 import { backupWarnings, startVerify, verifyState } from './verify.ts';
@@ -229,6 +235,19 @@ describe('потоковая запись и очистка', () => {
     expect(existsSync(join(dir, 'transfer', f2))).toBe(false);
     expect(existsSync(join(dir, 'transfer', FILE))).toBe(true);
   });
+  it('автоочистка: старый файл без записи удаляется, свежий и файл маркера восстановления остаются', async () => {
+    const a = 'main-ctl-daily-20261215T030000Z.tar.gz.age';
+    const marked = 'main-ctl-daily-20261216T030000Z.tar.gz.age';
+    const fresh = 'main-ctl-daily-20261217T030000Z.tar.gz.age';
+    mkdirSync(join(dir, 'transfer'));
+    const old = new Date(NOW.getTime() - TRANSFER_MAX_AGE_MS - 1000);
+    for (const f of [a, marked, fresh]) writeFileSync(join(dir, 'transfer', f), DATA);
+    for (const f of [a, marked]) utimesSync(join(dir, 'transfer', f), old, old);
+    utimesSync(join(dir, 'transfer', fresh), NOW, NOW);
+    await writeMarker({ dataDir: dir }, marked);
+    await cleanupTransfers(deps());
+    expect(readdirSync(join(dir, 'transfer')).sort()).toEqual([marked, fresh]);
+  });
   it('автоочистка: свежая запись без файла (после восстановления контроллера) удаляется', async () => {
     await receiveFile(deps(), Readable.from([DATA]), FILE, 'main');
     rmSync(join(dir, 'transfer', FILE));
@@ -291,6 +310,28 @@ describe('ежемесячная проверка', () => {
     expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.verify'").get()).toEqual({ status: 'unknown' });
     expect(formatMessage('backup.verify', JSON.parse(queued().at(-1)!.payload))).toContain('неизвестен');
   });
+  it('роль добавлена после копии: в задании только роли копии', async () => {
+    const id = addCopy({ roles: ['test-bpanel.bpanel'] });
+    // роль, появившаяся на сервере позже копии: её дампа в архиве нет
+    const mods = join(dir, 'modules');
+    cpSync(join(fixtures, 'backup-modules'), mods, { recursive: true });
+    appendFileSync(join(mods, 'test-bpanel', 'module.yaml'), '\n  other:\n    backup:\n      postgres:\n        - {name: db, container: other-db, database: app, user: app}\n');
+    registry = loadModules(mods);
+    const t = topo();
+    t.servers[0].roles.push('other');
+    setApplied(t);
+    handler = () => ({ ok: true, checks: [{ name: 'test-bpanel.bpanel.db', ok: true }] });
+    await startVerify(deps(), 'main', 'admin').done;
+    expect((calls[0].job?.postgres as { name: string }[]).map((x) => x.name)).toEqual(['test-bpanel.bpanel.db']);
+    expect(db.prepare('SELECT verify_ok FROM backups WHERE id = ?').get(id)).toEqual({ verify_ok: 1 });
+  });
+  it('роль копии снята с сервера: не ok, названа непроверенная роль', async () => {
+    const id = addCopy({ roles: ['test-bpanel.bpanel', 'test-bpanel.gone'] });
+    handler = () => ({ ok: true, checks: [{ name: 'test-bpanel.bpanel.db', ok: true }] });
+    await startVerify(deps(), 'main', 'admin').done;
+    expect(db.prepare('SELECT verify_ok, verify_detail FROM backups WHERE id = ?').get(id)).toEqual({ verify_ok: 0, verify_detail: expect.stringContaining('не проверены роли test-bpanel.gone') });
+    expect(db.prepare("SELECT status FROM procedures WHERE kind = 'backup.verify'").get()).toEqual({ status: 'failed' });
+  });
   it('нет копий или нет ключа: отказ до запуска', () => {
     expect(() => startVerify(deps(), 'main', 'a')).toThrow(/нет копий/);
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
@@ -304,11 +345,39 @@ describe('ежемесячная проверка', () => {
     expect(verifyState({ verified_at: null, verify_ok: null }, NOW)).toBe('never');
     addCopy({ created_at: new Date(NOW.getTime() - 40 * day).toISOString() });
     const codes = () => backupWarnings({ db, registry, now: () => NOW }).map((w) => `${w.code}${w.server ? ':' + w.server : ''}`);
-    expect(codes()).toEqual(['single_external', 'not_verified:main']);
+    expect(codes()).toEqual(['single_external', 'stale:main', 'not_verified:main']);
     db.prepare('UPDATE backups SET verified_at = ?, verify_ok = 1').run(new Date(NOW.getTime() - day).toISOString());
-    expect(codes()).toEqual(['single_external']);
+    expect(codes()).toEqual(['single_external', 'stale:main']);
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
     expect(codes()).toContain('no_key');
+  });
+  describe('копий давно нет: два пропуска расписания подряд', () => {
+    const DAY = 86_400_000;
+    const HOUR = 3_600_000;
+    const at = (ms: number) => new Date(new Date(2026, 11, 14, 3, 0, 5).getTime() + ms); // понедельник, 3:00
+    const stale = (now: Date) => backupWarnings({ db, registry, now: () => now }).filter((w) => w.code === 'stale').map((w) => w.message);
+    const schedule = (cron: string) => { const t = topo(); t.backups = { ...t.backups, schedule: cron }; setApplied(t); };
+    const copyAt = (d: Date) => db.prepare('UPDATE backups SET created_at = ? WHERE id = ?').run(d.toISOString(), addCopy());
+    const attempt = (d: Date) => db.prepare("INSERT INTO procedures (kind, status, started_at, author, details) VALUES ('backup.run', 'failed', ?, 'scheduler', ?)").run(d.toISOString(), JSON.stringify({ server: 'main', level: 'daily' }));
+
+    it('ежедневное: один пропуск молчит, второй предупреждает после запаса на саму копию', () => {
+      copyAt(at(0));
+      expect(stale(at(1.5 * DAY))).toEqual([]);
+      expect(stale(at(2 * DAY + HOUR))).toEqual([]);
+      expect(stale(at(2 * DAY + 3 * HOUR))).toEqual([expect.stringContaining('main')]);
+    });
+    it('еженедельное: срок считается по расписанию', () => {
+      schedule('0 3 * * 1');
+      copyAt(at(0));
+      expect(stale(at(10 * DAY))).toEqual([]);
+      expect(stale(at(14 * DAY + 3 * HOUR))).toHaveLength(1);
+    });
+    it('копий нет совсем: отсчёт от первой попытки, новый сервер молчит', () => {
+      expect(stale(at(30 * DAY))).toEqual([]);
+      attempt(at(0));
+      expect(stale(at(3 * HOUR))).toEqual([]);
+      expect(stale(at(DAY + 3 * HOUR))).toEqual(['сервера main', 'контроллера'].map((x) => expect.stringContaining(`У ${x} нет ни одной копии`)));
+    });
   });
   it('ключа нет и серверов с backup нет: предупреждение о ключе остаётся', () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
@@ -316,6 +385,29 @@ describe('ежемесячная проверка', () => {
     expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key']);
     db.prepare("DELETE FROM settings WHERE key = 'telegram.chat_id'").run();
     expect(backupWarnings({ db, registry, now: () => NOW }).map((x) => x.code)).toEqual(['no_key', 'no_telegram']);
+  });
+});
+
+describe('копия по расписанию при занятом сервере', () => {
+  it.each([
+    ['идёт проверка копии', async () => startVerify(deps(), 'main', 'a').done],
+    ['идёт восстановление', async (id: number) => (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip' }, 'a')).done],
+  ])('%s: отказ в журнале и в очереди', async (why, start) => {
+    const id = addCopy();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    handler = async (server, job) => {
+      if (server === 'main' && job.mode !== 'run') await gate;
+      return { ok: true };
+    };
+    const op = start(id);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    await runScheduledBackups(deps(), NOW);
+    const errors = (db.prepare("SELECT error FROM procedures WHERE kind = 'backup.run' AND status = 'failed'").all() as { error: string }[]).map((x) => x.error);
+    release();
+    await op;
+    expect(errors).toContain(`на сервере "main" ${why}, копия не запущена`);
+    expect(db.prepare("SELECT count(*) n FROM notify_queue WHERE kind = 'backup.failed' AND payload LIKE ?").get(`%${why}%`)).not.toEqual({ n: 0 });
   });
 });
 
@@ -562,5 +654,78 @@ describe('восстановление', () => {
     const id = addCopy();
     await (await startRestore(deps({ health: async () => ({ ok: false, detail: 'RestartCount растёт' }) }), { kind: 'backup', id }, { preRestore: 'skip' }, 'admin')).done;
     expect(db.prepare("SELECT status, error FROM procedures WHERE kind = 'backup.restore'").get()).toMatchObject({ status: 'failed', error: expect.stringContaining('RestartCount') });
+  });
+});
+
+describe('операции, меняющие серверы, не идут одновременно', () => {
+  /** Чем отвечает каждый вход: null = не отказал из-за другой операции. */
+  const tryApply = async () => {
+    const app = Fastify();
+    app.addHook('onRequest', async (r) => { (r as { session?: object }).session = { jwt: 'j', username: 'admin' }; });
+    registerPlan(app, db, registry, () => ({}) as never);
+    const r = await app.inject({ method: 'POST', url: '/api/apply', payload: { hash: 'x' } });
+    await app.close();
+    return r.statusCode === 409 ? (r.json() as { message: string }).message : null;
+  };
+  const text = (p: () => unknown) => Promise.resolve().then(p).then(() => null, (e: unknown) => ((e as { code?: string }).code === 'busy' ? (e as Error).message : null));
+  const tryModule = () => text(() => claimModule(db, 'm')());
+  const tryController = () => text(() => startControllerUpdate({ db, config: {} } as never, {} as never, 'admin'));
+  const tryServers = () => text(() => updateServers({ db, client: { getVersion: async () => { throw new Error('down'); } } } as never, 'admin'));
+  const tryRestore = async () => {
+    const id = addCopy({ file: 'main-svc-daily-20261215T030000Z.tar.gz.age' });
+    return text(async () => (await startRestore(deps(), { kind: 'backup', id }, { preRestore: 'skip' }, 'admin')).done);
+  };
+  /** Держит команду на сервере до open(). */
+  const gate = () => {
+    let open!: () => void;
+    const wait = new Promise<void>((r) => (open = r));
+    handler = async () => (await wait, { ok: true, file: FILE, bytes: 5, sha256: 'a'.repeat(64), files: [] });
+    return open;
+  };
+
+  it('идёт восстановление: применение, обновления модуля, контроллера и серверов отказывают, после него доступны', async () => {
+    const open = gate();
+    const { done } = await startRestore(deps(), { kind: 'backup', id: addCopy() }, { preRestore: 'skip' }, 'admin');
+    for (const attempt of [tryApply, tryModule, tryController, tryServers]) expect(await attempt(), attempt.name).toContain('восстановление');
+    open();
+    await done;
+    for (const attempt of [tryApply, tryModule, tryServers]) expect(await attempt(), attempt.name).toBeNull();
+  });
+  it('восстановление (в том числе откат обновления) отказывает во время применения и любого обновления, на сервер ничего не уходит', async () => {
+    applyLock.running = true;
+    try { expect(await tryRestore()).toContain('применение'); } finally { applyLock.running = false; }
+    const release = claimModule(db, 'm');
+    try { expect(await tryRestore()).toContain('обновление модуля'); } finally { release(); }
+    setSetting(db, 'controller.upgrade_pending', JSON.stringify({ procedure_id: 1 }));
+    expect(await tryRestore()).toContain('обновление контроллера');
+    db.prepare("DELETE FROM settings WHERE key = 'controller.upgrade_pending'").run();
+    expect(calls).toEqual([]);
+    expect(isBusy('main')).toBe(false);
+    expect(await tryRestore()).toBeNull();
+  });
+  it('идёт обновление серверов: применение, обновление модуля и восстановление отказывают', async () => {
+    let fail!: (e: Error) => void;
+    const running = updateServers({ db, client: { getVersion: () => new Promise((_, no) => (fail = no)) } } as never, 'admin').catch(() => null);
+    try {
+      for (const attempt of [tryApply, tryModule, tryRestore]) expect(await attempt(), attempt.name).toContain('обновление серверов');
+    } finally {
+      fail(new Error('down'));
+      await running;
+    }
+  });
+  it('обновление серверов не начинается во время применения и обновления модуля', async () => {
+    applyLock.running = true;
+    try { expect(await tryServers()).toContain('применение'); } finally { applyLock.running = false; }
+    const release = claimModule(db, 'm');
+    try { expect(await tryServers()).toContain('обновление модуля'); } finally { release(); }
+  });
+  it('обычный бэкап: контроллер и серверы не обновляются (перезапуск оборвал бы копию), применение разрешено', async () => {
+    const open = gate();
+    const { done } = startBackup(deps(), 'main', 'manual', 'admin');
+    expect(await tryController()).toContain('бэкап');
+    expect(await tryServers()).toContain('бэкап');
+    expect(await tryApply()).toBeNull();
+    open();
+    await done;
   });
 });

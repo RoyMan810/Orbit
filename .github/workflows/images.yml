@@ -33,10 +33,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Коммит тега входит в main
+      - name: Коммит тега входит в dev или main
         run: |
           [[ "$GITHUB_REF" == refs/tags/images-* ]] || { echo "::error::Запускать только с тега images-<N>"; exit 1; }
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Коммит $GITHUB_SHA не входит в main: публикуется только слитый код"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/dev || git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Коммит $GITHUB_SHA не входит в dev или main: публикуется только слитый код"; exit 1; }
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26

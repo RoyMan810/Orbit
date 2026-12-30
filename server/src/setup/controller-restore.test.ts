@@ -9,6 +9,7 @@ import { installerKomodoTag } from '../updates/controller-compat.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import type { KomodoDeps } from '../auth/index.ts';
+import { KomodoError } from '../komodo/client.ts';
 import { loadModules } from '../modules/registry.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { checkArchive, extractArchive, finalizeRestore, parseKmCounts, PREPARED_TTL_MS, RUNNING_TIMEOUT_MS, RestoreRefusal, resetPrepared, restoreDir, unitActive, UNIT_GRACE_MS } from './controller-restore.ts';
@@ -110,6 +111,9 @@ describe('проверка архива контроллера', () => {
     const e = await extractArchive(file, typo, join(dir, 'o3')).catch((x: unknown) => x as Error);
     expect(e).toMatchObject({ code: 'bad_key' });
     expect((e as Error).message).not.toContain(typo);
+  });
+  it('файла копии нет: file_missing, а не неверный ключ', async () => {
+    expect(await refusalOf(extractArchive(join(dir, 'gone'), await generateX25519Identity(), join(dir, 'o')))).toBe('file_missing');
   });
   it('распакованные данные: каталог 700', async () => {
     await inspect();
@@ -332,6 +336,27 @@ describe('маршруты мастера', () => {
     expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key })).statusCode).toBe(200);
     term.mockRejectedValueOnce(new TypeError('terminated'));
     expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(202);
+    expect((await req('GET', '/api/setup/restore/status')).json().result.state).toBe('running');
+  });
+
+  it.each([
+    ['код 1', () => Promise.resolve({ lines: [], exitCode: 1 })],
+    ['ошибка HTTP', () => Promise.reject(new KomodoError('/terminal/execute', 500, 'agent offline'))],
+  ])('определённый отказ запуска (%s): маркер снова prepared, архив цел, повтор сразу возможен', async (_n, fail) => {
+    const { key } = await upload();
+    expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key })).statusCode).toBe(200);
+    term.mockImplementationOnce(fail);
+    expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).not.toBe(202);
+    expect((await req('GET', '/api/setup/restore/status')).json().result.state).toBe('prepared');
+    expect(existsSync(join(dir, 'data/restore/backup/manifest.json'))).toBe(true);
+    expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(202);
+  });
+
+  it('код выхода неизвестен: маркер остаётся running', async () => {
+    const { key } = await upload();
+    expect((await req('POST', '/api/setup/restore/inspect', { file: FILE, key })).statusCode).toBe(200);
+    term.mockResolvedValueOnce({ lines: [], exitCode: null });
+    expect((await req('POST', '/api/setup/restore/apply', { confirm_dangerous: true })).statusCode).toBe(422);
     expect((await req('GET', '/api/setup/restore/status')).json().result.state).toBe('running');
   });
 

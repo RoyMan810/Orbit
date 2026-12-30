@@ -14,7 +14,7 @@ import { adoptedStackName, emptyTopology, type AdoptedProject, type Topology } f
 import { planUpdate, rollbackDeploy, startUpdate, type UpdateDeps, type UpdateRequest } from '../updates/module-update.ts';
 import { registerUpdates } from '../updates/routes.ts';
 import { runAutoUpdates } from '../updates/scheduler.ts';
-import { checkVersions } from '../updates/versions.ts';
+import { checkVersions, releaseDigest } from '../updates/versions.ts';
 import { adoptionSteps, readAdoptedPins, writeAdoptedPin, writeDiscovered } from './stacks.ts';
 import { knownVersions, manualCommand, overrideFile, overrideScript, stateScript, type AdoptedChange, type Addresses } from './version.ts';
 
@@ -443,7 +443,8 @@ describe('обновление', { timeout: 60_000 }, () => {
     writeDiscovered(db, { main: { at: 'x', published: [], projects: [{ name: 'remnawave', status: 'recognized', orbit: false, notes: [], roles: [{ role: 'panel', version: '3.4.0', built: false }] }] } });
     const f = (async (url: string) => new Response(JSON.stringify(url.includes('/token') ? { token: 'T' } : url.includes('/tags') ? [{ name: '9.0.0' }] : { tag_name: '3.4.11' }), { headers: { 'docker-content-digest': NEW } })) as never;
     await checkVersions({ db, registry, log: { warn: vi.fn() }, fetch: f });
-    expect(db.prepare('SELECT current_tag, available_tag, available_digest FROM versions WHERE image = ?').get(PANEL)).toEqual({ current_tag: '3.4.0', available_tag: '3.4.11', available_digest: NEW });
+    // 3.4.11 есть в images.lock: digest из релиза, а не из реестра (NEW)
+    expect(db.prepare('SELECT current_tag, available_tag, available_digest FROM versions WHERE image = ?').get(PANEL)).toEqual({ current_tag: '3.4.0', available_tag: '3.4.11', available_digest: releaseDigest(registry, 'remnawave', PANEL, '3.4.11') });
   });
 
   it('API: экран видит принятые установки, закрепление идёт через план и подтверждение', async () => {

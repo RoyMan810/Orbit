@@ -1,181 +1,174 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, useDraft } from './api.ts';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Checkbox, NumberInput, Select, Table, TextInput } from '@mantine/core';
+import { api, ApiError, lostRun, useDraft, usePoll } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { fmtBytes, missingTables, numOrUndef, patchBackups, pct, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
-import { Link, navigate } from './nav.tsx';
+import { fmtBytes, missingTables, numOrUndef, patchBackups, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
+import { Link, LinkButton } from './nav.tsx';
+import { Danger, Panel, Upload, useBarRoom } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { DraftBar } from './ui/Process.tsx';
+import { Empty, Facts, Hint, Ic, IconButton, Loading, LoadError, Notice, Page, Row, Section, Stack, Status, type StatusKind } from './ui/ui.tsx';
+import c from './Operation.module.css';
 
 const t = text.backups;
 
 interface RestorePlan { file: string; source_server: string | null; target: string; transfer: boolean; roles: string[]; stop: string[]; replaced: { postgres: string[]; volumes: string[] }; files_compared: string[]; files_replaced: string[]; hash: string; pre_restore: string; warnings: string[]; steps: string[] }
 
 /** Восстановление: план -> опасное подтверждение -> ход. Для копии сервера (kind=backups) и файла в Orbit (kind=transfers). */
-function Restore({ kind, id, file, servers, initial, onClose }: { kind: 'backups' | 'transfers'; id: number; file: string; servers: string[]; initial: string; onClose: () => void }) {
+function Restore({ kind, id, file, servers, initial, onStarted, onClose }: { kind: 'backups' | 'transfers'; id: number; file: string; servers: string[]; initial: string; onStarted: () => void; onClose: () => void }) {
   const [target, setTarget] = useState(initial);
   const [skip, setSkip] = useState(false);
   const [plan, setPlan] = useState<RestorePlan | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const [proc, setProc] = useState<number | null>(null);
+  const [unsure, setUnsure] = useState<string | null>(null);
   const body = (extra: object) => ({ ...(target ? { server: target } : {}), ...(skip ? { skip_pre_restore: true } : {}), ...extra });
-  const show = async () => {
+  const send = async (fn: () => Promise<void>) => {
     setErr(null);
-    setPlan(null);
+    setUnsure(null);
+    setBusy(true);
     try {
-      setPlan((await api<{ plan: RestorePlan }>(`/api/${kind}/${id}/restore`, 'POST', body({}))).plan);
+      await fn();
     } catch (e) {
       setErr((e as Error).message);
     }
+    setBusy(false);
   };
-  const run = async () => {
-    setErr(null);
+  const load = async () => setPlan((await api<{ plan: RestorePlan }>(`/api/${kind}/${id}/restore`, 'POST', body({}))).plan);
+  const show = () => {
+    setPlan(null);
+    return send(load);
+  };
+  const run = () => send(async () => {
     try {
       setProc((await api<{ procedure_id: number }>(`/api/${kind}/${id}/restore`, 'POST', body({ confirm: true, confirm_dangerous: true, hash: plan?.hash }))).procedure_id);
     } catch (e) {
-      setErr((e as Error).message);
+      if (e instanceof ApiError && e.body.error === 'plan_stale') {
+        setPlan(null);
+        await load();
+        return setErr(text.updates.planStale);
+      }
+      const lost = await lostRun(e, 'backup.restore');
+      if (!lost) throw e;
+      setUnsure(text.proc.lostStart(lost.id !== null));
+      if (lost.id !== null) setProc(lost.id);
+      else setPlan(null);
     }
-  };
+    onStarted();
+  });
+  const list = (label: string, items: string[]): [string, string][] => (items.length ? [[label, items.join(', ')]] : []);
   return (
-    <div style={{ border: '1px solid #888', padding: 12, margin: '8px 0' }}>
-      <strong>{t.restoreTitle(file)}</strong>
-      <p>
-        <label>{t.target}{' '}
-          <select value={target} disabled={proc !== null} onChange={(e) => { setTarget(e.target.value); setPlan(null); }}>
-            {kind === 'transfers' && <option value="">—</option>}
-            {servers.map((s) => <option key={s} value={s}>{s}</option>)}
-          </select>
-        </label> <small>{t.targetHint}</small>
-      </p>
-      <p><label><input type="checkbox" checked={skip} disabled={proc !== null} onChange={(e) => { setSkip(e.target.checked); setPlan(null); }} /> {t.skipPre}</label></p>
-      {proc === null && <button disabled={!target} onClick={() => void show()}>{t.showPlan}</button>}{' '}
-      <button onClick={onClose}>{t.close}</button>
-      {err && <p role="alert">{err}</p>}
+    <Panel title={t.restoreTitle(file)} actions={<Button onClick={onClose}>{t.close}</Button>}>
+      <form onSubmit={(e) => { e.preventDefault(); void show(); }}>
+        <Stack>
+          <Select label={t.target} description={t.targetHint} value={target || null} placeholder={text.topology.pickServer} allowDeselect={kind === 'transfers'} disabled={proc !== null || busy} data={servers} onChange={(v) => { setTarget(v ?? ''); setPlan(null); }} />
+          <Checkbox label={t.skipPre} checked={skip} disabled={proc !== null || busy} onChange={(e) => { setSkip(e.target.checked); setPlan(null); }} />
+          {proc === null && !plan && <Button type="submit" variant="filled" leftSection={<Ic name="plan" />} loading={busy} disabled={!target}>{t.showPlan}</Button>}
+        </Stack>
+      </form>
+      {err && <Notice kind={err === text.updates.planStale ? 'warn' : 'fail'}>{err}</Notice>}
+      {unsure && <Notice kind="unknown">{unsure}</Notice>}
       {plan && proc === null && (
-        <div>
-          <h4>{t.plan}</h4>
-          <ul>
-            <li>{t.target}: {plan.target}{plan.transfer && <> ({t.transfer})</>}</li>
-            <li>{t.roles}: {plan.roles.join(', ')}</li>
-            {plan.stop.length > 0 && <li>{t.stop}: {plan.stop.join(', ')}</li>}
-            {plan.replaced.postgres.length > 0 && <li>{t.postgres}: {plan.replaced.postgres.join(', ')}</li>}
-            {plan.replaced.volumes.length > 0 && <li>{t.volumes}: {plan.replaced.volumes.join(', ')}</li>}
-            {plan.files_replaced.length > 0 && <li>{t.filesReplaced}: {plan.files_replaced.join(', ')}</li>}
-            {plan.files_compared.length > 0 && <li>{t.compared}: {plan.files_compared.join(', ')}</li>}
-            <li>{plan.pre_restore === 'skip' ? t.skipPre : t.preRestore}</li>
-          </ul>
-          {plan.warnings.length > 0 && <ul role="status">{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul>}
-          <ol>{plan.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
-          <div role="alertdialog" style={{ border: '2px solid #b00020', padding: 12 }}>
-            <strong>{t.dangerTitle}</strong>{' '}
-            <button onClick={() => void run()}>{t.dangerOk}</button>
-          </div>
-        </div>
+        <>
+          <Facts items={[
+            [t.target, plan.target], ...(plan.transfer ? [[t.transferLabel, t.transfer] as [string, string]] : []), [t.roles, plan.roles.join(', ')],
+            ...list(t.stop, plan.stop), ...list(t.postgres, plan.replaced.postgres), ...list(t.volumes, plan.replaced.volumes), ...list(t.filesReplaced, plan.files_replaced), ...list(t.compared, plan.files_compared),
+            [t.pre, plan.pre_restore === 'skip' ? t.skipPre : t.preRestore],
+          ]} />
+          {plan.warnings.length > 0 && <Notice kind="warn" title={text.warning}><ul>{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></Notice>}
+          <h3>{t.planSteps}</h3>
+          <ol className={c.steps}>{plan.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
+          <Danger title={t.dangerTitle} actions={<Button variant="filled" color="fail" loading={busy} onClick={() => void run()}>{t.dangerOk}</Button>} />
+        </>
       )}
       {proc !== null && <Procedure id={proc} />}
-    </div>
+    </Panel>
   );
 }
 
+const TELEGRAM: Record<string, StatusKind> = { sent: 'ok', failed: 'fail', disabled: 'disabled' };
+const VERIFY: Record<BackupCopy['verify'], StatusKind> = { ok: 'ok', failed: 'fail', stale: 'stale', never: 'unknown' };
 const tgLabel = (s: string | null) => (s === 'sent' || s === 'failed' || s === 'disabled' ? t.telegram[s] : t.telegram.none);
 
-function Upload({ onDone }: { onDone: () => void }) {
-  const [progress, setProgress] = useState<number | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const xhr = useRef<XMLHttpRequest | null>(null);
-  const send = (f: File) => {
-    setMsg(null);
-    setProgress(0);
-    const x = new XMLHttpRequest();
-    xhr.current = x;
-    x.open('PUT', `/api/transfers/upload?name=${encodeURIComponent(f.name)}`);
-    x.setRequestHeader('Content-Type', 'application/octet-stream');
-    x.upload.onprogress = (e) => setProgress(pct(e.loaded, e.total));
-    x.onload = () => {
-      setProgress(null);
-      if (x.status === 201) { setMsg(t.uploadDone); onDone(); return; }
-      let m = `HTTP ${x.status}`;
-      try { m = (JSON.parse(x.responseText) as { message?: string }).message ?? m; } catch { /* тело не JSON */ }
-      setMsg(m);
-    };
-    x.onerror = () => { setProgress(null); setMsg(text.error); };
-    x.onabort = () => { setProgress(null); setMsg(t.uploadCancelled); };
-    x.send(f);
-  };
-  return (
-    <p>
-      <label>{t.uploadLabel} <input type="file" disabled={progress !== null} onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f); e.target.value = ''; }} /></label>{' '}
-      {progress !== null && <><progress max={100} value={progress} /> {t.uploading(progress)} <button onClick={() => xhr.current?.abort()}>{t.cancel}</button></>}
-      {msg && <span role="status"> {msg}</span>}
-    </p>
-  );
-}
-
 const KEEP = ['daily', 'weekly', 'monthly', 'pre_update'] as const;
+// пояснения под полями: они разной длины, а поля в ряду стоят на одной линии
+const AFTER: ('label' | 'input' | 'description' | 'error')[] = ['label', 'input', 'description', 'error'];
 
 /** Редактор topology.backups в черновике; пустое поле = умолчание сервера (ключ удаляется). */
 function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
   const d = useDraft();
   const top = d.topology;
-  if (d.error) return <p role="alert">{d.error}</p>;
-  if (!top) return <p>{text.loading}</p>;
+  const bar = d.dirty || d.status !== null;
+  useBarRoom(bar);
+  if (d.error) return <Section title={t.editor}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
+  if (!top) return <Section title={t.editor}><Loading /></Section>;
   const b = top.backups ?? {};
   const edit = d.setTopology;
   return (
     <>
-      <h4>{t.editor}</h4>
-      <p><small>{t.editorHint}</small></p>
-      <IssueList issues={d.issues} />
-      <div>
-        <label>{t.schedule} <input value={b.schedule ?? ''} placeholder={defaults.schedule} size={20} onChange={(e) => edit(patchBackups(top, { schedule: e.target.value }))} /></label> <small>({t.defaultWord}: {defaults.schedule})</small>
-        <FieldIssues issues={d.issues} path="backups.schedule" />
-      </div>
-      <div>
-        {KEEP.map((k) => (
-          <label key={k} style={{ marginRight: 12 }}>{t.keepLabels[k]} <input type="number" min={1} style={{ width: 60 }} value={b.retention?.[k] ?? ''} placeholder={String(defaults.retention[k])}
-            onChange={(e) => edit(patchBackups(top, { retention: { ...b.retention, [k]: numOrUndef(e.target.value) } }))} /></label>
-        ))}
-        <small>({t.defaultWord}: {KEEP.map((k) => defaults.retention[k]).join('/')})</small>
-        <FieldIssues issues={d.issues} path="backups.retention" deep />
-      </div>
-      <div>
-        <label>{t.dir} <input value={b.local_dir ?? ''} placeholder={defaults.local_dir} size={30} onChange={(e) => edit(patchBackups(top, { local_dir: e.target.value }))} /></label> <small>({t.defaultWord}: {defaults.local_dir})</small>
-        <FieldIssues issues={d.issues} path="backups.local_dir" />
-      </div>
-      <div>
-        <label>Telegram{' '}
-          <select value={b.telegram === undefined ? '' : String(b.telegram)} onChange={(e) => edit(patchBackups(top, { telegram: e.target.value === '' ? undefined : e.target.value === 'true' }))}>
-            <option value="">{t.telegramDefault}</option>
-            <option value="true">{t.telegramOn}</option>
-            <option value="false">{t.telegramOff}</option>
-          </select>
-        </label>
-        <FieldIssues issues={d.issues} path="backups.telegram" />
-      </div>
-      <p>
-        <button onClick={() => void d.validate(top)}>{text.validate}</button>{' '}
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{t.saveDraft}</button>{' '}
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button> {d.status}
-      </p>
+      <Section title={t.editor} hint={t.editorHint}>
+        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} stale={d.stale} />}
+        <div className={c.fields}>
+          <div>
+            <TextInput label={t.schedule} inputWrapperOrder={AFTER} description={t.scheduleHint(defaults.schedule)} value={b.schedule ?? ''} onChange={(e) => edit(patchBackups(top, { schedule: e.target.value }))} />
+            <FieldIssues issues={d.issues} path="backups.schedule" />
+          </div>
+          <div>
+            <TextInput label={t.dir} inputWrapperOrder={AFTER} description={t.byDefault(defaults.local_dir)} value={b.local_dir ?? ''} onChange={(e) => edit(patchBackups(top, { local_dir: e.target.value }))} />
+            <FieldIssues issues={d.issues} path="backups.local_dir" />
+          </div>
+          <div>
+            <Select label={t.telegramLabel} allowDeselect={false} value={b.telegram === undefined ? '' : String(b.telegram)} onChange={(v) => edit(patchBackups(top, { telegram: !v ? undefined : v === 'true' }))}
+              data={[{ value: '', label: t.telegramDefault }, { value: 'true', label: t.telegramOn }, { value: 'false', label: t.telegramOff }]} />
+            <FieldIssues issues={d.issues} path="backups.telegram" />
+          </div>
+        </div>
+        <div className={c.sub}>
+          <h3>{t.keep}</h3>
+          <div className={c.keep}>
+            {KEEP.map((k) => (
+              <NumberInput key={k} w={180} min={1} label={t.keepLabels[k]} inputWrapperOrder={AFTER} description={t.byDefault(defaults.retention[k])} value={b.retention?.[k] ?? ''}
+                onChange={(v) => edit(patchBackups(top, { retention: { ...b.retention, [k]: numOrUndef(String(v)) } }))} />
+            ))}
+          </div>
+          <FieldIssues issues={d.issues} path="backups.retention" deep />
+        </div>
+      </Section>
+      {bar && <DraftBar d={d} />}
     </>
   );
 }
 
+type Source = 'copies' | 'warns' | 'transfers';
+
 export function Backups() {
   const [data, setData] = useState<BackupsData | null>(null);
   const [warns, setWarns] = useState<{ code: string; message: string }[]>([]);
-  const [transfers, setTransfers] = useState<TransferItem[]>([]);
+  const [transfers, setTransfers] = useState<TransferItem[] | null>(null);
+  // сбой загрузки у каждого списка свой: незагруженное не выдаётся за пустое
+  const [failed, setFailed] = useState<Partial<Record<Source, string>>>({});
   const [err, setErr] = useState<string | null>(null);
   const [proc, setProc] = useState<number | null>(null);
+  const [unsure, setUnsure] = useState<string | null>(null);
   const [restore, setRestore] = useState<{ kind: 'backups' | 'transfers'; id: number; file: string; server: string } | null>(null);
   const load = useCallback(() => {
-    api<BackupsData>('/api/backups').then(setData, (e: Error) => setErr(e.message));
-    api<{ warnings: { code: string; message: string }[] }>('/api/backups/warnings').then((w) => setWarns(w.warnings), (e: Error) => setErr(e.message));
-    api<{ transfers: TransferItem[] }>('/api/transfers').then((r) => setTransfers(r.transfers), (e: Error) => setErr(e.message));
+    const get = <T,>(key: Source, url: string, set: (v: T) => void) => {
+      const mark = (e?: string) => setFailed((f) => ({ ...f, [key]: e }));
+      api<T>(url).then((v) => { set(v); mark(); }, (e: Error) => mark(e.message));
+    };
+    get<BackupsData>('copies', '/api/backups', setData);
+    get<{ warnings: { code: string; message: string }[] }>('warns', '/api/backups/warnings', (w) => setWarns(w.warnings));
+    get<{ transfers: TransferItem[] }>('transfers', '/api/transfers', (r) => setTransfers(r.transfers));
   }, []);
   useEffect(() => void load(), [load]);
+  usePoll(!!data?.servers.some((s) => s.running), load);
 
   const act = async (fn: () => Promise<unknown>) => {
     setErr(null);
+    setUnsure(null);
     try {
       await fn();
     } catch (e) {
@@ -183,85 +176,120 @@ export function Backups() {
     }
     load();
   };
-  const start = (url: string, body: object) => act(async () => setProc((await api<{ procedure_id: number }>(url, 'POST', body)).procedure_id));
-  const remove = (c: BackupCopy, force: boolean) => act(async () => {
-    if (!window.confirm(force ? t.forceConfirm : t.removeConfirm(c.file))) return;
+  const start = (kind: 'run' | 'verify' | 'fetch', url: string, body: object) => act(async () => {
     try {
-      await api(`/api/backups/${c.id}${force ? '?force=1' : ''}`, 'DELETE');
+      setProc((await api<{ procedure_id: number }>(url, 'POST', body)).procedure_id);
     } catch (e) {
-      // файла нет на сервере: предлагаем убрать только запись
-      if (e instanceof ApiError && e.body.error === 'file_missing' && window.confirm(`${e.message}\n\n${t.forceConfirm}`)) await api(`/api/backups/${c.id}?force=1`, 'DELETE');
-      else throw e;
+      const lost = await lostRun(e, `backup.${kind}`);
+      if (!lost) throw e;
+      setUnsure(text.proc.lostStart(lost.id !== null));
+      if (lost.id !== null) setProc(lost.id);
     }
   });
+  const remove = (b: BackupCopy, force: boolean) => act(async () => {
+    if (!(await ask({ ...(force ? t.recordAsk(b.file, false) : t.removeAsk(b.file, b.telegram_status === 'sent')), danger: true }))) return;
+    try {
+      await api(`/api/backups/${b.id}${force ? '?force=1' : ''}`, 'DELETE');
+    } catch (e) {
+      // файла нет на сервере: предлагаем убрать только запись
+      if (!(e instanceof ApiError && e.body.error === 'file_missing')) throw e;
+      if (await ask({ ...t.recordAsk(b.file, true), danger: true })) await api(`/api/backups/${b.id}?force=1`, 'DELETE');
+    }
+  });
+  const removeTransfer = async (x: TransferItem) => {
+    if (await ask({ ...t.removeTransferAsk(x.file), danger: true })) void act(() => api(`/api/transfers/${x.id}`, 'DELETE'));
+  };
   const download = (id: number) => act(async () => {
     const r = await api<{ url: string }>(`/api/transfers/${id}/link`, 'POST');
     window.location.assign(r.url);
   });
 
-  if (!data) return <><h2>{text.nav.backups}</h2>{err ? <p role="alert">{err}</p> : <p>{text.loading}</p>}</>;
+  if (!data) return <Page title={text.nav.backups} intro={t.intro}>{failed.copies ? <LoadError onRetry={load}>{failed.copies}</LoadError> : <Loading />}</Page>;
   const serverIds = data.servers.map((s) => s.server);
-  const row = (c: BackupCopy, orphan: boolean, running: boolean) => (
-    <tr key={c.id}>
-      <td>{c.id}</td><td>{c.level}</td><td>{t.scope[c.scope]}</td><td>{c.created_at}</td><td>{fmtBytes(c.bytes)}</td><td>{tgLabel(c.telegram_status)}</td>
-      <td style={c.verify === 'ok' ? undefined : { color: '#8a6d00' }}>{t.verify[c.verify]}{c.verify === 'ok' && missingTables(c.verify_detail).length > 0 && <small> ({t.missingTables}: {missingTables(c.verify_detail).join(', ')})</small>}</td>
-      <td>
-        {!orphan && c.scope === 'service' && <button disabled={running} onClick={() => setRestore({ kind: 'backups', id: c.id, file: c.file, server: c.server })}>{t.restore}</button>}{' '}
-        {!orphan && <button disabled={running} onClick={() => void start(`/api/backups/${c.id}/fetch`, {})}>{t.fetch}</button>}{' '}
-        <button disabled={running && !orphan} onClick={() => void remove(c, orphan)}>{orphan ? t.removeRecord : t.remove}</button>
-      </td>
-    </tr>
+  const row = (b: BackupCopy, orphan: boolean, running: boolean) => {
+    const missing = b.verify === 'ok' ? missingTables(b.verify_detail) : [];
+    return (
+      <Table.Tr key={b.id}>
+        <Table.Td>{b.id}</Table.Td>
+        <Table.Td>{orphan && <div>{b.server}</div>}{when(b.created_at)}</Table.Td>
+        <Table.Td>{t.levels[b.level as keyof typeof t.levels] ?? b.level}</Table.Td>
+        <Table.Td>{t.scope[b.scope]}</Table.Td>
+        <Table.Td>{fmtBytes(b.bytes)}</Table.Td>
+        <Table.Td><Status kind={VERIFY[b.verify]}>{t.verify[b.verify]}</Status>{missing.length > 0 && <div><Hint>{t.missingTables}: {missing.join(', ')}</Hint></div>}{b.verify === 'failed' && b.verify_detail && <div><Hint>{b.verify_detail}</Hint></div>}</Table.Td>
+        <Table.Td><Status kind={TELEGRAM[b.telegram_status ?? ''] ?? 'unknown'}>{tgLabel(b.telegram_status)}</Status></Table.Td>
+        <Table.Td>
+          <div className={c.actions}>
+            {!orphan && b.scope === 'service' && <Button size="xs" aria-label={`${t.restore}: ${b.file}`} disabled={running} onClick={() => setRestore({ kind: 'backups', id: b.id, file: b.file, server: b.server })}>{t.restore}</Button>}
+            {!orphan && <IconButton icon="fetch" label={`${t.fetch}: ${b.file}`} disabled={running} onClick={() => void start('fetch', `/api/backups/${b.id}/fetch`, {})} />}
+            <IconButton icon="remove" color="fail" label={`${orphan ? t.removeRecord : t.remove}: ${b.file}`} disabled={running && !orphan} onClick={() => void remove(b, orphan)} />
+          </div>
+        </Table.Td>
+      </Table.Tr>
+    );
+  };
+  const table = (rows: React.ReactNode) => (
+    <Table className={c.copies}>
+      <Table.Thead><Table.Tr>{[t.cols.id, t.cols.time, t.cols.level, t.cols.scope, t.cols.size, t.cols.verify, t.cols.telegram].map((h) => <Table.Th key={h}>{h}</Table.Th>)}<Table.Th ta="right">{t.cols.actions}</Table.Th></Table.Tr></Table.Thead>
+      <Table.Tbody>{rows}</Table.Tbody>
+    </Table>
   );
-  const head = <thead><tr>{Object.values(t.cols).map((c) => <th key={c}>{c}</th>)}</tr></thead>;
   return (
-    <>
-      <h2>{text.nav.backups}</h2>
-      {err && <p role="alert">{err}</p>}
-      <h3>{t.policy}</h3>
-      <ul>
-        <li>{t.schedule}: <code>{data.schedule}</code>; {t.nextRun}: {data.next_run ? new Date(data.next_run).toLocaleString('ru-RU') : t.unknownNext}</li>
-        <li>{t.dir}: <code>{data.local_dir}</code></li>
-        <li>Telegram: {data.telegram ? t.telegramOn : t.telegramOff}</li>
-        <li>{t.key}: {data.key_set ? t.keySet : t.keyNone} <Link href="/settings">{t.toSettings}</Link></li>
-      </ul>
-      <p><small>{t.policyHint}</small></p>
-      <PolicyEditor defaults={data.defaults} />
-      {warns.length > 0 && <><h3>{t.warnings}</h3><ul role="status">{warns.map((w, i) => <li key={i} style={{ color: '#8a6d00' }}>{w.message}{(w.code === 'no_key' || w.code === 'no_telegram') && <> <Link href="/settings">{t.toSettings}</Link></>}</li>)}</ul></>}
-      {proc !== null && <Procedure id={proc} onDone={load} />}
-      {restore && <Restore key={`${restore.kind}${restore.id}`} {...restore} servers={serverIds} initial={restore.server} onClose={() => { setRestore(null); load(); }} />}
-      {data.servers.length === 0 && <p>{t.noServers} <Link href="/modules">{t.toModules}</Link></p>}
-      {data.servers.map((s) => (
-        <section key={s.server}>
-          <h3>{s.server}{s.running && <small> ({t.running})</small>}</h3>
-          <p>
-            <button disabled={s.running} onClick={() => void start('/api/backups/run', { server: s.server, scope: 'svc' })}>{t.runSvc}</button>{' '}
-            {s.controller && <button disabled={s.running} onClick={() => void start('/api/backups/run', { server: s.server, scope: 'ctl' })}>{t.runCtl}</button>}{' '}
-            <button disabled={s.running || s.backups.length === 0} onClick={() => void start('/api/backups/verify', { server: s.server })}>{t.verifyNow}</button>
-          </p>
-          {s.backups.length === 0 ? <p>{t.noCopies}</p> : <table>{head}<tbody>{s.backups.map((c) => row(c, false, s.running))}</tbody></table>}
-        </section>
-      ))}
-      {data.orphans.length > 0 && <section><h3>{t.orphans}</h3><p><small>{t.orphansHint}</small></p><table>{head}<tbody>{data.orphans.map((c) => row(c, true, false))}</tbody></table></section>}
-      <h3>{t.transfers}</h3>
-      <p><small>{t.transfersHint}</small></p>
-      <Upload onDone={load} />
-      {transfers.length === 0 ? <p>{t.noTransfers}</p> : (
-        <table>
-          <thead><tr>{Object.values(t.tcols).map((c) => <th key={c}>{c}</th>)}<th>{t.cols.actions}</th></tr></thead>
-          <tbody>
-            {transfers.map((x) => (
-              <tr key={x.id}>
-                <td>{x.id}</td><td>{x.file}</td><td>{x.source === 'upload' ? t.upload : x.source}</td><td>{x.created_at}</td><td>{fmtBytes(x.bytes)}</td>
-                <td>
-                  {!x.file.includes('-ctl-') && <button onClick={() => setRestore({ kind: 'transfers', id: x.id, file: x.file, server: serverIds.includes(x.source) ? x.source : '' })}>{t.restore}</button>}{' '}
-                  <button onClick={() => void download(x.id)}>{t.download}</button>{' '}
-                  <button onClick={() => { if (window.confirm(t.removeTransferConfirm(x.file))) void act(async () => { await api(`/api/transfers/${x.id}`, 'DELETE'); }); }}>{t.remove}</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+    <Page title={text.nav.backups} intro={t.intro}>
+      {err && <Notice kind="fail">{err}</Notice>}
+      {unsure && <Notice kind="unknown">{unsure}</Notice>}
+      {failed.copies && <Notice kind="unknown" action={<Button leftSection={<Ic name="refresh" />} onClick={load}>{text.ui.retry}</Button>}>{t.refreshFailed(failed.copies)}</Notice>}
+      {failed.warns && <Notice kind="unknown">{t.warnsUnknown(failed.warns)}</Notice>}
+      {warns.length > 0 && (
+        <Notice kind="warn" title={t.warnings}>
+          <ul className={c.warnings}>{warns.map((w, i) => <li key={i}><span>{w.message}</span>{(w.code === 'no_key' || w.code === 'no_telegram') && <Link href="/settings">{t.toSettings}</Link>}</li>)}</ul>
+        </Notice>
       )}
-    </>
+      {proc !== null && <Procedure id={proc} onDone={load} />}
+      {restore && <Restore key={`${restore.kind}${restore.id}`} {...restore} servers={serverIds} initial={restore.server} onStarted={load} onClose={() => { setRestore(null); load(); }} />}
+      {data.servers.length === 0 && <Empty action={<LinkButton href="/modules">{t.toModules}</LinkButton>}>{t.noServers}</Empty>}
+      {data.servers.map((s) => (
+        <Section key={s.server} title={s.server} actions={<>
+          {s.running && <Status kind="running">{t.running}</Status>}
+          <Button leftSection={<Ic name="check" />} disabled={s.running || s.backups.length === 0} onClick={() => void start('verify', '/api/backups/verify', { server: s.server })}>{t.verifyNow}</Button>
+          {s.controller && <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('run', '/api/backups/run', { server: s.server, scope: 'ctl' })}>{t.runCtl}</Button>}
+          <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('run', '/api/backups/run', { server: s.server, scope: 'svc' })}>{t.runSvc}</Button>
+        </>}>
+          {s.backups.length === 0 ? <Empty>{t.noCopies}</Empty> : table(s.backups.map((b) => row(b, false, s.running)))}
+        </Section>
+      ))}
+      {data.orphans.length > 0 && <Section title={t.orphans} hint={t.orphansHint}>{table(data.orphans.map((b) => row(b, true, false)))}</Section>}
+
+      <Section title={t.transfers} hint={t.transfersHint}>
+        <Upload label={t.uploadLabel} hint={t.uploadHint} method="PUT" url={(f) => `/api/transfers/upload?name=${encodeURIComponent(f.name)}`} texts={{ progress: t.uploading, processing: t.processing, done: t.uploadDone, unknown: t.uploadUnknown }} onDone={load} />
+        {failed.transfers && <LoadError onRetry={load}>{failed.transfers}</LoadError>}
+        {!transfers ? !failed.transfers && <Loading /> : transfers.length === 0 ? <Empty>{t.noTransfers}</Empty> : (
+          <Table>
+            <Table.Thead><Table.Tr>{Object.values(t.tcols).map((h) => <Table.Th key={h}>{h}</Table.Th>)}<Table.Th ta="right">{t.cols.actions}</Table.Th></Table.Tr></Table.Thead>
+            <Table.Tbody>
+              {transfers.map((x) => (
+                <Table.Tr key={x.id}>
+                  <Table.Td>{x.id}</Table.Td><Table.Td>{x.file}</Table.Td><Table.Td>{x.source === 'upload' ? t.upload : x.source}</Table.Td><Table.Td>{when(x.created_at)}</Table.Td><Table.Td>{fmtBytes(x.bytes)}</Table.Td>
+                  <Table.Td>
+                    <div className={c.actions}>
+                      {!x.file.includes('-ctl-') && <Button size="xs" aria-label={`${t.restore}: ${x.file}`} onClick={() => setRestore({ kind: 'transfers', id: x.id, file: x.file, server: serverIds.includes(x.source) ? x.source : '' })}>{t.restore}</Button>}
+                      <IconButton icon="download" label={`${t.download}: ${x.file}`} onClick={() => void download(x.id)} />
+                      <IconButton icon="remove" color="fail" label={`${t.remove}: ${x.file}`} onClick={() => void removeTransfer(x)} />
+                    </div>
+                  </Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        )}
+      </Section>
+
+      <Section title={t.policy} hint={t.policyHint}>
+        <Facts items={[
+          [t.schedule, <code>{data.schedule}</code>], [t.nextRun, data.next_run ? when(data.next_run) : <><Status kind="unknown">{t.unknownNext}</Status><div><Hint>{t.unknownNextHint}</Hint></div></>], [t.dir, <code>{data.local_dir}</code>],
+          ['Telegram', data.telegram ? t.telegramOn : t.telegramOff], [t.key, <Row><Status kind={data.key_set ? 'ok' : 'warn'}>{data.key_set ? t.keySet : t.keyNone}</Status><Link href="/settings">{t.toSettings}</Link></Row>],
+        ]} />
+      </Section>
+      <PolicyEditor defaults={data.defaults} />
+    </Page>
   );
 }

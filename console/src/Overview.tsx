@@ -1,70 +1,142 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { Button } from '@mantine/core';
 import { api } from './api.ts';
-import { countUpdates, exportProblem, needsDecision, orbitReleaseView, r8Issues, type OrbitState, type ExportView, type ImportView, type Incident, type ServerDrift, type Issue, type UpdateModule } from './lib.ts';
-import { IssueItem } from './Issues.tsx';
-import { Link } from './nav.tsx';
+import { countUpdates, exportProblem, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, roleTitles, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type ModuleInfo, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
+import { Link, LinkButton } from './nav.tsx';
+import { draftDiffers, failures, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import { SystemMap } from './SystemMap.tsx';
 import { text } from './text.ts';
+import { icons, iconProps, type IconName } from './ui/icons.ts';
+import { Empty, Ic, Loading, Notice, Section, Status } from './ui/ui.tsx';
+import c from './Overview.module.css';
 
 const t = text.overview;
+const w = text.overviewWarn;
+const REFRESH_MS = 60_000;
 
-/** Проверка, отказ которой видят не все точки: инцидента нет, нужна проверка самой точки. */
-interface SplitCheck { id: string; title: string; observation_warning: boolean; signals: { point: string; state: string }[] }
+interface Warning { code: string; message: string }
+interface Data {
+  incidents: Incident[]; monitoring: { checks: Check[]; links?: LinkSummary[] }; servers: KServer[]; draft: { topology: Topology; issues: Issue[]; applied: Topology | null }; mods: ModuleInfo[];
+  warns: { warnings: Warning[] }; updates: { modules: UpdateModule[] }; drift: { servers: ServerDrift[] }; orbit: { orbit: OrbitState }; exp: ExportView; imp: ImportView;
+}
+const SOURCES: { [K in keyof Data]: string } = {
+  incidents: '/api/incidents?state=open', monitoring: '/api/monitoring/state', servers: '/api/servers', draft: '/api/draft', mods: '/api/modules', warns: '/api/backups/warnings',
+  updates: '/api/updates', drift: '/api/adoption/drift', orbit: '/api/updates/controller', exp: '/api/export', imp: '/api/import',
+};
+const KEYS = Object.keys(SOURCES) as (keyof Data)[];
 
-/** Главная: открытые инциденты, расхождения точек наблюдения и предупреждения R8 из валидации черновика. */
-export function Overview() {
-  const [open, setOpen] = useState<number | null>(null);
-  const [r8, setR8] = useState<Issue[]>([]);
-  const [split, setSplit] = useState<SplitCheck[]>([]);
-  const [warns, setWarns] = useState<{ code: string; message: string }[]>([]);
-  const [mods, setMods] = useState<UpdateModule[]>([]);
-  const [drift, setDrift] = useState<ServerDrift[]>([]);
-  const [exp, setExp] = useState<ExportView | null>(null);
-  const [importing, setImporting] = useState(false);
-  const [orbit, setOrbit] = useState<OrbitState | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  // блок, чей запрос не удался, показывает «не загружено», а не «нет предупреждений»
-  const [failed, setFailed] = useState<Record<string, boolean>>({});
-  useEffect(() => {
-    const bad = (k: string) => (e: Error) => { setErr(e.message); setFailed((f) => ({ ...f, [k]: true })); };
-    api<Incident[]>('/api/incidents?state=open').then((l) => setOpen(l.filter((i) => i.state === 'open').length), bad('open'));
-    api<{ checks: SplitCheck[] }>('/api/monitoring/state').then((m) => setSplit(m.checks.filter((c) => c.observation_warning)), bad('split'));
-    api<{ issues: Issue[] }>('/api/draft').then((d) => setR8(r8Issues(d.issues)), bad('r8'));
-    api<{ warnings: { code: string; message: string }[] }>('/api/backups/warnings').then((w) => setWarns(w.warnings), bad('warns'));
-    api<{ modules: UpdateModule[] }>('/api/updates').then((u) => setMods(u.modules), bad('mods'));
-    api<{ servers: ServerDrift[] }>('/api/adoption/drift').then((d) => setDrift(d.servers), bad('drift'));
-    api<{ orbit: OrbitState }>('/api/updates/controller').then((c) => setOrbit(c.orbit), bad('orbit'));
-    api<ExportView>('/api/export').then(setExp, bad('export'));
-    api<ImportView>('/api/import').then((i) => setImporting(i.active), bad('import'));
+/** Все источники Обзора. Сбой источника убирает его данные: старые не выдаются за свежие. */
+function useOverview() {
+  const [data, setData] = useState<Partial<Data>>({});
+  const [failed, setFailed] = useState<Partial<Record<keyof Data, string>>>({});
+  const [at, setAt] = useState<Date | null>(null);
+  const [busy, setBusy] = useState(true);
+  const load = useCallback(async () => {
+    setBusy(true);
+    const got = await Promise.allSettled(KEYS.map((k) => api<unknown>(SOURCES[k])));
+    setData(Object.fromEntries(got.flatMap((r, i) => (r.status === 'fulfilled' ? [[KEYS[i], r.value]] : []))));
+    setFailed(Object.fromEntries(got.flatMap((r, i) => (r.status === 'rejected' ? [[KEYS[i], (r.reason as Error).message]] : []))));
+    setAt(new Date());
+    setBusy(false);
   }, []);
-  const exportLine = exp && exportProblem(exp, importing);
+  useEffect(() => {
+    void load();
+    const timer = setInterval(() => void load(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [load]);
+  return { data, failed, at, busy, load };
+}
+
+type Level = 'fail' | 'warn' | 'info';
+interface Todo { key: string; level: Level; icon?: IconName; text: ReactNode; sub?: ReactNode; age?: string; link?: ReactNode }
+
+/** Главная: всё ли в порядке, что сделать, схема серверов и каскадов. */
+export function Overview() {
+  const { data, failed, at, busy, load } = useOverview();
+  if (!at) return <Loading />;
+
+  const incidents = data.incidents?.filter((i) => i.state === 'open') ?? null;
+  const applied = data.draft?.applied ?? null;
+  const title = roleTitles(data.mods ?? []);
+  const checks = data.monitoring?.checks ?? null;
+  const servers = applied ? mapServers(applied, data.servers ?? null, checks, incidents ?? [], title) : [];
+  const links = applied ? mapLinks(applied, data.monitoring?.links ?? null, checks, incidents ?? []) : [];
+  const v = verdict({ applied, servers, links, checks, incidents, title, failed: !!(failed.incidents || failed.monitoring || failed.servers || failed.draft) });
+
+  const importing = data.imp?.active ?? false;
+  const exportLine = data.exp ? exportProblem(data.exp, importing) : null;
+  const mods = data.updates?.modules ?? [];
   const avail = countUpdates(mods);
-  const release = orbit && orbitReleaseView(orbit);
-  const w = text.overviewWarn;
+  const release = data.orbit && orbitReleaseView(data.orbit.orbit);
+  const drift = data.drift?.servers ?? [];
+  const open = incidents ?? [];
+  const todo: Todo[] = [
+    ...open.map((i): Todo => {
+      const skipped = i.object.startsWith('server:') ? links.filter((l) => l.status === 'skipped' && [l.from, l.to].includes(i.object.slice(7))).map((l) => l.id) : [];
+      return { key: `i${i.id}`, level: 'fail', text: `${i.title} (${objectName(i.object, title)})`, sub: [i.message, skipped.length ? t.skippedLinks(skipped) : ''].filter(Boolean).join('. '), age: fmtDuration(incidentDuration(i, Date.now())), link: <Link href={`/incidents/${i.id}`}>{t.toIncident}</Link> };
+    }),
+    // отказ виден, а инцидента ещё нет: порог проверок не набран
+    ...failures(servers, links, open, title).filter((x) => x.orphan).map((x): Todo => ({ key: x.object, level: 'fail', text: t.orphanFail(x.name), link: x.object.startsWith('link:') ? <Link href="/cascades">{text.nav.cascades}</Link> : <Link href="/servers">{text.drift.toServers}</Link> })),
+    ...mods.filter(needsDecision).flatMap((m) => m.pending.map((u): Todo => ({ key: `u${m.module}${u.id}`, level: 'fail', icon: 'updates', text: `${m.module} (#${u.id}): ${w.needsDecision}`, link: <Link href="/updates">{w.toUpdates}</Link> }))),
+    ...(importing ? [{ key: 'import', level: 'warn', text: text.import.overview, link: <Link href="/import">{text.export.toImport}</Link> } satisfies Todo] : []),
+    ...(exportLine ? [{ key: 'export', level: 'warn', text: `${text.export.title}: ${exportLine}`, link: <Link href="/settings">{w.toSettings}</Link> } satisfies Todo] : []),
+    ...(checks ?? []).filter((x) => x.observation_warning).map((x): Todo => ({ key: `c${x.id}`, level: 'warn', text: t.splitItem(x.title, x.signals.filter((s) => s.state === 'fail').map((s) => s.point)) })),
+    ...drift.filter((d) => d.error || d.items.length > 0).map((d): Todo => ({ key: `d${d.server}`, level: 'warn', text: d.error ? `${d.server}: ${text.drift.failed(when(d.error.at), d.error.message)}` : `${d.server}: ${text.drift.count(d.items.length)}`, link: <Link href="/servers">{text.drift.toServers}</Link> })),
+    ...(data.warns?.warnings ?? []).map((x, n): Todo => ({ key: `b${n}`, level: 'warn', icon: 'backups', text: x.message, link: x.code === 'no_key' || x.code === 'no_telegram' ? <Link href="/settings">{w.toSettings}</Link> : <Link href="/backups">{w.toBackups}</Link> })),
+    ...(data.draft ? r8Issues(data.draft.issues) : []).map((i, n): Todo => ({ key: `r${n}`, level: 'warn', text: `${i.message} [${i.rule}]`, sub: i.hint, link: <Link href="/topology">{text.backups.toTopology}</Link> })),
+    ...(avail ? [{ key: 'upd', level: 'info', icon: 'updates', text: w.updatesAvail(avail), link: <Link href="/updates">{w.toUpdates}</Link> } satisfies Todo] : []),
+    ...(release && release.kind !== 'current' ? [{ key: 'orbit', level: release.kind === 'available' ? 'info' : 'warn', icon: 'updates', text: release.text, link: <Link href="/updates">{w.toUpdates}</Link> } satisfies Todo] : []),
+  ];
+  const lost = KEYS.filter((k) => failed[k]);
+  const urgent = todo.some((x) => x.level !== 'info');
+
   return (
-    <>
-      <h2>{text.nav.overview}</h2>
-      {err && <p role="alert">{err}</p>}
-      <p>{open === null ? (err ? '—' : text.loading) : t.openIncidents(open)} <Link href="/incidents">{t.toIncidents}</Link></p>
-      {importing && <p role="alert">{text.import.overview} <Link href="/import">{text.export.toImport}</Link></p>}
-      {exportLine && <p role="alert">{text.export.title}: {exportLine} <Link href="/settings">{text.overviewWarn.toSettings}</Link></p>}
-      {failed.export && <p role="alert">{text.export.title}: {t.notLoaded}</p>}
-      {failed.import && <p role="alert">{text.import.title}: {t.notLoaded}</p>}
-      <h3>{t.split}</h3>
-      {failed.split ? <p role="alert">{t.notLoaded}</p> : split.length ? <ul>{split.map((c) => <li key={c.id}>{t.splitItem(c.title, c.signals.filter((x) => x.state === 'fail').map((x) => x.point))}</li>)}</ul> : <p>{t.noSplit}</p>}
-      <h3>{t.adopted}</h3>
-      {failed.drift ? <p role="alert">{t.notLoaded}</p> : drift.length ? <ul>{drift.map((d) => (
-        <li key={d.server}>{d.server}: {d.error ? <strong role="alert">{text.drift.failed(new Date(d.error.at).toLocaleString('ru-RU'), d.error.message)}</strong> : !d.at ? text.drift.never : null}{' '}
-          {d.at && <>{d.items.length ? <strong>{text.drift.count(d.items.length)}</strong> : !d.error && text.drift.none} <small>({text.drift.asOf(new Date(d.at).toLocaleString('ru-RU'))})</small></>}
-          {d.risks.length > 0 && <ul>{d.risks.map((r) => <li key={r}>{r}</li>)}</ul>}
-        </li>))}</ul> : <p>{text.drift.noAdopted}</p>} <Link href="/servers">{text.drift.toServers}</Link>
-      <h3>{w.backups}</h3>
-      {failed.warns ? <p role="alert">{t.notLoaded}</p> : warns.length ? <ul>{warns.map((x, n) => <li key={n}>{x.message}{(x.code === 'no_key' || x.code === 'no_telegram') && <> <Link href="/settings">{w.toSettings}</Link></>}</li>)}</ul> : <p>{w.none}</p>} <Link href="/backups">{w.toBackups}</Link>
-      <h3>{w.updates}</h3>
-      {mods.filter(needsDecision).flatMap((m) => m.pending.map((u) => <p key={`${m.module}${u.id}`} role="alert"><strong>{m.module} (#{u.id}): {w.needsDecision}</strong></p>))}
-      <p>{failed.mods ? t.notLoaded : avail ? w.updatesAvail(avail) : w.noUpdates} <Link href="/updates">{w.toUpdates}</Link></p>
-      {failed.orbit ? <p role="alert">{text.updates.ctl.release.title}: {t.notLoaded}</p> : release && release.kind !== 'current' && <p>{release.text} <Link href="/updates">{w.toUpdates}</Link></p>}
-      <h3>{t.r8}</h3>
-      {failed.r8 ? <p role="alert">{t.notLoaded}</p> : r8.length ? <ul>{r8.map((i, n) => <IssueItem key={n} i={i} />)}</ul> : <p>{t.noR8}</p>}
-    </>
+    <div className={c.page}>
+      <div className={c.verdict} data-kind={v.kind} role={v.kind === 'fail' ? 'alert' : 'status'}>
+        <VerdictIcon kind={v.kind} />
+        <div><h1>{v.title}</h1><p>{v.detail}</p></div>
+      </div>
+      <div className={c.when}><span>{t.asOf(at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))}</span><Button size="xs" loading={busy} leftSection={<Ic name="refresh" />} onClick={() => void load()}>{t.refresh}</Button></div>
+      {lost.length > 0 && <Notice kind="unknown" title={t.notLoaded}><ul>{lost.map((k) => <li key={k}>{t.sources[k]}: {failed[k]}</li>)}</ul></Notice>}
+
+      <Section title={!urgent && todo.length > 0 && !lost.length ? t.todoCalm : t.todo}>
+        {todo.length > 0 ? (
+          <ul className={c.todo}>
+            {todo.map((x) => (
+              <li key={x.key} data-level={x.level}>
+                <span className={c.mark}><Ic name={x.icon ?? x.level} /></span>
+                <div>{x.text}{x.sub && <small>{x.sub}</small>}</div>
+                <span className={c.age}>{x.age}</span>{x.link ?? <span />}
+              </li>
+            ))}
+          </ul>
+        ) : <p>{lost.length ? t.todoIncomplete : t.todoNone}</p>}
+        {data.draft && draftDiffers(data.draft.topology, applied) && <Notice kind="draft" quiet title={t.draftTitle} action={<LinkButton href="/plan">{t.toPlan}</LinkButton>}>{applied ? t.draftText : null}</Notice>}
+      </Section>
+
+      {applied ? <SystemMap applied={applied} servers={servers} links={links} /> : (
+        <Section title={t.mapTitle}>{failed.draft ? <Notice kind="unknown">{t.notLoaded}</Notice> : <Empty action={<LinkButton href="/servers">{t.toServers}</LinkButton>}>{t.mapEmpty}</Empty>}</Section>
+      )}
+
+      {drift.length > 0 && (
+        <Section title={t.adopted} actions={<Link href="/servers">{text.drift.toServers}</Link>}>
+          <ul className={c.drift}>
+            {drift.map((d) => (
+              <li key={d.server}>
+                <strong>{d.server}</strong>
+                <Status kind={d.error ? 'stale' : !d.at ? 'unknown' : d.items.length ? 'warn' : 'ok'}>{!d.at ? text.drift.never : d.items.length ? text.drift.count(d.items.length) : d.error ? t.driftStale : text.drift.none}</Status>
+                {d.at && <span className={c.age}>{text.drift.asOf(when(d.at))}</span>}
+                {d.risks.length > 0 && <ul>{d.risks.map((r) => <li key={r}>{r}</li>)}</ul>}
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
+    </div>
   );
+}
+
+function VerdictIcon({ kind }: { kind: 'fail' | 'unknown' | 'ok' | 'none' }) {
+  const I = icons[kind === 'none' ? 'info' : kind];
+  return <I {...iconProps} size={40} />;
 }

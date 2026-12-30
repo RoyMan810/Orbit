@@ -104,7 +104,6 @@ export interface Topology {
   maintenance?: { update_window_minutes?: number };
   monitoring?: { points?: string[]; interval_seconds?: number; thresholds?: { failure?: number; success?: number } };
   notifications?: {
-    panel_notifications?: boolean;
     deadman_url?: string | null;
   };
 }
@@ -121,11 +120,14 @@ export interface Issue {
   hint: string;
 }
 
-/** Разбор сохранённой топологии: убирает устаревшие modules.<id>.version (не читалось), maintenance.windows (окна в таблице maintenance_windows) и notifications.telegram (чат в настройках Orbit), иначе схема отвергла бы старый черновик. */
+/** Разбор сохранённой топологии: убирает устаревшие modules.<id>.version (не читалось), maintenance.windows (окна в таблице maintenance_windows) notifications.telegram (чат в настройках Orbit) и notifications.panel_notifications (ни на что не влияло), иначе схема отвергла бы старый черновик. */
 export function parseStoredTopology(body: string): Topology {
   const t = JSON.parse(body) as Topology;
   if (t.maintenance) delete (t.maintenance as { windows?: unknown }).windows;
-  if (t.notifications) delete (t.notifications as { telegram?: unknown }).telegram;
+  if (t.notifications) {
+    delete (t.notifications as { telegram?: unknown }).telegram;
+    delete (t.notifications as { panel_notifications?: unknown }).panel_notifications;
+  }
   for (const m of Object.values(t.modules ?? {})) delete (m as { version?: unknown }).version;
   return t;
 }
@@ -134,6 +136,12 @@ export function parseStoredTopology(body: string): Topology {
 export function storedTopology(db: Db, id: 'applied' | 'topology'): Topology | null {
   const row = db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string } | undefined;
   return row ? parseStoredTopology(row.body) : null;
+}
+/** Единственное место записи в drafts поверх прежнего. */
+export function writeDraft(db: Db, id: string, body: unknown, author: string): void {
+  db.prepare(
+    'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
+  ).run(id, JSON.stringify(body), author, new Date().toISOString());
 }
 export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
 

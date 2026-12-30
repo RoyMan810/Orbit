@@ -6,7 +6,7 @@ import { variableName } from '../../../server/src/render/context.ts';
 import type { HookInput } from '../../../server/src/hooks/runner.ts';
 import { execute, type Handler } from '../hooks/lib/io.ts';
 import { adopt, firewall, grant, grantTokenName, hasWorkingConfigs, health, install, options, panelUrls, remove, wire } from '../hooks/lib/handlers.ts';
-import { fetchSubscription, PanelClient, redactInbound } from '../hooks/lib/panel.ts';
+import { fetchSubscription, PanelClient } from '../hooks/lib/panel.ts';
 import { fakePanel } from './fake-panel.ts';
 import { PROFILE, registry as makeRegistry, t1, t2, t3 } from './topologies.ts';
 
@@ -377,6 +377,10 @@ describe('вспомогательное', () => {
     expect(hasWorkingConfigs(vless('0.0.0.0', 1))).toBe(false);
     expect(hasWorkingConfigs(vless('a.example.com'))).toBe(true);
     expect(hasWorkingConfigs(JSON.stringify({ outbounds: [{ protocol: 'trojan', settings: { servers: [{ address: 'b.example.com', port: 443 }] } }] }))).toBe(true);
+    // Hysteria 2: адрес прямо в settings
+    const hy2 = (address: string, port: number) => JSON.stringify([{ outbounds: [{ protocol: 'hysteria', settings: { version: 2, address, port } }] }]);
+    expect(hasWorkingConfigs(hy2('c.example.com', 443))).toBe(true);
+    expect(hasWorkingConfigs(hy2('0.0.0.0', 1))).toBe(false);
     // заглушка с dns.servers и freedom не даёт ложного ok
     const stub = { dns: { servers: ['8.8.8.8', { address: '1.1.1.1', port: 53 }] }, outbounds: [{ protocol: 'freedom', settings: { address: 'x.example.com' } }, { protocol: 'vless', settings: { vnext: [{ address: '0.0.0.0', port: 1 }] } }] };
     expect(hasWorkingConfigs(JSON.stringify([stub]))).toBe(false);
@@ -397,9 +401,6 @@ describe('вспомогательное', () => {
     const { panel, secrets } = await wired();
     const i = { ...input('health', 'node', 'main', t, secrets) };
     expect(out(await run(health, panel, i))).toMatchObject({ status: 'fail', message: expect.stringContaining('не найдена') });
-  });
-  it('redactInbound скрывает закрытые ключи', () => {
-    expect(JSON.stringify(redactInbound({ rawInbound: { privateKey: 'K', certificates: [{ key: 'T' }] } }))).not.toMatch(/"K"|"T"/);
   });
   it('хуки запускаются как процессы: node <файл>, JSON на stdin, вывод JSON (без сети: install panel)', () => {
     const file = resolve(import.meta.dirname, '../hooks/install.ts');

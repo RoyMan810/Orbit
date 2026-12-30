@@ -1,0 +1,37 @@
+/* Шаги мастера: общие для принятия и импорта */
+.steps { margin-top: 28px; --tl-icon-color: var(--on-action); }
+.item { --item-border-color: var(--rule); }
+.bullet { font: 700 14px/1 var(--font-head); }
+.bullet:not([data-active]) { background: var(--sheet); border-color: var(--edge); color: var(--ink-2); }
+.title { line-height: 28px; margin-bottom: 4px; }
+.content > p { max-width: 78ch; }
+.fieldset { margin-top: 14px; }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; margin: 12px 0; }
+.stack { display: flex; flex-direction: column; gap: 14px; margin: 12px 0; }
+.servers { align-items: flex-start; }
+.secret { display: flex; align-items: flex-end; gap: 10px; max-width: 760px; }
+.secret > :first-child { flex: 1; }
+.stack form > span { display: block; margin-top: 6px; }
+.found > li { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; padding: 12px 0; border-bottom: 1px solid var(--rule); }
+.found > li > div:first-child { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; overflow-wrap: anywhere; }
+.found strong { font: 700 16px/22px var(--font-head); }
+.facts { margin-top: 14px; }
+.facts summary { cursor: pointer; width: max-content; max-width: 100%; color: var(--action); font-weight: 500; }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px 20px; margin: 12px 0; align-items: start; }
+.checks { margin: 12px 0; }
+.checks li { display: grid; grid-template-columns: 120px 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.notes { font-size: 13px; line-height: 18px; }
+.bullets li { padding-left: 14px; position: relative; }
+.bullets li::before { content: ''; position: absolute; left: 2px; top: 8px; width: 5px; height: 5px; border-radius: 50%; background: var(--edge); }
+.level { display: flex; flex-direction: column; gap: 2px; }
+.panel { margin-top: 14px; padding: 14px 16px 16px; border: 1px solid var(--edge); border-radius: 6px; background: var(--sheet); }
+.panel h3 { margin: 0 0 6px; font: 700 17px/24px var(--font-head); overflow-wrap: anywhere; }
+.danger { margin: 10px 0; padding: 10px 12px; border: 1px solid var(--fail); border-radius: 6px; background: var(--fail-soft); overflow-wrap: anywhere; }
+.drift { margin-top: 18px; }
+.driftHead { display: flex; align-items: center; gap: 14px; }
+.driftHead h3 { margin: 0; font: 700 17px/24px var(--font-head); }
+.items { margin: 8px 0; border: 1px solid var(--rule); border-radius: 6px; background: var(--raised); }
+.items > li { padding: 10px 12px; }
+.items > li + li { border-top: 1px solid var(--rule); }
+.line { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.line > :first-child { min-width: 0; flex: 1; overflow-wrap: anywhere; }

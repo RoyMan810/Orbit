@@ -6,7 +6,7 @@ import { imageRef } from '../adoption/match.ts';
 import { adoptedStacks, OVERRIDE, readAdoptedPins } from '../adoption/stacks.ts';
 import { startBackup, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import { BackupError } from '../backup/job.ts';
-import { applyLock, runApply } from '../apply/apply.ts';
+import { runApply } from '../apply/apply.ts';
 import { isMasked, readRoleSecrets } from '../monitoring/role-secrets.ts';
 import type { Db } from '../db/index.ts';
 import type { RunOptions } from '../hooks/runner.ts';
@@ -19,15 +19,13 @@ import { missingDataWarnings, placedRoles, variableName } from '../render/contex
 import { renderTopology, type ImagePin } from '../render/render.ts';
 import { type Topology, isAdopted } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { isUpgrading } from './controller.ts';
+import { changing } from '../busy.ts';
 import { currentOf, effectiveVersions, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
-import { fetchDigest, isOlder, isVerified } from './versions.ts';
-import { msg, shellQuote as q } from '../util.ts';
+import { fetchDigest, isOlder, isVerified, releaseDigest } from './versions.ts';
+import { msg, plain, shellQuote as q } from '../util.ts';
 
 export const UPDATE_TERMINAL = 'orbit-update';
 export const DEFAULT_WINDOW_MIN = 30;
-// eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 
 export type BackupOutcome = { ok: true; backupId: number } | { ok: false; error: string };
 export interface UpdateDeps extends BackupDeps {
@@ -134,7 +132,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   else if (!unpin) {
     const tag = req.tag!;
     if (isFloating(tag) && !mod.allow_latest) throw new UpdateRefusal('floating_tag', `Тег ${tag} плавающий: он допустим только при allow_latest модуля.`);
-    let digest = req.digest;
+    let digest = releaseDigest(d.registry, req.module, req.image, tag) ?? req.digest;
     if (!digest) {
       const known = d.db.prepare('SELECT available_digest FROM versions WHERE module = ? AND image = ? AND available_tag = ?').get(req.module, req.image, tag) as { available_digest: string | null } | undefined;
       try {
@@ -180,6 +178,10 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
       throw new UpdateRefusal('role_secrets_missing', `Секреты роли ${s.module}.${s.role} (сервер ${s.server}) для обновления в фоне не сохранены (${lack.join(', ')}): примените план от имени администратора, шаг «записать файлы ролей» их сохранит.`);
     }
   }
+  // прежний образ на мигрированной базе не запускают; откат с восстановлением копии идёт мимо плана (rollbackDeploy)
+  if (isOlder(to.tag, cur.tag) && stacks.some((s) => migrates(d, s.module, s.role)) && !returnedByHand(d.db, req.module, req.image, to.digest)) {
+    throw new UpdateRefusal('downgrade', `Понизить ${cur.tag} до ${to.tag} нельзя: роль мигрирует базу данных при старте, прежний образ на ней не запускают. Восстановите данные из копии, снятой до обновления.`);
+  }
   const names = new Set(stacks.map((s) => s.name));
   let plan: Plan;
   try {
@@ -223,6 +225,13 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   return out;
 }
 
+/** «Решено вручную» по последнему обновлению образа: прежний образ и данные администратор уже вернул, снятие закрепления лишь догоняет это. */
+function returnedByHand(db: Db, module: string, image: string, digest: string): boolean {
+  const row = db.prepare("SELECT details FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? AND json_extract(details, '$.image') = ? ORDER BY id DESC LIMIT 1").get(module, image) as { details: string } | undefined;
+  const det = row ? (JSON.parse(row.details) as { resolved_manually?: boolean; from?: { digest: string } }) : null;
+  return !!det?.resolved_manually && det.from?.digest === digest;
+}
+
 /** Версия, которую закрепит запрос stack: та же, что работает; у собранного на сервере образа опубликованный образ этой версии. */
 async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | undefined): Promise<{ tag: string; digest: string }> {
   if (!i) throw new UpdateRefusal('no_stacks', `Принятого стека ${req.stack} с образом ${req.image} в применённой топологии нет.`);
@@ -232,7 +241,7 @@ async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | und
   if (v.refusal !== undefined) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${v.refusal}.`);
   let digest: string;
   try {
-    digest = v.digest ?? (await fetchDigest(fetch, req.image, v.tag));
+    digest = v.digest ?? releaseDigest(d.registry, req.module, req.image, v.tag) ?? (await fetchDigest(fetch, req.image, v.tag));
   } catch (e) {
     throw new UpdateRefusal('digest_unknown', `Опубликованный образ ${req.image}:${v.tag} не получен: ${msg(e)}`);
   }
@@ -263,8 +272,8 @@ export const anyUpdating = () => running.size > 0;
 /** Занимает модуль на время процедуры, которая деплоит его стеки. Возвращает освобождение; бросает UpdateRefusal, если занято. */
 export function claimModule(db: Db, module: string): () => void {
   if (running.has(module)) throw new UpdateRefusal('busy', `Модуль ${module} уже обновляется.`);
-  if (applyLock.running) throw new UpdateRefusal('busy', 'Идёт применение черновика: обновление можно начать после него.');
-  if (isUpgrading(db)) throw new UpdateRefusal('busy', 'Идёт обновление контроллера: модули обновляются после него.');
+  const why = changing(db, 'module');
+  if (why) throw new UpdateRefusal('busy', `Идёт ${why}: обновление модуля можно начать после.`);
   running.add(module);
   return () => void running.delete(module);
 }
@@ -363,8 +372,8 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
         error = r.detail;
         break stop;
       }
-      // контейнер принятой установки не тронут, файлы возвращены: откатывать нечего
-      if (adopted && r.deployed === false) {
+      // контейнер не тронут, файлы возвращены: откатывать и восстанавливать нечего
+      if (r.deployed === false) {
         push({ state: 'failed', detail: r.detail });
         error = `${st.stack}: ${r.detail}`;
         break stop;
@@ -523,7 +532,7 @@ async function containerHealth(d: UpdateDeps, server: string, container: string)
     if (i) await (d.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))))(5000);
     const r = await d.client.executeTerminal(server, `docker inspect -f 'health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' ${q(container)}`, UPDATE_TERMINAL, 60_000);
     if (r.exitCode === null) throw new Error(`healthcheck контейнера ${container}: код выхода не получен`);
-    state = r.lines.map((l) => /health=(\w+)/.exec(l.replace(ANSI, ''))?.[1]).find(Boolean) ?? 'не прочитан';
+    state = r.lines.map((l) => /health=(\w+)/.exec(plain(l))?.[1]).find(Boolean) ?? 'не прочитан';
   }
   return state;
 }
@@ -540,28 +549,32 @@ async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks
     if (force && at >= 0) mine[at] = { ...mine[at], data: { ...mine[at].data, force: true } };
     else if (force) {
       const wire = mine.findIndex((s) => s.kind === 'reload' || s.kind === 'hook');
-      const step: Step = { id: `${st.stack}:stack.deploy`, server: st.server, stack: st.stack, kind: 'stack.deploy', summary: `Принудительно запустить стек ${st.stack} с прежним образом`, restarts: [], dangerous: false, data: { force: true } };
+      const step: Step = { id: deployId, server: st.server, stack: st.stack, kind: 'stack.deploy', summary: `Принудительно запустить стек ${st.stack} с прежним образом`, restarts: [], dangerous: false, data: { force: true } };
       mine.splice(wire < 0 ? mine.length : wire, 0, step);
     }
     return { ...plan, steps: [...hookStep('upgrade_pre'), ...mine] };
   };
   const hookStep = (hook: 'upgrade_pre' | 'upgrade_post'): Step[] =>
     manifest.hooks?.[hook] ? [{ id: `${st.stack}:hook:${hook}`, server: st.server, stack: st.stack, kind: 'hook', summary: `Хук ${hook} роли ${st.role}`, restarts: [], dangerous: false, data: { hook, module, role: st.role } }] : [];
+  const deployId = `${st.stack}:stack.deploy`;
+  let started = false; // деплой начат: контейнер мог запуститься с новой версией
   const run = async (plan: Plan, replan: () => Promise<Plan>) => {
     if (!plan.steps.length) return 'succeeded' as const;
     const t = appliedTopology(d.db)!;
     const procedure = startProcedure(d.db, 'update.deploy', author, { stack: st.stack, parent });
     // топологию обновление не меняет: applied не пишется, иначе снимок t затрёт применение, закончившееся раньше
-    return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, recordApplied: false, emit: () => {}, hookOptions: d.hook, poll: d.poll, ...(d.background ? { roleSecretsDir: d.config.secretsDir } : {}) });
+    return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, recordApplied: false, emit: (e) => { started ||= e.type === 'step' && e.id === deployId; }, hookOptions: d.hook, poll: d.poll, ...(d.background ? { roleSecretsDir: d.config.secretsDir } : {}) });
   };
   let plan: Plan;
   try {
     plan = await stackPlan();
   } catch (e) {
-    return { state: 'failed', detail: `план выкатки не построен (ничего не изменено): ${msg(e)}` };
+    return { state: 'failed', deployed: false, detail: `план выкатки не построен (ничего не изменено): ${msg(e)}` };
   }
   const r = await run(plan, stackPlan).catch(() => 'unknown' as const);
-  if (r !== 'succeeded') return { state: r === 'unknown' ? 'unknown' : 'failed', detail: lastError(d.db, st.stack) };
+  // деплой был в плане, но до него не дошло: контейнер прежний. Плана без деплоя это не касается: новая версия уже могла работать
+  const untouched = !started && plan.steps.some((s) => s.id === deployId);
+  if (r !== 'succeeded') return { state: r === 'unknown' ? 'unknown' : 'failed', ...(untouched ? { deployed: false } : {}), detail: lastError(d.db, st.stack) };
   try {
     const project = manifest.roles[st.role].stack?.project_name;
     const dh = project ? await dockerHealth(d, st.server, project) : { ok: true, detail: '' };
@@ -583,7 +596,7 @@ export async function dockerHealth(d: Pick<UpdateDeps, 'healthWatchMs' | 'sleep'
   const snap = async () => {
     const r = await d.client.executeTerminal(server, cmd, d.terminal ?? UPDATE_TERMINAL, 2 * 60_000);
     if (r.exitCode === null) throw new Error(`проверка Docker на ${server}: код выхода не получен`);
-    const items = r.lines.map((l) => l.replace(ANSI, '').trim()).flatMap((l) => {
+    const items = r.lines.map(plain).flatMap((l) => {
       const m = /^\/?([\w.-]+) (\w+) (\d+)$/.exec(l);
       return m ? [{ name: m[1], state: m[2], restarts: Number(m[3]) }] : [];
     });

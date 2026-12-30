@@ -1,11 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Button, Checkbox, Fieldset, PasswordInput, TextInput, Timeline, Title } from '@mantine/core';
 import { api, saveDraft, useDraft, ApiError } from './api.ts';
 import { AdoptedEnv } from './AdoptedEnv.tsx';
 import { Drift } from './Drift.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { adoptRoles, domainKeys, manageRefusal, removeRole, restoreAdopted, roleTaken, setDomain, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Issue, type ModuleInfo, type Topology } from './lib.ts';
-import { Link, navigate } from './nav.tsx';
+import { Link, LinkButton, navigate } from './nav.tsx';
 import { text } from './text.ts';
+import { ask, type Question } from './ui/dialog.tsx';
+import { Process } from './ui/Process.tsx';
+import { Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Status, type StatusKind } from './ui/ui.tsx';
+import c from './Adopt.module.css';
 
 const t = text.adopt;
 
@@ -25,11 +30,15 @@ interface Found {
 }
 interface Check { server: string; role: string; status: 'ok' | 'degraded' | 'fail'; message: string }
 
+const foundKind: Record<DiscoveredProject['status'], StatusKind> = { recognized: 'ok', partial: 'warn', unrecognized: 'unknown' };
+const checkKind: Record<Check['status'], StatusKind> = { ok: 'ok', degraded: 'warn', fail: 'fail' };
+/** Шаги мастера: вид Timeline из темы Orbit, тот же у импорта. */
+export const steps = { bulletSize: 30, lineWidth: 2, classNames: { root: c.steps, item: c.item, itemBullet: c.bullet, itemTitle: c.title, itemContent: c.content } } as const;
+
 function SecretForm({ s, onSaved }: { s: Secret; onSaved: () => void }) {
   const [value, setValue] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const save = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const save = async () => {
     try {
       await api('/api/adoption/secret', 'PUT', { module: s.module, value: value.trim() });
       setValue('');
@@ -40,10 +49,12 @@ function SecretForm({ s, onSaved }: { s: Secret; onSaved: () => void }) {
     }
   };
   return (
-    <form onSubmit={(e) => void save(e)}>
-      <label>{s.title} ({s.set ? t.isSet : t.notSet}) <input type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} /></label>{' '}
-      <button disabled={!value.trim()}>{t.saveSecret}</button> {msg && <span role={msg.ok ? 'status' : 'alert'}>{msg.text}</span>}
-      <div><small>{s.description}</small></div>
+    <form onSubmit={(e) => { e.preventDefault(); void save(); }}>
+      <div className={c.secret}>
+        <PasswordInput label={s.title} description={s.description} autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} />
+        <Button type="submit" disabled={!value.trim()} leftSection={<Ic name="save" />}>{t.saveSecret}</Button>
+      </div>
+      {msg && !msg.ok ? <Notice kind="fail">{msg.text}</Notice> : <span role={msg ? 'status' : undefined}><Status kind={s.set ? 'ok' : 'disabled'}>{`${msg ? `${msg.text}: ` : ''}${s.set ? t.isSet : t.notSet}`}</Status></span>}
     </form>
   );
 }
@@ -51,35 +62,40 @@ function SecretForm({ s, onSaved }: { s: Secret; onSaved: () => void }) {
 function ServerFacts({ f }: { f: Found }) {
   const { state, error } = f.firewall;
   return (
-    <ul>
-      <li>{t.web}: {f.ingress.listeners.map((l) => `${l.port} ${l.container ?? l.process}`).join(', ') || t.nothing}</li>
-      <li>{t.published}: {f.published.map((p) => `${p.port}/${p.proto} (${p.container})`).join(', ') || t.nothing}</li>
-      <li>{t.ufw}: {error || !state ? <span role="alert">{t.ufwUnknown}{error && `: ${error}`}</span> : state.enabled ? <details style={{ display: 'inline-block' }}><summary>{t.ufwOn(state.rules.length)}</summary>{state.rules.map((r, i) => <div key={i}><code>{r.raw}</code></div>)}</details> : t.ufwOff}</li>
-      {f.ingress.sites.length > 0 && <li><details><summary>{t.sites}: {f.ingress.sites.length}</summary>{f.ingress.sites.map((s, i) => <div key={i}>{s.server_names.join(', ') || '—'} → {s.proxy.join(', ') || s.root || '—'}</div>)}</details></li>}
-    </ul>
+    <div className={c.facts}>
+      <Facts items={[
+        [t.web, f.ingress.listeners.map((l) => `${l.port} ${l.container ?? l.process}`).join(', ') || t.nothing],
+        [t.published, f.published.map((p) => `${p.port}/${p.proto} (${p.container})`).join(', ') || t.nothing],
+        [t.ufw, error || !state ? <span role="alert"><Status kind="unknown">{t.ufwUnknown}</Status>{error && <div>{error}</div>}</span>
+          : state.enabled ? <details><summary>{t.ufwOn(state.rules.length)}</summary>{state.rules.map((r, i) => <div key={i}><code>{r.raw}</code></div>)}</details> : t.ufwOff],
+        ...(f.ingress.sites.length > 0 ? [[t.sites, <details><summary>{f.ingress.sites.length}</summary>{f.ingress.sites.map((s, i) => <div key={i}>{s.server_names.join(', ') || '—'} → {s.proxy.join(', ') || s.root || '—'}</div>)}</details>] as [string, ReactNode]] : []),
+      ]} />
+    </div>
   );
 }
 
 /** Мастер принятия. Отметка сразу правит черновик, поэтому отдельного состояния выбора нет; план и подтверждение на экране План. */
 export function Adopt() {
   const d = useDraft();
-  const [servers, setServers] = useState<{ name: string; status: string }[] | null>(null);
+  const [servers, setServers] = useState<{ name: string; status: keyof typeof text.servers.status }[] | null>(null);
   const [info, setInfo] = useState<Adoption | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [found, setFound] = useState<Found[] | null>(null);
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const fail = (e: Error) => setErr(e.message);
-  const loadInfo = () => void api<Adoption>('/api/adoption').then(setInfo, fail);
+  const [err, setErr] = useState<{ at: string; text: string } | null>(null);
+  const [serversErr, setServersErr] = useState<string | null>(null);
+  const [infoErr, setInfoErr] = useState<string | null>(null);
+  const loadServers = () => { setServersErr(null); api<{ name: string; status: keyof typeof text.servers.status }[]>('/api/servers').then(setServers, (e: Error) => setServersErr(e.message)); };
+  const loadInfo = () => { setInfoErr(null); api<Adoption>('/api/adoption').then(setInfo, (e: Error) => setInfoErr(e.message)); };
   useEffect(() => {
-    api<{ name: string; status: string }[]>('/api/servers').then(setServers, fail);
+    loadServers();
     loadInfo();
   }, []);
 
   const top = d.topology;
-  if (d.error) return <p role="alert">{d.error}</p>;
-  if (!top) return <p>{text.loading}</p>;
+  if (d.error) return <Page title={t.title}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Page>;
+  if (!top) return <Page title={t.title}><Loading /></Page>;
   const edit = (next: Topology) => { setChecks(null); d.setTopology(next); };
   const during = async (label: string, run: () => Promise<void>) => {
     setBusy(label);
@@ -87,7 +103,7 @@ export function Adopt() {
     try {
       await run();
     } catch (e) {
-      fail(e as Error);
+      setErr({ at: label, text: (e as Error).message });
     } finally {
       setBusy(null);
     }
@@ -98,115 +114,161 @@ export function Adopt() {
   });
   const adopting = top.servers.map((s, i) => ({ s, i })).filter(({ s }) => s.adopted?.length || s.adopted_static?.length);
   const drop = (server: string, roles: string[]) => edit(roles.reduce((x, r) => removeRole(x, d.modules, server, r), top));
+  const canPlan = !!checks && !checks.some((x) => x.status === 'fail');
+  // докуда дошли: подсвечены пройденные шаги и текущий, главная кнопка у текущего
+  const now = canPlan ? 6 : found ? (adopting.length ? 5 : 4) : picked.length ? 3 : 1;
+  const title = (s: string) => <Title order={2}>{s}</Title>;
 
   return (
-    <>
-      <h2>{t.title}</h2>
-      <p>{t.intro}</p>
-      {err && <p role="alert">{err}</p>}
+    <Page title={t.title} intro={t.intro}>
+      <Process stage="draft" />
+      <Timeline {...steps} active={now - 1}>
+        <Timeline.Item bullet={1} title={title(t.s1)}>
+          <p>{t.s1hint} <Link href="/servers">{t.toServers}</Link></p>
+          {serversErr && <LoadError onRetry={loadServers}>{serversErr}</LoadError>}
+          {!servers && !serversErr && <Loading />}
+          {servers?.length === 0 && <Empty action={<LinkButton href="/servers">{t.toServers}</LinkButton>}>{t.noServers}</Empty>}
+          <div className={`${c.pick} ${c.servers}`}>
+            {servers?.map((s) => (
+              <Checkbox key={s.name} label={s.name} description={s.status === 'online' ? undefined : text.servers.status[s.status] ?? s.status} disabled={s.status !== 'online'} checked={picked.includes(s.name)}
+                onChange={(e) => setPicked(e.target.checked ? [...picked, s.name] : picked.filter((x) => x !== s.name))} />
+            ))}
+          </div>
+        </Timeline.Item>
 
-      <h3>{t.s1}</h3>
-      <p>{t.s1hint} <Link href="/servers">{t.toServers}</Link></p>
-      {servers?.length === 0 && <p>{t.noServers}</p>}
-      {servers?.map((s) => (
-        <label key={s.name} style={{ marginRight: 12 }}>
-          <input type="checkbox" disabled={s.status !== 'online'} checked={picked.includes(s.name)} onChange={(e) => setPicked(e.target.checked ? [...picked, s.name] : picked.filter((x) => x !== s.name))} /> {s.name}{s.status !== 'online' && ' (недоступен)'}
-        </label>
-      ))}
+        <Timeline.Item bullet={2} title={title(t.s2)}>
+          {infoErr && <LoadError onRetry={loadInfo}>{infoErr}</LoadError>}
+          {!info && !infoErr && <Loading />}
+          {info?.secrets.length === 0 && <p>{t.noSecrets}</p>}
+          {!!info?.secrets.length && <div className={c.stack}>{info.secrets.map((s) => <SecretForm key={s.module} s={s} onSaved={loadInfo} />)}</div>}
+        </Timeline.Item>
 
-      <h3>{t.s2}</h3>
-      {info?.secrets.map((s) => <SecretForm key={s.module} s={s} onSaved={loadInfo} />)}
+        <Timeline.Item bullet={3} title={title(t.s3)}>
+          <p>{t.s3hint}{!picked.length && ` ${t.s3pick}`}</p>
+          <div className={c.pick}><Button variant={now === 3 ? 'filled' : 'default'} disabled={!picked.length || !!busy} onClick={() => void discover()}>{t.discover}</Button></div>
+          {busy === t.discovering && <Loading>{busy}</Loading>}
+          {err?.at === t.discovering && <Notice kind="fail" title={t.notRead}>{err.text}</Notice>}
+        </Timeline.Item>
 
-      <h3>{t.s3}</h3>
-      <button disabled={!picked.length || !!busy} onClick={() => void discover()}>{t.discover}</button> {busy && <span role="status">{busy}</span>}
+        <Timeline.Item bullet={4} title={title(t.s4)}>
+          {!found && <Hint>{t.s4wait}</Hint>}
+          {found?.map((f) => {
+            const draft = top.servers.find((s) => s.id === f.server);
+            if (f.error !== undefined) return <Fieldset key={f.server} legend={f.server} className={c.fieldset}><Notice kind="unknown" title={t.notRead}>{f.error}</Notice></Fieldset>;
+            return (
+              <Fieldset key={f.server} legend={f.server} className={c.fieldset}>
+                {!f.projects.length && !f.static_installs.length && <p>{t.nothingFound}</p>}
+                <ul className={c.found}>
+                  {f.projects.map((p) => {
+                    const { entry } = p;
+                    const name = p.project ?? p.containers.join(', ');
+                    const notes = [...new Set([...p.reasons, ...p.roles.flatMap((r) => r.differences)])];
+                    const taken = p.state === 'new' && entry ? roleTaken(draft, entry.project, Object.keys(entry.roles)) : undefined;
+                    return (
+                      <li key={p.project ?? p.containers[0]}>
+                        <div>
+                          <div><strong>{name}</strong> {p.run_directory && <code>{p.run_directory}</code>}</div>
+                          <Status kind={p.state === 'new' ? foundKind[p.status] : 'ok'}>{p.state === 'new' ? t.status[p.status] : t.state[p.state]}</Status>
+                          {p.roles.length > 0 && <div>{p.roles.map((r) => `${r.role}, ${t.version} ${r.version ?? t.unknownVersion}`).join('; ')}</div>}
+                          {notes.length > 0 && <Hint>{notes.join('; ')}</Hint>}
+                          {(p.refusal || taken) && <Notice kind="warn" title={t.refused}>{p.refusal ?? t.taken(taken!)}</Notice>}
+                        </div>
+                        {p.state === 'new' && entry && !taken && (
+                          <Checkbox label={t.take} aria-label={`${t.take} ${name}`} checked={!!draft?.adopted?.some((a) => a.project === entry.project)}
+                            onChange={(e) => (e.target.checked ? edit(adoptRoles(top, d.modules, f.server, { entry }, p.domains)) : drop(f.server, Object.keys(entry.roles)))} />
+                        )}
+                      </li>
+                    );
+                  })}
+                  {f.static_installs.map((x) => {
+                    const taken = x.state === 'new' ? roleTaken(draft, x.root, [x.role]) : undefined;
+                    return (
+                      <li key={x.root}>
+                        <div>
+                          <strong>{x.role}</strong>
+                          {x.state === 'adopted' ? <Status kind="ok">{t.state.adopted}</Status> : <div>{t.staticFiles(x.root)}</div>}
+                          {(x.refusal || taken) && <Notice kind="warn" title={t.refused}>{x.refusal ?? t.taken(taken!)}</Notice>}
+                        </div>
+                        {x.state === 'new' && !x.refusal && !taken && (
+                          <Checkbox label={t.take} aria-label={`${t.take} ${x.role}`} checked={!!draft?.adopted_static?.some((a) => a.role === x.role && a.root === x.root)}
+                            onChange={(e) => (e.target.checked ? edit(adoptRoles(top, d.modules, f.server, { static: { role: x.role, root: x.root } }, { [x.role]: x.domains })) : drop(f.server, [x.role]))} />
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <ServerFacts f={f} />
+              </Fieldset>
+            );
+          })}
+        </Timeline.Item>
 
-      {found && <h3>{t.s4}</h3>}
-      {found?.map((f) => {
-        const draft = top.servers.find((s) => s.id === f.server);
-        if (f.error !== undefined) return <fieldset key={f.server}><legend>{f.server}</legend><p role="alert">{f.error}</p></fieldset>;
-        return (
-          <fieldset key={f.server}>
-            <legend>{f.server}</legend>
-            {f.projects.map((p) => {
-              const { entry } = p;
-              const notes = [...new Set([...p.reasons, ...p.roles.flatMap((r) => r.differences)])];
-              const taken = p.state === 'new' && entry ? roleTaken(draft, entry.project, Object.keys(entry.roles)) : undefined;
-              return (
-                <div key={p.project ?? p.containers[0]} style={{ marginBottom: 8 }}>
-                  {p.state === 'new' && entry && !taken && (
-                    <label><input type="checkbox" checked={!!draft?.adopted?.some((a) => a.project === entry.project)}
-                      onChange={(e) => (e.target.checked ? edit(adoptRoles(top, d.modules, f.server, { entry }, p.domains)) : drop(f.server, Object.keys(entry.roles)))} /> {t.take}</label>
-                  )}{' '}
-                  <strong>{p.project ?? p.containers.join(', ')}</strong> {p.run_directory && <code>{p.run_directory}</code>}: {p.state === 'new' ? t.status[p.status] : t.state[p.state]}
-                  {p.roles.length > 0 && <div>{p.roles.map((r) => `${r.role}, ${t.version} ${r.version ?? t.unknownVersion}`).join('; ')}</div>}
-                  {notes.length > 0 && <div><small>{notes.join('; ')}</small></div>}
-                  {(p.refusal || taken) && <div role="alert">{t.refused}: {p.refusal ?? t.taken(taken!)}</div>}
+        <Timeline.Item bullet={5} title={title(t.s5)}>
+          <p>{adopting.length === 0 ? t.nothingPicked : <>{t.s5hint} <Link href="/cascades">{text.nav.cascades}</Link></>}</p>
+          {adopting.length > 0 && (
+            <div className={c.fields}>
+              {adopting.map(({ s, i }) => (
+                <div key={s.id}>
+                  <TextInput label={t.addressOf(s.id)} value={s.address ?? ''} onChange={(e) => edit({ ...top, servers: top.servers.map((x, n) => (n === i ? { ...x, address: e.target.value } : x)) })} />
+                  <FieldIssues issues={d.issues} path={`servers[${i}].address`} />
                 </div>
-              );
-            })}
-            {f.static_installs.map((x) => {
-              const taken = x.state === 'new' ? roleTaken(draft, x.root, [x.role]) : undefined;
-              return <div key={x.root}>
-                {x.state === 'new' && !x.refusal && !taken && (
-                  <label><input type="checkbox" checked={!!draft?.adopted_static?.some((a) => a.role === x.role && a.root === x.root)}
-                    onChange={(e) => (e.target.checked ? edit(adoptRoles(top, d.modules, f.server, { static: { role: x.role, root: x.root } }, { [x.role]: x.domains })) : drop(f.server, [x.role]))} /> {t.take}</label>
-                )}{' '}
-                <strong>{x.role}</strong>: {x.state === 'adopted' ? t.state.adopted : t.staticFiles(x.root)}
-                {(x.refusal || taken) && <div role="alert">{t.refused}: {x.refusal ?? t.taken(taken!)}</div>}
-              </div>;
-            })}
-            <ServerFacts f={f} />
-          </fieldset>
-        );
-      })}
+              ))}
+              {domainKeys(top, d.modules).map((k) => (
+                <div key={k}>
+                  <TextInput label={t.domainOf(k)} description={top.domains[k] ? undefined : t.noDomain} inputWrapperOrder={['label', 'input', 'description', 'error']} value={top.domains[k] ?? ''} onChange={(e) => edit(setDomain(top, k, e.target.value))} />
+                  <FieldIssues issues={d.issues} path={`domains.${k}`} />
+                </div>
+              ))}
+            </div>
+          )}
+          {d.issues.length > 0 && <IssueList issues={d.issues} stale={d.stale} />}
+          <div className={c.pick}>
+            <Button variant={now === 5 ? 'filled' : 'default'} leftSection={<Ic name="check" />} disabled={!!busy} onClick={() => void saveAndCheck()}>{t.save}</Button>
+            {d.status && <span role={d.status === text.saved ? 'status' : 'alert'}><Status kind={d.status === text.saved ? 'ok' : 'fail'}>{d.status}</Status></span>}
+          </div>
+          {busy === t.checking && <Loading>{busy}</Loading>}
+          {err?.at === t.checking && <Notice kind="fail">{err.text}</Notice>}
+          {checks?.length === 0 && <p>{t.noChecks}</p>}
+          {!!checks?.length && <ul className={c.checks}>{checks.map((x) => <li key={`${x.server}/${x.role}`} role={x.status === 'fail' ? 'alert' : undefined}><Status kind={checkKind[x.status]}>{t.check[x.status]}</Status><div><strong>{x.server} / {x.role}</strong>{x.message && `: ${x.message}`}</div></li>)}</ul>}
+        </Timeline.Item>
 
-      <h3>{t.s5}</h3>
-      <p>{adopting.length === 0 ? t.nothingPicked : <>{t.s5hint} <Link href="/cascades">{text.nav.cascades}</Link></>}</p>
-          {adopting.map(({ s, i }) => (
-            <div key={s.id}>
-              <label>{s.id}: {text.topology.address} <input value={s.address ?? ''} onChange={(e) => edit({ ...top, servers: top.servers.map((x, n) => (n === i ? { ...x, address: e.target.value } : x)) })} /></label>
-              <FieldIssues issues={d.issues} path={`servers[${i}].address`} />
-            </div>
-          ))}
-          {adopting.length > 0 && domainKeys(top, d.modules).map((k) => (
-            <div key={k}>
-              <label>{k} <input value={top.domains[k] ?? ''} onChange={(e) => edit(setDomain(top, k, e.target.value))} /></label>{!top.domains[k] && <small> {t.noDomain}</small>}
-              <FieldIssues issues={d.issues} path={`domains.${k}`} />
-            </div>
-          ))}
-          {d.issues.length > 0 && <IssueList issues={d.issues} />}
-          <p><button disabled={!!busy} onClick={() => void saveAndCheck()}>{t.save}</button> {d.status}</p>
-          {checks && <ul>{checks.map((c) => <li key={`${c.server}/${c.role}`} role={c.status === 'fail' ? 'alert' : undefined}><strong>{t.check[c.status]}</strong> {c.server} / {c.role}: {c.message}</li>)}</ul>}
-          <h3>{t.s6}</h3>
-          <p>{t.s6hint}</p>
-          <button disabled={!checks || checks.some((c) => c.status === 'fail')} onClick={() => navigate('/plan')}>{t.toPlan}</button>
-    </>
+        <Timeline.Item bullet={6} title={title(t.s6)}>
+          <p>{t.s6hint}{!canPlan && ` ${t.s6wait}`}</p>
+          <div className={c.pick}><Button variant={now === 6 ? 'filled' : 'default'} leftSection={<Ic name="plan" />} disabled={!canPlan} onClick={() => navigate('/plan')}>{t.toPlan}</Button></div>
+        </Timeline.Item>
+      </Timeline>
+    </Page>
   );
 }
 
 /** Имя стека Komodo принятого проекта, как adoptedStackName на сервере. */
 const stackOf = (server: string, project: string) => `${server}-adopted-${project}`;
 
+/** Вопрос перед записью в черновик: у всех действий с установкой одно продолжение. */
+const planQuestion = (q: { title: (p: string) => string; what: string }, project: string, undo: string): Question => ({ title: q.title(project), what: <>{q.what} {t.askPlan}</>, undo, ok: t.askOk });
+
 /** Принятые установки на экране Серверы: уровень и снятие с управления. Каждое действие сохраняет черновик и открывает план. */
 export function AdoptedList() {
   const [env, setEnv] = useState<string | null>(null);
   const [data, setData] = useState<{ topology: Topology; applied: Topology | null; modules: ModuleInfo[]; servers: Adoption['servers'] } | null>(null);
+  const [loadErr, setLoadErr] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [issues, setIssues] = useState<Issue[]>([]);
-  useEffect(() => {
+  const load = () => {
+    setLoadErr(null);
     Promise.all([api<{ topology: Topology }>('/api/draft'), api<ModuleInfo[]>('/api/modules'), api<Adoption>('/api/adoption')])
-      .then(([x, modules, a]) => setData({ topology: x.topology, modules, applied: a.applied, servers: a.servers }), (e: Error) => setErr(e.message));
-  }, []);
-  const change = async (next: Topology, question: string) => {
-    if (!confirm(question)) return;
+      .then(([x, modules, a]) => setData({ topology: x.topology, modules, applied: a.applied, servers: a.servers }), (e: Error) => setLoadErr(e.message));
+  };
+  useEffect(load, []);
+  const change = async (next: Topology, question: Question) => {
+    if (!(await ask(question))) return;
     setErr(null);
     setIssues([]);
     try {
       await saveDraft(next);
       navigate('/plan');
     } catch (e) {
-      setErr(`${t.rejected}: ${(e as Error).message}`);
-      if (e instanceof ApiError && Array.isArray(e.body.issues)) { setErr(t.rejected); setIssues(e.body.issues as Issue[]); }
+      if (e instanceof ApiError && Array.isArray(e.body.issues)) { setErr(''); setIssues(e.body.issues as Issue[]); } else setErr((e as Error).message);
     }
   };
   // действует то, что применено; черновик показывается рядом как ожидающее изменение
@@ -217,38 +279,40 @@ export function AdoptedList() {
   const rows = [...live, ...drafts.filter((x) => !live.some(same(x)))].map((x) => ({ ...x, applied: live.includes(x), draft: drafts.find(same(x))?.a, seen: data?.servers[x.server], found: data?.servers[x.server]?.projects.find((p) => p.name === x.a.project) }));
   return (
     <>
-      <h3>{t.list}</h3>
-      <p><Link href="/adopt">{t.open}</Link></p>
-      {err && <p role="alert">{err}</p>}
-      {issues.length > 0 && <IssueList issues={issues} />}
-      {data && (rows.length === 0 ? <p>{t.none}</p> : (
-        <table>
-          <thead><tr>{Object.values(t.cols).map((c) => <th key={c}>{c}</th>)}<th /></tr></thead>
-          <tbody>
-            {rows.map(({ server, a, applied, draft, seen, found }) => {
-              const refusal = manageRefusal(a, found);
-              const { topology, modules } = data;
-              const pending = !applied ? t.pendingNew : !draft ? t.pendingRelease : draft.level !== a.level ? t.pendingLevel(t.level[draft.level]) : null;
-              return (
-                <tr key={`${server}/${a.project}`}>
-                  <td>{server}</td><td>{a.project}</td><td>{Object.keys(a.roles).join(', ')}</td><td>{applied ? t.level[a.level] : '—'}{pending && <div><small>{pending}</small></div>}</td>
-                  <td>{found ? <>{found.notes.join('; ') || '—'} <small>({t.asOf(seen!.at)})</small></> : t.notChecked}</td>
-                  <td>
-                    {!draft ? <button onClick={() => void change(restoreAdopted(topology, data.applied!, modules, server, a), t.undoConfirm(a.project))}>{t.undo}</button> : <>
-                    {applied && a.level === 'manage' && <button onClick={() => setEnv(env === stackOf(server, a.project) ? null : stackOf(server, a.project))}>{text.env.open}</button>}{' '}
-                    {draft.level === 'observe'
-                      ? <><button disabled={!!refusal} onClick={() => void change(setLevel(topology, server, a.project, 'manage'), t.manageConfirm(a.project))}>{t.manage}</button>{refusal && <small> {refusal}</small>}</>
-                      : <button onClick={() => void change(setLevel(topology, server, a.project, 'observe'), `${t.observe}: ${a.project}?`)}>{t.observe}</button>}{' '}
-                    <button onClick={() => void change(Object.keys(a.roles).reduce((x, r) => removeRole(x, modules, server, r), topology), t.releaseConfirm(a.project))}>{t.release}</button></>}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      ))}
+      <Section title={t.list} hint={t.listHint} actions={<LinkButton href="/adopt" leftSection={<Ic name="add" />}>{t.open}</LinkButton>}>
+        {loadErr && <LoadError onRetry={load}>{loadErr}</LoadError>}
+        {!data && !loadErr && <Loading />}
+        {err !== null && <Notice kind="fail" title={t.rejected}>{err}</Notice>}
+        {issues.length > 0 && <IssueList issues={issues} />}
+        {data && rows.length === 0 && <Empty>{t.none}</Empty>}
+        {data && rows.map(({ server, a, applied, draft, seen, found }) => {
+          const refusal = manageRefusal(a, found);
+          const { topology, modules } = data;
+          const pending = !applied ? t.pendingNew : !draft ? t.pendingRelease : draft.level !== a.level ? t.pendingLevel(t.level[draft.level]) : null;
+          const stack = stackOf(server, a.project);
+          return (
+            <Fieldset key={`${server}/${a.project}`} legend={`${server} / ${a.project}`} className={c.fieldset}>
+              <Facts items={[
+                [t.cols.roles, Object.keys(a.roles).join(', ')],
+                [t.cols.level, <div className={c.level}>{applied ? t.level[a.level] : t.notLive}{pending && <><Status kind="draft">{t.inDraft}</Status><Hint>{pending}</Hint></>}</div>],
+                [t.cols.notes, found ? <>{found.notes.length ? <ul className={c.bullets}>{found.notes.map((n) => <li key={n}>{n}</li>)}</ul> : '—'}<Hint>{t.asOf(seen!.at)}</Hint></> : <Status kind="unknown">{t.notChecked}</Status>],
+              ]} />
+              <Row>
+                {!draft ? <Button leftSection={<Ic name="undo" />} onClick={() => void change(restoreAdopted(topology, data.applied!, modules, server, a), planQuestion(t.askKeep, a.project, t.askKeep.undo))}>{t.undo}</Button> : <>
+                  {applied && a.level === 'manage' && <Button leftSection={<Ic name="settings" />} aria-expanded={env === stack} onClick={() => setEnv(env === stack ? null : stack)}>{text.env.open}</Button>}
+                  {draft.level === 'observe'
+                    ? <Button disabled={!!refusal} onClick={() => void change(setLevel(topology, server, a.project, 'manage'), planQuestion(t.askManage, a.project, t.askManage.undo))}>{t.manage}</Button>
+                    : <Button onClick={() => void change(setLevel(topology, server, a.project, 'observe'), planQuestion(t.askObserve, a.project, t.askObserve.undo))}>{t.observe}</Button>}
+                  <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void change(Object.keys(a.roles).reduce((x, r) => removeRole(x, modules, server, r), topology), planQuestion(t.askRelease, a.project, applied ? t.askRelease.undo : t.askRelease.undoNew))}>{t.release}</Button>
+                  {draft.level === 'observe' && refusal && <Hint>{refusal}</Hint>}
+                </>}
+              </Row>
+              {env === stack && <AdoptedEnv key={env} stack={env} onClose={() => setEnv(null)} />}
+            </Fieldset>
+          );
+        })}
+      </Section>
       {data && live.length > 0 && <Drift draft={data.topology} change={change} />}
-      {env && <AdoptedEnv key={env} stack={env} onClose={() => setEnv(null)} />}
     </>
   );
 }

@@ -22,9 +22,10 @@ import { appliedTopology } from '../backup/run.ts';
 import { MAX_TRANSFER_BYTES, receiveFile, transferDir } from '../backup/transfer.ts';
 import { hostCommand } from '../firewall/host.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
-import type { StackApi } from '../komodo/client.ts';
+import { KomodoError, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { msg, shellQuote } from '../util.ts';
+import { getSetting, setSetting } from './index.ts';
 
 /** Каталог восстановления внутри dataDir Orbit; на хосте это HOST_RESTORE_DIR (dataDir смонтирован на /opt/orbit/orbit/data). */
 export const RESTORE_SUBDIR = 'restore';
@@ -96,6 +97,7 @@ export async function extractArchive(file: string, privateKey: string, out: stri
     // опечатка (не сошлась контрольная сумма): текст ошибки библиотеки содержит сам ключ, наружу его не отдаём
     throw new RestoreRefusal('bad_key', 'В ключе опечатка: контрольная сумма не сошлась. Скопируйте ключ целиком ещё раз.');
   }
+  if (!existsSync(file)) throw new RestoreRefusal('file_missing', 'Файла копии на контроллере больше нет: загрузите его заново.');
   await mkdir(out, { recursive: true, mode: 0o700 });
   await chmod(out, 0o700);
   let plain: WebStream<Uint8Array>;
@@ -319,8 +321,11 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
     // обрыв потока (fetch: TypeError): скрипт уже остановил Core, через который шёл ответ. result.json running уже лежит,
     // исход решает сверка: юнит работает, пишет итог или исчез (finalizeRestore)
     if (e instanceof TypeError) return;
+    // Komodo отказал: юнит не запускался, иначе running час блокировал бы повтор и кончился бы удалением архива
+    if (e instanceof KomodoError) await writeMarker(config, info.file);
     throw e;
   }
+  if (r.exitCode !== null && r.exitCode !== 0) await writeMarker(config, info.file);
   if (r.exitCode !== 0) throw new RestoreRefusal('launch_failed', r.exitCode === null ? 'Исход запуска неизвестен: проверьте статус восстановления.' : `Не удалось запустить юнит восстановления (код ${r.exitCode}).`);
 }
 
@@ -354,9 +359,6 @@ export interface LastRestore {
   warnings?: string[];
   recovery?: RestoreResult['recovery'];
 }
-
-const getSetting = (db: Db, key: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
-const setSetting = (db: Db, key: string, value: string) => db.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(key, value, new Date().toISOString());
 
 /**
  * После перезапуска Orbit (а также по таймеру, пока юнит работает): итог из result.json в журнал и настройку restore.last, затем удаление

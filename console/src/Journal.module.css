@@ -1,0 +1,4 @@
+.changes { margin-top: 4px; }
+.changes summary { cursor: pointer; width: max-content; color: var(--action); font-weight: 500; font-size: 13px; }
+.changes pre { white-space: pre-wrap; }
+.changes ul ul { padding-left: 16px; }

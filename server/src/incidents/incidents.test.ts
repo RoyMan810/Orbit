@@ -194,6 +194,18 @@ describe('остановлен сервер', () => {
     expect(queue().at(-1)?.kind).toMatch(/incident\.(open|reopen)/);
   });
 
+  it('переоткрытый инцидент сервера снова поглощает инциденты его сервисов', () => {
+    down(at(0), 'n1', false);
+    down(at(1), 'n1', true);
+    for (const p of ['p1', 'p2']) gatus(at(4), 'svc.a', 'TRIGGERED', p); // серия началась позже восстановления сервера
+    expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toEqual(['service:n1:app.web']);
+    down(at(5), 'n1', false);
+    const [server, service] = incidents();
+    expect(server).toMatchObject({ state: 'open', reopen_count: 1 });
+    expect(service).toMatchObject({ state: 'absorbed', parent_id: server!.id });
+    expect(queue().slice(-2).map((q) => q.kind)).toEqual(['incident.reopen', 'incident.absorbed']);
+  });
+
   it('зависимый открыт раньше родителя: absorbed', () => {
     gatus(at(0), 'svc.a', 'TRIGGERED', 'p1'); gatus(at(0), 'svc.a', 'TRIGGERED', 'p2');
     expect(incidents()[0].state).toBe('open');
@@ -244,6 +256,14 @@ describe('окна, дребезг, дубли', () => {
     expect(incidents()).toHaveLength(0);
     tick(db, at(31));
     expect(incidents()).toHaveLength(1);
+  });
+
+  it('окно сервера глушит и транзитивно зависимые: каскад через сервис панели', () => {
+    check('link.3', 'gatus', 'link:l3', ['service:n1:app.web']);
+    db.prepare("INSERT INTO maintenance_windows (starts_at, duration_minutes, repeat, scope, created_at) VALUES (?, 30, 'none', '[\"server:n1\"]', 'x')")
+      .run(new Date(T0).toISOString());
+    for (const p of ['p1', 'p2']) gatus(at(5), 'link.3', 'TRIGGERED', p);
+    expect(incidents()).toHaveLength(0);
   });
 
   it('повторяющееся окно действует на следующий день', () => {
@@ -312,16 +332,16 @@ describe('окна, дребезг, дубли', () => {
     expect(queue().at(-1)).toMatchObject({ kind: 'incident.close', reason: 'проверка снята' });
   });
 
-  it('tick удаляет события и отправленные уведомления старше 30 дней', () => {
+  it('tick удаляет события и уведомления старше 30 дней, в том числе недоставленные', () => {
     const day = (n: number) => new Date(T0 - n * 86_400_000).toISOString();
     for (const n of [31, 29]) {
       db.prepare("INSERT INTO events (source, dedup_key, received_at, payload) VALUES ('gatus', ?, ?, '{}')").run(String(n), day(n));
-      db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at, sent_at) VALUES ('test', '{}', ?, 'x', ?)").run(String(n), day(n));
+      db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at, sent_at) VALUES ('test', '{}', ?, 'x', ?)").run(day(n), day(n));
     }
-    db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at) VALUES ('test', '{}', 'unsent', 'x')").run();
+    for (const n of [31, 1]) db.prepare("INSERT INTO notify_queue (kind, payload, created_at, next_at) VALUES ('test', '{}', ?, 'x')").run(day(n));
     tick(db, at(0));
     expect(db.prepare('SELECT dedup_key AS k FROM events').all()).toEqual([{ k: '29' }]);
-    expect(db.prepare('SELECT created_at AS k FROM notify_queue ORDER BY id').all()).toEqual([{ k: '29' }, { k: 'unsent' }]);
+    expect(db.prepare('SELECT created_at AS k FROM notify_queue ORDER BY id').all()).toEqual([{ k: day(29) }, { k: day(1) }]);
   });
 
   it('pruneOrbit: проверка, которую держит открытый инцидент, снимается с закрытием «проверка снята» и уведомлением', () => {
@@ -351,6 +371,18 @@ describe('окна, дребезг, дубли', () => {
     expect(incidents()[0].state).toBe('closed');
   });
 
+  it('переход в unknown не открывает и не закрывает инцидент и ничего не уведомляет', () => {
+    const s = (m: number, ok: boolean) => recordOrbit(db, at(m), { id: 'o.5', object: 'server:n9', title: 'o', message: 'x', failure: 1, ok });
+    reconcileGatus(db, at(0), 'p1', null);
+    tick(db, at(0));
+    expect(incidents()).toHaveLength(0);
+    s(1, false);
+    const before = queue().length;
+    tick(db, at(60));
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    expect(queue()).toHaveLength(before);
+  });
+
   it('неизвестный id Gatus: false, сигнала нет', () => {
     expect(gatus(at(0), 'nope', 'TRIGGERED')).toBe(false);
     expect(db.prepare('SELECT * FROM signals').all()).toHaveLength(0);
@@ -369,6 +401,64 @@ describe('окна, дребезг, дубли', () => {
     down(at(20), 'n1', false);
     reconcileKomodo(db, at(21), []);
     expect(incidents().at(-1)?.state).toBe('closed');
+  });
+});
+
+describe('Gatus перестал отдавать данные', () => {
+  const ok = (min: number) => [{ key: 'g_a', results: [0, 1].map((i) => ({ success: true, timestamp: new Date(T0 + min * 60_000 + i).toISOString() })) }];
+  const state = (m: number) => monitoringState(db, at(m)).checks.find((c) => c.id === 'svc.a')!.state;
+  beforeEach(() => {
+    db.prepare("UPDATE checks SET gatus_key = 'g_a' WHERE id = 'svc.a'").run();
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(1), p, ok(0));
+    expect(state(1)).toBe('ok');
+  });
+
+  it('проверка пропала из ответа: unknown', () => {
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(2), p, []);
+    expect(state(2)).toBe('unknown');
+  });
+
+  it('результаты старше 10 интервалов: unknown, на границе ещё ok; свежие возвращают ok', () => {
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(10), p, ok(0));
+    expect(state(10)).toBe('ok');
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(11), p, ok(0));
+    expect(state(11)).toBe('unknown');
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(13), p, ok(12));
+    expect(state(13)).toBe('ok');
+    expect(incidents()).toHaveLength(0);
+  });
+
+  it('открытый инцидент не закрывается и повторно не уведомляет', () => {
+    const fail = [{ key: 'g_a', results: fresh(2, 3) }];
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(2), p, fail);
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(20), p, fail);
+    for (const p of ['p1', 'p2']) reconcileGatus(db, at(21), p, []);
+    expect(state(21)).toBe('unknown');
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    expect(queue().map((q) => q.kind)).toEqual(['incident.open']);
+  });
+});
+
+describe('стек вне сверки', () => {
+  const run = (stacks: { server: string; stack: string; state: string }[]) => reconcileKomodo(db, { ...at(0), stackObject: (s, n) => `service:${s}:mg.${n}` }, [], stacks);
+  const state = () => monitoringState(db, at(0)).checks.find((c) => c.id === 'komodo.stack.web')!.state;
+  const web = (st: string) => [{ server: 'n1', stack: 'web', state: st }];
+
+  it('пропал из ListStacks: прежнее «ок» становится unknown; переходное состояние его не трогает', () => {
+    run(web('running'));
+    run(web('deploying'));
+    expect(state()).toBe('ok');
+    run([]);
+    expect(state()).toBe('unknown');
+    expect(incidents()).toHaveLength(0);
+  });
+
+  it('упавший стек, пропав из списка, остаётся в отказе, инцидент открыт', () => {
+    run(web('down'));
+    run([]);
+    expect(state()).toBe('fail');
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    expect(queue().map((q) => q.kind)).toEqual(['incident.open']);
   });
 });
 
@@ -483,6 +573,18 @@ describe('контекст из применённой топологии', () =
     expect(incidents().every((i) => i.state === 'closed')).toBe(true);
   });
 
+  it('проверка после unchecked снова падает: держит инцидент, пока не восстановится', () => {
+    const s = (id: string, m: number, o: { ok: boolean; unchecked?: boolean }) => recordOrbit(db, at(m), { id, object: 'server:n6', title: id, message: 'x', failure: 1, success: 1, ...o });
+    s('u.1', 0, { ok: false });
+    s('u.2', 0, { ok: false });
+    s('u.1', 1, { ok: false, unchecked: true });
+    s('u.1', 2, { ok: false });
+    s('u.2', 3, { ok: true });
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    s('u.1', 4, { ok: true });
+    expect(incidents().map((i) => i.state)).toEqual(['closed']);
+  });
+
   it('стек снят с управления: его проверка и открытый инцидент снимаются', () => {
     applied(topo);
     const c = ctxFromDb(db, registry, new Date(T0));
@@ -492,6 +594,24 @@ describe('контекст из применённой топологии', () =
     reconcileKomodo(db, ctxFromDb(db, registry, new Date(T0)), [], []);
     expect(incidents()[0].state).toBe('closed');
     expect(db.prepare("SELECT 1 FROM checks WHERE id = 'komodo.stack.node2-node'").get()).toBeUndefined();
+  });
+
+  it('сервер убран из топологии: проверки Komodo сняты, инцидент закрыт «проверка снята», поздние тревоги не открывают новый', () => {
+    applied(topo);
+    const alerts = [
+      { resolved: false, ts: T0, data: { type: 'ServerUnreachable', data: { name: 'node2' } } },
+      { resolved: false, ts: T0, data: { type: 'ServerDisk', data: { name: 'node2' } } },
+    ];
+    reconcileKomodo(db, ctxFromDb(db, registry, new Date(T0)), alerts);
+    expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toContain('server:node2');
+    applied({ ...topo, servers: topo.servers.filter((x) => x.id !== 'node2') });
+    const c = ctxFromDb(db, registry, new Date(T0 + 60_000));
+    reconcileKomodo(db, c, alerts);
+    reconcileKomodo(db, c, null);
+    expect(recordKomodo(db, c, alerts[0]!)).toBe(false);
+    expect(incidents().map((i) => i.state)).not.toContain('open');
+    expect(queue().filter((q) => q.kind === 'incident.close').map((q) => q.reason)).toContain('проверка снята');
+    expect(db.prepare("SELECT 1 FROM checks WHERE source = 'komodo'").all()).toEqual([]);
   });
 
   it('стек Komodo сопоставляется с service:<сервер>:<модуль>.<роль>; чужой стек и переходные состояния игнорируются', async () => {

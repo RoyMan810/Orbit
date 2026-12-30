@@ -481,9 +481,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "panel_notifications": {
-          "type": "boolean"
-        },
         "deadman_url": {
           "type": [
             "string",

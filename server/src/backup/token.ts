@@ -3,7 +3,7 @@
 // Значение не попадает в план, журнал, логи и ответы API: в плане только имя Variable и действие, сравнение по хешу.
 import { createHash } from 'node:crypto';
 import type { Db } from '../db/index.ts';
-import { KomodoError, type StackApi } from '../komodo/client.ts';
+import { missingVariable, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { readToken } from '../notifier/token.ts';
 import type { Step } from '../plan/plan.ts';
@@ -49,8 +49,7 @@ export async function collectBackupToken(d: { db: Db; client: Pick<StackApi, 'ge
     try {
       cur = (await d.client.getVariable(variable)).value;
     } catch (err) {
-      // отсутствующая Variable отвечает ошибкой с этим текстом; прочие ошибки не значат «нет»
-      if (!(err instanceof KomodoError && err.body.includes('no variable found'))) throw err;
+      if (!missingVariable(err)) throw err;
     }
     e.stacks.filter((s) => pending.has(s)).forEach((s) => redeploy.add(s));
     if (cur !== null && sha(cur) === hash) continue;

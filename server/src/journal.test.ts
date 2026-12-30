@@ -121,6 +121,8 @@ describe('journal', () => {
     const res = await app.inject({ url: '/api/journal', cookies });
     expect(res.statusCode).toBe(200);
     expect(res.json().revisions[0].summary).toBe('first');
+    // план в details занимает мегабайты, а список его не показывает
+    expect(Object.keys(res.json().procedures[0]).sort()).toEqual(['author', 'error', 'finished_at', 'id', 'kind', 'started_at', 'status']);
     // процедура была running до buildApp, теперь исход неизвестен
     expect(res.json().procedures[0].status).toBe('unknown');
     const one = await app.inject({ url: `/api/procedures/${res.json().procedures[0].id}`, cookies });

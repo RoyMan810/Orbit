@@ -1,15 +1,23 @@
 import { expect, test, type Page } from '@playwright/test';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const menu = (page: Page, name: string) => page.getByRole('navigation').getByRole('link', { name, exact: true });
+// у пункта может быть отметка: «План черновик»
+const menu = (page: Page, name: string) => page.getByRole('navigation').getByRole('link', { name: new RegExp(`^${name}( |$)`) });
+
+/** Обещание, которое тест выполняет сам: держит ответ сервера. */
+function gate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => (resolve = r));
+  return { promise, resolve };
+}
 
 async function enterPassword(page: Page) {
-  await page.getByPlaceholder('Имя').fill('admin');
-  await page.getByPlaceholder('Пароль').fill('password');
+  await page.getByRole('textbox', { name: 'Имя' }).fill('admin');
+  await page.getByLabel('Пароль', { exact: true }).fill('password');
   await button(page, 'Войти').click();
 }
 async function enterCode(page: Page, code: string) {
-  await page.getByPlaceholder('Код TOTP').fill(code);
+  await page.getByLabel('Код из приложения').fill(code);
   await button(page, 'Подтвердить').click();
 }
 async function login(page: Page) {
@@ -42,13 +50,79 @@ test('топология: черновик, план с различиями, п
   await page.getByRole('textbox', { name: 'panel', exact: true }).fill('p2.example.com');
   await button(page, 'Сохранить и к плану').click();
   // раскрываем первое различие, где есть новый домен
-  await page.locator('details', { hasText: '+domain: p2.example.com' }).first().getByText('diff', { exact: true }).click();
+  await page.locator('details', { hasText: '+domain: p2.example.com' }).first().getByText('Что изменится', { exact: true }).click();
   await expect(page.getByText('+domain: p2.example.com', { exact: true })).toBeVisible();
   await button(page, 'Применить').click();
-  const dialog = page.getByRole('alertdialog');
+  const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('main-test-panel');
   await dialog.getByRole('button', { name: 'Подтверждаю, применить' }).click();
   await expect(result).toBeVisible();
+});
+
+test('ввод не принимается, пока черновик сохраняется', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  const domain = page.getByRole('textbox', { name: 'panel', exact: true });
+  await domain.fill('p4.example.com');
+  const held = gate();
+  await page.route('**/api/draft', async (route) => {
+    if (route.request().method() === 'PUT') await held.promise;
+    await route.continue();
+  });
+  await button(page, 'Сохранить').click();
+  await expect(page.locator('main')).toHaveAttribute('inert', '');
+  await domain.focus();
+  await page.keyboard.type('x');
+  await expect(domain).toHaveValue('p4.example.com');
+  held.resolve();
+  await expect(page.getByRole('status').filter({ hasText: 'Черновик сохранён' })).toBeVisible();
+  await expect(page.locator('main')).not.toHaveAttribute('inert', '');
+});
+
+test('оборванный ответ на применение: исход неизвестен и виден ход', async ({ page }) => {
+  await login(page);
+  await menu(page, 'План').click();
+  // сервер принял запрос, ответ не дошёл
+  await page.route('**/api/apply', async (route) => { await route.fetch(); await route.abort('connectionreset'); });
+  // заглушка Komodo применяет мгновенно: в журнале оставляем процедуру идущей, как на настоящих серверах
+  await page.route('**/api/journal', async (route) => {
+    const j = (await (await route.fetch()).json()) as { procedures: { kind: string; status: string }[] };
+    j.procedures.find((p) => p.kind === 'apply')!.status = 'running';
+    await route.fulfill({ json: j });
+  });
+  const held = gate();
+  await page.route('**/api/procedures/*/events', async (route) => { await held.promise; await route.continue(); });
+  await button(page, 'Применить').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Подтверждаю, применить' }).click();
+  await expect(page.getByText('Ответ на запуск не получен: исход неизвестен')).toBeVisible();
+  await expect(page.getByText('Жду первый шаг…')).toBeVisible();
+  await expect(button(page, 'Применить')).toHaveCount(0);
+  held.resolve();
+  await expect(page.getByRole('status').filter({ hasText: 'Применено' })).toBeVisible();
+});
+
+test('коды восстановления в мастере не пропадают по F5 без вопроса', async ({ page }) => {
+  const state = { steps: { admin: false, telegram: false, backupKey: false }, backupKeyCreated: false, orbitDomain: 'orbit.example.com', komodoHost: 'komodo.example.com', adminUsername: null, telegram: { chat_id: null } };
+  await page.route('**/api/setup/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = path.endsWith('/state') ? state : path.endsWith('/admin') ? { uri: 'otpauth://totp/x', png: '' }
+      : path.endsWith('/totp') ? { recoveryCodes: ['code-1', 'code-2'] } : { result: null };
+    return route.fulfill({ json });
+  });
+  await page.goto('/setup');
+  await button(page, 'Начать новую установку').click();
+  await page.getByRole('textbox', { name: 'Имя' }).fill('admin');
+  await page.getByLabel('Пароль', { exact: true }).fill('long-enough-password');
+  await page.locator('form button[type=submit]').click();
+  await page.locator('form input[autocomplete=one-time-code]').fill('123456');
+  await page.locator('form button[type=submit]').click();
+  await expect(page.getByText('code-1')).toBeVisible();
+  const asked = page.waitForEvent('dialog');
+  void page.evaluate(() => location.reload()).catch(() => undefined);
+  const dialog = await asked;
+  expect(dialog.type()).toBe('beforeunload');
+  await dialog.dismiss();
+  await expect(page.getByText('code-1')).toBeVisible();
 });
 
 test('форма модуля строится из схемы и проверяет значение', async ({ page }) => {
@@ -56,10 +130,26 @@ test('форма модуля строится из схемы и проверя
   await menu(page, 'Модули').click();
   const module = page.getByRole('group', { name: /^test-dummy/ });
   await module.getByRole('checkbox', { name: 'Включён' }).check();
-  const replicas = module.getByRole('spinbutton', { name: 'replicas' });
+  const replicas = module.getByRole('textbox', { name: 'replicas' });
   await expect(replicas).toBeVisible();
   await replicas.fill('0');
-  await expect(module.getByText('0 is less than 1')).toBeVisible();
+  await expect(module.getByText('Не меньше 1')).toBeVisible();
+});
+
+test('варианты полей пришли после ввода: ошибка значения не пропадает', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Модули').click();
+  const held = gate();
+  await page.route('**/api/modules/*/options*', async (route) => { await held.promise; await route.continue(); });
+  const module = page.getByRole('group', { name: /^test-dummy/ });
+  await module.getByRole('checkbox', { name: 'Включён' }).check();
+  await module.getByRole('textbox', { name: 'replicas' }).fill('0');
+  await expect(module.getByText('Не меньше 1')).toBeVisible();
+  const answered = page.waitForResponse('**/api/modules/*/options*');
+  held.resolve();
+  await (await answered).finished();
+  await page.waitForTimeout(300); // форма успевает принять новую схему
+  await expect(module.getByText('Не меньше 1')).toBeVisible();
 });
 
 test('экраны меню открываются без ошибок в консоли браузера', async ({ page }) => {
@@ -68,10 +158,10 @@ test('экраны меню открываются без ошибок в кон
   page.on('pageerror', (e) => errors.push(`${page.url()}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${page.url()}: ${m.text()} ${m.location().url}`); });
   const links = page.getByRole('navigation').getByRole('link');
-  const names = await links.allTextContents();
-  expect(names.length).toBeGreaterThan(5);
-  for (const name of names) {
-    await menu(page, name).click();
+  const count = await links.count();
+  expect(count).toBeGreaterThan(5);
+  for (let i = 0; i < count; i++) {
+    await links.nth(i).click();
     await expect(page.getByRole('main').getByRole('heading').first()).toBeVisible();
     await page.waitForLoadState('networkidle');
   }
@@ -97,10 +187,21 @@ test('после конца сессии экран просит войти за
   await expect(page.getByText('Сессия закончилась')).toBeVisible();
   await expect(domain).toHaveValue('p3.example.com');
   page.once('dialog', (d) => void d.accept());
-  // переход на экран, который не ходит через общий api()
+  // переход на другой экран
   await login(page);
   await context.clearCookies();
   await menu(page, 'Журнал').click();
   await expect(loginForm).toBeVisible();
   await expect(page.getByText('Сессия закончилась. Войдите снова')).toBeVisible();
+});
+
+test('Komodo недоступен после F5: вместо формы входа ошибка с повтором, сессия цела', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/auth/me', (r) => r.fulfill({ status: 502, json: { error: 'komodo_unavailable', message: 'Komodo недоступен или отклонил запрос' } }));
+  await page.reload();
+  await expect(page.getByText('Komodo недоступен или отклонил запрос')).toBeVisible();
+  await expect(page.getByLabel('Пароль', { exact: true })).toHaveCount(0);
+  await page.unroute('**/api/auth/me');
+  await button(page, 'Повторить').click();
+  await expect(page.getByRole('navigation')).toBeVisible();
 });

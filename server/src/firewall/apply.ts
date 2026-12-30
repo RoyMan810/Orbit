@@ -29,7 +29,6 @@ export async function applyFirewall(d: FirewallApplyDeps, s: Step): Promise<void
   if (!mod) throw new PlanError('нет модуля-поставщика файрвола');
   const data = s.data as { install: boolean; add: unknown[]; remove: string[][]; ssh_port: number; ssh_from: (string | null)[]; docker?: unknown };
   const apply_id = randomUUID();
-  if (!/^[0-9a-f-]{36}$/.test(apply_id)) throw new PlanError('недопустимый id применения');
   const script = providerScript(d.registry, mod, 'apply.sh.hbs', { apply_id, rollback_seconds: ROLLBACK_SECONDS, install: data.install, add: data.add, remove: data.remove, docker: data.docker ?? null });
   const r = await runScript(d.client, d.topology, s.server, script, TERMINAL.apply).catch((e: unknown) => {
     if (!isUnknownOutcome(e)) throw e;

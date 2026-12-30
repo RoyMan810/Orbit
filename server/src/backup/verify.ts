@@ -8,8 +8,9 @@ import { BackupError } from './job.ts';
 import { hasKey } from './key.ts';
 import { runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology } from './run.ts';
-import { backupServers } from './scheduler.ts';
-import { adoptedWithoutBackup, noBackupMessage } from '../render/context.ts';
+import { DEFAULT_SCHEDULE, nextRun } from './cron.ts';
+import { backupScopes, backupServers } from './scheduler.ts';
+import { adoptedWithoutBackup, noBackupMessage, placedRoles } from '../render/context.ts';
 import { msg } from '../util.ts';
 
 export const UNVERIFIED_AFTER_DAYS = 35;
@@ -34,13 +35,23 @@ export function startVerify(d: OpsDeps, server: string, author: string): { id: n
   const notify = (ok: boolean, error?: string, unknown = false) => enqueue(d.db, 'backup.verify', { server, file: copy.file, ok, unknown, error: error ?? '', procedure_id: id });
   const done = (async () => {
     try {
-      const out = await runOp(d, { server, mode: 'verify', file: copy.file, dir: copy.dir ?? undefined, procedure: id });
+      const roles = copy.roles ? (JSON.parse(copy.roles) as string[]) : undefined;
+      // задание строится по текущей топологии: базу снятой с сервера роли проверить нечем, и «ок» без неё был бы нечестным
+      const t = appliedTopology(d.db);
+      const here = new Set(t ? placedRoles(t, d.registry).filter((p) => p.server.id === server).map((p) => `${p.moduleId}.${p.name}`) : []);
+      const gone = (roles ?? []).filter((r) => {
+        const [module, name] = r.split('.');
+        const spec = d.registry.get(module)?.roles[name];
+        return !here.has(r) && (!spec || !!spec.backup?.postgres?.length);
+      });
+      const out = await runOp(d, { server, mode: 'verify', file: copy.file, dir: copy.dir ?? undefined, roles, procedure: id });
       if (out.state === 'unknown') {
         finishProcedure(d.db, id, 'unknown', `исход неизвестен: ${out.detail}`);
         return notify(false, out.detail, true);
       }
-      const ok = out.state === 'ok';
-      const detail = ok ? JSON.stringify(out.result.checks ?? []) : (out.result.error ?? out.result.checks?.filter((c) => !c.ok).map((c) => `${c.name}: ${c.error}`).join('; ') ?? 'проверка не прошла');
+      const ok = out.state === 'ok' && !gone.length;
+      const failure = out.state === 'ok' ? '' : (out.result.error ?? out.result.checks?.filter((c) => !c.ok).map((c) => `${c.name}: ${c.error}`).join('; ') ?? 'проверка не прошла');
+      const detail = ok ? JSON.stringify(out.result.checks ?? []) : [gone.length ? `не проверены роли ${gone.join(', ')}: сняты с сервера после копии` : '', failure].filter(Boolean).join('; ');
       d.db.prepare('UPDATE backups SET verified_at = ?, verify_ok = ?, verify_detail = ? WHERE id = ?').run(nowOf(d).toISOString(), ok ? 1 : 0, detail, copy.id);
       if (ok) finishProcedure(d.db, id, 'succeeded');
       else finishProcedure(d.db, id, 'failed', detail);
@@ -79,9 +90,23 @@ export function startVerifyScheduler(d: OpsDeps & { tickMs?: number }): { stop()
   return { stop: () => clearInterval(timer) };
 }
 
-export interface BackupWarning { code: 'no_key' | 'no_telegram' | 'single_external' | 'no_external' | 'not_verified' | 'adopted_no_data'; server?: string; message: string }
+export interface BackupWarning { code: 'no_key' | 'no_telegram' | 'single_external' | 'no_external' | 'not_verified' | 'adopted_no_data' | 'stale'; server?: string; message: string }
 
-/** Предупреждения для Обзора: ключ, единственная внешняя копия, давняя проверка. */
+/** Запас на само выполнение копии, прежде чем запуск по расписанию считается пропущенным. */
+const RUN_GRACE_MS = 2 * 3_600_000;
+
+/** Пропущены два запуска расписания подряд после `since` (один пропуск бывает и от перезапуска контроллера). */
+function missedTwice(schedule: string, since: Date, now: Date): boolean {
+  try {
+    const first = nextRun(schedule, since);
+    const second = first && nextRun(schedule, first);
+    return !!second && now.getTime() - second.getTime() > RUN_GRACE_MS;
+  } catch {
+    return false; // неверное расписание показывает проверка черновика
+  }
+}
+
+/** Предупреждения для Обзора: ключ, единственная внешняя копия, копий давно нет, давняя проверка. */
 export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?: () => Date }): BackupWarning[] {
   const servers = backupServers(d);
   const now = nowOf(d);
@@ -94,7 +119,18 @@ export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?:
   if (!servers.length) return w;
   const tg = (applied?.backups?.telegram ?? true) && !!getSetting(d.db, 'telegram.chat_id'); // без чата копии в Telegram не уходят
   if (tg) w.push({ code: 'single_external', message: 'Внешняя копия только одна (Telegram), а он хранение не гарантирует. SFTP и S3 появятся в следующей версии.' });
+  const schedule = applied?.backups?.schedule ?? DEFAULT_SCHEDULE;
   for (const server of servers) {
+    for (const scope of backupScopes(d, server)) {
+      const what = scope === 'controller' ? 'контроллера' : `сервера ${server}`;
+      const copy = d.db.prepare('SELECT MAX(created_at) AS t FROM backups WHERE server = ? AND scope = ? AND deleted_at IS NULL').get(server, scope) as { t: string | null };
+      // копий нет: отсчёт от первой попытки (отказы тоже пишутся в журнал, без scope), новый сервер попыток ещё не имеет
+      const tried = copy.t ? null : (d.db.prepare("SELECT MIN(started_at) AS t FROM procedures WHERE kind = 'backup.run' AND json_extract(details, '$.server') = ? AND COALESCE(json_extract(details, '$.scope'), ?) = ?").get(server, scope, scope) as { t: string | null }).t;
+      const since = copy.t ? new Date(copy.t) : tried ? new Date(Date.parse(tried) - 60_000) : null;
+      if (since && missedTwice(schedule, since, now)) {
+        w.push({ code: 'stale', server, message: `${copy.t ? `Свежей копии ${what} нет: последняя от ${copy.t.slice(0, 10)}` : `У ${what} нет ни одной копии`}, два запуска по расписанию подряд пропущены. Причина в Журнале.` });
+      }
+    }
     const last = d.db.prepare("SELECT * FROM backups WHERE server = ? AND scope = 'service' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1").get(server) as (Copy & { telegram_status: string | null }) | undefined;
     if (!last) continue;
     if (tg && last.telegram_status === 'failed') w.push({ code: 'no_external', server, message: `Последняя копия сервера ${server} не ушла в Telegram: она только на сервере.` });

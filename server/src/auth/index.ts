@@ -179,7 +179,12 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   app.addHook('onRequest', async (request, reply) => {
     const route = routeOf(request);
     if (!isApi(request) || PUBLIC_ROUTES.has(route) || TOKEN_ROUTES.has(route) || SETUP_ROUTES.has(route)) return;
-    const session = await authenticate(request);
+    let session: Session | null;
+    try {
+      session = await authenticate(request);
+    } catch (e) {
+      return komodoFailure(request, reply, e); // не 401: сессия жива, проверить её пока нечем
+    }
     if (!session) return reply.code(401).send({ error: 'unauthorized' });
     request.session = session;
   });
@@ -188,7 +193,7 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
     if (e instanceof KomodoError && e.status === 429) {
       return reply.code(429).send({ error: 'komodo_rate_limited', message: 'Komodo временно ограничил вход' });
     }
-    request.log.error({ err: e instanceof Error ? e.message : String(e) }, 'login: Komodo недоступен или отклонил запрос');
+    request.log.error({ err: e instanceof Error ? e.message : String(e) }, 'вход: Komodo недоступен или отклонил запрос');
     return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo недоступен или отклонил запрос' });
   };
 
@@ -291,8 +296,12 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   });
 
   app.get('/api/auth/me', async (request, reply) => {
-    const s = await authenticate(request);
-    return s ? { username: s.username } : reply.code(401).send({ error: 'unauthorized' });
+    try {
+      const s = await authenticate(request);
+      return s ? { username: s.username } : reply.code(401).send({ error: 'unauthorized' });
+    } catch (e) {
+      return komodoFailure(request, reply, e);
+    }
   });
   return handle;
 }

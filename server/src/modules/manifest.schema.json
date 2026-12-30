@@ -283,7 +283,6 @@
     "requires": { "$ref": "#/definitions/requires" },
     "provides": { "$ref": "#/definitions/provides" },
     "config_schema": { "$ref": "#/definitions/relPath", "description": "JSON Schema параметров; из неё строятся формы" },
-    "checks": { "$ref": "#/definitions/relPath", "description": "Файл проверок Gatus (только endpoints)" },
     "detect": {
       "type": "object",
       "additionalProperties": false,

@@ -71,7 +71,7 @@ describe('POST /api/servers', () => {
     expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeLessThan(command.indexOf('setup-periphery.py'));
     expect(expiresAt).toBeGreaterThan(Date.now());
     expect(api.createOnboardingKey.mock.calls[0][0].name).toBe('orbit-n1');
-    const journal = JSON.stringify(listJournal(db));
+    const journal = JSON.stringify([listJournal(db), db.prepare('SELECT * FROM procedures').all()]);
     expect(journal).not.toContain(SECRET);
     expect(journal).toContain('PUB1');
   });

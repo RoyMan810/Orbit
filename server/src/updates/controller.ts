@@ -14,7 +14,7 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import { BackupError } from '../backup/job.ts';
-import { appliedTopology, type BackupDeps } from '../backup/run.ts';
+import { anyBusy, appliedTopology, type BackupDeps } from '../backup/run.ts';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -25,13 +25,13 @@ import type { KomodoClient } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
-import { applyLock } from '../apply/apply.ts';
-import { anyUpdating, DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
+import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, komodoDigests, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
+import { changing } from '../busy.ts';
+import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
 import { compareSemver, fetchDigest, isOlder } from './versions.ts';
 import { keysFingerprint, ORBIT_VERSION, readRelease, signedSums, UnsignedRelease, verifySums, type ReleaseDeps } from './orbit-release.ts';
-import { msg, pullLines, shellQuote as q } from '../util.ts';
+import { msg, pullLines, shellQuote as q, stripV } from '../util.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
 export const HOST_UPGRADE_DIR = '/opt/orbit/orbit/data/upgrade';
@@ -69,7 +69,6 @@ const IMAGE_SCRIPT = '/app/server/src/updates/controller-upgrade.sh';
 const RUNNING_PROBE = `C=$(docker ps -q --filter label=com.docker.compose.project=orbit --filter label=com.docker.compose.service=orbit | head -n1); docker inspect -f 'ORBIT_RUNNING={{.Config.Image}} {{.Image}}' "$C"`;
 const SCRIPT = resolve(import.meta.dirname, 'controller-upgrade.sh');
 const STALE_RUNNING_MS = 60 * 60_000;
-const stripV = (t: string) => t.replace(/^v/, '');
 
 export class ControllerRefusal extends Error {
   code: string;
@@ -507,7 +506,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
     const c = loadControllerCompat().sources.komodo.images;
     let core: string, periphery: string;
     try {
-      [core, periphery] = await Promise.all([fetchDigest(d.fetch ?? fetch, c.core, tag), fetchDigest(d.fetch ?? fetch, c.periphery, tag)]);
+      const release = komodoDigests(tag);
+      [core, periphery] = await Promise.all([release?.core ?? fetchDigest(d.fetch ?? fetch, c.core, tag), release?.periphery ?? fetchDigest(d.fetch ?? fetch, c.periphery, tag)]);
     } catch (e) {
       throw new ControllerRefusal('digest_unknown', `Digest образов Komodo ${tag} не получен: ${msg(e)}`);
     }
@@ -527,6 +527,12 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
 }
 
 // ---------------------------------------------------------------- запуск
+/** Перезапуск Core или агентов оборвал бы идущие выкатки, восстановление и бэкапы. */
+function refuseChanging(db: Db): void {
+  const why = changing(db) ?? (anyBusy() ? 'бэкап или другая операция с копиями' : null);
+  if (why) throw new ControllerRefusal('busy', `Идёт ${why}: обновление можно начать после.`);
+}
+
 /**
  * Окно обслуживания и копия контроллера, затем скрипт на хосте. Возвращает id процедуры сразу; дальше идёт фоном, итог пишет finalizeUpgrade
  * (после перезапуска Orbit или по таймеру). Без успешной копии юнит не запускается.
@@ -534,8 +540,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
 export function startControllerUpdate(d: ControllerDeps, plan: ControllerPlan, author: string): { id: number; done: Promise<void> } {
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Обновление контроллера уже идёт.');
   if (loading) throw new ControllerRefusal('busy', 'Идёт загрузка образа Orbit: обновление после неё.');
-  // перезапуск Core оборвал бы идущие выкатки
-  if (applyLock.running || anyUpdating() || serversRunning) throw new ControllerRefusal('busy', 'Идёт применение или обновление модуля либо серверов: контроллер обновляется после него.');
+  refuseChanging(d.db);
   starting = true;
   const id = startProcedure(d.db, 'controller.update', author, { plan: { komodo: plan.komodo, orbit: plan.orbit?.to ?? null }, stage: 'backup' });
   const stage = (s: string) => d.db.prepare("UPDATE procedures SET details = json_set(details, '$.stage', ?) WHERE id = ?").run(s, id);
@@ -682,8 +687,7 @@ async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion:
   setPending(db, null);
   if (p.window_id) db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(p.window_id);
   const done = steps.some((s) => s.step === 'komodo' && s.ok);
-  if (state === 'ok' && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag);
-  else if (state !== 'ok' && done && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag); // Komodo обновлён, сбой позже (Orbit)
+  if ((state === 'ok' || done) && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag); // Komodo мог быть обновлён, сбой позже (Orbit)
   db.prepare('UPDATE procedures SET details = json_set(details, \'$.steps\', json(?), \'$.stage\', \'done\') WHERE id = ?').run(JSON.stringify(steps), p.procedure_id);
   finishProcedure(db, p.procedure_id, state === 'ok' ? 'succeeded' : state, error ?? undefined, true);
   addRevision(db, 'controller-upgrade', state === 'ok' ? 'Контроллер обновлён' : 'Обновление контроллера не удалось', { state, error, steps });
@@ -706,10 +710,11 @@ export function startUpgradeWatcher(db: Db, config: Pick<Config, 'dataDir'>, log
 // ---------------------------------------------------------------- periphery серверов
 export interface ServerOutcome { server: string; state: 'updated' | 'current' | 'skipped' | 'failed' | 'unknown'; detail?: string }
 let serversRunning = false;
+export const serversUpdating = () => serversRunning;
 
-/** Официальный скрипт установки periphery нужной версии (не проверено). */
+/** Официальный скрипт установки periphery нужной версии (не проверено). Не конвейер: иначе сбой curl даёт код 0, и ошибка видна лишь по таймауту. */
 export const peripheryCommand = (tag: string) =>
-  `S=; [ "$(id -u)" = 0 ] || S=sudo; curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py | $S python3 - --version v${tag}`;
+  `S=; [ "$(id -u)" = 0 ] || S=sudo; P=$(curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py) && [ -n "$P" ] && printf '%s\\n' "$P" | $S python3 - --version v${tag}`;
 
 /**
  * Серверы по одному: скрипт `setup-periphery.py --version` через терминал Komodo. Скрипт перезапускает periphery, терминал при этом закрывается:
@@ -718,7 +723,7 @@ export const peripheryCommand = (tag: string) =>
  */
 export async function updateServers(d: ControllerDeps, author: string): Promise<{ id: number; done: Promise<ServerOutcome[]> }> {
   if (serversRunning) throw new ControllerRefusal('busy', 'Обновление серверов уже идёт.');
-  if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Идёт обновление контроллера: серверы обновляются после него.');
+  refuseChanging(d.db);
   const t = appliedTopology(d.db);
   if (!t) throw new ControllerRefusal('not_applied', 'Топология ещё не применена.');
   serversRunning = true; // до первого await: два запроса подряд не пройдут оба

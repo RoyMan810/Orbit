@@ -17,14 +17,14 @@ import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
 import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
-import { isUnknownOutcome, KomodoError, UpdateFailedError, whenConnected, type StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, UpdateFailedError, whenConnected, missingVariable, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import { effectiveVersions } from '../updates/pins.ts';
 import { maskDeadman } from '../topology/secrets.ts';
-import type { Topology } from '../topology/types.ts';
+import { writeDraft, type Topology } from '../topology/types.ts';
 import { msg, pullLines, shellQuote as q } from '../util.ts';
 
 export type ApplyEvent =
@@ -94,9 +94,6 @@ export function reloadCommand(d: { run_directory: string; project_name: string; 
   return `cd ${q(d.run_directory)} && docker compose -p ${q(d.project_name)} exec -T ${q(d.service!)} sh -c ${q(d.command!)}`;
 }
 
-/** Отсутствующая Variable отвечает 500 с этим текстом; прочие ошибки Komodo не значат «нет». */
-const missingVariable = (e: unknown) => e instanceof KomodoError && e.body.includes('no variable found');
-
 /**
  * Секреты роли для хука: только объявленные в stack.secrets и hook_secrets; значения по getVariable от имени администратора.
  * background: значения из файла роли, только update_secrets. Значение-маска Komodo хуку не отдаётся никогда.
@@ -149,9 +146,7 @@ export function readOrbitStacks(db: Db): string[] {
 }
 
 function writeOrbitStacks(db: Db, author: string, names: string[]): void {
-  db.prepare(
-    'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-  ).run('orbit_stacks', JSON.stringify([...new Set(names)].sort()), author, new Date().toISOString());
+  writeDraft(db, 'orbit_stacks', [...new Set(names)].sort(), author);
 }
 
 /** Последние результаты health по стеку для плана. */
@@ -160,12 +155,12 @@ export function readHealth(db: Db): Record<string, { status: string; message: st
   return Object.fromEntries(rows.map((r) => [r.stack, { status: r.status, message: r.message }]));
 }
 
-/** Стеки, у которых запись файлов, запуск или перезагрузка начались, но успешно не закончились. */
+/** Стеки, у которых изменение конфигурации, запись файлов, запуск или перезагрузка начались, но успешно не закончились. */
 export function readUnfinished(db: Db): string[] {
   return (db.prepare('SELECT stack FROM unfinished_stacks').all() as { stack: string }[]).map((r) => r.stack);
 }
 
-const PUTS_IN_WORK = new Set(['file.write', 'stack.deploy', 'reload']);
+const PUTS_IN_WORK = new Set(['stack.update', 'file.write', 'stack.deploy', 'reload']);
 
 function writeHealth(db: Db, stack: string, status: 'ok' | 'degraded' | 'fail' | 'unknown', message?: string): void {
   db.prepare(
@@ -438,7 +433,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         await applyAlerter(s, client);
         return;
       case 'stack.remove':
-        await wait(await client.destroyStack(s.stack));
+        // сервер удалён из Komodo: стек отвязан, останавливать нечего, а destroy Core отклоняет
+        if ((await client.getStack(s.stack)).config.server_id !== '') await wait(await client.destroyStack(s.stack));
         await client.deleteStack(s.stack);
         return;
       case 'hook': {
@@ -585,6 +581,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
 
   // стеки, у которых повтор wire отказал: успешный health выдал бы несвязанную роль за «ok»
   const wireFailed = new Set<string>();
+  /** Последний шаг, менявший стек, выполнен: пометка о незавершённом больше не нужна. */
+  const settle = (i: number, s: Step) => {
+    if (PUTS_IN_WORK.has(s.kind) && !plan.steps.slice(i + 1).some((x) => x.stack === s.stack && PUTS_IN_WORK.has(x.kind))) db.prepare('DELETE FROM unfinished_stacks WHERE stack = ?').run(s.stack);
+  };
   for (const [i, s] of plan.steps.entries()) {
     emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
     if (isHealth(s) && wireFailed.has(s.stack)) {
@@ -599,7 +599,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       // только принудительный деплой перезапускает контейнер с новым значением Variable; обычный деплой пометку regrant не снимает
       if (s.kind === 'stack.deploy' && s.data?.force) deployedOk.add(s.stack);
       track(s);
-      if (PUTS_IN_WORK.has(s.kind) && !plan.steps.slice(i + 1).some((x) => x.stack === s.stack && PUTS_IN_WORK.has(x.kind))) db.prepare('DELETE FROM unfinished_stacks WHERE stack = ?').run(s.stack);
+      settle(i, s);
       if (isHealth(s)) writeHealth(db, s.stack, note ? 'degraded' : 'ok', note ? scrub(String(note)) : undefined);
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
     } catch (e) {
@@ -612,6 +612,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           // шаг сервера, который сейчас недоступен, в свежем плане отфильтрован: это не «применено»
           if (!fresh.steps.some((x) => x.id === s.id) && !fresh.skipped_servers?.includes(s.server)) {
             track(s);
+            settle(i, s);
             if (s.kind === 'file.write') written.push(writtenOf(s)); // подтверждено сверкой: откат должен знать и об этой записи
             emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
             continue;
@@ -688,9 +689,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     const [was, now] = maskDeadman(d.applied, next);
     const before = was ? JSON.stringify(was, null, 2) : '';
     const after = JSON.stringify(now, null, 2);
-    db.prepare(
-      'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-    ).run('applied', JSON.stringify(next), d.author, new Date().toISOString());
+    writeDraft(db, 'applied', next, d.author);
     addRevision(db, d.author, `Применено: шагов ${plan.steps.length}${softFail ? `; проверка не пройдена: ${error}` : ''}`, { topology: scrub(unifiedDiff(before, after, 'применено', 'черновик')), steps: plan.steps.map((s) => s.id) }, { topology: next, versions: effectiveVersions(db, registry) });
   }
   // каталог проверок меняется только вместе с файлами Gatus: после полного успеха процедуры
@@ -702,7 +701,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     } catch (e) {
       // применение выполнено, но фоновые проверки без секретов будут пропускаться: статус failed с понятной причиной
       softFail = true;
-      error = scrub(`Секреты ролей для фоновых проверок не записаны: ${msg(e)}`);
+      const line = scrub(`Секреты ролей для фоновых проверок не записаны: ${msg(e)}`);
+      error = error ? `${error}; ${line}` : line;
     }
   }
   if (softFail && status === 'succeeded') status = 'failed';

@@ -202,6 +202,17 @@ describe('агент переподключается к Core', () => {
   });
 });
 
+describe('сервер удалён из Komodo', () => {
+  it('стек отвязан: удаляется без остановки, Core отклонил бы destroy', async () => {
+    const step: Step = { id: 'x:stack.remove', server: 'main', stack: 'x', kind: 'stack.remove', summary: 'remove', restarts: [], dangerous: true };
+    const { k, run } = setup([step], {});
+    k.stacks.get('x')!.config.server_id = '';
+    k.api.destroyStack.mockRejectedValue(new KomodoError('/execute', 400, 'Must attach either swarm or server'));
+    expect(await run()).toBe('succeeded');
+    expect(k.stacks.has('x')).toBe(false);
+  });
+});
+
 describe('агент не ответил Core вовремя', () => {
   const step: Step = { id: 'x:stack.deploy', server: 'main', stack: 'x', kind: 'stack.deploy', summary: 'deploy', restarts: [], dangerous: false };
   const late = () => new UpdateFailedError({ success: false, logs: [{ stage: 'Task Error', stderr: 'ERROR: Timed out waiting for message.' }] } as never);

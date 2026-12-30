@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -144,6 +145,27 @@ describe('шаг firewall.apply в плане', () => {
     t.firewall.admin_allow_from = [];
     expect(why(plan({ main: info({ state: inactive }) }, t))).toMatch(/не заданы источники SSH/);
   });
+  it('чужой запрет раньше разрешения SSH: шага нет, правило названо', () => {
+    const p = (raws: string[], over: Partial<FirewallInfo> = {}, t = topo()) => plan({ main: info({ state: { ...enabled, rules: raws.map(parseRule) }, ...over }) }, t);
+    for (const raw of ['ufw deny 22/tcp', 'ufw reject 22', 'ufw deny 20:30/tcp', 'ufw deny from 198.51.100.0/24 to any port 22 proto tcp']) {
+      expect(fwStep(p([raw])), raw).toBeUndefined();
+      expect(p([raw]).warnings!.join(), raw).toContain(raw);
+    }
+    // запрет не мешает: другой адрес или порт, стоит после разрешения, удаляется этим же шагом
+    const own = "ufw allow from 198.51.100.7 to any port 22 proto tcp comment 'orbit:ssh'";
+    const web: RuleLine = { port: 443, proto: 'tcp', from: null, tag: 'ingress' };
+    for (const raws of [['ufw deny from 192.0.2.9 to any port 22 proto tcp'], ['ufw deny 22/udp'], ['ufw deny 23/tcp'], [own, 'ufw deny 22/tcp']]) expect(fwStep(p(raws, { desired: [ssh, web] })), raws.join()).toBeDefined();
+    expect(fwStep(p(['ufw deny 22/tcp'], {}, topo(true, { delete_foreign: ['ufw deny 22/tcp'] })))).toBeDefined();
+    // тот же ключ: ufw заменит действие на месте
+    const any = topo();
+    any.firewall.admin_allow_from = ['0.0.0.0/0'];
+    expect(fwStep(p(['ufw deny 22/tcp'], { desired: [{ ...ssh, from: null }] }, any))).toBeDefined();
+  });
+  it('ufw limit, который станет allow, назван в предупреждении', () => {
+    const p = plan({ main: info({ state: { ...enabled, rules: [parseRule('ufw limit from 198.51.100.7 to any port 22 proto tcp')] } }) });
+    expect(fwStep(p)).toBeDefined();
+    expect(p.warnings!.join()).toMatch(/ufw limit from 198\.51\.100\.7.*ограничение частоты/);
+  });
   it('источник 0.0.0.0/0: правило для всех, confirm ждёт форму без from', () => {
     const t = topo();
     t.firewall.admin_allow_from = ['0.0.0.0/0'];
@@ -196,8 +218,16 @@ describe('обёртка хоста', () => {
   it('nsenter только на контроллере', () => {
     expect(hostCommand('echo 1', true)).toContain('--entrypoint nsenter');
     expect(hostCommand('echo 1', true)).toContain(Buffer.from('echo 1').toString('base64'));
-    expect(hostCommand('echo 1', false)).toBe(`bash -c "$(echo ${Buffer.from('echo 1').toString('base64')} | base64 -d)"`);
-    expect(hostCommand('echo 1', true)).toContain(`sh -c 'bash -c "$(base64 -d)"'`);
+  });
+  // значения секретов есть в тексте скрипта, а аргументы процессов видны всем пользователям сервера
+  it.skipIf(spawnSync('bash', ['-c', '[ -r /proc/$$/cmdline ]']).status !== 0).each([false, true])('текст скрипта не виден в списке процессов, stdin его не съедает (контроллер: %s)', (controller) => {
+    const script = 'TOKEN=orbit-secret-value\nread -r x\ntr "\\0" " " < /proc/$$/cmdline\ntr "\\0" " " < /proc/$PPID/cmdline\necho "конец"\nexit 7';
+    const docker = 'docker() { if [ "$1" = inspect ]; then echo img; return; fi; while [ "$1" != -- ]; do shift; done; shift; "$@"; }\n';
+    const r = spawnSync('bash', ['-s'], { input: `${docker}${hostCommand(script, controller)}\n`, encoding: 'utf8' });
+    expect(r.stdout).toContain('bash');
+    expect(r.stdout).toContain('конец');
+    expect(r.stdout).not.toContain('orbit-secret-value');
+    expect(r.status).toBe(7);
   });
 });
 
@@ -322,6 +352,12 @@ describe('проверка снаружи', () => {
       state: state({ docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'a', port: 8082, proto: 'tcp', host_ip: '0.0.0.0' }, { container: 'a', port: 443, proto: 'tcp', host_ip: '::' }, { container: 'b', port: 9000, proto: 'tcp', host_ip: '127.0.0.1' }] } }),
     });
     expect(expectations(f, '203.0.113.12', '10.0.0.9').map((x) => `${x.port}/${x.proto}:${x.expect}`)).toEqual(['443/tcp:open', '2222/tcp:closed', '8082/tcp:closed']);
+    // порт Docker на одном адресе: снаружи проверяется, только если это адрес самого сервера
+    const one = info({ desired: [], state: state({ docker: { backend: 'iptables', ip_forward: true, published: [{ container: 'db', port: 5432, proto: 'tcp', host_ip: '203.0.113.12' }, { container: 'db', port: 5433, proto: 'tcp', host_ip: '10.0.0.5' }] } }) });
+    expect(expectations(one, '203.0.113.12', null).map((x) => x.port)).toEqual([5432]);
+    // контейнер на частном адресе не отменяет службу, которую правило UFW открывает всем на том же порту
+    const both = info({ desired: [{ port: 5433, proto: 'tcp', from: null, tag: 'x' }], close: [{ port: 5433, proto: 'tcp', allow_from: [] }], state: one.state });
+    expect(expectations(both, '203.0.113.12', null).find((x) => x.port === 5433)?.expect).toBe('open');
     // чужой nginx в контейнере: вход сайтов открыт намеренно
     const own = info({ desired: [], state: state({ docker: { backend: 'iptables', ip_forward: true, published: [443, 8443].map((port) => ({ container: 'nginx', port, proto: 'tcp' as const, host_ip: '0.0.0.0' })) } }) });
     expect(expectations(own, '203.0.113.12', null).map((x) => x.port)).toEqual([8443]);

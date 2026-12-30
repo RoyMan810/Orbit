@@ -1,12 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Button, Checkbox, TextInput } from '@mantine/core';
 import { api, saveFile, useAction } from './api.ts';
 import { openGitImport } from './Import.tsx';
-import { pollDelay, extraWarnings, reloadOnError, when, type ExportView, type HostKey } from './lib.ts';
-import { Link, useDirty } from './nav.tsx';
+import { pollDelay, extraWarnings, reloadOnError, when, type ExportStatus, type ExportView, type HostKey } from './lib.ts';
+import { LinkButton, useDirty } from './nav.tsx';
 import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { CopyBlock, Facts, Hint, Ic, Loading, LoadError, Notice, Row, Section, Status } from './ui/ui.tsx';
+import c from './Export.module.css';
 
 const t = text.export;
 const fp = (k: HostKey) => `${k.type} ${k.fingerprint}`;
+/** Что ещё не отправлено или ждёт, никогда не выглядит как «ок». */
+const KIND: Record<ExportStatus, 'ok' | 'fail' | 'warn' | 'info' | 'unknown'> = {
+  off: 'info', no_key: 'warn', no_host_key: 'warn', not_confirmed: 'warn', hold: 'warn', occupied: 'warn', public: 'fail', error: 'fail', unknown: 'unknown', waiting_apply: 'info', pending: 'info', ok: 'ok',
+};
+type Place = 'state' | 'repo' | 'key' | 'host' | 'file';
 
 /** Раздел «Экспорт в Git»: в «Настройках» и на шаге мастера. */
 export function ExportSettings({ onKeyChange }: { onKeyChange?: () => void }) {
@@ -14,7 +23,8 @@ export function ExportSettings({ onKeyChange }: { onKeyChange?: () => void }) {
   const [address, setAddress] = useState('');
   const [branch, setBranch] = useState('');
   const [confirmed, setConfirmed] = useState(false);
-  const [copied, setCopied] = useState<string | null>(null);
+  // ход и итог действия показываются в том блоке, где его начали: раздел длинный
+  const [place, setPlace] = useState<Place>('state');
   const [exported, setExported] = useState<{ files: Record<string, string> } | null>(null);
   const { busy, message, run } = useAction();
   useDirty('export', view !== null && (address !== view.address || branch !== view.branch || confirmed !== view.private_confirmed));
@@ -28,7 +38,7 @@ export function ExportSettings({ onKeyChange }: { onKeyChange?: () => void }) {
   const reload = () => api<ExportView>('/api/export').then(setView);
   useEffect(() => void run(async () => fill(await api<ExportView>('/api/export'))), [run]);
   /** Любое действие: после отказа состояние перечитывается. */
-  const act = (fn: () => Promise<string | void>) => void run(() => reloadOnError(fn, reload));
+  const act = (at: Place, fn: () => Promise<string | void>) => { setPlace(at); void run(() => reloadOnError(fn, reload)); };
   const delay = pollDelay(view);
   useEffect(() => {
     if (delay === null) return;
@@ -38,26 +48,28 @@ export function ExportSettings({ onKeyChange }: { onKeyChange?: () => void }) {
 
   const save = (e: FormEvent) => {
     e.preventDefault();
-    act(async () => {
+    act('repo', async () => {
       fill(await api<ExportView>('/api/export', 'PUT', { address, branch, private_confirmed: confirmed }));
       return t.saved;
     });
   };
-  const disable = () => window.confirm(t.disableConfirm) && act(async () => fill(await api<ExportView>('/api/export', 'DELETE')));
-  const createKey = (replace: boolean) => (!replace || window.confirm(t.keyReplaceConfirm)) && act(async () => {
-    setCopied(null);
-    await api('/api/export/key', 'POST', { replace });
-    onKeyChange?.();
-    await reload();
-  });
-  const fetchHost = () => act(async () => {
+  const disable = async () => { if (await ask(t.disableAsk)) act('repo', async () => fill(await api<ExportView>('/api/export', 'DELETE'))); };
+  const createKey = async (replace: boolean) => {
+    if (replace && !(await ask({ ...t.keyReplaceAsk, danger: true }))) return;
+    act('key', async () => {
+      await api('/api/export/key', 'POST', { replace });
+      onKeyChange?.();
+      await reload();
+    });
+  };
+  const fetchHost = () => act('host', async () => {
     await api('/api/export/host-key', 'POST');
     await reload();
   });
-  const confirmHost = (pending: HostKey) => {
+  const confirmHost = async (pending: HostKey) => {
     // смена уже подтверждённого ключа сервера сверяется второй раз
-    if (view?.host_key && !window.confirm(t.hostChanged(fp(view.host_key), fp(pending)))) return;
-    act(async () => {
+    if (view?.host_key && !(await ask({ ...t.hostChangedAsk, danger: true, what: <><Facts items={[[t.hostWas, <code key="was">{fp(view.host_key)}</code>], [t.hostNow, <code key="now">{fp(pending)}</code>]]} />{t.hostChanged}</> }))) return;
+    act('host', async () => {
       setView(await api<ExportView>('/api/export/host-key/confirm', 'POST', { fingerprint: pending.fingerprint }));
       // сразу обращаемся к репозиторию: без этого приватность и занятость неизвестны
       return runCheck();
@@ -70,97 +82,93 @@ export function ExportSettings({ onKeyChange }: { onKeyChange?: () => void }) {
     const known: Record<string, string> = t.status;
     throw new Error(`${t.checkFailed}: ${known[r.error ?? ''] ?? r.error ?? ''}`);
   };
-  const check = () => act(runCheck);
-  const send = () => act(async () => setView(await api<ExportView>('/api/export/send', 'POST')));
-  const replaceRemote = () => window.confirm(t.replaceConfirm) && act(async () => {
-    await api('/api/export/occupied', 'POST', { action: 'replace' });
-    setView(await api<ExportView>('/api/export/send', 'POST'));
-  });
-  const importDone = () => window.confirm(t.importDoneConfirm) && act(async () => setView(await api<ExportView>('/api/export/import-done', 'POST')));
-  const download = () => act(async () => {
+  const check = () => act('state', runCheck);
+  const send = () => act('state', async () => setView(await api<ExportView>('/api/export/send', 'POST')));
+  const replaceRemote = async () => {
+    if (!(await ask({ ...t.replaceAsk, danger: true }))) return;
+    act('state', async () => {
+      await api('/api/export/occupied', 'POST', { action: 'replace' });
+      setView(await api<ExportView>('/api/export/send', 'POST'));
+    });
+  };
+  const importDone = async () => { if (await ask({ ...t.importDoneAsk, danger: true })) act('state', async () => setView(await api<ExportView>('/api/export/import-done', 'POST'))); };
+  const download = () => act('file', async () => {
     const data = await api<{ files: Record<string, string> }>('/api/export/download');
     saveFile('orbit-export.json', JSON.stringify(data));
     setExported(data);
   });
-  const copy = (key: string) => void navigator.clipboard.writeText(key).then(() => setCopied(t.copied), () => setCopied(t.copyFailed));
 
   const pending = view?.host_key_pending;
-  const bad = view && !['ok', 'pending', 'waiting_apply', 'off'].includes(view.status);
+  const feedback = (at: Place) => place === at && (busy ? <Loading>{t.working}</Loading> : message && <Notice kind={message.error ? 'fail' : 'ok'}>{message.text}</Notice>);
   return (
-    <section id="export-git" tabIndex={-1}>
-      <h3>{t.title}</h3>
-      <p>{t.intro}</p>
-      {message && <p role={message.error ? 'alert' : 'status'}>{message.text}</p>}
-      {busy && <p role="status">{t.working}</p>}
-      {view && (
-        <>
-          <form onSubmit={save}>
-            <p>
-              {/* подтверждение приватности относится к конкретному репозиторию */}
-              <label>{t.address} <input value={address} size={50} required placeholder="git@github.com:owner/repo.git" onChange={(e) => { setAddress(e.target.value); setConfirmed(e.target.value === view.address && view.private_confirmed); }} /></label>{' '}
-              <label>{t.branch} <input value={branch} size={12} placeholder="main" onChange={(e) => setBranch(e.target.value)} /></label>
-              <br /><small>{t.addressHint}</small>
-            </p>
-            <p><label><input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} /> {t.private}</label></p>
-            <p>
-              <button type="submit" disabled={busy || !address.trim()}>{t.save}</button>{' '}
-              {view.address && <button type="button" disabled={busy} onClick={disable}>{t.disable}</button>}
-            </p>
-          </form>
-
-          <h4>{t.key}</h4>
-          {view.public_key ? (
-            <>
-              <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{view.public_key}</pre>
-              <p><small>{t.keyHint}</small></p>
-              <p>
-                <button disabled={busy} onClick={() => copy(view.public_key!)}>{t.copy}</button>{' '}
-                <button disabled={busy} onClick={() => createKey(true)}>{t.keyReplace}</button> <span role="status">{copied}</span>
-              </p>
-            </>
-          ) : (
-            <p>{t.keyNone} <button disabled={busy} onClick={() => createKey(false)}>{t.keyCreate}</button></p>
-          )}
-
-          {view.address && (
-            <>
-              <h4>{t.host}</h4>
-              <p>{view.host_key ? <>{t.hostConfirmed}: <code>{fp(view.host_key)}</code></> : t.hostNone} <button disabled={busy} onClick={fetchHost}>{t.hostFetch}</button></p>
-              {pending && (
-                <p>
-                  {t.hostFetched}: <code>{fp(pending)}</code>.{' '}
-                  {pending.fingerprint === view.host_key?.fingerprint ? t.hostSame : <>{t.hostCompare} <button disabled={busy} onClick={() => confirmHost(pending)}>{t.hostConfirm}</button></>}
-                </p>
+    <div id="export-git" tabIndex={-1} className={c.root}>
+      <Section title={t.title} hint={t.intro}>
+        {!view ? (message ? <LoadError onRetry={() => void run(async () => fill(await api<ExportView>('/api/export')))}>{message.text}</LoadError> : <Loading />) : (
+          <>
+            <Notice kind={KIND[view.status]} title={t.status[view.status]}
+              action={view.address && <><Button disabled={busy} leftSection={<Ic name="check" />} onClick={check}>{t.check}</Button><Button disabled={busy} leftSection={<Ic name="upload" />} onClick={send}>{t.send}</Button></>}>
+              {view.address && (
+                <>
+                  {view.error && <p>{view.error}</p>}
+                  {view.failing_since && <p>{t.failing(when(view.failing_since))}{view.next_retry_at && ` ${t.retry(when(view.next_retry_at))}`}</p>}
+                  <p>{view.sent ? t.sent(view.sent.revision, view.sent.commit.slice(0, 10), when(view.sent.at)) : t.notSent} {t.revision(view.revision)}</p>
+                </>
               )}
+            </Notice>
+            {view.address && view.visibility === null && <Notice kind="unknown">{t.unchecked}</Notice>}
+            {view.address && extraWarnings(view).length > 0 && <Notice kind="warn" title={text.warning}><ul>{extraWarnings(view).map((w) => <li key={w.code}>{w.message}</li>)}</ul></Notice>}
+            {view.address && view.status === 'occupied' && (
+              <Row><Button leftSection={<Ic name="download" />} onClick={openGitImport}>{t.occupiedImport}</Button><Button variant="subtle" color="fail" disabled={busy} onClick={() => void replaceRemote()}>{t.occupiedReplace}</Button></Row>
+            )}
+            {view.address && view.hold && <Row><LinkButton href="/import">{t.toImport}</LinkButton><Button disabled={busy} onClick={() => void importDone()}>{t.importDone}</Button></Row>}
+            {feedback('state')}
 
-              <h4>{t.state}</h4>
-              <p role={bad ? 'alert' : 'status'}>{t.status[view.status]}</p>
-              {view.error && <p role="alert">{view.error}</p>}
-              {view.failing_since && <p>{t.failing(when(view.failing_since))}{view.next_retry_at && ` ${t.retry(when(view.next_retry_at))}`}</p>}
-              {view.visibility === null && <p>{t.unchecked}</p>}
-              {extraWarnings(view).length > 0 && <ul>{extraWarnings(view).map((w) => <li key={w.code}>{w.message}</li>)}</ul>}
-              <p>{view.sent ? t.sent(view.sent.revision, view.sent.commit.slice(0, 10), when(view.sent.at)) : t.notSent} {t.revision(view.revision)}</p>
-              {view.status === 'occupied' && (
-                <p><button onClick={openGitImport}>{t.occupiedImport}</button>{' '}<button disabled={busy} onClick={replaceRemote}>{t.occupiedReplace}</button></p>
+            <Section order={3} title={t.repo}>
+              <form onSubmit={save} className={c.form}>
+                <Row end>
+                  {/* подтверждение приватности относится к конкретному репозиторию */}
+                  <TextInput className={c.address} label={t.address} description={t.addressHint} value={address} required onChange={(e) => { setAddress(e.target.value); setConfirmed(e.target.value === view.address && view.private_confirmed); }} />
+                  <TextInput w={180} label={t.branch} description={t.branchHint} value={branch} onChange={(e) => setBranch(e.target.value)} />
+                </Row>
+                <Checkbox label={t.private} checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
+                <Row>
+                  <Button type="submit" variant="filled" disabled={busy || !address.trim()}>{t.save}</Button>
+                  {view.address && <Button variant="subtle" color="fail" disabled={busy} onClick={() => void disable()}>{t.disable}</Button>}
+                </Row>
+              </form>
+              {feedback('repo')}
+            </Section>
+
+            <Section order={3} title={t.key} hint={view.public_key ? t.keyHint : t.keyNone}>
+              {view.public_key && <CopyBlock key={view.public_key} value={view.public_key} />}
+              <Button disabled={busy} leftSection={<Ic name={view.public_key ? 'refresh' : 'add'} />} onClick={() => void createKey(!!view.public_key)}>{view.public_key ? t.keyReplace : t.keyCreate}</Button>
+              {feedback('key')}
+            </Section>
+
+            {view.address && (
+              <Section order={3} title={t.host} hint={t.hostHint}>
+                <div className={c.print}>{view.host_key ? <><Status kind="ok">{t.hostConfirmed}</Status><code>{fp(view.host_key)}</code></> : <Status kind="warn">{t.hostNone}</Status>}</div>
+                <Button disabled={busy} leftSection={<Ic name="download" />} onClick={fetchHost}>{t.hostFetch}</Button>
+                {pending && (pending.fingerprint === view.host_key?.fingerprint
+                  ? <Notice kind="info" title={<>{t.hostFetched}: <code>{fp(pending)}</code></>}>{t.hostSame}</Notice>
+                  : <Notice kind="warn" title={<>{t.hostFetched}: <code>{fp(pending)}</code></>} action={<Button disabled={busy} onClick={() => void confirmHost(pending)}>{t.hostConfirm}</Button>}>{t.hostCompare}</Notice>)}
+                {feedback('host')}
+              </Section>
+            )}
+
+            <Section order={3} title={t.file} hint={t.fileHint}>
+              <Row><Button disabled={busy} leftSection={<Ic name="download" />} onClick={download}>{t.download}</Button><LinkButton href="/import" leftSection={<Ic name="upload" />}>{text.import.open}</LinkButton></Row>
+              {feedback('file')}
+              {exported && (
+                <div>
+                  <Hint>{t.downloadHint}</Hint>
+                  <div className={c.files}>{Object.entries(exported.files).map(([path, content]) => <Button key={path} variant="subtle" leftSection={<Ic name="file" />} onClick={() => saveFile(path.split('/').pop()!, content)}>{path}</Button>)}</div>
+                </div>
               )}
-              {view.hold && <p><Link href="/import">{t.toImport}</Link>{' '}<button disabled={busy} onClick={importDone}>{t.importDone}</button></p>}
-              <p>
-                <button disabled={busy} onClick={check}>{t.check}</button>{' '}
-                <button disabled={busy} onClick={send}>{t.send}</button>
-              </p>
-            </>
-          )}
-
-          <p><button disabled={busy} onClick={download}>{t.download}</button></p>
-          {exported && (
-            <p>
-              <small>{t.downloadHint}</small><br />
-              {Object.entries(exported.files).map(([path, content]) => <span key={path}>{' '}<button onClick={() => saveFile(path.split('/').pop()!, content)}>{path}</button></span>)}
-            </p>
-          )}
-          <p><Link href="/import">{text.import.open}</Link></p>
-        </>
-      )}
-    </section>
+            </Section>
+          </>
+        )}
+      </Section>
+    </div>
   );
 }

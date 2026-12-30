@@ -1,5 +1,10 @@
 import { useState, type FormEvent } from 'react';
+import { Button, PasswordInput, TextInput, Title } from '@mantine/core';
 import { text } from './text.ts';
+import { Outside } from './ui/Shell.tsx';
+import { Hint, Notice, Stack } from './ui/ui.tsx';
+
+const t = text.login;
 
 // Вход в два шага: логин/пароль, затем код TOTP (без 2FA в Komodo вход не пускают).
 export function Login({ expired = false, onDone }: { expired?: boolean; onDone: () => void }) {
@@ -27,7 +32,7 @@ export function Login({ expired = false, onDone }: { expired?: boolean; onDone: 
       setStep('password');
       setPassword('');
       setCode('');
-      return setMessage('Код не принят или время вышло. Введите пароль заново и дождитесь следующего кода: один код дважды не принимается.');
+      return setMessage(t.restart);
     }
     if (status === 403 && typeof data.message === 'string') {
       // ожидающий вход уже израсходован: снова с пароля
@@ -36,27 +41,31 @@ export function Login({ expired = false, onDone }: { expired?: boolean; onDone: 
       return setMessage(data.message);
     }
     if (status === 429) {
-      return setMessage(typeof data.message === 'string' ? data.message : `Слишком много попыток, повторите через ${String(data.retryAfter)} с.`);
+      return setMessage(typeof data.message === 'string' ? data.message : t.tooMany(String(data.retryAfter)));
     }
-    setMessage(status === 0 ? text.offline : status === 401 ? 'Неверное имя или пароль.' : 'Не удалось войти, попробуйте позже.');
+    setMessage(status === 0 ? text.offline : status === 401 ? t.wrong : t.failed);
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)}>
-      <h2>Вход</h2>
-      {message ? <p role="alert">{message}</p> : expired && <p role="status">{text.loginAgain}</p>}
-      {step === 'password' ? (
-        <>
-          <p><input placeholder="Имя" autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} /></p>
-          <p><input type="password" placeholder="Пароль" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} /></p>
-        </>
-      ) : (
-        <>
-          <p><input placeholder="Код TOTP" autoComplete="one-time-code" inputMode="numeric" autoFocus value={code} onChange={(e) => setCode(e.target.value)} /></p>
-          <p><small>{text.loginRecovery}</small></p>
-        </>
-      )}
-      <button type="submit">{step === 'password' ? 'Войти' : 'Подтвердить'}</button>
-    </form>
+    <Outside>
+      <form onSubmit={(e) => void submit(e)}>
+        <Title order={1}>{t.title}</Title>
+        {message ? <Notice kind="fail">{message}</Notice> : expired && <Notice kind="info">{text.loginAgain}</Notice>}
+        <Stack>
+          {step === 'password' ? (
+            <>
+              <TextInput mt="md" label={t.name} autoComplete="username" autoFocus value={username} onChange={(e) => setUsername(e.target.value)} />
+              <PasswordInput label={t.password} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            </>
+          ) : (
+            <>
+              <TextInput mt="md" label={t.code} description={t.codeHint} autoComplete="one-time-code" inputMode="numeric" autoFocus value={code} onChange={(e) => setCode(e.target.value)} />
+              <Hint>{text.loginRecovery}</Hint>
+            </>
+          )}
+          <Button type="submit" variant="filled">{step === 'password' ? t.submit : t.confirm}</Button>
+        </Stack>
+      </form>
+    </Outside>
   );
 }

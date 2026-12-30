@@ -9,11 +9,11 @@ import { openDb, type Db } from '../db/index.ts';
 import { loadModules } from '../modules/registry.ts';
 import { getSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
-import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
-import { requireKomodoCliImage } from './controller-compat.ts';
+import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, peripheryCommand, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
+import { loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { applyLock } from '../apply/apply.ts';
 import { startUpdate } from './module-update.ts';
-import { checkVersions } from './versions.ts';
+import { checkController, checkVersions } from './versions.ts';
 
 const D = (c: string) => `sha256:${c.repeat(64)}`;
 const registry = loadModules(join(import.meta.dirname, '../../../modules'));
@@ -74,6 +74,12 @@ describe('план', () => {
   });
   it('2.3.4 -> 2.4.0: проверенный переход на новую minor, дамп снимает km прежней версии', async () => {
     expect((await planController(deps(), { komodo_tag: '2.4.0' })).komodo).toMatchObject({ from: '2.3.4', verified: true, km_image: requireKomodoCliImage('2.3.4') });
+  });
+  it('проверенная версия Komodo: digest из compat.yaml, а не из реестра', async () => {
+    const images = loadControllerCompat().verified.find((v) => String(v.komodo) === '2.4.0')!.images!;
+    expect((await planController(deps(), { komodo_tag: '2.4.0' })).komodo!.to).toEqual({ tag: '2.4.0', core: images.core, periphery: images.periphery });
+    await checkController({ db, registry: undefined as never, log: { warn: vi.fn() } }, '2.3.4', (async () => new Response(null, { status: 500 })) as never);
+    expect(db.prepare("SELECT available_digest FROM versions WHERE module = 'controller'").get()).toEqual({ available_digest: images.core });
   });
   it('непроверенная версия с флагом: digest обоих образов в плане, шаги опасные, hash стабилен', async () => {
     const p = await planController(deps(), { komodo_tag: 'v2.3.5', confirm_unverified: true });
@@ -344,6 +350,16 @@ describe('periphery серверов', () => {
     const { id, done } = await updateServers(deps(), 'admin');
     expect((await done).map((o) => o.state)).toEqual(['unknown', 'failed', 'skipped']);
     expect(proc(id).status).toBe('unknown');
+  });
+  it.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0).each([
+    ['curl не достучался', 'exit 6', false],
+    ['curl ответил пусто с кодом 0', 'exit 0', false],
+    ['скрипт получен', 'echo script', true],
+  ])('команда агента, %s: код выхода это показывает', (_n, curl, ok) => {
+    const stubs = [`curl() { ${curl}; }`, 'id() { echo 1000; }', 'sudo() { echo sudo; "$@"; }', 'python3() { cat; echo "args $*"; }'].join('; ');
+    const r = spawnSync('bash', ['-c', `${stubs}; ${peripheryCommand('2.4.0')}`], { encoding: 'utf8' });
+    expect(r.status === 0).toBe(ok);
+    expect(r.stdout).toBe(ok ? 'sudo\nscript\nargs - --version v2.4.0\n' : '');
   });
   it('во время обновления контроллера серверы и модули не обновляются', async () => {
     const d = deps();

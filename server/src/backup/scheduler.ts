@@ -15,16 +15,19 @@ export function backupServers(d: Pick<BackupDeps, 'db' | 'registry'>): string[] 
   return t ? [...new Set(placedRoles(t, d.registry).filter((p) => p.name === 'backup' && p.moduleId).map((p) => p.server.id))] : [];
 }
 
+/** Что копируется на сервере: сначала сервисы, потом контроллер (один терминал и одна блокировка на сервер). */
+export function backupScopes(d: Pick<BackupDeps, 'db' | 'registry'>, server: string): ('service' | 'controller')[] {
+  const t = appliedTopology(d.db);
+  const s = t?.servers.find((x) => x.id === server);
+  return [...(t && s && hasServiceBackup(t, d.registry, s) ? ['service' as const] : []), ...(s?.roles.includes('controller') ? ['controller' as const] : [])];
+}
+
 /** Один запуск по расписанию: серверы независимы, недоступный или занятый пропускается с предупреждением. */
 export async function runScheduledBackups(d: BackupDeps, now: Date): Promise<void> {
   const dateLevel = levelFor(now);
   const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
   await Promise.all(backupServers(d).map(async (server) => {
-    // сначала копия сервисов, потом контроллера (один терминал и одна блокировка на сервер)
-    const t = appliedTopology(d.db);
-    const s = t?.servers.find((x) => x.id === server);
-    const scopes = [...(t && s && hasServiceBackup(t, d.registry, s) ? ['service' as const] : []), ...(s?.roles.includes('controller') ? ['controller' as const] : [])];
-    for (const scope of scopes) {
+    for (const scope of backupScopes(d, server)) {
       // при расписании чаще раза в сутки monthly и weekly получает первая удачная копия даты, иначе за день вытеснялись бы прошлые месяцы
       const taken = d.db.prepare('SELECT 1 FROM backups WHERE server = ? AND scope = ? AND level = ? AND created_at >= ?').get(server, scope, dateLevel, midnight);
       const level = taken ? 'daily' : dateLevel;

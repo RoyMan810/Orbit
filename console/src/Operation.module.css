@@ -1,0 +1,39 @@
+.panel { margin: 20px 0; padding: 16px 20px 20px; border: 1px solid var(--edge); border-radius: 6px; background: var(--raised); }
+.head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.head h2 { margin: 0; font: 700 21px/28px var(--font-head); overflow-wrap: anywhere; }
+.panel h3 { margin: 18px 0 6px; font: 700 17px/24px var(--font-head); }
+.danger { margin-top: 18px; padding: 14px 16px; border: 1px solid var(--fail); border-radius: 6px; background: var(--fail-soft); }
+.dangerHead { display: flex; gap: 10px; font-weight: 600; }
+.dangerHead svg { color: var(--fail); margin-top: 1px; }
+.danger ul { margin: 6px 0 0 28px; list-style: disc; }
+.danger > :last-child { margin-top: 14px; }
+.list { margin-left: 20px; list-style: disc; }
+.steps { margin-left: 22px; list-style: decimal; }
+.list li, .steps li { padding: 2px 0; overflow-wrap: anywhere; }
+.upload { margin: 12px 0; }
+.progress { display: flex; align-items: center; gap: 12px; }
+.bar { width: 320px; }
+.actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin: -6px 0; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px 24px; align-items: start; max-width: 960px; }
+.keep { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 18px; }
+.sub { margin-top: 24px; }
+.sub > h3 { margin: 0 0 6px; }
+.sub > p { margin-bottom: 8px; max-width: 78ch; }
+.gap { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin-top: 12px; }
+.adopted { margin-top: 12px; }
+.adopted li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 8px 12px; border-bottom: 1px solid var(--rule); }
+.adopted li > :first-child { flex: 1; min-width: 50%; }
+.warnings li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 2px 0; }
+.sign summary { cursor: pointer; width: max-content; color: var(--action); font-weight: 500; font-size: 13px; margin-top: 4px; }
+.sign form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 10px 0; }
+/* слова в узких колонках не рвутся посередине */
+.copies td { overflow-wrap: break-word; }
+.copies td:nth-child(3), .copies td:nth-child(5) { white-space: nowrap; }
+.fields, .field { margin-top: 14px; }
+.link { color: var(--action); font-weight: 500; }
+.danger > p { margin: 4px 0 0 28px; }
+.panel form + dl { margin-top: 20px; }
+/* поле с фокусом не прячется под панелью черновика */
+.keep input, .fields input, .field input { scroll-margin-bottom: 110px; }
+/* длинное пояснение в статусе переносится */
+.wrap > span { white-space: normal; }

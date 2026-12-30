@@ -18,6 +18,7 @@ tmp=$(mktemp -d)
 verify_ct=
 stopped=
 key_dir=$tmp
+partial= # недописанная копия
 
 cleaned=
 # пустая строка раз в минуту: fetch Orbit (undici) рвёт ответ терминала после 300 с без данных (bodyTimeout), а отправка в Telegram и pg_restore молчат дольше
@@ -32,6 +33,7 @@ cleanup() {
   [ -n "$verify_ct" ] && docker rm -fv "$verify_ct" >/dev/null 2>&1
   for c in $stopped; do docker start "$c" >/dev/null 2>&1; done
   rm -rf "$tmp" "$key_dir"
+  [ -n "$partial" ] && rm -f "$partial"
 }
 # в ash обработчик EXIT при сигналах не срабатывает: сигналы ловятся отдельно и завершают скрипт
 trap cleanup EXIT
@@ -109,7 +111,7 @@ tg_send() { # $1 файл копии; печатает JSON telegram
   mib=$(jget '.telegram.part_mib // 45'); base=$(basename "$1")
   tg_deadline=$((start + TG_BUDGET)) # от старта скрипта: весь запуск укладывается в таймаут терминала Orbit (30 мин)
   mkdir -p "$tmp/parts"
-  split -b "${mib}M" -d -a 3 "$1" "$tmp/parts/$base.part."
+  split -b "${mib}M" -d -a 3 "$1" "$tmp/parts/$base.part." 2>/dev/null || { echo '{"status":"failed","error":"не удалось разрезать копию на части (возможно, кончилось место в /tmp)"}'; return; }
   n=$(ls "$tmp/parts" | wc -l); i=0; tg_err=; tg_thread=$(jget '.telegram.thread_id // empty'); tg_topic_failed=false
   whole=$(sha256sum "$1" | cut -d' ' -f1) # весь архив целиком: сверка после ручной сборки частей
   case $level in
@@ -194,10 +196,15 @@ do_run() {
   counts=$(sed "s/$esc\[[0-9;]*m//g" $BDIR/pre.log | jq -Rn '[inputs | select(test("Backed up [0-9]+"))]') || die "не разобран лог pre"
   printf %s "$job" | jq --argjson c "${counts:-[]}" --argjson r "$rowsat" 'del(.pre, .telegram) + {pg_rows: $r} + (if ($c | length) > 0 then {km_backed_up: $c} else {} end)' >$BDIR/manifest.json || die "не записан manifest.json"
   fn="$server-$scope-$level-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
-  BACKUP_FILENAME=$fn AGE_PUBLIC_KEYS=$rcp BACKUP_RETENTION_DAYS=-1 backup >"$tmp/offen.log" 2>&1 || { tail -n 5 "$tmp/offen.log" >&2; die "backup (offen) завершился с ошибкой"; }
+  # имя с .part не подпадает под шаблон копий: обрывок (кончилось место, SIGKILL) ротация и сверка за копию не примут
+  rm -f "$ARCHIVE/$server-$scope-"*.tar.gz.part.age
+  partial=$ARCHIVE/$fn.part.age
+  BACKUP_FILENAME=$fn.part AGE_PUBLIC_KEYS=$rcp BACKUP_RETENTION_DAYS=-1 backup >"$tmp/offen.log" 2>&1 || { tail -n 5 "$tmp/offen.log" >&2; die "backup (offen) завершился с ошибкой"; }
   out=$ARCHIVE/$fn.age
-  [ -s "$out" ] || die "файл копии не появился в /archive"
-  chmod 600 "$out"
+  [ -s "$partial" ] || die "файл копии не появился в /archive"
+  chmod 600 "$partial"
+  mv "$partial" "$out" || die "копия не переименована в /archive"
+  partial=
   bytes=$(wc -c <"$out" | tr -d ' '); sum=$(sha256sum "$out" | cut -d' ' -f1)
   # ротация по числу копий уровня в своём scope (svc/ctl не мешают друг другу); только что созданная не удаляется
   # file (перед восстановлением): копия, из которой сейчас восстановят; ротация её не считает и не удаляет

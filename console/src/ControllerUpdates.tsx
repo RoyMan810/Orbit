@@ -1,11 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Checkbox, FileInput, Select, Table } from '@mantine/core';
 import { api, ApiError, useAction } from './api.ts';
-import { canPlanController, fmtBytes, isImageFile, needsUnsignedOk, orbitReleaseView, pct, updateOutcome, watchStep, when, type OrbitState, type UpdateWatch } from './lib.ts';
+import { canPlanController, fmtBytes, isImageFile, needsUnsignedOk, orbitReleaseView, updateOutcome, watchStep, when, type OrbitKind, type OrbitState, type UpdateWatch } from './lib.ts';
+import { Danger, Panel, Upload } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { Empty, Facts, Hint, Ic, IconButton, Loading, LoadError, Notice, Row, Section, Stack, Status, type StatusKind } from './ui/ui.tsx';
+import c from './Operation.module.css';
+import p from './Plan.module.css';
 
 const t = text.updates.ctl;
-const RED = { color: '#b00020' };
 
 interface CtlImage { id: string; tag: string; image_id: string; version: string; bytes: number; loaded_at: string; sha256?: string; signed?: boolean; signature_note?: string | null }
 interface CtlStep { step: string; ok: boolean; error?: string; rolled_back?: boolean; note?: string }
@@ -19,45 +24,6 @@ interface CtlState {
 }
 interface CtlPlan { komodo: { from: string; to: { tag: string }; verified: boolean } | null; orbit: { to: { tag: string; version: string }; signed: boolean; compose_diff: string[] } | null; window_minutes: number; steps: { id: string; summary: string; dangerous: boolean }[]; hash: string }
 
-function Upload({ onDone }: { onDone: () => void }) {
-  const [progress, setProgress] = useState<number | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
-  const xhr = useRef<XMLHttpRequest | null>(null);
-  const [sent, setSent] = useState(false);
-  const send = (f: File) => {
-    if (!isImageFile(f.name)) { setMsg(t.badExtension); return; }
-    setMsg(null);
-    setProgress(0);
-    setSent(false);
-    let transferred = false;
-    const x = new XMLHttpRequest();
-    xhr.current = x;
-    x.open('POST', '/api/updates/controller/orbit-image');
-    x.setRequestHeader('Content-Type', 'application/octet-stream');
-    x.upload.onprogress = (e) => setProgress(pct(e.loaded, e.total));
-    x.upload.onload = () => { transferred = true; setSent(true); };
-    // связь пропала или ожидание прервано после передачи: образ мог загрузиться
-    const lost = (msg: string) => { setProgress(null); setMsg(transferred ? t.uploadUnknown : msg); if (transferred) onDone(); };
-    x.onload = () => {
-      setProgress(null);
-      if (x.status === 201) { setMsg(t.uploaded); onDone(); return; }
-      let m = `HTTP ${x.status}`;
-      try { m = (JSON.parse(x.responseText) as { message?: string }).message ?? m; } catch { /* тело не JSON */ }
-      setMsg(m);
-    };
-    x.onerror = () => lost(text.error);
-    x.onabort = () => lost(text.backups.uploadCancelled);
-    x.send(f);
-  };
-  return (
-    <p>
-      <label>{t.upload} <input type="file" accept=".tar,.tar.gz,.tgz,.gz" disabled={progress !== null} onChange={(e) => { const f = e.target.files?.[0]; if (f) send(f); e.target.value = ''; }} /></label>{' '}
-      {progress !== null && <><progress max={100} value={sent ? undefined : progress} /> <span role={sent ? 'status' : undefined}>{sent ? t.processing : t.uploading(progress)}</span> <button onClick={() => xhr.current?.abort()}>{sent ? t.stopWaiting : text.updates.cancel}</button></>}
-      {msg && <span role="status"> {msg}</span>}
-    </p>
-  );
-}
-
 /** Подпись файла образа у контроллера без интернета: SHA256SUMS и SHA256SUMS.sig из релиза. */
 function Signature({ image, disabled, onDone }: { image: CtlImage; disabled: boolean; onDone: () => void }) {
   const [sums, setSums] = useState<File | null>(null);
@@ -69,21 +35,29 @@ function Signature({ image, disabled, onDone }: { image: CtlImage; disabled: boo
     onDone();
     return t.signatureOk;
   });
+  const off = disabled || busy;
   return (
-    <fieldset disabled={disabled || busy}>
-      <legend>{t.signatureFor(image.tag)}</legend>
-      <label>{t.sums} <input type="file" onChange={(e) => setSums(e.target.files?.[0] ?? null)} /></label>{' '}
-      <label>{t.sig} <input type="file" accept=".sig" onChange={(e) => setSig(e.target.files?.[0] ?? null)} /></label>{' '}
-      <button disabled={!sums || !sig} onClick={() => void send()}>{t.checkSignature}</button>
-      {message && <span role={message.error ? 'alert' : 'status'}> {message.text}</span>}
-    </fieldset>
+    <details className={c.sign}>
+      <summary>{t.signatureFor(image.tag)}</summary>
+      <form onSubmit={(e) => { e.preventDefault(); void send(); }}>
+        <FileInput w={220} label={t.sums} placeholder={t.pickFile} value={sums} onChange={setSums} disabled={off} />
+        <FileInput w={220} label={t.sig} placeholder={t.pickFile} accept=".sig" value={sig} onChange={setSig} disabled={off} />
+        <Button type="submit" leftSection={<Ic name="check" />} loading={busy} disabled={off || !sums || !sig}>{t.checkSignature}</Button>
+      </form>
+      {message && <Notice kind={message.error ? 'fail' : 'ok'}>{message.text}</Notice>}
+    </details>
   );
 }
+
+const KOMODO: Record<CtlState['komodo']['status'], StatusKind> = { current: 'ok', update_available: 'warn', unknown: 'unknown' };
+const RELEASE: Record<Exclude<OrbitKind, 'current'>, 'info' | 'warn' | 'unknown'> = { never: 'unknown', failed: 'unknown', unsigned: 'warn', available: 'info' };
+type Err = { kind: 'fail' | 'warn' | 'unknown'; text: string };
+const fail = (e: unknown): Err => ({ kind: 'fail', text: (e as Error).message });
 
 /** Раздел «Контроллер»: версии, образы Orbit, план, ход (на время перезапуска Orbit связь теряется), серверы. */
 export function ControllerUpdates({ revision }: { revision: number }) {
   const [s, setS] = useState<CtlState | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<Err | null>(null);
   const [komodo, setKomodo] = useState(false);
   const [orbit, setOrbit] = useState('');
   const [unverifiedOk, setUnverifiedOk] = useState(false);
@@ -91,7 +65,6 @@ export function ControllerUpdates({ revision }: { revision: number }) {
   // план вместе с запросом, по которому он построен: подтверждается ровно то, что показано
   const [planned, setPlanned] = useState<{ plan: CtlPlan; req: object } | null>(null);
   const [waiting, setWaiting] = useState<'release' | 'plan' | 'run' | null>(null);
-  const planBox = useRef<HTMLDivElement>(null);
   const [watching, setWatching] = useState<UpdateWatch | null>(null);
   const [relogin, setRelogin] = useState(false);
   const [lost, setLost] = useState(false);
@@ -100,10 +73,8 @@ export function ControllerUpdates({ revision }: { revision: number }) {
     setS(r); setLost(false);
     // идущее обновление (после перезагрузки страницы или потерянного ответа) тоже опрашивается
     if (r.running) setWatching((w) => w ?? { procedureId: r.procedure_id, after: r.last?.procedure_id ?? 0 });
-  }, (e: Error) => setErr(e.message)), []);
+  }, (e: Error) => setErr(fail(e))), []);
   useEffect(() => void load(), [load, revision]);
-  // кнопка, открывшая план, исчезает: фокус переходит на план
-  useEffect(() => planBox.current?.focus(), [planned]);
 
   // ход обновления: опрос состояния; обрыв связи = Orbit перезапускается, опрос продолжается; 401 = перезапустился, нужен вход
   useEffect(() => {
@@ -137,7 +108,7 @@ export function ControllerUpdates({ revision }: { revision: number }) {
     } catch (e) {
       setPlanned(null);
       const refused = updateOutcome(e instanceof ApiError ? e.status : undefined, e instanceof ApiError ? e.body.error : undefined) === 'refused';
-      setErr(refused ? (e as Error).message : t.planLost);
+      setErr(refused ? fail(e) : { kind: 'unknown', text: t.planLost });
     }
     setWaiting(null);
     return ok;
@@ -153,23 +124,23 @@ export function ControllerUpdates({ revision }: { revision: number }) {
       setWatching({ procedureId: r.procedure_id, after: 0 });
     } catch (e) {
       const body = e instanceof ApiError ? e.body : null;
-      if (body?.error === 'plan_stale') { if (await show(req)) setErr(t.stale); }
-      else if (updateOutcome(e instanceof ApiError ? e.status : undefined, body?.error) === 'refused') setErr((e as Error).message);
-      else { setPlanned(null); await load(); setErr(t.outcomeUnknown); }
+      if (body?.error === 'plan_stale') { if (await show(req)) setErr({ kind: 'warn', text: t.stale }); }
+      else if (updateOutcome(e instanceof ApiError ? e.status : undefined, body?.error) === 'refused') setErr(fail(e));
+      else { setPlanned(null); await load(); setErr({ kind: 'unknown', text: t.outcomeUnknown }); }
     }
     setWaiting(null);
   };
-  const del = async (id: string) => {
-    if (!window.confirm(t.delConfirm)) return;
-    try { await api(`/api/updates/controller/orbit-image/${id}`, 'DELETE'); } catch (e) { setErr((e as Error).message); }
+  const del = async (i: CtlImage) => {
+    if (!(await ask({ ...t.delAsk(i.tag), danger: true }))) return;
+    try { await api(`/api/updates/controller/orbit-image/${i.id}`, 'DELETE'); } catch (e) { setErr(fail(e)); }
     void load();
   };
   const updateServers = async () => {
     setErr(null);
-    try { setServersProc((await api<{ procedure_id: number }>('/api/updates/controller/servers', 'POST')).procedure_id); } catch (e) { setErr((e as Error).message); }
+    try { setServersProc((await api<{ procedure_id: number }>('/api/updates/controller/servers', 'POST')).procedure_id); } catch (e) { setErr(fail(e)); }
   };
 
-  if (!s) return <section><h3>{t.title}</h3>{err ? <p role="alert">{err}</p> : <p>{text.loading}</p>}</section>;
+  if (!s) return <Section title={t.title}>{err ? <LoadError onRetry={() => { setErr(null); void load(); }}>{err.text}</LoadError> : <Loading />}</Section>;
   const busy = s.running || watching !== null;
   const plan = planned?.plan;
   const o = s.orbit;
@@ -178,101 +149,138 @@ export function ControllerUpdates({ revision }: { revision: number }) {
   const k = s.komodo;
   const dangerous = plan?.steps.filter((x) => x.dangerous) ?? [];
   const needUnverified = komodo && !k.verified;
+  const newKomodo = k.status === 'update_available' ? k.available : null;
+  const canChoose = (newKomodo && k.compatible) || s.images.length > 0;
+  const request = () => show({
+    ...(komodo && k.available ? { komodo_tag: k.available } : {}), ...(image ? { orbit_image: image.id } : {}),
+    ...(needUnverified && unverifiedOk ? { confirm_unverified: true } : {}), ...(needsUnsignedOk(image) && unsignedOk ? { confirm_unsigned: true } : {}),
+  });
   return (
-    <section>
-      <h3>{t.title}</h3>
-      <p>{t.intro}</p>
-      {err && <p role="alert">{err}</p>}
-      <table>
-        <thead><tr><th>{t.komodo}</th><th>{t.current}</th><th>{t.available}</th><th>{text.updates.cols.verified}</th><th>{text.updates.cols.status}</th></tr></thead>
-        <tbody><tr>
-          <td>Komodo</td><td>{k.current ?? t.unknown}</td><td>{k.available ?? '—'}</td>
-          <td>{!k.checked_at ? '—' : k.verified ? text.updates.verifiedYes : <strong style={{ color: '#b00020' }}>{text.updates.verifiedNo}</strong>}</td>
-          <td>{text.updates.status[k.status]}{(k.error ?? k.current_error) && <div role="alert" style={{ color: '#b00020' }}>{t.checkError((k.error ?? k.current_error)!)}</div>}</td>
-        </tr></tbody>
-      </table>
-      <h4>{t.release.title}</h4>
-      <p>{t.release.version(o.version)}</p>
-      <p role={release.kind === 'failed' || release.kind === 'unsigned' ? 'alert' : undefined} style={release.kind === 'failed' || release.kind === 'unsigned' ? RED : undefined}>
-        {release.kind === 'available' ? <strong>{release.text}</strong> : release.text}
-        {o.available && <>
-          {o.available.prerelease && <> ({t.release.prerelease})</>}{' '}
-          <a href={o.available.url} target="_blank" rel="noreferrer">{t.release.notes}</a>
-          {o.available.commit && <> {t.release.commit}: <code>{o.available.commit.slice(0, 12)}</code></>}
-        </>}
-      </p>
-      {o.checked_at && <p><small>{t.release.checkedAt(when(o.checked_at), !o.error)}</small></p>}
-      {release.offer && !busy && !planned && <p><button disabled={waiting !== null} onClick={() => void show({ orbit_release: release.offer })}>{t.release.update(release.offer)}</button></p>}
-      <h4>{t.orbit}</h4>
-      <p><small>{t.orbitHint}</small></p>
-      <p>{t.orbitCurrent}: <code>{s.orbit.image ?? t.unknown}</code></p>
-      {s.images.length === 0 ? <p>{t.noImages}</p> : (
-        <ul>{s.images.map((i) => (
-          <li key={i.id}>
-            {i.tag} ({i.version}, {fmtBytes(i.bytes)}), {i.signed ? t.signed : <strong style={RED}>{t.notSigned(i.signature_note ?? t.noSignature)}</strong>}{' '}
-            <button disabled={busy} aria-label={`${t.del}: ${i.tag}`} onClick={() => void del(i.id)}>{t.del}</button>
-            {!i.signed && i.sha256 && <Signature image={i} disabled={busy} onDone={() => void load()} />}
-          </li>
-        ))}</ul>
-      )}
-      <Upload onDone={() => void load()} />
-      {waiting && <p role="status">{waiting === 'release' ? t.preparingRelease : waiting === 'plan' ? t.preparing : t.starting}</p>}
-      {!busy && !planned && (
-        <p>
-          {k.status === 'update_available' && k.available && !k.compatible && <strong role="alert" style={{ color: '#b00020' }}>{t.incompatible(k.available)}</strong>}
-          {k.status === 'update_available' && k.available && k.compatible && <label><input type="checkbox" checked={komodo} onChange={(e) => { setKomodo(e.target.checked); setUnverifiedOk(false); }} /> {t.selectKomodo(k.available)}</label>}{' '}
-          {s.images.length > 0 && (
-            <label>{t.selectOrbit}{' '}
-              <select value={orbit} onChange={(e) => { setOrbit(e.target.value); setUnsignedOk(false); }}><option value="">{t.none}</option>{s.images.map((i) => <option key={i.id} value={i.id}>{i.tag}</option>)}</select>
-            </label>
-          )}
-          {needUnverified && <label role="alert"> <input type="checkbox" checked={unverifiedOk} onChange={(e) => setUnverifiedOk(e.target.checked)} /> {t.unverified}. {t.confirmUnverified}</label>}{' '}
-          {needsUnsignedOk(image) && <label style={RED}> <input type="checkbox" checked={unsignedOk} onChange={(e) => setUnsignedOk(e.target.checked)} /> {t.unsignedOk}</label>}{' '}
-          <button disabled={waiting !== null || !canPlanController({ komodo, needUnverified, unverifiedOk, image, unsignedOk })} onClick={() => void show({
-            ...(komodo && k.available ? { komodo_tag: k.available } : {}), ...(image ? { orbit_image: image.id } : {}),
-            ...(needUnverified && unverifiedOk ? { confirm_unverified: true } : {}), ...(needsUnsignedOk(image) && unsignedOk ? { confirm_unsigned: true } : {}),
-          })}>{t.plan}</button>
-        </p>
-      )}
+    <Section title={t.title} hint={t.intro}>
+      {err && <Notice kind={err.kind}>{err.text}</Notice>}
+      {waiting && <Loading>{waiting === 'release' ? t.preparingRelease : waiting === 'plan' ? t.preparing : t.starting}</Loading>}
+      {busy && relogin && <Notice kind="warn" action={<Button leftSection={<Ic name="refresh" />} onClick={() => window.location.reload()}>{t.reload}</Button>}>{t.relogin}</Notice>}
+      {busy && !relogin && <Loading>{lost ? t.restarting : t.running}{s.procedure_id !== null && <> (#{s.procedure_id})</>}</Loading>}
       {plan && !busy && (
-        <div ref={planBox} tabIndex={-1} style={{ border: '1px solid #888', padding: 12, margin: '8px 0' }}>
-          <strong>{t.planTitle}</strong>
+        <Panel key={plan.hash} title={t.planTitle}>
           <p>{t.window(plan.window_minutes)}</p>
-          {plan.steps.map((x) => (
-            <div key={x.id} style={x.dangerous ? { borderLeft: '4px solid #b00020', paddingLeft: 8 } : { paddingLeft: 12 }}>
-              {x.dangerous && <strong style={{ color: '#b00020' }}>{text.plan.dangerous} </strong>}{x.summary}
-            </div>
-          ))}
-          {plan.orbit && <>
-            <p><strong>{t.restart}</strong></p>
-            {plan.orbit.compose_diff.length ? <>
-              <p>{t.composeDiff}:</p>
-              <ul>{plan.orbit.compose_diff.map((x) => <li key={x}><code>{x}</code></li>)}</ul>
-            </> : <p>{t.noComposeDiff}</p>}
-          </>}
-          <div role="alertdialog" aria-label={t.danger} style={{ border: '2px solid #b00020', padding: 12, marginTop: 8 }}>
-            {plan.orbit && !plan.orbit.signed && <p><strong style={RED}>{t.unsignedDanger}</strong></p>}
-            <strong>{t.danger}</strong>{dangerous.length > 0 && <ul>{dangerous.map((x) => <li key={x.id}>{x.summary}</li>)}</ul>}
-            <button disabled={waiting !== null} onClick={() => void run()}>{t.confirm}</button> <button disabled={waiting !== null} onClick={() => setPlanned(null)}>{text.updates.cancel}</button>
-          </div>
+          <h3>{text.updates.planSteps}</h3>
+          <ul className={p.steps}>
+            {plan.steps.map((x) => <li key={x.id} className={p.step} data-danger={x.dangerous || undefined}><div>{x.summary}</div>{x.dangerous && <Status kind="danger">{text.plan.dangerous}</Status>}</li>)}
+          </ul>
+          {plan.orbit && (
+            <>
+              <h3>{t.release.title}</h3>
+              <p><strong>{t.restart}</strong></p>
+              {plan.orbit.compose_diff.length ? <>
+                <p>{t.composeDiff}:</p>
+                <ul className={c.list}>{plan.orbit.compose_diff.map((x) => <li key={x}><code>{x}</code></li>)}</ul>
+              </> : <p>{t.noComposeDiff}</p>}
+            </>
+          )}
+          <Danger title={t.danger} actions={<Row>
+            <Button variant="filled" color="fail" disabled={waiting !== null} onClick={() => void run()}>{t.confirm}</Button>
+            <Button disabled={waiting !== null} onClick={() => setPlanned(null)}>{text.updates.cancel}</Button>
+          </Row>}>
+            {plan.orbit && !plan.orbit.signed && <p><strong>{t.unsignedDanger}</strong></p>}
+            {dangerous.length > 0 && <ul>{dangerous.map((x) => <li key={x.id}>{x.summary}</li>)}</ul>}
+          </Danger>
+        </Panel>
+      )}
+
+      <div className={c.sub}>
+        <h3>{t.release.title}</h3>
+        {release.kind === 'current' ? <p><Status kind="ok">{release.text}</Status></p> : (
+          <Notice kind={RELEASE[release.kind]} title={release.text} action={release.offer && !busy && !planned && <Button leftSection={<Ic name="updates" />} disabled={waiting !== null} onClick={() => void show({ orbit_release: release.offer })}>{t.release.update(release.offer)}</Button>}>
+            {o.available && <Row>
+              {o.available.prerelease && <Status kind="warn">{t.release.prerelease}</Status>}
+              <a className={c.link} href={o.available.url} target="_blank" rel="noreferrer">{t.release.notes}</a>
+              {o.available.commit && <span>{t.release.commit}: <code>{o.available.commit.slice(0, 12)}</code></span>}
+            </Row>}
+          </Notice>
+        )}
+        <Facts items={[[t.current, o.version], [t.orbitCurrent, s.orbit.image ? <code>{s.orbit.image}</code> : <Status kind="unknown">{t.unknown}</Status>]]} />
+        {o.checked_at && <Hint>{t.release.checkedAt(when(o.checked_at), !o.error)}</Hint>}
+      </div>
+
+      <div className={c.sub}>
+        <h3>{t.komodo}</h3>
+        <Facts items={[
+          [t.current, k.current ?? <Status kind="unknown">{t.unknown}</Status>], [t.available, k.available ?? '—'],
+          [text.updates.cols.verified, !k.checked_at ? '—' : <Status kind={k.verified ? 'ok' : 'warn'}>{k.verified ? text.updates.verifiedYes : text.updates.verifiedNo}</Status>],
+          [text.updates.cols.status, <Status kind={KOMODO[k.status]}>{text.updates.status[k.status]}</Status>],
+        ]} />
+        {(k.error ?? k.current_error) && <Notice kind="unknown">{t.checkError((k.error ?? k.current_error)!)}</Notice>}
+        {newKomodo && !k.compatible && !busy && !planned && <Notice kind="warn">{t.incompatible(newKomodo)}</Notice>}
+      </div>
+
+      <div className={c.sub}>
+        <h3>{t.orbit}</h3>
+        <p><Hint>{t.orbitHint}</Hint></p>
+        {s.images.length === 0 ? <Empty>{t.noImages}</Empty> : (
+          <Table className={c.copies}>
+            <Table.Thead><Table.Tr>{Object.values(t.imageCols).map((h) => <Table.Th key={h}>{h}</Table.Th>)}<Table.Th ta="right">{text.updates.cols.actions}</Table.Th></Table.Tr></Table.Thead>
+            <Table.Tbody>
+              {s.images.map((i) => (
+                <Table.Tr key={i.id}>
+                  <Table.Td>{i.tag}</Table.Td><Table.Td>{i.version}</Table.Td><Table.Td>{fmtBytes(i.bytes)}</Table.Td>
+                  <Table.Td>
+                    <div className={c.wrap}><Status kind={i.signed ? 'ok' : 'warn'}>{i.signed ? t.signed : t.notSigned(i.signature_note ?? t.noSignature)}</Status></div>
+                    {!i.signed && i.sha256 && <Signature image={i} disabled={busy} onDone={() => void load()} />}
+                  </Table.Td>
+                  <Table.Td><div className={c.actions}><IconButton icon="remove" color="fail" label={`${t.del}: ${i.tag}`} disabled={busy} onClick={() => void del(i)} /></div></Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        )}
+        <Upload label={t.upload} accept=".tar,.tar.gz,.tgz,.gz" method="POST" url={() => '/api/updates/controller/orbit-image'} check={(f) => (isImageFile(f.name) ? null : t.badExtension)} texts={{ progress: t.uploading, processing: t.processing, done: t.uploaded, unknown: t.uploadUnknown }} onDone={() => void load()} />
+      </div>
+
+      {!busy && !planned && canChoose && (
+        <div className={c.sub}>
+          <h3>{t.choose}</h3>
+          <form onSubmit={(e) => { e.preventDefault(); void request(); }}>
+            <Stack>
+              {newKomodo && k.compatible && <Checkbox label={t.selectKomodo(newKomodo)} checked={komodo} onChange={(e) => { setKomodo(e.target.checked); setUnverifiedOk(false); }} />}
+              {needUnverified && <Notice kind="warn" title={`${t.unverified}.`}><Checkbox label={t.confirmUnverified} checked={unverifiedOk} onChange={(e) => setUnverifiedOk(e.target.checked)} /></Notice>}
+              {s.images.length > 0 && <Select label={t.selectOrbit} allowDeselect={false} value={orbit} onChange={(v) => { setOrbit(v ?? ''); setUnsignedOk(false); }} data={[{ value: '', label: t.none }, ...s.images.map((i) => ({ value: i.id, label: i.tag }))]} />}
+              {needsUnsignedOk(image) && <Notice kind="warn"><Checkbox label={t.unsignedOk} checked={unsignedOk} onChange={(e) => setUnsignedOk(e.target.checked)} /></Notice>}
+              <Button type="submit" leftSection={<Ic name="plan" />} disabled={waiting !== null || !canPlanController({ komodo, needUnverified, unverifiedOk, image, unsignedOk })}>{t.plan}</Button>
+            </Stack>
+          </form>
         </div>
       )}
-      {busy && relogin && <p role="alert">{t.relogin} <button onClick={() => window.location.reload()}>{t.reload}</button></p>}
-      {busy && !relogin && <p role="status">{lost ? t.restarting : t.running}{s.procedure_id !== null && <> (#{s.procedure_id})</>}</p>}
+
       {s.last && (
-        <div>
-          <h4>{t.last}</h4>
-          <p>{new Date(s.last.at).toLocaleString()}: {t.res[s.last.state]}{s.last.error ? ` (${s.last.error})` : ''}</p>
-          <ul>{s.last.steps.map((x) => <li key={x.step}>{x.step}: {x.ok ? 'ок' : `сбой${x.rolled_back ? `, ${t.rolledBack}` : ''}`}{x.note ? ` (${x.note})` : ''}</li>)}</ul>
+        <div className={c.sub}>
+          <h3>{t.last}</h3>
+          <Row><Status kind={s.last.state === 'failed' ? 'fail' : s.last.state}>{t.res[s.last.state]}</Status><Hint>{when(s.last.at)}</Hint></Row>
+          {s.last.error && <p>{s.last.error}</p>}
+          <ul className={c.list}>{s.last.steps.map((x) => <li key={x.step}>{x.step}: {x.ok ? t.step.ok : `${t.step.failed}${x.rolled_back ? `, ${t.rolledBack}` : ''}`}{x.error ? `. ${x.error}` : ''}{x.note ? ` (${x.note})` : ''}</li>)}</ul>
         </div>
       )}
-      <h4>{t.servers}</h4>
-      <p><small>{t.serversHint}</small></p>
-      {s.servers_error && <p role="alert">{t.serversUnknown(s.servers_error)}</p>}
-      {s.servers.length > 0 && <ul>{s.servers.map((x) => <li key={x.name}>{x.name}: {x.version ?? '—'} ({x.state ?? '—'}) {x.behind === null ? t.unknown : x.behind ? <strong style={{ color: '#8a6d00' }}>{t.behind}</strong> : t.actual}</li>)}</ul>}
-      <p><button disabled={busy || serversProc !== null || !!s.servers_error || !s.servers.some((x) => x.behind)} onClick={() => void updateServers()}>{t.updateServers}</button></p>
-      {serversProc !== null && <Procedure id={serversProc} onDone={() => { setServersProc(null); void load(); }} />}
-    </section>
+
+      <div className={c.sub}>
+        <h3>{t.servers}</h3>
+        <p><Hint>{t.serversHint}</Hint></p>
+        {s.servers_error && <Notice kind="unknown">{t.serversUnknown(s.servers_error)}</Notice>}
+        {s.servers.length > 0 && (
+          <Table>
+            <Table.Thead><Table.Tr>{Object.values(t.serverCols).map((h) => <Table.Th key={h}>{h}</Table.Th>)}</Table.Tr></Table.Thead>
+            <Table.Tbody>
+              {s.servers.map((x) => (
+                <Table.Tr key={x.name}>
+                  <Table.Td>{x.name}</Table.Td><Table.Td>{x.version ?? '—'}</Table.Td><Table.Td>{x.state ?? '—'}</Table.Td>
+                  <Table.Td><Status kind={x.behind === null ? 'unknown' : x.behind ? 'warn' : 'ok'}>{x.behind === null ? t.unknown : x.behind ? t.behind : t.actual}</Status></Table.Td>
+                </Table.Tr>
+              ))}
+            </Table.Tbody>
+          </Table>
+        )}
+        <div className={c.gap}><Button leftSection={<Ic name="updates" />} disabled={busy || serversProc !== null || !!s.servers_error || !s.servers.some((x) => x.behind)} onClick={() => void updateServers()}>{t.updateServers}</Button></div>
+        {serversProc !== null && <Procedure id={serversProc} onDone={() => { setServersProc(null); void load(); }} />}
+      </div>
+    </Section>
   );
 }
-

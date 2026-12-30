@@ -1,10 +1,16 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Button, Checkbox, FileInput, Radio, Select, Table, Timeline, Title } from '@mantine/core';
+import { steps } from './Adopt.tsx';
 import { api, ApiError, saveDraft, useAction } from './api.ts';
 import { CandidateView } from './Candidate.tsx';
 import { IssueList } from './Issues.tsx';
 import { candidateLock, certFileBlocked, choiceTargets, dropLostEdits, importBody, markMultiline, optionItems, roleValues, settingsNothing, shortDigest, when, withHint, type Choices, type ImportCandidate, type ImportSource, type ImportView, type Issue, type ModuleInfo, type SettingsDiff, type Topology } from './lib.ts';
-import { Link, navigate } from './nav.tsx';
+import { Link, LinkButton, navigate } from './nav.tsx';
 import { text } from './text.ts';
+import { ask } from './ui/dialog.tsx';
+import { Process } from './ui/Process.tsx';
+import { Facts, Hint, Ic, Loading, LoadError, Notice, Page, Section, Stack, Status } from './ui/ui.tsx';
+import css from './Candidate.module.css';
 
 const t = text.import;
 const code = (e: Error) => (e instanceof ApiError ? e.body.error : undefined);
@@ -48,71 +54,75 @@ export function Import() {
     setGitFailed(false);
     void run(fn, fail);
   };
-  const finish = (cancel: boolean) => window.confirm(cancel ? t.cancelConfirm : t.doneConfirm) && act(async () => {
-    setView(await api<ImportView>(cancel ? '/api/import' : '/api/import/done', cancel ? 'DELETE' : 'POST'));
-    return cancel ? t.cancelled : t.finished;
-  });
+  const finish = async (cancel: boolean) => {
+    if (await ask({ ...(cancel ? t.askCancel : t.askDone), undo: t.askUndo, ok: cancel ? t.cancel : t.done, cancel: t.keep, danger: cancel })) act(async () => {
+      setView(await api<ImportView>(cancel ? '/api/import' : '/api/import/done', cancel ? 'DELETE' : 'POST'));
+      return cancel ? t.cancelled : t.finished;
+    });
+  };
+  const title = (s: string) => <Title order={2}>{s}</Title>;
+  const later = <Hint>{t.later}</Hint>;
 
   return (
-    <>
-      <h2>{t.title}</h2>
-      <p>{t.intro} <Link href="/backups">{t.toBackups}</Link></p>
-      {message && <p role={message.error ? 'alert' : 'status'}>{message.text}</p>}
-      {gitFailed && <p><Link href="/settings">{text.overviewWarn.toSettings}</Link></p>}
-      {gone && <p role="alert">{gone}</p>}
+    <Page title={t.title} intro={<>{t.intro} <Link href="/backups">{t.toBackups}</Link></>}
+      actions={view?.active && <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} disabled={busy} onClick={() => void finish(true)}>{t.cancel}</Button>}>
+      <Process stage="draft" note={{ draft: t.draftNote }} />
+      {message && (view || !message.error
+        ? <Notice kind={message.error ? 'fail' : 'ok'} title={message.error ? t.actionFailed : undefined} action={gitFailed && <LinkButton href="/settings">{text.overviewWarn.toSettings}</LinkButton>}>{message.text}</Notice>
+        : <LoadError onRetry={() => act(load)}>{message.text}</LoadError>)}
+      {gone && <Notice kind="warn">{gone}</Notice>}
       {issues.length > 0 && <IssueList issues={issues} />}
-      {!view && !message && <p role="status">{text.loading}</p>}
-      {view && !view.active && <Start busy={busy} act={act} onStarted={setView} />}
-      {view?.active && (
-        <>
-          <p>{t.active(t.sources[view.source], when(view.started_at))}</p>
-          <p>
-            <button disabled={busy} onClick={() => finish(false)}>{t.done}</button>{' '}
-            <button disabled={busy} onClick={() => finish(true)}>{t.cancel}</button>
-          </p>
-          {view.has_settings ? <Settings key={`s${view.started_at}`} onGone={onGone} /> : <p>{t.noSettings}</p>}
-          <Candidate key={`c${view.started_at}`} saved={view.choices} onGone={onGone} />
-        </>
+      {!view && !message && <Loading />}
+      {view && (
+        <Timeline {...steps} active={view.active ? 3 : 0}>
+          <Timeline.Item bullet={1} title={title(t.steps.source)}>
+            {view.active ? <p>{t.active(t.sources[view.source], when(view.started_at))}</p> : <Start busy={busy} act={act} onStarted={setView} />}
+          </Timeline.Item>
+          <Timeline.Item bullet={2} title={title(t.steps.settings)}>
+            {!view.active ? later : view.has_settings ? <Settings key={`s${view.started_at}`} onGone={onGone} /> : <p>{t.noSettings}</p>}
+          </Timeline.Item>
+          <Timeline.Item bullet={3} title={title(t.steps.draft)}>
+            {!view.active ? later : <Candidate key={`c${view.started_at}`} saved={view.choices} onGone={onGone} />}
+          </Timeline.Item>
+          <Timeline.Item bullet={4} title={title(t.steps.finish)}>
+            {!view.active ? later : <Stack><p>{t.finishHint}</p><Button leftSection={<Ic name="save" />} disabled={busy} onClick={() => void finish(false)}>{t.done}</Button></Stack>}
+          </Timeline.Item>
+        </Timeline>
       )}
-    </>
+    </Page>
   );
 }
 
 function Start({ busy, act, onStarted }: { busy: boolean; act: (fn: () => Promise<string | void>) => void; onStarted: (v: ImportView) => void }) {
   const [source, setSource] = useState<ImportSource>(startSource);
+  const [files, setFiles] = useState<Record<string, File | null>>({});
   useEffect(() => { startSource = 'files'; }, []);
-  const submit = (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const form = new FormData(e.currentTarget);
-    act(async () => {
-      const read = async (name: string, max = MAX_FILE) => {
-        const file = form.get(name);
-        if (!(file instanceof File) || !file.name) return undefined;
-        if (file.size > max) throw new Error(t.tooLarge);
-        return file.text();
-      };
-      const body = importBody(source, { topology: await read('topology'), settings: await read('settings'), exported: await read('exported', 8 * MAX_FILE) });
-      if (typeof body === 'string') throw new Error(body);
-      onStarted(await api<ImportView>('/api/import', 'POST', body));
-    });
-  };
+  const submit = () => act(async () => {
+    const read = async (name: string, max = MAX_FILE) => {
+      const file = files[name];
+      if (!file) return undefined;
+      if (file.size > max) throw new Error(t.tooLarge);
+      return file.text();
+    };
+    const body = importBody(source, { topology: await read('topology'), settings: await read('settings'), exported: await read('exported', 8 * MAX_FILE) });
+    if (typeof body === 'string') throw new Error(body);
+    onStarted(await api<ImportView>('/api/import', 'POST', body));
+  });
   const sources: [ImportSource, string][] = [['files', t.sourceFiles], ['export', t.sourceExport], ['git', t.sourceGit]];
+  const file = (name: string, label: string, accept: string) => (
+    <FileInput label={label} accept={accept} placeholder={t.pickFile} clearable clearButtonProps={{ 'aria-label': t.clearFile }} leftSection={<Ic name="file" />} value={files[name] ?? null} onChange={(f) => setFiles({ ...files, [name]: f })} />
+  );
   return (
-    <form onSubmit={submit}>
-      <fieldset>
-        <legend>{t.source}</legend>
-        {sources.map(([value, label]) => (
-          <p key={value}><label><input type="radio" name="source" checked={source === value} onChange={() => setSource(value)} /> {label}</label></p>
-        ))}
-        {source === 'files' && (
-          <>
-            <p><label>{t.topologyFile} <input type="file" name="topology" accept=".yaml,.yml" /></label></p>
-            <p><label>{t.settingsFile} <input type="file" name="settings" accept=".yaml,.yml" /></label></p>
-          </>
-        )}
-        {source === 'export' && <p><label>{t.exportFile} <input type="file" name="exported" accept=".json" /></label></p>}
-      </fieldset>
-      <p><button type="submit" disabled={busy}>{busy ? t.starting : t.start}</button></p>
+    <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      {/* файлы другого источника не остаются выбранными незаметно */}
+      <Radio.Group label={t.source} value={source} onChange={(v) => { setSource(v as ImportSource); setFiles({}); }}>
+        <div className={css.radios}>{sources.map(([value, label]) => <Radio key={value} value={value} label={label} />)}</div>
+      </Radio.Group>
+      <Stack>
+        {source === 'files' && <>{file('topology', t.topologyFile, '.yaml,.yml')}{file('settings', t.settingsFile, '.yaml,.yml')}</>}
+        {source === 'export' && file('exported', t.exportFile, '.json')}
+        <Button type="submit" variant="filled" leftSection={<Ic name="upload" />} disabled={busy}>{busy ? t.starting : t.start}</Button>
+      </Stack>
     </form>
   );
 }
@@ -176,49 +186,44 @@ function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) =>
   const cert = c?.choose.cert_mode;
   return (
     <>
-      <p><button disabled={lock.choose} onClick={() => void load()}>{t.resume}</button> {busy && <span role="status">{t.computing}</span>}</p>
-      {message && <p role="alert">{message.text}</p>}
-      {notice && <p role="alert">{notice}</p>}
+      <p>{t.resumeHint}</p>
+      <div className={css.choices}><div className={css.choice}><Button leftSection={<Ic name="refresh" />} disabled={lock.choose} onClick={() => void load()}>{t.resume}</Button></div></div>
+      {busy && <Loading>{t.computing}</Loading>}
+      {message && (c ? <Notice kind="fail" title={t.actionFailed}>{message.text}</Notice> : <LoadError>{message.text}</LoadError>)}
+      {notice && <Notice kind="warn">{notice}</Notice>}
       {c && (
         <>
           {(cert || choices.cert_mode) && (
-            <p>
-              <label>{t.certMode}{' '}
-                <select disabled={lock.choose} value={choices.cert_mode ?? ''} onChange={(e) => void load({ cert_mode: e.target.value as 'file' | 'current' })}>
-                  {!choices.cert_mode && <option value="">{t.choose}</option>}
-                  <option value="file" disabled={blocked}>{cert ? t.certFile(cert.file) : t.certChosen.file}</option>
-                  <option value="current">{cert ? t.certCurrent(cert.current) : t.certChosen.current}</option>
-                </select>
-              </label>
-              {blocked && <><br /><small>{t.certFileBlocked}</small></>}
-            </p>
+            <div className={css.choices}>
+              <Select maw={560} label={t.certMode} description={blocked ? t.certFileBlocked : undefined} placeholder={t.choose} allowDeselect={false} disabled={lock.choose} value={choices.cert_mode ?? null} onChange={(v) => v && v !== choices.cert_mode && void load({ cert_mode: v as 'file' | 'current' })}
+                data={[{ value: 'file', label: cert ? t.certFile(cert.file) : t.certChosen.file, disabled: blocked }, { value: 'current', label: cert ? t.certCurrent(cert.current) : t.certChosen.current }]} />
+            </div>
           )}
           {c.deferred.length > 0 && (
-            <>
-              <h3>{t.deferred}</h3>
-              <ul>{c.deferred.map((d, i) => <li key={i}>{d.link ? t.link(d.link) : t.role(d.role!, d.server!)}: {d.reason}{d.kept && ` (${t.kept})`}</li>)}</ul>
+            <Section order={3} title={t.deferred}>
+              <ul className={css.list}>{c.deferred.map((d, i) => <li key={i}><strong>{d.link ? t.link(d.link) : t.role(d.role!, d.server!)}</strong>: {d.reason}{d.kept && ` (${t.kept})`}</li>)}</ul>
               {/* остальное отложенное следует из выбора ниже или из принятия установок */}
-              {c.deferred.some((d) => d.reason.includes('ещё не применена')) && <p>{t.deferredHint}</p>}
-            </>
+              {c.deferred.some((d) => d.reason.includes('ещё не применена')) && <Notice kind="info" quiet>{t.deferredHint}</Notice>}
+            </Section>
           )}
-          {targets?.roles.map((r) => <RoleChoice key={`${r.server}/${r.role}`} {...r} run={data.n} busy={lock.choose} onPick={(values) => void load({ roles: { [`${r.server}/${r.role}`]: values } })} />)}
-          {!!targets?.links.length && (
-            <>
-              {data.users.failed && <p role="alert">{t.listFailed}: {data.users.failed}</p>}
-              {data.users.message && <p role="alert">{data.users.message}</p>}
-              {!data.users.failed && !users.length && <p>{t.listEmpty(t.userList)}</p>}
-              {users.length > 0 && targets.links.map((l) => <UserChoice key={l.link} {...l} users={users} busy={lock.choose} onPick={(user) => void load({ service_users: { [l.link]: user } })} />)}
-            </>
-          )}
+          <div className={css.choices}>
+            {targets?.roles.map((r) => <RoleChoice key={`${r.server}/${r.role}`} {...r} run={data.n} busy={lock.choose} onPick={(values) => void load({ roles: { [`${r.server}/${r.role}`]: values } })} />)}
+            {!!targets?.links.length && (
+              <>
+                {data.users.failed && <Notice kind="fail" title={t.listFailed}>{data.users.failed}</Notice>}
+                {data.users.message && <Notice kind="warn">{data.users.message}</Notice>}
+                {!data.users.failed && !users.length && <p>{t.listEmpty(t.userList)}</p>}
+                {users.length > 0 && targets.links.map((l) => <UserChoice key={l.link} {...l} users={users} busy={lock.choose} onPick={(user) => void load({ service_users: { [l.link]: user } })} />)}
+              </>
+            )}
+          </div>
           {c.adopted.length > 0 && (
-            <>
-              <h3>{t.adopted}</h3>
-              <ul>{c.adopted.map((a, i) => <li key={i}>{t.adoptedItem(a.server, a.roles.join(', '), a.project)}</li>)}</ul>
-              <p><Link href="/adopt">{t.toAdopt}</Link></p>
-            </>
+            <Section order={3} title={t.adopted} actions={<Link href="/adopt">{t.toAdopt}</Link>}>
+              <ul className={css.list}>{c.adopted.map((a, i) => <li key={i}>{t.adoptedItem(a.server, a.roles.join(', '), a.project)}</li>)}</ul>
+            </Section>
           )}
-          <p>{t.orbitSecrets}</p>
-          <p><strong>{t.replacesDraft}</strong></p>
+          <Section order={3} title={t.secretsTitle} hint={t.orbitSecrets} />
+          <Notice kind="draft" quiet>{t.replacesDraft}</Notice>
           <CandidateView data={c} onSave={save} disabled={lock.place} />
         </>
       )}
@@ -230,15 +235,10 @@ function UserChoice({ link, saved, users, busy, onPick }: { link: string; saved?
   const [picked, setPicked] = useState<string | null>(null);
   const value = picked ?? saved ?? '';
   return (
-    <p>
-      <label>{t.serviceUser(link)}{' '}
-        <select disabled={busy} value={value} onChange={(e) => setPicked(e.target.value)}>
-          <option value="" disabled>{t.choose}</option>
-          {users.map((u) => <option key={String(u.value)} value={String(u.value)}>{u.title}</option>)}
-        </select>
-      </label>{' '}
-      <button disabled={busy || !value || value === saved} onClick={() => onPick(value)}>{t.pickButton}</button>
-    </p>
+    <div className={css.choice}>
+      <Select w={420} label={t.serviceUser(link)} placeholder={t.choose} allowDeselect={false} disabled={busy} value={value || null} onChange={setPicked} data={users.map((u) => ({ value: String(u.value), label: u.title }))} />
+      <Button disabled={busy || !value || value === saved} onClick={() => onPick(value)}>{t.pickButton}</Button>
+    </div>
   );
 }
 
@@ -249,28 +249,25 @@ function RoleChoice({ server, role, module, fields, saved, run, busy, onPick }: 
   useEffect(() => {
     api<{ options: Record<string, unknown>; message?: string }>(`/api/modules/${encodeURIComponent(module)}/options?role=${encodeURIComponent(role)}&server=${encodeURIComponent(server)}`).then(setList, (e: Error) => setList({ options: {}, failed: e.message }));
   }, [module, role, server, run]);
-  if (!list) return <p role="status">{text.loading}</p>;
+  if (!list) return <Loading />;
   const next = roleValues(fields, saved, picked);
   return (
-    <>
-      {list.failed && <p role="alert">{t.listFailed} ({t.role(role, server)}): {list.failed}</p>}
-      {list.message && <p role="alert">{list.message}</p>}
-      {fields.map((field) => {
-        const items = optionItems(list.options[field]);
-        if (!items.length) return list.failed ? null : <p key={field}>{t.listEmpty(t.field(field, role, server))}</p>;
-        return (
-          <p key={field}>
-            <label>{t.field(field, role, server)}{' '}
-              <select disabled={busy} value={items.findIndex((x) => x.value === (picked[field] ?? saved?.[field]))} onChange={(e) => setPicked({ ...picked, [field]: items[Number(e.target.value)].value })}>
-                <option value={-1} disabled>{t.choose}</option>
-                {items.map((x, i) => <option key={i} value={i}>{x.title}</option>)}
-              </select>
-            </label>
-          </p>
-        );
-      })}
-      <p><button disabled={busy || !next} onClick={() => next && onPick(next)}>{t.pickButton}: {t.role(role, server)}</button></p>
-    </>
+    <div>
+      {list.failed && <Notice kind="fail" title={`${t.listFailed} (${t.role(role, server)})`}>{list.failed}</Notice>}
+      {list.message && <Notice kind="warn">{list.message}</Notice>}
+      <div className={css.choice}>
+        {fields.map((field) => {
+          const items = optionItems(list.options[field]);
+          if (!items.length) return list.failed ? null : <p key={field}>{t.listEmpty(t.field(field, role, server))}</p>;
+          const at = items.findIndex((x) => x.value === (picked[field] ?? saved?.[field]));
+          return (
+            <Select key={field} w={420} label={t.field(field, role, server)} placeholder={t.choose} allowDeselect={false} disabled={busy} value={at < 0 ? null : String(at)} onChange={(v) => v !== null && setPicked({ ...picked, [field]: items[Number(v)].value })}
+              data={items.map((x, i) => ({ value: String(i), label: x.title }))} />
+          );
+        })}
+        <Button disabled={busy || !next} onClick={() => next && onPick(next)}>{t.pickButton}: {t.role(role, server)}</Button>
+      </div>
+    </div>
   );
 }
 
@@ -305,52 +302,53 @@ function Settings({ onGone }: { onGone: (why: string) => Promise<void> }) {
 
   return (
     <>
-      <h3>{t.settings}</h3>
       <p>{t.settingsHint}</p>
-      {message && <p role={message.error ? 'alert' : 'status'}>{message.text}</p>}
-      {!diff && !message && <p role="status">{text.loading}</p>}
+      {message && (diff || !message.error ? <Notice kind={message.error ? 'fail' : 'ok'} title={message.error ? t.actionFailed : undefined}>{message.text}</Notice> : <LoadError onRetry={() => void run(load, fail)}>{message.text}</LoadError>)}
+      {!diff && !message && <Loading />}
       {diff && (
         <>
           {diff.changes.length > 0 && (
-            <table>
-              <thead><tr><th>{t.setting}</th><th>{t.from}</th><th>{t.to}</th></tr></thead>
-              <tbody>{diff.changes.map((c) => <tr key={c.key}><td>{settingName(c.key)}</td><td>{shown(c.from)}</td><td>{shown(c.to)}</td></tr>)}</tbody>
-            </table>
+            <Section order={3} title={t.settings}>
+              <Table>
+                <Table.Thead><Table.Tr><Table.Th>{t.setting}</Table.Th><Table.Th>{t.from}</Table.Th><Table.Th>{t.to}</Table.Th></Table.Tr></Table.Thead>
+                <Table.Tbody>{diff.changes.map((c) => <Table.Tr key={c.key}><Table.Td>{settingName(c.key)}</Table.Td><Table.Td>{shown(c.from)}</Table.Td><Table.Td>{shown(c.to)}</Table.Td></Table.Tr>)}</Table.Tbody>
+              </Table>
+            </Section>
           )}
           {diff.versions.length > 0 && (
-            <>
-              <h4>{t.versions}</h4>
-              <table>
-                <thead><tr><th>{t.image}</th><th>{t.from}</th><th>{t.to}</th><th>{t.verdict}</th></tr></thead>
-                <tbody>
+            <Section order={3} title={t.versions} actions={<Link href="/updates">{text.nav.updates}</Link>}>
+              <Table>
+                <Table.Thead><Table.Tr><Table.Th>{t.image}</Table.Th><Table.Th>{t.from}</Table.Th><Table.Th>{t.to}</Table.Th><Table.Th>{t.verdict}</Table.Th></Table.Tr></Table.Thead>
+                <Table.Tbody>
                   {diff.versions.map((v) => (
-                    <tr key={`${v.module}/${v.image}`}>
-                      <td>{v.module}: {v.image}</td><td>{version(v.from)}</td><td>{version(v.to)}</td>
-                      <td>{v.apply ? `${t.willApply}${v.verified ? '' : `, ${t.unverified}`}` : v.reason}</td>
-                    </tr>
+                    <Table.Tr key={`${v.module}/${v.image}`}>
+                      <Table.Td>{v.module}: {v.image}</Table.Td><Table.Td>{version(v.from)}</Table.Td><Table.Td>{version(v.to)}</Table.Td>
+                      <Table.Td>{v.apply ? <>{t.willApply}{!v.verified && <div><Status kind="warn">{t.unverified}</Status></div>}</> : v.reason}</Table.Td>
+                    </Table.Tr>
                   ))}
-                </tbody>
-              </table>
-              <p><Link href="/updates">{text.nav.updates}</Link></p>
-            </>
+                </Table.Tbody>
+              </Table>
+            </Section>
           )}
           {diff.windows.length > 0 && (
-            <>
-              <h4>{t.windows}</h4>
-              <ul>{diff.windows.map((w, i) => <li key={i}>{w.title}: {when(w.starts_at)}, {w.duration_minutes} мин, {text.incidents.repeat[w.repeat]}, {w.scope.join(', ') || text.incidents.wAll}</li>)}</ul>
-            </>
+            <Section order={3} title={t.windows}>
+              <ul className={css.list}>{diff.windows.map((w, i) => <li key={i}>{t.window(w.title, when(w.starts_at), w.duration_minutes, text.incidents.repeat[w.repeat], w.scope.join(', ') || text.incidents.wAll)}</li>)}</ul>
+            </Section>
           )}
           {diff.windows_skipped.length > 0 && (
-            <>
-              <h4>{t.skipped}</h4>
-              <ul>{diff.windows_skipped.map((w, i) => <li key={i}>{w.title}: {w.reason}</li>)}</ul>
-            </>
+            <Section order={3} title={t.skipped}>
+              <ul className={css.list}>{diff.windows_skipped.map((w, i) => <li key={i}>{w.title}: {w.reason}</li>)}</ul>
+            </Section>
           )}
-          <p><small>{t.shown}. {t.adminAllow}: {diff.shown.admin_allow.join(', ') || t.empty}. {t.agePublic}: {diff.shown.age_public ?? t.empty}.</small></p>
+          <Section order={3} title={t.shown}>
+            <Facts items={[[t.adminAllow, diff.shown.admin_allow.join(', ') || t.empty], [t.agePublic, diff.shown.age_public ?? t.empty]]} />
+          </Section>
           {nothing && <p>{nothing}</p>}
-          {diff.changes.some((c) => c.key.startsWith('telegram.')) && <p role="alert">{t.chatWarning}</p>}
-          {unverified && <p><label><input type="checkbox" checked={risk} onChange={(e) => setRisk(e.target.checked)} /> {t.confirmUnverified}</label></p>}
-          {!nothing && <p><button disabled={busy || (unverified && !risk)} onClick={apply}>{t.applySettings}</button></p>}
+          {diff.changes.some((c) => c.key.startsWith('telegram.')) && <Notice kind="warn">{t.chatWarning}</Notice>}
+          <Stack>
+            {unverified && <Checkbox checked={risk} onChange={(e) => setRisk(e.target.checked)} label={t.confirmUnverified} />}
+            {!nothing && <Button leftSection={<Ic name="save" />} disabled={busy || (unverified && !risk)} onClick={apply}>{t.applySettings}</Button>}
+          </Stack>
         </>
       )}
     </>

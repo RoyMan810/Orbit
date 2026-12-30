@@ -15,8 +15,8 @@ import { appliedTopology, type Topology } from '../topology/types.ts';
 import { takeSnapshot } from './controller.ts';
 import { hostCommand } from '../firewall/host.ts';
 import { backupCommand, buildJob, BackupError, DEFAULT_LOCAL_DIR, FILE_PATTERN, labelCommand, type Level } from './job.ts';
-import { parseOutcome, type BackupResult } from './result.ts';
-import { msg, shellQuote as q } from '../util.ts';
+import { labelProblem, parseOutcome, type BackupResult } from './result.ts';
+import { msg, plain, shellQuote as q } from '../util.ts';
 
 /** Терминал бэкапа свой на сервер: параллельный execute в один терминал обрывает предыдущий. */
 export const BACKUP_TERMINAL = 'orbit-backup';
@@ -49,6 +49,9 @@ export interface BackupDeps {
 /** Серверы с запущенным бэкапом: два бэкапа одного сервера одновременно не запускаются. */
 const busy = new Map<string, string>(); // сервер -> чем занят, если не копией
 export const isBusy = (server: string) => busy.has(server);
+export const anyBusy = () => busy.size > 0;
+/** Серверы, на которых идёт восстановление (в том числе откат обновления). */
+export const restoring = new Set<string>();
 /** Общий замок сервера для проверки, восстановления и переноса копий (терминал orbit-backup один): null, если занят. */
 export function tryLock(server: string, why = ''): (() => void) | null {
   if (busy.has(server)) return null;
@@ -56,8 +59,6 @@ export function tryLock(server: string, why = ''): (() => void) | null {
   return () => void busy.delete(server);
 }
 
-// eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 
 /** Команда для каталога копий: на контроллере periphery в контейнере и local_dir хоста не видит, скрипт идёт в пространствах имён хоста. */
 export function onHost(db: Db, server: string, script: string): string {
@@ -118,7 +119,13 @@ export function startBackup(d: BackupDeps, server: string, level: Level, author:
     if (why !== undefined) throw new BackupError(why ? `на сервере "${server}" ${why}, копия не запущена` : `на сервере "${server}" бэкап уже выполняется`);
     busy.set(server, '');
   }
-  const id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
+  let id: number;
+  try {
+    id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
+  } catch (e) {
+    if (!extra.locked) busy.delete(server); // иначе все копии сервера отклонялись бы до перезапуска Orbit
+    throw e;
+  }
   const done = execute(d, t, built, id, server, level, extra.scope ?? 'service', extra).catch((e: unknown) => {
     // непойманный отказ завершил бы процесс Orbit, а процедура осталась бы running
     d.log.error({ server, err: msg(e) }, 'бэкап: непредвиденный сбой');
@@ -151,11 +158,8 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
   if (!expected) return fail('Отказ Orbit: у стека backup нет образа orbit-backup с тегом (проверьте шаблон модуля)', false, 'orbit_refused');
   try {
     // метка образа: расхождение значит, что на сервере другой образ; нужный скачивает применение плана
-    const l = await client.executeTerminal(server, labelCommand(built), BACKUP_TERMINAL, LABEL_TIMEOUT_MS);
-    const actual = l.exitCode === 0 ? l.lines.map((x) => x.replace(ANSI, '').trim()).filter((x) => /^[0-9a-f]{64}$/.test(x)).at(-1) : undefined;
-    if (!actual?.startsWith(expected)) {
-      return fail(!actual ? 'стек backup не развёрнут на сервере, образ бэкапа не скачан или у него нет метки: примените план' : 'образ бэкапа на сервере не совпадает с модулем: примените план для обновления образа', false, 'orbit_refused');
-    }
+    const bad = labelProblem(await client.executeTerminal(server, labelCommand(built), BACKUP_TERMINAL, LABEL_TIMEOUT_MS), expected);
+    if (bad) return fail(bad, false, 'orbit_refused');
   } catch (e) {
     d.log.warn({ server, err: msg(e) }, 'бэкап: сервер недоступен, пропуск');
     return fail(`Сервер недоступен: ${msg(e)}`, false, 'server_unreachable');
@@ -205,7 +209,8 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
  */
 export async function reconcileCopies(d: Pick<BackupDeps, 'db'>, client: TerminalClient, server: string, localDir: string): Promise<number> {
   const dir = localDir.replace(/\/+$/, '');
-  const cmd = `cd ${q(dir)} && now=$(date +%s) && for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true`;
+  // true только для пустого каталога: упавший cd не должен выглядеть как «копий нет»
+  const cmd = `cd ${q(dir)} && { now=$(date +%s); for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true; }`;
   // до чтения каталога: копия, записанная во время чтения, удалённой не считается
   const live = d.db.prepare('SELECT id, file FROM backups WHERE server = ? AND dir = ? AND deleted_at IS NULL').all(server, dir) as { id: number; file: string }[];
   const r = await client.executeTerminal(server, onHost(d.db, server, cmd), BACKUP_CHECK_TERMINAL, LABEL_TIMEOUT_MS);
@@ -214,7 +219,7 @@ export async function reconcileCopies(d: Pick<BackupDeps, 'db'>, client: Termina
   const listed = new Set<string>();
   let added = 0;
   for (const raw of r.lines) {
-    const m = /^(\S+) (\d+) (\d+) (\d+)$/.exec(raw.replace(ANSI, '').trim());
+    const m = /^(\S+) (\d+) (\d+) (\d+)$/.exec(plain(raw));
     const f = m?.[1];
     if (f) listed.add(f);
     if (!m || !f || !/^(svc|ctl)-/.test(f.slice(server.length + 1)) || !f.startsWith(`${server}-`) || !FILE_PATTERN.test(f) || known.has(f)) continue;

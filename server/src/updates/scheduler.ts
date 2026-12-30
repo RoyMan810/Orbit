@@ -33,6 +33,8 @@ export async function runAutoUpdates(d: AutoDeps): Promise<void> {
   const t = appliedTopology(d.db);
   for (const module of updatableModules(d.db, d.registry)) {
     if (!t?.modules[module]?.auto_update) continue;
+    // пока администратор не решил, что делать с базой, остальные роли модуля не меняются
+    if (d.db.prepare("SELECT 1 FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? AND json_extract(details, '$.needs_restore') = 1").get(module)) continue;
     const rows = d.db.prepare("SELECT * FROM versions WHERE module = ? AND error IS NULL AND available_tag IS NOT NULL AND available_tag != current_tag AND verified = 1 AND (auto_tried_tag IS NULL OR auto_tried_tag != available_tag)").all(module) as { image: string; current_digest: string | null; available_tag: string; available_digest: string }[];
     // тот же образ под другим тегом (stable = v5.38.0): обновления нет, процедура не запускается
     const todo = rows.filter((r) => !sameDigest(r.current_digest, r.available_digest));
@@ -44,7 +46,7 @@ export async function runAutoUpdates(d: AutoDeps): Promise<void> {
         const { done } = startUpdate(deps, plan, 'auto-update');
         // помечается только запущенная версия: упавшая не ставится заново каждые сутки, а отказ до запуска повторяется завтра
         d.db.prepare('UPDATE versions SET auto_tried_tag = ? WHERE module = ? AND image = ?').run(v.available_tag, module, v.image);
-        await done;
+        if ((await done) !== 'succeeded') break;
       } catch (e) {
         const r = e instanceof UpdateRefusal ? e : new UpdateRefusal('error', msg(e));
         d.log.warn({ module, image: v.image, reason: r.message }, 'автообновление не запущено');

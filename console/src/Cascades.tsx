@@ -1,34 +1,39 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Autocomplete, Button, Fieldset, NumberInput, Select, Table, TextInput } from '@mantine/core';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { nextLinkId, numOrUndef, patchLink, removeLink, type LinkSummary, type TLink } from './lib.ts';
-import { navigate, Link } from './nav.tsx';
 import { text } from './text.ts';
+import { DraftBar, Process } from './ui/Process.tsx';
+import { Empty, Hint, Ic, Loading, LoadError, Page, Row, Status } from './ui/ui.tsx';
+import c from './Config.module.css';
 
 const t = text.cascades;
+// пояснение под полем: подписи в ряду остаются на одной линии
+const BELOW: ('label' | 'input' | 'description')[] = ['label', 'input', 'description'];
 const emptyLink = (id: string): TLink => ({ id, kind: 'cascade', from: '', to: '', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '' });
-const color = { ok: '#1b5e20', fail: '#b00020', skipped: '#555', unknown: '#8a6d00' } as const;
 
 interface ServiceUserOptions { service_user?: { const: string; title?: string }[]; message?: string }
 
 /** Итоги C1/C2/C3 по точкам; unknown и skipped показываются как есть, а не как ок. */
 function Results({ summary }: { summary?: LinkSummary }) {
-  if (!summary?.checks.length) return <p>{t.noResults}</p>;
+  if (!summary?.checks.length) return <Status kind="unknown">{t.noResults}</Status>;
   return (
-    <table>
-      <tbody>
-        {summary.checks.map((c) => (
-          <tr key={c.check_id}>
-            <td>{t.kind[c.kind]}</td><td>{c.title}</td>
-            {c.points.map((p) => (
-              <td key={p.point} style={{ color: color[p.state] }} title={p.message}>
-                {p.point && `${p.point}: `}<strong>{t.state[p.state]}</strong>{p.message && ` (${p.message})`}
-              </td>
-            ))}
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <Table>
+      <Table.Thead><Table.Tr><Table.Th w="34%">{t.cols.check}</Table.Th><Table.Th w="16%">{t.cols.point}</Table.Th><Table.Th w="16%">{t.cols.state}</Table.Th><Table.Th>{t.cols.message}</Table.Th></Table.Tr></Table.Thead>
+      <Table.Tbody>
+        {summary.checks.flatMap((k) => {
+          const name = <Table.Td rowSpan={k.points.length || 1}>{text.overview.checks[k.kind]} ({k.kind.toUpperCase()})<div><Hint>{k.title}</Hint></div></Table.Td>;
+          if (!k.points.length) return <Table.Tr key={k.check_id}>{name}<Table.Td>—</Table.Td><Table.Td><Status kind="unknown">{t.state.unknown}</Status></Table.Td><Table.Td>{t.noPoints}</Table.Td></Table.Tr>;
+          return k.points.map((p, n) => (
+            <Table.Tr key={`${k.check_id}/${p.point}`}>
+              {n === 0 && name}
+              <Table.Td>{p.point || t.byOrbit}</Table.Td><Table.Td><Status kind={p.state}>{t.state[p.state]}</Status></Table.Td><Table.Td>{p.message || '—'}</Table.Td>
+            </Table.Tr>
+          ));
+        })}
+      </Table.Tbody>
+    </Table>
   );
 }
 
@@ -36,66 +41,65 @@ export function Cascades() {
   const d = useDraft();
   const [options, setOptions] = useState<{ const: string; title?: string }[]>([]);
   const [optionsErr, setOptionsErr] = useState<string | null>(null);
-  const [state, setState] = useState<LinkSummary[]>([]);
+  const [state, setState] = useState<LinkSummary[] | null>(null);
   const [stateErr, setStateErr] = useState<string | null>(null);
+  const loadState = useCallback(() => api<{ links?: LinkSummary[] }>('/api/monitoring/state').then((r) => { setState(r.links ?? []); setStateErr(null); }, (e: Error) => setStateErr(e.message)), []);
   useEffect(() => {
     api<ServiceUserOptions>('/api/links/service-user-options').then(
       (r) => { setOptions(r.service_user ?? []); setOptionsErr(r.message ?? null); },
       () => setOptionsErr(t.optionsFailed), // маршрута может не быть или он недоступен: ввод вручную
     );
-    api<{ links?: LinkSummary[] }>('/api/monitoring/state').then((r) => setState(r.links ?? []), (e: Error) => setStateErr(e.message));
-  }, []);
+    void loadState();
+  }, [loadState]);
 
   const top = d.topology;
-  if (d.error) return <p role="alert">{d.error}</p>;
-  if (!top) return <p>{text.loading}</p>;
+  if (d.error) return <Page title={text.nav.cascades}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Page>;
+  if (!top) return <Page title={text.nav.cascades}><Loading /></Page>;
   const edit = d.setTopology;
+  const add = <Button leftSection={<Ic name="add" />} onClick={() => edit({ ...top, links: [...top.links, emptyLink(nextLinkId(top.links))] })}>{t.add}</Button>;
   return (
-    <>
-      <h2>{text.nav.cascades}</h2>
-      <p>{t.intro}</p>
-      <IssueList issues={d.issues} />
-      <p>
-        <button onClick={() => void d.validate(top)}>{text.validate}</button>{' '}
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected)}>{text.save}</button>{' '}
-        <button onClick={() => void d.save(top, text.saved, text.saveRejected).then((ok) => ok && navigate('/plan', true))}>{text.topology.saveToPlan}</button>{' '}
-        <Link href="/plan">{text.topology.toPlan}</Link> {d.status}
-      </p>
-      {stateErr && <p role="alert">{stateErr}</p>}
-      <datalist id="service-users">{options.map((o) => <option key={o.const} value={o.const}>{o.title}</option>)}</datalist>
+    <Page title={text.nav.cascades} intro={t.intro}>
+      <Process stage="draft" />
+      <IssueList issues={d.issues} stale={d.stale} />
+      {stateErr && <LoadError onRetry={() => void loadState()}>{t.results}: {stateErr}</LoadError>}
+      {top.links.length === 0 && <Empty action={add}>{t.none}</Empty>}
       {top.links.map((l, i) => {
         const set = (p: Partial<TLink>) => edit({ ...top, links: top.links.map((x, n) => (n === i ? patchLink(x, p) : x)) });
-        const srv = (v: string, k: 'from' | 'to') => (
-          <select value={v} onChange={(e) => set({ [k]: e.target.value })}>
-            <option value="">—</option>
-            {top.servers.map((s) => <option key={s.id}>{s.id}</option>)}
-          </select>
+        // сервер связи могли убрать из черновика: его имя остаётся видно, пока не выбран другой
+        const srv = (k: 'from' | 'to') => (
+          <Select label={t[k]} allowDeselect={false} value={l[k]} onChange={(v) => set({ [k]: v ?? '' })}
+            data={[{ value: '', label: t.noServer }, ...new Set([...top.servers.map((s) => s.id), l[k]].filter(Boolean))]} />
         );
-        const th = (k: 'failure' | 'success', label: string) => (
-          <label>{label} <input type="number" min={1} max={10} style={{ width: 60 }} value={l.thresholds?.[k] ?? ''}
-            onChange={(e) => set({ thresholds: { ...l.thresholds, [k]: numOrUndef(e.target.value) } })} /></label>
+        const th = (k: 'failure' | 'success') => (
+          <NumberInput label={t[k]} inputWrapperOrder={BELOW} description={t.thresholdHint} min={1} max={10} value={l.thresholds?.[k] ?? ''} onChange={(v) => set({ thresholds: { ...l.thresholds, [k]: numOrUndef(String(v)) } })} />
         );
         return (
-          <fieldset key={i}>
-            <legend>{l.id}</legend>
-            <input value={l.id} onChange={(e) => set({ id: e.target.value })} size={12} /> {srv(l.from, 'from')} → {srv(l.to, 'to')}{' '}
-            <label>{t.outbound} <select value={l.outbound} onChange={(e) => set({ outbound: e.target.value as TLink['outbound'] })}><option>vless</option><option>hysteria2</option></select></label>{' '}
-            <label>{t.port} <input type="number" value={l.bridge_port || ''} onChange={(e) => set({ bridge_port: Number(e.target.value) })} style={{ width: 80 }} /></label>{' '}
-            <label>{t.exitIp} <input value={l.expected_exit_ip} onChange={(e) => set({ expected_exit_ip: e.target.value })} /></label>
-            <div>{t.thresholds}: {th('failure', t.failure)} {th('success', t.success)}</div>
-            <div>
-              <label>{t.serviceUser} <input list="service-users" value={l.service_user ?? ''} onChange={(e) => set({ service_user: e.target.value })} /></label>{' '}
-              <button onClick={() => set({ service_user: '' })}>{t.clear}</button>
-              {optionsErr && <em> {optionsErr}</em>}
+          <Fieldset key={i} legend={l.id || t.noName} className={c.card}>
+            <div className={c.grid}>
+              <TextInput label={t.name} value={l.id} onChange={(e) => set({ id: e.target.value })} />
+              {srv('from')}
+              {srv('to')}
+              <Select label={t.outbound} allowDeselect={false} value={l.outbound} onChange={(v) => set({ outbound: v as TLink['outbound'] })} data={['vless', 'hysteria2']} />
+              <NumberInput label={t.port} value={l.bridge_port || ''} onChange={(v) => set({ bridge_port: Number(v) })} />
+              <TextInput label={t.exitIp} value={l.expected_exit_ip} onChange={(e) => set({ expected_exit_ip: e.target.value })} />
+              {th('failure')}
+              {th('success')}
+              <Autocomplete className={c.wide} inputWrapperOrder={BELOW} label={t.serviceUser} description={optionsErr ? `${t.serviceUserHint} ${optionsErr}` : t.serviceUserHint} value={l.service_user ?? ''} onChange={(v) => set({ service_user: v })}
+                data={options.map((o) => o.const)} renderOption={({ option }) => { const title = options.find((o) => o.const === option.value)?.title; return title && title !== option.value ? `${option.value} (${title})` : option.value; }}
+                clearable clearButtonProps={{ 'aria-label': t.clear, 'aria-hidden': false, tabIndex: 0 }} />
             </div>
             <FieldIssues issues={d.issues} path={`links[${i}]`} deep />
-            <h4>{t.results}</h4>
-            {stateErr ? <p>{text.overview.notLoaded}</p> : <Results summary={state.find((s) => s.link === l.id)} />}
-            <p><button onClick={() => edit(removeLink(top, i))}>{t.remove}</button> <em>{t.removeHint}</em></p>
-          </fieldset>
+            <h2 className={c.h}>{t.results}</h2>
+            {stateErr ? <Status kind="unknown">{text.overview.notLoaded}</Status> : !state ? <Loading /> : <Results summary={state.find((s) => s.link === l.id)} />}
+            <div className={c.foot}>
+              <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => edit(removeLink(top, i))}>{t.remove}</Button>
+              <Hint>{t.removeHint}</Hint>
+            </div>
+          </Fieldset>
         );
       })}
-      <button onClick={() => edit({ ...top, links: [...top.links, emptyLink(nextLinkId(top.links))] })}>{t.add}</button>
-    </>
+      {top.links.length > 0 && <Row>{add}</Row>}
+      <DraftBar d={d} />
+    </Page>
   );
 }

@@ -58,7 +58,7 @@ export function ctxFromDb(db: Db, registry: ModuleRegistry, now = new Date()): C
     return p ? `service:${server}:${p.moduleId}.${p.name}` : null;
   };
   const pointStacks = Object.fromEntries(points.flatMap((p) => { const o = t ? placedRoles(t, registry).find((x) => x.moduleId && x.role.stack && x.server.id === p && x.name === 'monitoring') : undefined; return o ? [[p, `service:${p}:${o.moduleId}.${o.name}`]] : []; }));
-  return { now, points, pointStacks, defaults: { interval_s: m.interval_seconds ?? 60, failure: m.thresholds?.failure ?? 3, success: m.thresholds?.success ?? 2 }, stackObject };
+  return { now, points, pointStacks, servers: t?.servers.map((s) => s.id), defaults: { interval_s: m.interval_seconds ?? 60, failure: m.thresholds?.failure ?? 3, success: m.thresholds?.success ?? 2 }, stackObject };
 }
 
 /** Объекты применённой топологии, к которым можно привязать окно обслуживания. */

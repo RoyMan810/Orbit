@@ -8,8 +8,16 @@
   },
   "dependencies": {
     "@cfworker/json-schema": "^4.2.0",
+    "@fontsource-variable/golos-text": "^6.0.0",
+    "@fontsource-variable/sofia-sans-semi-condensed": "^6.0.0",
+    "@fontsource/pt-mono": "^6.0.0",
+    "@mantine/core": "^9.9.2",
+    "@mantine/dates": "^9.9.2",
+    "@mantine/hooks": "^9.9.2",
     "@rjsf/core": "6.11",
+    "@rjsf/mantine": "6.11",
     "@rjsf/utils": "6.11",
+    "@tabler/icons-react": "^3.62.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

@@ -4,13 +4,13 @@
 import { randomBytes } from 'node:crypto';
 import type { Db } from '../db/index.ts';
 import { runScript } from '../firewall/host.ts';
-import { KomodoError, type KomodoStack, type StackApi, type StackConfig } from '../komodo/client.ts';
+import { missingVariable, type KomodoStack, type StackApi, type StackConfig } from '../komodo/client.ts';
 import { configDiff, PlanError, type PlanInput, type Step } from '../plan/plan.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { adoptedWithoutBackup, capabilityProvider, missingDataWarnings, noBackupMessage, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedStack } from '../render/render.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { adoptedStackName, isAdopted, type AdoptedProject, type Topology } from '../topology/types.ts';
+import { adoptedStackName, isAdopted, writeDraft, type AdoptedProject, type Topology } from '../topology/types.ts';
 import { msg, shellQuote } from '../util.ts';
 
 export interface AdoptedStack {
@@ -121,9 +121,7 @@ export function readAdoptedStacks(db: Db): AdoptedStack[] {
   return row ? (JSON.parse(row.body) as AdoptedStack[]) : [];
 }
 function writeAdoptedStacks(db: Db, author: string, list: AdoptedStack[]): void {
-  db.prepare(
-    'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
-  ).run(DRAFT, JSON.stringify(list), author, new Date().toISOString());
+  writeDraft(db, DRAFT, list, author);
 }
 
 export function adoptedConfig(server: string, a: AdoptedProject, pinned: boolean): StackConfig {
@@ -140,7 +138,6 @@ export function adoptedDiff(want: StackConfig, have: Partial<StackConfig>): (key
   return [
     ...configDiff(want, have),
     ...(['auto_pull', 'run_build', 'auto_update'] as const).filter((k) => have[k] !== false),
-    ...(have.server_id ? [] : (['server_id'] as const)), // стек отвязан прерванным снятием
   ];
 }
 
@@ -327,7 +324,7 @@ export async function applyRelease(d: AdoptDeps, s: Step, before: Snapshot | nul
   if (before) await assertUntouched(d, s, before);
   for (const name of s.data!.variables as string[]) {
     await d.client.deleteVariable(name).catch((e: unknown) => {
-      if (!(e instanceof KomodoError && e.body.includes('no variable found'))) throw new Error(`Секрет ${name} не удалён из Komodo: ${msg(e)}`, { cause: e });
+      if (!missingVariable(e)) throw new Error(`Секрет ${name} не удалён из Komodo: ${msg(e)}`, { cause: e });
     });
   }
   writeAdoptedEnv(d.db, s.stack, null);

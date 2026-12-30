@@ -1,7 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { applyLock, loadRoleSecrets, readHealth, readOrbitStacks, readUnfinished, runApply, type ApplyEvent } from '../apply/apply.ts';
-import { anyUpdating } from '../updates/module-update.ts';
-import { isUpgrading } from '../updates/controller.ts';
+import { changing } from '../busy.ts';
 import type { ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
@@ -144,8 +143,8 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     },
     async (request, reply) => {
       if (applyLock.running) return reply.code(409).send({ error: 'apply_running', message: 'Уже идёт применение' });
-      if (anyUpdating()) return reply.code(409).send({ error: 'update_running', message: 'Идёт обновление модуля: применение возможно после него' });
-      if (isUpgrading(db)) return reply.code(409).send({ error: 'update_running', message: 'Идёт обновление контроллера: применение возможно после него' });
+      const why = changing(db);
+      if (why) return reply.code(409).send({ error: 'busy', message: `Идёт ${why}: применение возможно после.` });
       applyLock.running = true; // выставляем до первого await: два запроса подряд не пройдут оба
       try {
         const r = await computePlan(request.session!.jwt);
