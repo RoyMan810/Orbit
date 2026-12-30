@@ -8,7 +8,8 @@ import { BackupError } from './job.ts';
 import { hasKey } from './key.ts';
 import { runOp, type OpsDeps } from './ops.ts';
 import { appliedTopology } from './run.ts';
-import { backupServers } from './scheduler.ts';
+import { DEFAULT_SCHEDULE, nextRun } from './cron.ts';
+import { backupScopes, backupServers } from './scheduler.ts';
 import { adoptedWithoutBackup, noBackupMessage, placedRoles } from '../render/context.ts';
 import { msg } from '../util.ts';
 
@@ -89,9 +90,23 @@ export function startVerifyScheduler(d: OpsDeps & { tickMs?: number }): { stop()
   return { stop: () => clearInterval(timer) };
 }
 
-export interface BackupWarning { code: 'no_key' | 'no_telegram' | 'single_external' | 'no_external' | 'not_verified' | 'adopted_no_data'; server?: string; message: string }
+export interface BackupWarning { code: 'no_key' | 'no_telegram' | 'single_external' | 'no_external' | 'not_verified' | 'adopted_no_data' | 'stale'; server?: string; message: string }
 
-/** Предупреждения для Обзора: ключ, единственная внешняя копия, давняя проверка. */
+/** Запас на само выполнение копии, прежде чем запуск по расписанию считается пропущенным. */
+const RUN_GRACE_MS = 2 * 3_600_000;
+
+/** Пропущены два запуска расписания подряд после `since` (один пропуск бывает и от перезапуска контроллера). */
+function missedTwice(schedule: string, since: Date, now: Date): boolean {
+  try {
+    const first = nextRun(schedule, since);
+    const second = first && nextRun(schedule, first);
+    return !!second && now.getTime() - second.getTime() > RUN_GRACE_MS;
+  } catch {
+    return false; // неверное расписание показывает проверка черновика
+  }
+}
+
+/** Предупреждения для Обзора: ключ, единственная внешняя копия, копий давно нет, давняя проверка. */
 export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?: () => Date }): BackupWarning[] {
   const servers = backupServers(d);
   const now = nowOf(d);
@@ -104,7 +119,18 @@ export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?:
   if (!servers.length) return w;
   const tg = (applied?.backups?.telegram ?? true) && !!getSetting(d.db, 'telegram.chat_id'); // без чата копии в Telegram не уходят
   if (tg) w.push({ code: 'single_external', message: 'Внешняя копия только одна (Telegram), а он хранение не гарантирует. SFTP и S3 появятся в следующей версии.' });
+  const schedule = applied?.backups?.schedule ?? DEFAULT_SCHEDULE;
   for (const server of servers) {
+    for (const scope of backupScopes(d, server)) {
+      const what = scope === 'controller' ? 'контроллера' : `сервера ${server}`;
+      const copy = d.db.prepare('SELECT MAX(created_at) AS t FROM backups WHERE server = ? AND scope = ? AND deleted_at IS NULL').get(server, scope) as { t: string | null };
+      // копий нет: отсчёт от первой попытки (отказы тоже пишутся в журнал, без scope), новый сервер попыток ещё не имеет
+      const tried = copy.t ? null : (d.db.prepare("SELECT MIN(started_at) AS t FROM procedures WHERE kind = 'backup.run' AND json_extract(details, '$.server') = ? AND COALESCE(json_extract(details, '$.scope'), ?) = ?").get(server, scope, scope) as { t: string | null }).t;
+      const since = copy.t ? new Date(copy.t) : tried ? new Date(Date.parse(tried) - 60_000) : null;
+      if (since && missedTwice(schedule, since, now)) {
+        w.push({ code: 'stale', server, message: `${copy.t ? `Свежей копии ${what} нет: последняя от ${copy.t.slice(0, 10)}` : `У ${what} нет ни одной копии`}, два запуска по расписанию подряд пропущены. Причина в Журнале.` });
+      }
+    }
     const last = d.db.prepare("SELECT * FROM backups WHERE server = ? AND scope = 'service' AND deleted_at IS NULL ORDER BY id DESC LIMIT 1").get(server) as (Copy & { telegram_status: string | null }) | undefined;
     if (!last) continue;
     if (tg && last.telegram_status === 'failed') w.push({ code: 'no_external', server, message: `Последняя копия сервера ${server} не ушла в Telegram: она только на сервере.` });

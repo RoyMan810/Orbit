@@ -433,7 +433,7 @@ describe('link-from, мониторинг, схема', () => {
 
 describe('validateTopology: расписание бэкапов и тексты схемы', () => {
   const withBackups = (backups: object) => ({ ...singleServer(), backups }) as unknown as Topology;
-  it.each(['каждый день', '0 3 * *', '61 * * * *'])('неверное расписание "%s"', (schedule) => expect(check(withBackups({ schedule }))).toMatchObject([{ severity: 'error', path: 'backups.schedule', message: expect.stringContaining('Неверное расписание бэкапов') }]));
+  it.each(['каждый день', '0 3 * *', '61 * * * *', '0 3 31 2 *'])('неверное расписание "%s"', (schedule) => expect(check(withBackups({ schedule }))).toMatchObject([{ severity: 'error', path: 'backups.schedule', message: expect.stringContaining('Неверное расписание бэкапов') }]));
   it('верное расписание', () => expect(check(withBackups({ schedule: '0 */6 * * *' }))).toEqual([]));
   it('ошибка схемы по-русски', () => {
     const t = { ...singleServer(), maintenance: { update_window_minutes: -5 } } as unknown as Topology;
