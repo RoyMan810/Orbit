@@ -1,4 +1,4 @@
-import { mkdtempSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -52,7 +52,7 @@ beforeEach(async () => {
   };
   const config = {
     ...loadConfig({ KOMODO_URL: 'https://komodo.test', ORBIT_DOMAIN: 'orbit.test' }),
-    dataDir: ':memory:', consoleDir: process.cwd(), secretsDir: dir,
+    dataDir: dir, consoleDir: process.cwd(), secretsDir: dir,
   };
   db = openDb(':memory:');
   const deps = { ...wiz, client: () => client } as unknown as WizardDeps;
@@ -92,6 +92,14 @@ describe('вход в мастер', () => {
 });
 
 describe('шаг 2', () => {
+  it('пока идёт восстановление контроллера, учётная запись не меняется', async () => {
+    await start();
+    mkdirSync(join(dir, 'restore'));
+    writeFileSync(join(dir, 'restore', 'result.json'), JSON.stringify({ state: 'running', started: 'x', updated: 'x', steps: [], error: null }));
+    const r = await post('/api/setup/admin', { username: 'root', password: PASSWORD });
+    expect([r.statusCode, r.json().error]).toEqual([409, 'restore_running']);
+    expect(wiz.loginLocalUser).not.toHaveBeenCalled();
+  });
   it('полный путь: bootstrap становится админом, TOTP, ключ 600, файл bootstrap удалён', async () => {
     await start();
     const begin = await post('/api/setup/admin', { username: 'root', password: PASSWORD });
