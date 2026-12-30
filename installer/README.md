@@ -32,6 +32,31 @@ sudo ./installer/install.sh --orbit-image <образ>   # или --orbit-image-
 
 Недостающие параметры спрашиваются в терминале. В конце печатается `https://<orbit-domain>/setup#code=<код>`: код во фрагменте не попадает в access.log nginx.
 
+## Проверка подписи релиза
+
+Каждый релиз подписан ключом владельца. Установщик проверяет подпись перед установкой. Вы можете проверить файлы сами:
+
+```bash
+gh release download v1.0.0 -R RoyMan810/Orbit -p SHA256SUMS -p SHA256SUMS.sig
+openssl pkeyutl -verify -pubin -inkey installer/keys/release.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+Команда `openssl` должна вывести `Signature Verified Successfully`, а `sha256sum` строки с `OK`. Открытый ключ `installer/keys/release.pub.pem` возьмите из репозитория, которому вы доверяете.
+
+**Важно.** При первой установке подпись не защищает от подмены самого установщика. `get.sh` вы получаете по HTTPS с GitHub. Тот, кто может подменить `get.sh`, подменит и ключ внутри него. Подпись полезна, когда ключ вы получили заранее: при обновлении Orbit из интерфейса и при ручной проверке файлов.
+
+## Установка без доступа к реестру
+
+Если сервер не может скачать образы из ghcr.io, скачайте из релиза `orbit-image-<версия>.tar.gz`, `orbit-installer-<версия>.tar.gz`, `SHA256SUMS` и `SHA256SUMS.sig`, проверьте их (команды выше), распакуйте установщик и запустите его с файлом образа:
+
+```bash
+mkdir installer && tar -xzf orbit-installer-1.0.0.tar.gz -C installer
+sudo bash installer/install.sh --orbit-image-file orbit-image-1.0.0.tar.gz
+```
+
+Остальные образы (Komodo, nginx, Gatus) всё равно скачиваются из реестров.
+
 ## Что ставится
 
 Каталог `/opt/orbit` (переопределяется `ORBIT_INSTALL_ROOT`):
