@@ -111,6 +111,32 @@ describe('removeService', () => {
   });
 });
 
+describe('removeService: зависимые от убранного', () => {
+  const withUi = (p: Partial<Topology> = {}) => topo([ctl(), { id: 'n1', roles: ['ingress', 'monitoring', 'monitoring-ui'], ingress: 'nginx' }], { modules: { 'ingress-nginx': { config: {} }, 'monitoring-gatus': { config: {} } }, domains: { monitoring: 'm.x' }, ...p });
+  it('вместе с monitoring уходят monitoring-ui, его домен и ingress без сайтов', () => {
+    const t = withUi();
+    const next = remove(t, 'monitoring');
+    expect(srv(next, 'n1')).toEqual({ id: 'n1', roles: [] });
+    expect(next.domains).toEqual({});
+    expect(srv(next, 'ctl')).toEqual(ctl());
+    expect(t).toEqual(withUi());
+  });
+  it('ingress остаётся, пока есть другой сайт', () => {
+    const next = remove(add(withUi(), 'panel'), 'monitoring');
+    expect(srv(next, 'n1').roles).toEqual(['ingress', 'panel']);
+  });
+  it('сервер уходит из точек наблюдения', () => {
+    expect(remove(withUi({ monitoring: { points: ['ctl', 'n1'], interval_seconds: 30 } }), 'monitoring').monitoring).toEqual({ points: ['ctl'], interval_seconds: 30 });
+    expect(remove(withUi({ monitoring: { points: ['n1'] } }), 'monitoring')).not.toHaveProperty('monitoring');
+    expect(remove(withUi(), 'monitoring')).not.toHaveProperty('monitoring');
+    expect(remove(withUi({ monitoring: { points: ['n1'] } }), 'monitoring-ui').monitoring).toEqual({ points: ['n1'] });
+  });
+  it('убрал и вернул monitoring: лишних полей нет', () => {
+    const t = base();
+    expect(add(remove(t, 'monitoring', 'ctl'), 'monitoring', 'ctl')).toEqual(t);
+  });
+});
+
 describe('autoChanges', () => {
   it('всё, кроме выбранного; имя сервера только у чужого', () => {
     const t = topo([{ id: 'ctl', roles: ['controller'] }, { id: 'n1', roles: [] }]);

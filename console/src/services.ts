@@ -1,5 +1,5 @@
 // Добавление и удаление сервиса: чистые функции над черновиком по манифестам (ADR 0011, «Что Orbit делает сам»).
-import { domainKeysOf, EXTERNAL_INGRESS, omit, ownerOf, roleTitles, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
+import { domainKeysOf, EXTERNAL_INGRESS, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
 import { text } from './text.ts';
 
 const roleInfo = (modules: ModuleInfo[], role: string): ModuleRole | undefined => ownerOf(modules, role)?.roles.find((r) => r.name === role);
@@ -41,13 +41,18 @@ function disableUnused(t: Topology, m: ModuleInfo | undefined): Topology {
   const used = t.servers.some((s) => m.roles.some((r) => s.roles.includes(r.name) && (r.name !== 'ingress' || `ingress-${s.ingress}` === m.id)));
   const inSettings = m.roles.some((r) => r.name === 'ingress' || r.name === 'monitoring');
   const probes = t.links.length > 0 && m.roles.some((r) => r.placement === 'link-from');
-  if (used || probes || (inSettings && Object.keys(t.modules[m.id].config ?? {}).length)) return t;
+  // запись с config (даже пустым) была до addService: тот пишет {}
+  if (used || probes || (inSettings && t.modules[m.id].config)) return t;
   return { ...t, modules: omit(t.modules, m.id) as Record<string, TModule> };
 }
 
+/** Вместе с сервисом уходят те, кто требует его на этом сервере (requires_role). */
 export function removeService(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {
   if (!serverOf(t, serverId)?.roles.includes(role)) return t;
-  let next = setRole(t, serverId, role, false);
+  const dependents = serverOf(t, serverId)!.roles.filter((r) => roleInfo(modules, r)?.requires_role === role);
+  let next = setRole(dependents.reduce((acc, r) => removeService(acc, modules, serverId, r), t), serverId, role, false);
+  const points = next.monitoring?.points;
+  if (role === 'monitoring' && points?.includes(serverId)) next = patchMonitoring(next, { points: points.filter((p) => p !== serverId) });
   const used = new Set(next.servers.flatMap((s) => s.roles.flatMap((r) => domainKeysOf(ownerOf(modules, r), r))));
   const gone = domainKeysOf(ownerOf(modules, role), role).filter((k) => !used.has(k));
   next = { ...next, domains: omit(next.domains, ...gone) as Topology['domains'] };
