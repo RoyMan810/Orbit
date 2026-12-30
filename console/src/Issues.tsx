@@ -3,11 +3,17 @@ import { Button } from '@mantine/core';
 import { apiOnce, readAddress } from './api.ts';
 import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { ADDRESS_PATH, fixFor, SSH_PATH } from './fixes.ts';
-import { fieldHref, issuesAt, type Issue } from './lib.ts';
+import { fieldHref, issuesAt, type Issue, type Topology } from './lib.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 import { Hint, Ic, Status } from './ui/ui.tsx';
 import c from './Issues.module.css';
+
+/** Правка, после которой прежние замечания могут указывать не туда: они привязаны к номеру сервиса. Поэтому сразу перепроверяются. */
+export function changeDraft(d: SharedDraft, next: Topology): void {
+  d.setTopology(next);
+  if (d.issues.length) void d.validate(next);
+}
 
 function FixButton({ i, d }: { i: Issue; d: SharedDraft }) {
   const top = d.topology;
@@ -25,9 +31,7 @@ function FixButton({ i, d }: { i: Issue; d: SharedDraft }) {
   const fix = top && fixFor(i, top, { myAddress, readAddress: read ? { [read.id]: read.address } : {} });
   if (!top || !fix) return null;
   const run = () => {
-    const next = fix.apply(top);
-    d.setTopology(next);
-    void d.validate(next);
+    changeDraft(d, fix.apply(top));
   };
   return (
     <div className={c.fix}>

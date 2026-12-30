@@ -8,7 +8,7 @@ import { roleTitles, serverHref, type Incident } from './lib.ts';
 import { Link } from './nav.tsx';
 import { mapServers, type Check } from './overview.ts';
 import { ServerPage } from './server/ServerPage.tsx';
-import { mergeServers, pickServer, serverState, type ServerRow } from './server/state.ts';
+import { mergeServers, pickServer, serverState, unreachable, type ServerRow } from './server/state.ts';
 import { text } from './text.ts';
 import { CopyBlock, Empty, Hint, Ic, Loading, LoadError, Notice, Page, Row, Status } from './ui/ui.tsx';
 import c from './server/server.module.css';
@@ -18,12 +18,12 @@ interface Live { checks: Check[] | null; incidents: Incident[]; error: string | 
 
 export function Servers({ name }: { name?: string }) {
   const d = useSharedDraft();
-  // undefined: ещё читаю, null: Komodo не ответил и состояние связи неизвестно
+  // undefined: ещё читаю, null: Komodo не ответил ни разу
   const [rows, setRows] = useState<ServerRow[] | null>();
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState<Live>();
   const [adding, setAdding] = useState(false);
-  const load = useCallback(() => api<ServerRow[]>('/api/servers').then((r) => { setRows(r); setError(null); }, (e: Error) => { setRows(null); setError(e.message); }), []);
+  const load = useCallback(() => api<ServerRow[]>('/api/servers').then((r) => { setRows(r); setError(null); }, (e: Error) => { setRows(unreachable); setError(e.message); }), []);
   const loadLive = useCallback(() => Promise.all([api<{ checks: Check[] }>('/api/monitoring/state'), api<Incident[]>('/api/incidents?state=open')])
     .then(([m, incidents]) => setLive({ checks: m.checks, incidents, error: null }), (e: Error) => setLive({ checks: null, incidents: [], error: e.message })), []);
   useEffect(() => {
@@ -41,11 +41,11 @@ export function Servers({ name }: { name?: string }) {
   const maps = useMemo(() => (d.applied ? mapServers(d.applied, rows ?? null, live?.checks ?? null, live?.incidents ?? [], title) : []), [d.applied, rows, live, title]);
   const listed = d.topology && mergeServers(rows ?? null, d.topology);
   const states = listed?.map((r) => ({ ...r, state: serverState(r, maps.find((m) => m.id === r.name)) }));
-  // без имени в адресе сервер выбирается один раз: при обновлении данных страница не перескакивает на другой
+  // без имени в адресе сервер выбирается один раз: при обновлении данных страница не перескакивает на другой, пока он есть в списке
   const [picked, setPicked] = useState<string | null>(null);
   const ready = rows !== undefined && live !== undefined && !!states;
   useEffect(() => {
-    if (!name && ready && picked === null) setPicked(pickServer(states.map((s) => ({ ...s, attention: s.state.kind === 'fail' || s.state.kind === 'warn' }))));
+    if (!name && ready && !states.some((s) => s.name === picked)) setPicked(pickServer(states.map((s) => ({ ...s, attention: s.state.kind === 'fail' || s.state.kind === 'warn' }))));
   }, [name, ready, picked, states]);
 
   if (d.error) return <Page title={text.nav.servers}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
@@ -70,7 +70,7 @@ export function Servers({ name }: { name?: string }) {
       {live?.error && !error && <LoadError onRetry={() => void loadLive()}>{t.checksFailed}: {live.error}</LoadError>}
       {open ? <ServerPage key={open.name} row={open} info={rows?.find((r) => r.name === open.name)} map={maps.find((m) => m.id === open.name)} />
         : !ready ? <Loading />
-          : name ? <Page title={t.unknownName(name)}><Empty>{rows ? t.unknownHint : t.maybeHint}</Empty></Page>
+          : name ? <Page title={error ? t.maybeName(name) : t.unknownName(name)}><Empty>{error ? t.maybeHint : t.unknownHint}</Empty></Page>
             : states.length === 0 && <Page title={t.noServers}><Empty>{t.noServersHint}</Empty></Page>}
       {adopted && <AdoptedList />}
       <Modal opened={adding} onClose={() => setAdding(false)} title={text.servers.add} closeButtonProps={{ 'aria-label': text.ui.dialog.close }} transitionProps={{ duration: 0 }}>

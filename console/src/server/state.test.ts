@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ModuleRole, Topology, TServer } from '../lib.ts';
 import type { MapServer } from '../overview.ts';
-import { addressNote, domainNote, emptyChoice, mergeServers, pickServer, serverAt, serverState, serviceState, type ServerRow } from './state.ts';
+import { addressNote, domainNote, emptyChoice, lateAddress, mergeServers, pickServer, serverAt, serverState, serviceState, splitCards, unreachable, type ServerRow } from './state.ts';
 
 const row = (name: string, status: ServerRow['status'] = 'online'): ServerRow => ({ id: `id-${name}`, name, status, version: '2.4.0', err: null });
 const topo = (...servers: TServer[]): Topology => ({ version: 1, servers, modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } });
@@ -91,4 +91,30 @@ describe('emptyChoice', () => {
     expect(emptyChoice(role, { options: {} })).toBeNull();
     expect(emptyChoice({ ...role, config_schema: null }, { options: {}, message: 'x' })).toBeNull();
   });
+});
+
+it('unreachable: имена последнего ответа остаются, связь и версия неизвестны', () => {
+  expect(unreachable([row('a'), row('b', 'offline')])?.map((x) => [x.name, x.status, x.version])).toEqual([['a', 'unknown', null], ['b', 'unknown', null]]);
+  expect(unreachable(null)).toBeNull();
+});
+
+describe('lateAddress: адрес пришёл после добавления сервиса', () => {
+  const read = { address: '203.0.113.5', public: true };
+  const none = topo({ id: 'a', roles: [] });
+  const added = topo({ id: 'a', roles: ['node'] });
+  it('подставляется, если добавленный сервис на месте', () => expect(lateAddress(added, none, 'a', ['node'], read)).toBe('203.0.113.5'));
+  it('не подставляется: сервис убрали, черновик отменили, адрес уже есть или частный', () => {
+    expect(lateAddress(none, null, 'a', ['node'], read)).toBeNull();
+    expect(lateAddress(added, added, 'a', ['node'], read)).toBeNull();
+    expect(lateAddress(topo(), none, 'a', ['node'], read)).toBeNull();
+    expect(lateAddress(topo({ id: 'a', roles: ['node'], address: '198.51.100.1' }), none, 'a', ['node'], read)).toBeNull();
+    expect(lateAddress(added, none, 'a', ['node'], { address: '10.0.0.2', public: false })).toBeNull();
+  });
+});
+
+it('splitCards: порядок сохраняется, столбцы близки по высоте', () => {
+  expect(splitCards([1, 1, 6, 3, 5, 1])).toBe(3);
+  expect(splitCards([2, 2])).toBe(1);
+  expect(splitCards([5])).toBe(1);
+  expect(splitCards([])).toBe(0);
 });

@@ -8,7 +8,7 @@ import { api } from './api.ts';
 import { applyOptions, dropSecretErrors, hideMarkers, restoreMarkers, ruFormError, secretUiSchema } from './lib.ts';
 import { text } from './text.ts';
 import type { IconName } from './ui/icons.ts';
-import { Ic, IconButton, Notice } from './ui/ui.tsx';
+import { Hint, Ic, IconButton, Notice } from './ui/ui.tsx';
 import c from './SchemaForm.module.css';
 
 const t = text.form;
@@ -36,15 +36,16 @@ function Fields(p: ObjectFieldTemplateProps) {
   if (!primary || p.fieldPathId.path.length) return <ThemeObject {...p} />;
   const shown = p.properties.filter((x) => !x.hidden);
   const rare = shown.filter((x) => !primary.includes(x.name));
-  // ошибка в скрытом блоке не была бы видна
+  // в скрытом блоке ошибка не была бы видна
   const wrong = rare.some((x) => Object.keys((p.errorSchema as Record<string, object> | undefined)?.[x.name] ?? {}).length > 0);
+  if (wrong && !open) setOpen(true); // и после исправления блок не закроется под руками
   const grid = (list: typeof shown) => <div className={c.grid}>{list.map((x) => <div key={x.name}>{x.content}</div>)}</div>;
   return (
     <>
       {rare.length < shown.length && grid(shown.filter((x) => primary.includes(x.name)))}
       {rare.length > 0 && <>
-        <Button type="button" variant="subtle" className={c.toggle} leftSection={<Ic name={open || wrong ? 'up' : 'down'} />} aria-expanded={open || wrong} aria-controls={id} onClick={() => setOpen(!open)}>{text.server.rare}</Button>
-        <div id={id} className={c.rare} data-open={open || wrong || undefined} inert={!open && !wrong}><div>{grid(rare)}</div></div>
+        <Button type="button" variant="subtle" className={c.toggle} leftSection={<Ic name={open ? 'up' : 'down'} />} disabled={wrong} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{text.server.rare}</Button>{wrong && <Hint>{text.server.rareLocked}</Hint>}
+        <div id={id} className={c.rare} data-open={open || undefined} inert={!open}><div>{grid(rare)}</div></div>
       </>}
     </>
   );

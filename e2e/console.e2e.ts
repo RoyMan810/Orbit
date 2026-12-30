@@ -775,3 +775,178 @@ test('пароль сервиса: после «Скрыть» его нет н�
   await expect(panel).not.toContainText('example-password');
   await expect(panel.getByRole('button', { name: 'Показать' })).toBeFocused();
 });
+
+const serverList = (...names: string[]) => names.map((name) => ({ id: `id-${name}`, name, status: 'online', version: '2.4.0', err: null }));
+
+test('сбой опроса Komodo: страница ненастроенного сервера и отмеченное остаются', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/a');
+  await page.getByRole('checkbox', { name: 'dummy-agent' }).check();
+  await page.route('**/api/servers', (route) => route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }));
+  await expect(page.getByText('Komodo не ответил')).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('a');
+  await expect(page.getByRole('checkbox', { name: 'dummy-agent' })).toBeChecked();
+  await expect(page.locator('header').filter({ has: page.getByRole('heading', { level: 1 }) })).toContainText('неизвестно');
+  // список не прочитан: утверждать, что сервера нет, нельзя
+  await page.goto('/servers/other');
+  await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
+  await expect(page.getByText('Сервера other нет')).toHaveCount(0);
+});
+
+test('открытый сам собой сервер исчез из списка: открывается другой', async ({ page }) => {
+  await login(page);
+  let names = ['main', 'sub', 'fresh'];
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList(...names) }));
+  await page.goto('/servers');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('fresh');
+  names = ['main', 'sub'];
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^(main|sub)$/, { timeout: 12_000 });
+});
+
+test('после удаления сервиса замечание остаётся у своей карточки', async ({ page }) => {
+  await login(page);
+  type T = { servers: { id: string; roles: string[] }[] };
+  const issues = (t: T) => { const at = t.servers.findIndex((s) => s.id === 'main'); return [{ rule: 'R1', severity: 'warning', path: `servers[${at}].roles[${t.servers[at].roles.indexOf('test-sub')}]`, message: 'Замечание подписки', hint: '' }]; };
+  await page.route('**/api/draft', async (route) => { const d = (await (await route.fetch()).json()) as { topology: T }; await route.fulfill({ json: { ...d, issues: issues(d.topology) } }); });
+  await page.route('**/api/draft/validate', (route) => route.fulfill({ json: { issues: issues(route.request().postDataJSON() as T) } }));
+  await page.goto('/servers/main');
+  await expect(card(page, 'test-sub')).toContainText('Замечание подписки');
+  await button(page, 'Убрать сервис «test-panel»').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Убрать сервис' }).click();
+  await expect(card(page, 'test-panel')).toHaveCount(0);
+  await expect(card(page, 'test-sub')).toContainText('Замечание подписки');
+});
+
+test('адрес прочитан позже: подставляется к добавленному сервису, введённое вручную остаётся', async ({ page }) => {
+  await login(page);
+  let held = gate();
+  await page.route('**/api/servers/a/address', async (route) => { await held.promise; await route.fulfill({ json: { address: '203.0.113.5', public: true } }); });
+  const add = async () => { await page.getByRole('checkbox', { name: 'dummy-agent' }).check(); await button(page, 'Добавить').click(); };
+  const address = page.getByLabel('IP-адрес сервера');
+  await page.goto('/servers/a');
+  await add();
+  await expect(address).toHaveValue('');
+  held.resolve();
+  await expect(address).toHaveValue('203.0.113.5');
+  page.on('dialog', (d) => void d.accept());
+  held = gate();
+  await page.reload();
+  await add();
+  await address.fill('198.51.100.1');
+  held.resolve();
+  await expect(page.getByText('Введён вручную. На сервере прочитан 203.0.113.5')).toBeVisible();
+  await expect(address).toHaveValue('198.51.100.1');
+});
+
+test('адрес прочитан позже: после «Отменить» не подставляется, при открытом вопросе об удалении не затирается', async ({ page }) => {
+  await login(page);
+  const held = gate();
+  await page.route('**/api/servers/a/address', async (route) => { await held.promise; await route.fulfill({ json: { address: '203.0.113.5', public: true } }); });
+  await page.route('**/api/draft', async (route) => {
+    const d = (await (await route.fetch()).json()) as { topology: { servers: object[]; modules: object } };
+    const t = { ...d.topology, servers: [...d.topology.servers, { id: 'a', roles: ['dummy-agent'] }], modules: { 'test-dummy': {}, ...d.topology.modules } };
+    await route.fulfill({ json: { ...d, topology: t, applied: t } });
+  });
+  await page.goto('/servers/a');
+  const address = page.getByLabel('IP-адрес сервера');
+  const add = async () => { await button(page, 'Добавить сервис').click(); await page.getByRole('checkbox', { name: 'test-node' }).check(); await button(page, 'Добавить').click(); };
+  await add();
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(card(page, 'test-node')).toHaveCount(0);
+  await add();
+  await button(page, 'Убрать сервис «dummy-agent»').click();
+  held.resolve();
+  await expect(address).toHaveValue('203.0.113.5');
+  await page.getByRole('dialog').getByRole('button', { name: 'Убрать сервис' }).click();
+  await expect(card(page, 'dummy-agent')).toHaveCount(0);
+  await expect(address).toHaveValue('203.0.113.5');
+});
+
+test('адрес сервера читается один раз, хотя связь пропадала', async ({ page }) => {
+  await login(page);
+  let reads = 0, down = false;
+  await page.route('**/api/servers/a/address', (route) => { reads++; return route.fulfill({ json: { address: '203.0.113.5', public: true } }); });
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList('main', 'a').map((s) => (down ? { ...s, status: 'offline' } : s)) }));
+  await page.clock.install();
+  await page.goto('/servers/a');
+  await expect(page.getByRole('main').getByText('в сети').first()).toBeVisible();
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  const before = reads;
+  down = true;
+  await page.clock.runFor(10_500);
+  await expect(page.getByRole('main').getByText('недоступен').first()).toBeVisible();
+  down = false;
+  await page.clock.runFor(10_500);
+  await expect(page.getByRole('main').getByText('недоступен')).toHaveCount(0);
+  await page.clock.runFor(1000);
+  expect(reads).toBe(before);
+});
+
+test('ответ проверки домена после правки не показывается у нового значения', async ({ page }) => {
+  await login(page);
+  const held = gate();
+  await page.route('**/api/domain/check', async (route) => { await held.promise; await route.fulfill({ json: { state: 'ok', found: [] } }); });
+  await page.goto('/servers/main');
+  const domain = card(page, 'test-panel').getByLabel('Домен');
+  await domain.fill('one.example.com');
+  await domain.blur();
+  await expect(card(page, 'test-panel')).toContainText('Проверяю');
+  await domain.fill('two.example.com');
+  const answered = page.waitForResponse('**/api/domain/check');
+  held.resolve();
+  await (await answered).finished();
+  await page.waitForTimeout(200);
+  await expect(card(page, 'test-panel')).not.toContainText('Указывает на этот сервер');
+  await domain.blur();
+  await expect(card(page, 'test-panel')).toContainText('Указывает на этот сервер');
+});
+
+test('ошибка в редком параметре: блок не сворачивается ни с ней, ни после исправления', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  const web = card(page, 'dummy-web');
+  const toggle = web.getByRole('button', { name: 'Редкие параметры' });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await web.getByLabel('replicas').fill('0');
+  await expect(toggle).toBeDisabled();
+  await expect(web).toContainText('Свернуть нельзя');
+  await web.getByLabel('replicas').fill('2');
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+});
+
+test('отмеченный сервис стал недоступен: отметка снята, добавить его нельзя', async ({ page }) => {
+  await login(page);
+  const schema = { type: 'object', required: ['profile'], properties: { profile: { type: 'string', title: 'Профиль' } } };
+  await page.route('**/api/modules', async (route) => {
+    const list = (await (await route.fetch()).json()) as { roles: { name: string; config_schema: object | null }[] }[];
+    for (const role of list.flatMap((m) => m.roles)) if (['test-node', 'dummy-agent'].includes(role.name)) role.config_schema = schema;
+    await route.fulfill({ json: list });
+  });
+  let later = false;
+  await page.route('**/api/modules/*/options**', (route) => (route.request().url().includes('dummy-agent')
+    ? route.fulfill({ status: 502, json: { message: 'нет связи' } })
+    : route.fulfill({ json: { options: { profile: later ? [] : ['p'] } } })));
+  await page.goto('/servers/a');
+  await page.getByRole('checkbox', { name: 'test-node' }).check();
+  await expect(button(page, 'Добавить')).toBeEnabled();
+  later = true;
+  await button(page, 'Повторить').click();
+  await expect(page.getByText('список «Профиль» пуст')).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'test-node' })).not.toBeChecked();
+  await expect(button(page, 'Добавить')).toBeDisabled();
+});
+
+test('раскладка сервера: на 1920 px два столбца сервисов и служебный, на 1366 px один', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/main');
+  await expect(card(page, 'test-sub')).toBeVisible();
+  const lefts = async () => new Set(await page.locator('section[id^="service-"]').evaluateAll((l) => l.map((x) => Math.round(x.getBoundingClientRect().left)))).size;
+  await page.setViewportSize({ width: 1920, height: 869 });
+  expect(await lefts()).toBe(2);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  expect(await lefts()).toBe(1);
+});

@@ -918,9 +918,11 @@ export function changeSummary(applied: Topology | null, t: Topology, modules: Mo
   return out.length ? out : [c.other];
 }
 
-/** Роль, в карточке которой показаны общие параметры модуля: первая размещённая по порядку манифеста. У веб-сервера и мониторинга они на своих экранах. */
-export const configRole = (t: Topology, m: ModuleInfo): string | undefined =>
-  m.roles.some((r) => r.name === 'ingress' || r.name === 'monitoring') ? undefined : m.roles.find((r) => t.servers.some((s) => s.roles.includes(r.name)))?.name;
+/** Сервер и роль, в карточке которых показаны общие параметры модуля: первая размещённая по порядку манифеста на первом её сервере. У веб-сервера и мониторинга они на своих экранах. */
+export function configPlace(t: Topology, m: ModuleInfo): { server: string; role: string } | undefined {
+  if (m.roles.some((r) => r.name === 'ingress' || r.name === 'monitoring')) return undefined;
+  return m.roles.flatMap((r) => t.servers.filter((s) => s.roles.includes(r.name)).map((s) => ({ server: s.id, role: r.name })))[0];
+}
 
 /** Страница сервера и часть на ней: address, sites или service-<роль>. */
 export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
@@ -938,7 +940,7 @@ export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): str
   }
   if (section === 'domains' || section === 'modules') {
     const m = modules.find((x) => x.id === key);
-    const role = section === 'modules' ? m && configRole(t, m) : ['controller', 'komodo'].includes(key) ? 'controller' : modules.flatMap((x) => x.roles).find((r) => domainKeysOf(ownerOf(modules, r.name), r.name).includes(key))?.name;
+    const role = section === 'modules' ? m && configPlace(t, m)?.role : ['controller', 'komodo'].includes(key) ? 'controller' : modules.flatMap((x) => x.roles).find((r) => domainKeysOf(ownerOf(modules, r.name), r.name).includes(key))?.name;
     const s = t.servers.find((x) => role && x.roles.includes(role));
     return s ? card(s, role!) : section === 'modules' ? '/modules' : '/topology';
   }

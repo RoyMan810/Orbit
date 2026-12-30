@@ -19,16 +19,17 @@
 .note > div { margin: 0; }
 .actions { display: flex; flex: none; gap: 8px; margin-left: auto; }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
-/* сервис на всю ширину, его поля в колонках: рядом карточки разной высоты оставляли бы пустоты */
+/* столбцы независимы: рядом с высокой карточкой не остаётся дыры */
+.services { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 14px; align-items: start; min-width: 0; }
 .cards { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.columns:has(> .side:empty) { grid-template-columns: minmax(0, 1fr); }
-.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 8px 32px; align-items: start; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 8px 20px; align-items: start; }
 .pair:empty { display: none; }
 .pair dl { margin: 0; grid-template-columns: auto minmax(0, 1fr); }
 .side { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .panel { display: flex; flex-direction: column; gap: 8px; scroll-margin-top: 16px; }
 .cardHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
-.drop { margin-left: auto; }
+/* подпись кнопки без рамки стоит вровень с краем полей */
+.drop { padding-inline: 8px; margin: 0 -9px 0 auto; }
 .domain { display: flex; flex-direction: column; gap: 4px; }
 .check [data-kind] { white-space: normal; align-items: flex-start; font-size: 13px; line-height: 18px; }
 .list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--rule); }
@@ -40,6 +41,7 @@
 .picker li { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 @media (max-width: 1500px) {
   .columns { grid-template-columns: minmax(0, 1fr) 320px; }
+  .services { grid-auto-flow: row; }
   .address { grid-template-columns: 180px minmax(0, 1fr); }
   .actions { flex-direction: column; align-items: stretch; }
 }

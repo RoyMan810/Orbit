@@ -1,5 +1,5 @@
 // Добавление и удаление сервиса: чистые функции над черновиком по манифестам (ADR 0011, «Что Orbit делает сам»).
-import { configRole, domainKeysOf, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
+import { configPlace, domainKeysOf, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
 import { text } from './text.ts';
 
 const roleInfo = (modules: ModuleInfo[], role: string): ModuleRole | undefined => ownerOf(modules, role)?.roles.find((r) => r.name === role);
@@ -169,5 +169,8 @@ export function primaryFields(schema: Record<string, unknown> | null): string[] 
   return ((schema?.required ?? []) as string[]).filter((k) => props[k]?.default === undefined);
 }
 
-/** Общие параметры модуля показывает первая размещённая роль по порядку манифеста; у веб-сервера и мониторинга они не на странице сервера. */
-export const ownsModuleConfig = (t: Topology, m: ModuleInfo, role: string): boolean => configRole(t, m) === role;
+/** Общие параметры модуля показывает ровно одна карточка. */
+export function ownsModuleConfig(t: Topology, m: ModuleInfo, serverId: string, role: string): boolean {
+  const place = configPlace(t, m);
+  return place?.server === serverId && place.role === role;
+}

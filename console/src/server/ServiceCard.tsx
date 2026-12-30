@@ -1,12 +1,12 @@
 // Сервис на странице сервера: состояние, вход, домен и параметры. Форма всегда раскрыта.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, TextInput, Title } from '@mantine/core';
 import { api, ApiError } from '../api.ts';
 import { useSharedDraft } from '../draft.tsx';
-import { FieldIssues } from '../Issues.tsx';
+import { changeDraft, FieldIssues } from '../Issues.tsx';
 import { adoptedProject, domainKeysOf, EXTERNAL_INGRESS, ownerOf, roleTitles, setDomain, type TServer } from '../lib.ts';
 import { LoginInfo } from '../LoginInfo.tsx';
-import { LinkButton } from '../nav.tsx';
+import { Link } from '../nav.tsx';
 import type { MapServer } from '../overview.ts';
 import { SchemaForm } from '../SchemaForm.tsx';
 import { autoChanges, ownsModuleConfig, patchServer, primaryFields, removalLosses, removeService } from '../services.ts';
@@ -29,9 +29,12 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
   const live = !!was?.roles.includes(role);
   const adopted = adoptedProject(s, role);
   const keys = domainKeysOf(m, role);
-  const common = m && ownsModuleConfig(topology, m, role) ? m : undefined;
+  const common = m && ownsModuleConfig(topology, m, s.id, role) ? m : undefined;
   const issue = (path: string, deep?: boolean) => <FieldIssues issues={d.issues} path={path} deep={deep} />;
 
+  // пока вопрос открыт, черновик может измениться: например, подставится прочитанный адрес
+  const now = useRef(d);
+  useEffect(() => { now.current = d; });
   const remove = async () => {
     const next = removeService(topology, d.modules, s.id, role);
     const r = t.remove;
@@ -42,7 +45,7 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
       <p>{adopted ? r.adopted : live ? r.stop : r.never}</p>
       {s.ingress === EXTERNAL_INGRESS && next.servers[at].roles.includes('ingress') && <p>{r.ports}</p>}
     </>;
-    if (await ask({ title: r.ask(title, s.id), what, undo: r.undo, ok: r.ok, danger: true })) d.setTopology(next);
+    if (await ask({ title: r.ask(title, s.id), what, undo: r.undo, ok: r.ok, danger: true })) changeDraft(now.current, removeService(now.current.topology!, now.current.modules, s.id, role));
   };
 
   return (
@@ -50,7 +53,7 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
       <div className={c.cardHead}>
         <Title order={2} size="h3">{title}</Title>
         <Status kind={state.kind}>{state.label}</Status>
-        {role === 'monitoring' && <LinkButton href="/settings#monitoring" variant="subtle">{t.monitoringParams}</LinkButton>}
+        {role === 'monitoring' && <Link href="/settings#monitoring">{t.monitoringParams}</Link>}
         {role !== 'controller' && <Button className={c.drop} variant="subtle" color="fail" leftSection={<Ic name="remove" />} aria-label={t.remove.named(title)} onClick={() => void remove()}>{t.remove.open}</Button>}
       </div>
       {adopted && <Hint>{text.adopt.adoptedAs(adopted)}</Hint>}

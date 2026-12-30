@@ -55,24 +55,28 @@ export function ServicePicker({ server, value, onChange }: { server: string; val
     return () => { alive = false; setSince(null); };
   }, [wanted, modules, server, attempt]);
 
+  const rows = list.map(({ r }) => {
+    const reason = why(r);
+    const asked = reason === null && wanted.split('\n').some((k) => k.endsWith(` ${r.name}`));
+    const choice = asked ? choices[r.name] : undefined;
+    const failed = choice && 'failed' in choice ? t.failed(choice.failed) : null;
+    return { r, failed, stop: reason ?? failed ?? (choice && 'reason' in choice ? choice.reason : null), wait: asked && !choice };
+  });
+  // отмеченное стало недоступно: отметка снимается, причина видна у строки
+  const lost = value.filter((v) => rows.find((x) => x.r.name === v)?.stop !== null);
+  useEffect(() => { if (lost.length) onChange(prunePicked(topology!, modules, server, value.filter((v) => !lost.includes(v)))); });
+
   const pick = (role: string, on: boolean) => onChange(on ? [...value, role] : prunePicked(topology!, modules, server, value.filter((r) => r !== role)));
   if (!list.length) return <Hint>{t.none}</Hint>;
   return (
     <>
       <ul className={c.picker}>
-        {list.map(({ r }) => {
-          const reason = why(r);
-          const asked = reason === null && wanted.split('\n').some((k) => k.endsWith(` ${r.name}`));
-          const choice = asked ? choices[r.name] : undefined;
-          const failed = choice && 'failed' in choice ? t.failed(choice.failed) : null;
-          const stop = reason ?? failed ?? (choice && 'reason' in choice ? choice.reason : null);
-          return (
-            <li key={r.name}>
-              <Checkbox label={r.title} description={stop ?? r.description} checked={value.includes(r.name)} disabled={!value.includes(r.name) && (stop !== null || (asked && !choice))} onChange={(e) => pick(r.name, e.target.checked)} />
-              {failed && <Button leftSection={<Ic name="refresh" />} onClick={() => { setChoices({}); setAttempt(attempt + 1); }}>{text.ui.retry}</Button>}
-            </li>
-          );
-        })}
+        {rows.map(({ r, failed, stop, wait }) => (
+          <li key={r.name}>
+            <Checkbox label={r.title} description={stop ?? r.description} checked={value.includes(r.name)} disabled={!value.includes(r.name) && (stop !== null || wait)} onChange={(e) => pick(r.name, e.target.checked)} />
+            {failed && <Button leftSection={<Ic name="refresh" />} onClick={() => { setChoices({}); setAttempt(attempt + 1); }}>{text.ui.retry}</Button>}
+          </li>
+        ))}
       </ul>
       {since !== null && <LongTask title={t.reading} startedAt={since} stays="screen" />}
     </>

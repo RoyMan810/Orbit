@@ -1,6 +1,6 @@
 // Чистая логика страницы сервера: список серверов, состояния, подсказки об адресе и домене.
 import type { AddressReply } from '../api.ts';
-import type { ModuleRole, Topology } from '../lib.ts';
+import { draftDiffers, type ModuleRole, type Topology } from '../lib.ts';
 import type { KServer, MapServer } from '../overview.ts';
 import { primaryFields } from '../services.ts';
 import { text } from '../text.ts';
@@ -20,6 +20,9 @@ export function mergeServers(komodo: ServerRow[] | null, topology: Topology): Li
     ...(komodo ?? []).filter((k) => !topology.servers.some((s) => s.id === k.name)).map((k) => ({ name: k.name, configured: false, link: k.status })),
   ];
 }
+
+/** Komodo не ответил: имена последнего ответа остаются, связь и версия уже неизвестны. */
+export const unreachable = (rows: ServerRow[] | null | undefined): ServerRow[] | null => rows?.map((r) => ({ ...r, status: 'unknown', version: null, err: null })) ?? null;
 
 /** Какой сервер открыть сразу: со сбоем, затем ненастроенный, затем первый. */
 export const pickServer = (rows: (ListedServer & { attention?: boolean })[]): string | null =>
@@ -62,6 +65,20 @@ export function addressNote(value: string, read: AddressReply): { text: string; 
   if (value === read.address) return { text: a.same };
   if (read.public) return { text: value ? `${a.manual}. ${a.read(read.address)}` : a.read(read.address), fill: read.address };
   return { text: value ? `${a.manual}. ${a.private(read.address)}` : `${a.private(read.address)}. ${a.enter}` };
+}
+
+/** Адрес пришёл позже, чем добавили сервисы (wanted). null: подставлять нечего или уже незачем: сервисы убрали, черновик отменили, адрес ввели. */
+export function lateAddress(t: Topology, applied: Topology | null, id: string, wanted: string[], read: AddressReply): string | null {
+  const s = t.servers.find((x) => x.id === id);
+  if (!s || s.address || !read.public || !s.roles.some((r) => wanted.includes(r)) || (applied && !draftDiffers(t, applied))) return null;
+  return read.address;
+}
+
+/** Сколько первых карточек идёт в левый столбец, чтобы высокий из двух был пониже. По весам, а не по высоте на экране: карточка не перескакивает во время ввода. */
+export function splitCards(weights: number[]): number {
+  const sum = (l: number[]) => l.reduce((a, b) => a + b, 0);
+  const tall = (k: number) => Math.max(sum(weights.slice(0, k)), sum(weights.slice(k)));
+  return weights.reduce((best, _, i) => (tall(i + 1) < tall(best) ? i + 1 : best), Math.min(1, weights.length));
 }
 
 /** Похоже на IP: с доменным именем вместо адреса сверить домен сайта нельзя. */

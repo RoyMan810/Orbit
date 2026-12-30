@@ -277,8 +277,11 @@ describe('поля сервиса', () => {
   it('ownsModuleConfig: первая размещённая роль по порядку манифеста', () => {
     const remnawave = modules[4];
     const t = add(add(base(), 'subscription-page'), 'node');
-    expect(ownsModuleConfig(t, remnawave, 'node')).toBe(true);
-    expect(ownsModuleConfig(t, remnawave, 'subscription-page')).toBe(false);
-    expect(ownsModuleConfig(add(t, 'panel'), remnawave, 'node')).toBe(false);
+    expect(ownsModuleConfig(t, remnawave, 'n1', 'node')).toBe(true);
+    expect(ownsModuleConfig(t, remnawave, 'n1', 'subscription-page')).toBe(false);
+    expect(ownsModuleConfig(add(t, 'panel'), remnawave, 'n1', 'node')).toBe(false);
+    // нода на двух серверах: общие параметры только у первой
+    const two = add({ ...t, servers: [...t.servers, { id: 'n2', roles: [] }] }, 'node', 'n2');
+    expect(['n1', 'n2'].map((id) => ownsModuleConfig(two, remnawave, id, 'node'))).toEqual([true, false]);
   });
 });

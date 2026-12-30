@@ -4,7 +4,9 @@
 .errors { color: var(--fail); font-size: 13px; line-height: 18px; margin-top: 4px; }
 .form[data-wide] { max-width: none; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px 20px; align-items: start; }
-.toggle { margin: 8px 0 4px -10px; }
+/* значок кнопки стоит вровень с краем полей */
+.toggle { padding-inline: 8px; margin: 8px 8px 4px -9px; }
+.toggle:disabled { background: none; border-color: transparent; }
 .rare { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 200ms ease-out, opacity 200ms ease-out; }
 .rare[data-open] { grid-template-rows: 1fr; opacity: 1; }
 /* поле обрезает контур фокуса у края, поэтому у обрезающего блока есть запас */
