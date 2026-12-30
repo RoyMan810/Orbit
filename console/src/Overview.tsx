@@ -3,7 +3,7 @@ import { Button } from '@mantine/core';
 import { api } from './api.ts';
 import { countUpdates, exportProblem, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, roleTitles, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type ModuleInfo, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
 import { Link, LinkButton } from './nav.tsx';
-import { draftDiffers, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import { draftDiffers, failures, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
 import { SystemMap } from './SystemMap.tsx';
 import { text } from './text.ts';
 import { icons, iconProps, type IconName } from './ui/icons.ts';
@@ -76,7 +76,7 @@ export function Overview() {
       return { key: `i${i.id}`, level: 'fail', text: `${i.title} (${objectName(i.object, title)})`, sub: [i.message, skipped.length ? t.skippedLinks(skipped) : ''].filter(Boolean).join('. '), age: fmtDuration(incidentDuration(i, Date.now())), link: <Link href={`/incidents/${i.id}`}>{t.toIncident}</Link> };
     }),
     // отказ виден, а инцидента ещё нет: порог проверок не набран
-    ...servers.filter((s) => s.status === 'fail' && !open.some((i) => i.object === `server:${s.id}`)).map((s): Todo => ({ key: `s${s.id}`, level: 'fail', text: t.orphanFail(objectName(`server:${s.id}`)), link: <Link href="/servers">{text.drift.toServers}</Link> })),
+    ...failures(servers, links, open, title).filter((x) => x.orphan).map((x): Todo => ({ key: x.object, level: 'fail', text: t.orphanFail(x.name), link: x.object.startsWith('link:') ? <Link href="/cascades">{text.nav.cascades}</Link> : <Link href="/servers">{text.drift.toServers}</Link> })),
     ...mods.filter(needsDecision).flatMap((m) => m.pending.map((u): Todo => ({ key: `u${m.module}${u.id}`, level: 'fail', icon: 'updates', text: `${m.module} (#${u.id}): ${w.needsDecision}`, link: <Link href="/updates">{w.toUpdates}</Link> }))),
     ...(importing ? [{ key: 'import', level: 'warn', text: text.import.overview, link: <Link href="/import">{text.export.toImport}</Link> } satisfies Todo] : []),
     ...(exportLine ? [{ key: 'export', level: 'warn', text: `${text.export.title}: ${exportLine}`, link: <Link href="/settings">{w.toSettings}</Link> } satisfies Todo] : []),

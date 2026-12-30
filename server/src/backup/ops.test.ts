@@ -345,11 +345,39 @@ describe('ежемесячная проверка', () => {
     expect(verifyState({ verified_at: null, verify_ok: null }, NOW)).toBe('never');
     addCopy({ created_at: new Date(NOW.getTime() - 40 * day).toISOString() });
     const codes = () => backupWarnings({ db, registry, now: () => NOW }).map((w) => `${w.code}${w.server ? ':' + w.server : ''}`);
-    expect(codes()).toEqual(['single_external', 'not_verified:main']);
+    expect(codes()).toEqual(['single_external', 'stale:main', 'not_verified:main']);
     db.prepare('UPDATE backups SET verified_at = ?, verify_ok = 1').run(new Date(NOW.getTime() - day).toISOString());
-    expect(codes()).toEqual(['single_external']);
+    expect(codes()).toEqual(['single_external', 'stale:main']);
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
     expect(codes()).toContain('no_key');
+  });
+  describe('копий давно нет: два пропуска расписания подряд', () => {
+    const DAY = 86_400_000;
+    const HOUR = 3_600_000;
+    const at = (ms: number) => new Date(new Date(2026, 11, 14, 3, 0, 5).getTime() + ms); // понедельник, 3:00
+    const stale = (now: Date) => backupWarnings({ db, registry, now: () => now }).filter((w) => w.code === 'stale').map((w) => w.message);
+    const schedule = (cron: string) => { const t = topo(); t.backups = { ...t.backups, schedule: cron }; setApplied(t); };
+    const copyAt = (d: Date) => db.prepare('UPDATE backups SET created_at = ? WHERE id = ?').run(d.toISOString(), addCopy());
+    const attempt = (d: Date) => db.prepare("INSERT INTO procedures (kind, status, started_at, author, details) VALUES ('backup.run', 'failed', ?, 'scheduler', ?)").run(d.toISOString(), JSON.stringify({ server: 'main', level: 'daily' }));
+
+    it('ежедневное: один пропуск молчит, второй предупреждает после запаса на саму копию', () => {
+      copyAt(at(0));
+      expect(stale(at(1.5 * DAY))).toEqual([]);
+      expect(stale(at(2 * DAY + HOUR))).toEqual([]);
+      expect(stale(at(2 * DAY + 3 * HOUR))).toEqual([expect.stringContaining('main')]);
+    });
+    it('еженедельное: срок считается по расписанию', () => {
+      schedule('0 3 * * 1');
+      copyAt(at(0));
+      expect(stale(at(10 * DAY))).toEqual([]);
+      expect(stale(at(14 * DAY + 3 * HOUR))).toHaveLength(1);
+    });
+    it('копий нет совсем: отсчёт от первой попытки, новый сервер молчит', () => {
+      expect(stale(at(30 * DAY))).toEqual([]);
+      attempt(at(0));
+      expect(stale(at(3 * HOUR))).toEqual([]);
+      expect(stale(at(DAY + 3 * HOUR))).toEqual(['сервера main', 'контроллера'].map((x) => expect.stringContaining(`У ${x} нет ни одной копии`)));
+    });
   });
   it('ключа нет и серверов с backup нет: предупреждение о ключе остаётся', () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();

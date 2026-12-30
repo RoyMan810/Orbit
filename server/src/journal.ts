@@ -78,6 +78,7 @@ export function listJournal(db: Db, limit = 50) {
     // полная топология каждой строки в список не отдаётся
     revisions: (db.prepare('SELECT id, created_at, author, summary, diff, topology IS NOT NULL AS can_rollback FROM revisions ORDER BY id DESC LIMIT ?').all(limit) as unknown as Revision[])
       .map((r) => ({ ...r, can_rollback: !!r.can_rollback })),
-    procedures: db.prepare('SELECT * FROM procedures ORDER BY id DESC LIMIT ?').all(limit) as unknown as Procedure[],
+    procedures: // details с полными планами в список не отдаётся: это мегабайты
+    db.prepare('SELECT id, kind, status, started_at, finished_at, author, error FROM procedures ORDER BY id DESC LIMIT ?').all(limit) as unknown as Omit<Procedure, 'details'>[],
   };
 }

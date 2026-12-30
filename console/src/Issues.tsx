@@ -17,8 +17,8 @@ export function IssueItem({ i }: { i: Issue }) {
 }
 
 /** Список всех ошибок сверху экрана. */
-export function IssueList({ issues }: { issues: Issue[] }) {
-  if (!issues.length) return <p><Status kind="ok">{text.noIssues}</Status></p>;
+export function IssueList({ issues, stale }: { issues: Issue[]; /** Были правки после проверки */ stale?: boolean }) {
+  if (!issues.length) return stale ? null : <p><Status kind="ok">{text.noIssues}</Status></p>;
   return <ul role="alert" className={c.list}>{issues.map((i, n) => <IssueItem key={n} i={i} />)}</ul>;
 }
 

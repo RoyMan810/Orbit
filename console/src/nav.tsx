@@ -46,23 +46,28 @@ export function navigate(href: string, force = false): void {
   });
 }
 
-/** shortcut: кнопка «назад» браузера идёт без подтверждения; только pathname без query. */
-export function usePath(): string {
-  const [path, setPath] = useState(location.pathname);
+/** Закрытие и перезагрузка страницы спрашивают подтверждение, пока есть что терять. */
+export function useUnloadWarning(): void {
   useEffect(() => {
-    const on = () => setPath(location.pathname);
     const warn = (e: BeforeUnloadEvent) => {
       if (hasUnsaved()) {
         e.preventDefault();
         e.returnValue = ''; // часть браузеров требует returnValue
       }
     };
-    addEventListener('popstate', on);
     addEventListener('beforeunload', warn);
-    return () => {
-      removeEventListener('popstate', on);
-      removeEventListener('beforeunload', warn);
-    };
+    return () => removeEventListener('beforeunload', warn);
+  }, []);
+}
+
+/** shortcut: кнопка «назад» браузера идёт без подтверждения; только pathname без query. */
+export function usePath(): string {
+  const [path, setPath] = useState(location.pathname);
+  useUnloadWarning();
+  useEffect(() => {
+    const on = () => setPath(location.pathname);
+    addEventListener('popstate', on);
+    return () => removeEventListener('popstate', on);
   }, []);
   return path;
 }

@@ -19,6 +19,8 @@ const run = async (emit: (e: ApplyEvent) => void = () => {}, plan?: Plan) =>
   runApply({ db, client: k.api as never, registry, topology: t, applied: t, plan: plan ?? await planOf(), replan: planOf, author: 'a', procedure: 1, emit, poll: { intervalMs: 1 } });
 const kinds = async () => (await planOf()).steps.filter((s) => s.stack === STACK && s.kind !== 'hook').map((s) => s.kind);
 
+const registryFiles = () => [...k.stacks.get(STACK)!.files].map(() => 'file.write');
+
 beforeEach(async () => {
   db = openDb(':memory:');
   k = fakeKomodo();
@@ -47,6 +49,15 @@ describe('деплой сорвался после stack.update', () => {
     expect(k.api.deployStack).not.toHaveBeenCalled();
     await repeated();
   });
+});
+
+it('сервер удалён из Komodo и подключён снова: стек привязывается, файлы пишутся заново, затем план пуст', async () => {
+  expect(await run()).toBe('succeeded');
+  k.stacks.get(STACK)!.config.server_id = ''; // DeleteServer отвязывает стеки, а список и файлы остаются прежними
+  expect(await kinds()).toEqual(['stack.update', ...registryFiles(), 'stack.deploy']);
+  expect(await run()).toBe('succeeded');
+  expect(k.stacks.get(STACK)!.config.server_id).toBe('main');
+  expect((await planOf()).steps).toEqual([]);
 });
 
 it('stack.update без деплоя подтверждён сверкой после 504: пометки и лишнего деплоя нет', async () => {

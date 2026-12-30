@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, NumberInput, Table } from '@mantine/core';
-import { api, ApiError, useDraft } from './api.ts';
+import { api, ApiError, lostRun, useDraft, usePoll } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { Diff } from './Diff.tsx';
 import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, when, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
@@ -32,6 +32,7 @@ export function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [proc, setProc] = useState<number | null>(null);
+  const [unsure, setUnsure] = useState<string | null>(null);
   const needUnverified = job.kind === 'update' && !job.verified;
   const call = useCallback((confirm: { hash: string; dangerous: boolean } | null) => {
     if (job.kind === 'unpin') {
@@ -47,6 +48,7 @@ export function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
   /** true, если план получен. */
   const show = async (): Promise<boolean> => {
     setErr(null);
+    setUnsure(null);
     setBusy(true);
     let ok = false;
     try {
@@ -66,7 +68,16 @@ export function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
     try {
       setProc((await call({ hash: plan.hash, dangerous: plan.steps.some((s) => s.dangerous) })).procedure_id ?? null);
     } catch (e) {
-      if (e instanceof ApiError && e.body.error === 'plan_stale') { if (await show()) setErr(t.planStale); } else setErr((e as Error).message);
+      if (e instanceof ApiError && e.body.error === 'plan_stale') { if (await show()) setErr(t.planStale); }
+      else {
+        const lost = await lostRun(e, 'module.update');
+        if (!lost) setErr((e as Error).message);
+        else {
+          setUnsure(text.proc.lostStart(lost.id !== null));
+          if (lost.id !== null) setProc(lost.id);
+          else setPlan(null);
+        }
+      }
     }
     setBusy(false);
   };
@@ -86,6 +97,7 @@ export function Flow({ job, onClose }: { job: Job; onClose: () => void }) {
       )}
       {busy && !plan && <Loading>{t.preparing}</Loading>}
       {err && <Notice kind={err === t.planStale ? 'warn' : 'fail'} action={!plan && !needUnverified && <Button leftSection={<Ic name="refresh" />} onClick={() => void show()}>{text.ui.retry}</Button>}>{err}</Notice>}
+      {unsure && <Notice kind="unknown" action={proc === null && <Button leftSection={<Ic name="refresh" />} onClick={() => void show()}>{text.ui.retry}</Button>}>{unsure}</Notice>}
       {plan && (
         <>
           <Facts items={[
@@ -122,6 +134,7 @@ function Decision({ m, u, onDone }: { m: UpdateModule; u: UpdateRow; onDone: () 
   const backup = u.details.backup_id ?? null;
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [unsure, setUnsure] = useState<string | null>(null);
   const rb = u.rollback ?? null;
   // ход отката: свежезапущенный или уже идущий (после перезагрузки страницы); карточка остаётся, пока откат не завершился успехом
   const [procId, setProcId] = useState<number | null>(rb?.status === 'running' ? rb.procedure_id : null);
@@ -136,7 +149,17 @@ function Decision({ m, u, onDone }: { m: UpdateModule; u: UpdateRow; onDone: () 
     setBusy(false);
   };
   const go = async () => {
-    if (await ask({ ...t.rollbackAsk, danger: true })) void send(async () => setProcId((await api<{ procedure_id: number }>(`/api/updates/${id}/rollback`, 'POST', { confirm_restore: true })).procedure_id));
+    if (await ask({ ...t.rollbackAsk, danger: true })) void send(async () => {
+      setUnsure(null);
+      try {
+        setProcId((await api<{ procedure_id: number }>(`/api/updates/${id}/rollback`, 'POST', { confirm_restore: true })).procedure_id);
+      } catch (e) {
+        const lost = await lostRun(e, 'backup.restore');
+        if (!lost) throw e;
+        setUnsure(text.proc.lostStart(lost.id !== null));
+        setProcId(lost.id);
+      }
+    });
   };
   const resolve = async () => {
     if (await ask({ ...t.resolveAsk, danger: true })) void send(async () => { await api(`/api/updates/${id}/resolve`, 'POST', { confirm_resolved: true }); onDone(); });
@@ -156,6 +179,7 @@ function Decision({ m, u, onDone }: { m: UpdateModule; u: UpdateRow; onDone: () 
         )}
       </Notice>
       {err && <Notice kind="fail">{err}</Notice>}
+      {unsure && <Notice kind="unknown">{unsure}</Notice>}
       {procId !== null && <Procedure id={procId} onDone={onDone} />}
     </>
   );
@@ -172,7 +196,7 @@ function WindowEditor({ def }: { def: number }) {
   return (
     <>
       <Section title={t.windowTitle}>
-        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} />}
+        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} stale={d.stale} />}
         <NumberInput className={c.field} maw={420} min={0} label={t.windowLabel} description={t.windowHint(def)} value={top.maintenance?.update_window_minutes ?? ''} onChange={(v) => d.setTopology(patchMaintenance(top, numOrUndef(String(v))))} />
         <FieldIssues issues={d.issues} path="maintenance" deep />
       </Section>
@@ -194,6 +218,9 @@ export function Updates() {
   const [checks, setChecks] = useState(0);
   const load = useCallback(() => api<{ modules: UpdateModule[]; window_default: number }>('/api/updates').then((r) => { setMods(r.modules); setWinDef(r.window_default); }, (e: Error) => setErr(e.message)), []);
   useEffect(() => void load(), [load]);
+  // сбой фонового опроса не оставляет на экране ошибку: следующий повторит
+  const refresh = useCallback(() => api<{ modules: UpdateModule[] }>('/api/updates').then((r) => setMods(r.modules), () => undefined), []);
+  usePoll(!!mods?.some((m) => m.updating), refresh);
   const check = async () => {
     setBusy(true);
     setErr(null);

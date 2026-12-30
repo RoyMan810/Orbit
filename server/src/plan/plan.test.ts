@@ -202,6 +202,18 @@ describe('недоступный сервер', () => {
   });
 });
 
+describe('правка настроек вместе с другими шагами', () => {
+  it('видна в плане и меняет хеш', () => {
+    const registry = fixtureRegistry();
+    const build = (daily: number) => buildPlan({ topology: { ...twoServers(), backups: { retention: { daily } } }, applied: { ...twoServers(), backups: { retention: { daily: 7 } } }, registry, komodo: { stacks: {}, variables: [] } });
+    const [same, changed] = [build(7), build(1)];
+    expect(changed.steps).toEqual(same.steps);
+    expect(changed.hash).not.toBe(same.hash);
+    expect(changed.warnings?.join()).toContain('backups.retention.daily');
+    expect(same.warnings?.join() ?? '').not.toContain('backups');
+  });
+});
+
 describe('applied после применения с пропущенным сервером', () => {
   const stack = { config: { server_id: 'k1' } } as never;
   it('удалённая с недоступного сервера роль возвращается в план, когда сервер ответил', () => {

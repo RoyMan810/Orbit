@@ -31,6 +31,7 @@
     "extra_config": {
       "type": "object",
       "default": {},
+      "propertyNames": { "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" },
       "additionalProperties": { "type": "string", "pattern": "^[^{}]*$" },
       "description": "Дополнительная конфигурация домена: домен → директивы nginx в его server-блоке (только директивы без блоков, фигурные скобки запрещены; проверяются тем же nginx -t; для сайтов контроллера не применяются)"
     }

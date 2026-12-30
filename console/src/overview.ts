@@ -100,19 +100,24 @@ export function objectName(object: string, title: RoleTitle = plain): string {
 
 export interface Verdict { kind: 'fail' | 'unknown' | 'ok' | 'none'; title: string; detail: string }
 
+/** Отказы: объекты открытых инцидентов и то, что уже падает, а инцидента ещё нет (orphan). */
+export function failures(servers: MapServer[], links: MapLink[], incidents: Incident[], title: RoleTitle = plain): { object: string; name: string; orphan: boolean }[] {
+  const open = [...new Set(incidents.filter((i) => i.state === 'open').map((i) => i.object))];
+  const down = [...servers.filter((x) => x.status === 'fail').map((x) => `server:${x.id}`), ...links.filter((x) => x.status === 'fail').map((x) => `link:${x.id}`)].filter((o) => !open.includes(o));
+  // у инцидента сервиса объект с именем модуля, на схеме только роль
+  const services = servers.flatMap((x) => x.services.filter((r) => r.status === 'fail' && !open.some((o) => o.startsWith(`service:${x.id}:`) && o.endsWith(`.${r.role}`))).map((r) => ({ object: `service:${x.id}:${r.role}`, name: t.object.service(r.title, x.id), orphan: true })));
+  return [...open.map((o) => ({ object: o, name: objectName(o, title), orphan: false })), ...down.map((o) => ({ object: o, name: objectName(o, title), orphan: true })), ...services];
+}
+
 /** Главный вывод Обзора. «Всё работает» только если всё загрузилось и обо всём есть данные. */
 export function verdict(s: { applied: Topology | null; servers: MapServer[]; links: MapLink[]; checks: Check[] | null; incidents: Incident[] | null; failed: boolean; title?: RoleTitle }): Verdict {
   const open = (s.incidents ?? []).filter((i) => i.state === 'open');
-  const broken = [...new Set([
-    ...open.map((i) => i.object),
-    ...s.servers.filter((x) => x.status === 'fail').map((x) => `server:${x.id}`),
-    ...s.links.filter((x) => x.status === 'fail').map((x) => `link:${x.id}`),
-  ])];
-  // сервис без открытого инцидента: проверка уже падает, инцидент ещё не открыт
-  const services = s.servers.flatMap((x) => x.services.filter((r) => r.status === 'fail' && !broken.some((o) => o.startsWith(`service:${x.id}:`) && o.endsWith(`.${r.role}`))).map((r) => t.object.service(r.title, x.id)));
-  const names = [...broken.map((o) => objectName(o, s.title)), ...services];
+  const names = failures(s.servers, s.links, open, s.title).map((x) => x.name);
   const states = [...s.servers.map((x) => x.status), ...s.servers.flatMap((x) => x.services.map((r) => r.status)), ...s.links.map((x) => x.status)];
-  const dark = states.filter((k) => k === 'unknown' || k === 'skipped').length;
+  // выключенный в Komodo сервер не проверяется; у проверок самого сервера и точки наблюдения нет своего значка на схеме
+  const dim = s.servers.filter((x) => x.status === 'unknown' || x.status === 'skipped' || x.status === 'disabled').map((x) => `server:${x.id}`);
+  const blind = new Set((s.checks ?? []).filter((c) => c.state === 'unknown' && /^(server|monitoring):/.test(c.object) && !dim.includes(c.object)).map((c) => c.object));
+  const dark = states.filter((k) => k === 'unknown' || k === 'skipped').length + s.servers.filter((x) => x.status === 'disabled').length + blind.size;
   if (names.length) return { kind: 'fail', title: names.length > 3 ? t.manyProblems(names.length) : t.problems(names.join(', ')), detail: [t.openIncidents(open.length), ...(dark ? [t.noDataFor(dark)] : []), ...(s.failed ? [t.partial] : [])].join('. ') };
   if (s.failed) return { kind: 'unknown', title: t.unknownTitle, detail: t.partial };
   if (!s.applied) return { kind: 'none', title: t.nothingTitle, detail: t.nothingDetail };

@@ -31,8 +31,10 @@ function useMarks(path: string) {
         .then((d) => alive && setMarks((m) => ({ ...m, draft: draftDiffers(d.topology, d.applied) })), () => undefined);
     };
     load();
+    // инциденты открываются и без действий пользователя
+    const timer = setInterval(load, 30_000);
     addEventListener(DRAFT_CHANGED, load);
-    return () => { alive = false; removeEventListener(DRAFT_CHANGED, load); };
+    return () => { alive = false; clearInterval(timer); removeEventListener(DRAFT_CHANGED, load); };
   }, [path]);
   return marks;
 }

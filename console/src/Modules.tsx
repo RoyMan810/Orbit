@@ -23,7 +23,7 @@ export function Modules() {
   return (
     <Page title={text.nav.modules} intro={text.modules.intro}>
       <Process stage="draft" />
-      <IssueList issues={d.issues} />
+      <IssueList issues={d.issues} stale={d.stale} />
       {d.modules.length === 0 && <Empty>{text.modules.none}</Empty>}
       {d.modules.map((m) => {
         const cur = t.modules[m.id];

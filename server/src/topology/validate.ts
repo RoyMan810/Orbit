@@ -1,7 +1,7 @@
 import { isIP } from 'node:net';
 import { posix } from 'node:path';
 import { ajvText, createAjv } from '../ajv.ts';
-import { parseCron } from '../backup/cron.ts';
+import { nextRun } from '../backup/cron.ts';
 import { msg } from '../util.ts';
 import { exposePort, type ExposeSpec, type ModuleRegistry, type RoleSpec } from '../modules/registry.ts';
 import { autoRoles, capabilityProvider, effectiveRoles, grantNeeds, placedRoles } from '../render/context.ts';
@@ -76,7 +76,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
 
   if (t.backups?.schedule !== undefined) {
     try {
-      parseCron(t.backups.schedule);
+      if (!nextRun(t.backups.schedule, new Date())) throw new Error('в ближайший год не сработает ни разу');
     } catch (e) {
       add('schema', 'backups.schedule', `Неверное расписание бэкапов: ${msg(e)}.`, 'Укажите пять полей cron: минуты, часы, день месяца, месяц, день недели. Например 0 3 * * * = каждый день в 03:00.');
     }

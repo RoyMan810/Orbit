@@ -135,8 +135,8 @@ docker compose -p orbit-backup --env-file .env run --rm -T -v … --entrypoint /
 
 ## Версии образа
 
-- База: `offen/docker-volume-backup` v2.51.0, index digest `sha256:9b611d0a…`, alpine 3.24.4.
-- Пакеты, закреплены по минорной версии (`pkg~X.Y`): `docker-cli` 29.9.3-r1, `curl` 8.23.0-r0, `age` 1.3.2-r1, `coreutils` 9.11-r0, `jq` 1.8.2-r0.
+- База: `offen/docker-volume-backup` v2.52.0, index digest `sha256:6ac397bd…`, alpine 3.25.1.
+- Пакеты, закреплены по минорной версии (`pkg~X.Y`): `docker-cli` 29.10, `curl` 8.24, `age` 1.4, `coreutils` 9.11, `jq` 1.8. Точные версии проверки записаны в `Dockerfile`.
 
 ## Не проверено
 

@@ -140,7 +140,6 @@ export function adoptedDiff(want: StackConfig, have: Partial<StackConfig>): (key
   return [
     ...configDiff(want, have),
     ...(['auto_pull', 'run_build', 'auto_update'] as const).filter((k) => have[k] !== false),
-    ...(have.server_id ? [] : (['server_id'] as const)), // стек отвязан прерванным снятием
   ];
 }
 
