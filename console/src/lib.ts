@@ -175,9 +175,9 @@ export function setRole(t: Topology, serverId: string, role: string, on: boolean
 
 // Принятие существующих установок
 export const adoptedProject = (s: TServer | undefined, role: string): string | undefined => s?.adopted?.find((a) => Object.hasOwn(a.roles, role))?.project ?? s?.adopted_static?.find((a) => a.role === role)?.root;
-const ownerOf = (modules: ModuleInfo[], role: string) => modules.find((m) => m.roles.some((r) => r.name === role));
+export const ownerOf = (modules: ModuleInfo[], role: string) => modules.find((m) => m.roles.some((r) => r.name === role));
 
-const domainKeysOf = (m: ModuleInfo | undefined, role: string): string[] => [m?.roles.find((r) => r.name === role)?.expose ?? []].flat().flatMap((e) => (e as { domain_key?: string }).domain_key ?? []);
+export const domainKeysOf = (m: ModuleInfo | undefined, role: string): string[] => [m?.roles.find((r) => r.name === role)?.expose ?? []].flat().flatMap((e) => (e as { domain_key?: string }).domain_key ?? []);
 
 /** Убирает роль; если она была принята, убирает её домены и выключает модуль без ролей и параметров: его обязательные параметры не дали бы сохранить черновик. */
 export function removeRole(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {

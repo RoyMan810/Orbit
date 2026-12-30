@@ -48,6 +48,13 @@ export const text = {
   noIssues: 'Ошибок нет',
   error: 'Ошибка',
   warning: 'Предупреждение',
+  services: {
+    adds: (title: string, server: string | null) => `Добавит «${title}»${server ? ` на сервере ${server}` : ''}`,
+    enables: (title: string) => `Включит «${title}»`,
+    needsHere: (title: string) => `Сначала добавьте на этот сервер «${title}».`,
+    needs: (titles: string[]) => (titles.length ? `Сначала добавьте ${titles.map((t) => `«${t}»`).join(' или ')}.` : 'Нет сервиса, без которого этот не работает.'),
+    taken: (title: string, server: string) => `«${title}» уже стоит на сервере ${server}, второй такой сервис добавить нельзя.`,
+  },
   topology: {
     intro: 'Какие роли стоят на каких серверах и по каким доменам они открываются.', servers: 'Серверы черновика', noServers: 'В черновике нет серверов. Добавьте подключённый сервер ниже.', noFree: 'Все подключённые серверы уже добавлены',
     pickRole: 'выберите роль', removeRoleOf: (r: string) => `Убрать роль ${r}`, adminTitle: 'Доступ администратора', toCascades: 'Открыть каскады',

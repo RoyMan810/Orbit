@@ -1,0 +1,151 @@
+import { describe, expect, it } from 'vitest';
+import type { ModuleInfo, ModuleRole, Topology, TServer } from './lib.ts';
+import { addService, autoChanges, ownsModuleConfig, primaryFields, removeService, unavailable } from './services.ts';
+
+const r = (name: string, title: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title, optional: false, ...p });
+const m = (id: string, title: string, roles: ModuleRole[]): ModuleInfo => ({ id, title, version: '1', roles, config_schema: null });
+const site = (domain_key: string) => ({ expose: { port: 1, kind: 'http', domain_key } });
+const modules = [
+  m('backup', 'Бэкапы', [r('backup', 'Служба бэкапов', { placement: 'has-backup' })]),
+  m('ingress-caddy', 'Caddy', [r('ingress', 'Веб-сервер Caddy')]),
+  m('ingress-nginx', 'nginx', [r('ingress', 'Веб-сервер nginx')]),
+  m('monitoring-gatus', 'Мониторинг Gatus', [r('monitoring', 'Мониторинг Gatus'), r('monitoring-ui', 'Веб-страница Gatus', { requires_role: 'monitoring', ...site('monitoring') })]),
+  m('remnawave', 'Remnawave', [
+    r('panel', 'Панель Remnawave', { provides: ['remnawave.api'], has_backup: true, ...site('panel') }),
+    r('node', 'Нода Remnawave', { requires: ['remnawave.api'] }),
+    r('subscription-page', 'Страница подписки', { requires: ['remnawave.api'], ...site('subscription') }),
+  ]),
+];
+const topo = (servers: TServer[], p: Partial<Topology> = {}): Topology => ({ version: 1, servers, modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] }, ...p });
+const ctl = (): TServer => ({ id: 'ctl', roles: ['controller', 'ingress', 'monitoring'], ingress: 'nginx' });
+const base = () => topo([ctl(), { id: 'n1', roles: [] }], { modules: { 'ingress-nginx': { config: { email: 'a@b.c' } }, 'monitoring-gatus': { config: {} } } });
+const srv = (t: Topology, id: string) => t.servers.find((s) => s.id === id)!;
+const add = (t: Topology, role: string, id = 'n1') => addService(t, modules, id, role);
+const remove = (t: Topology, role: string, id = 'n1') => removeService(t, modules, id, role);
+
+describe('addService', () => {
+  it('роль с сайтом без ingress: роль ingress, тип nginx, модуль ingress-nginx', () => {
+    const t = add(topo([{ id: 'n1', roles: [] }]), 'subscription-page');
+    expect(srv(t, 'n1')).toEqual({ id: 'n1', roles: ['ingress', 'subscription-page'], ingress: 'nginx' });
+    expect(Object.keys(t.modules).sort()).toEqual(['ingress-nginx', 'remnawave']);
+  });
+  it('внешний ingress и caddy не меняются', () => {
+    const ext = add(topo([{ id: 'n1', roles: [], ingress: 'external' }]), 'panel');
+    expect(srv(ext, 'n1')).toEqual({ id: 'n1', roles: ['panel'], ingress: 'external' });
+    expect(ext.modules['ingress-nginx']).toBeUndefined();
+    const caddy = add(topo([{ id: 'n1', roles: [], ingress: 'caddy' }]), 'panel');
+    expect(srv(caddy, 'n1')).toEqual({ id: 'n1', roles: ['ingress', 'panel'], ingress: 'caddy' });
+    expect(Object.keys(caddy.modules)).toContain('ingress-caddy');
+  });
+  it('роль без expose ingress не добавляет', () => expect(srv(add(base(), 'node'), 'n1')).toEqual({ id: 'n1', roles: ['node'] }));
+  it('роль с данными включает модуль бэкапов', () => {
+    expect(add(base(), 'panel').modules.backup).toEqual({});
+    expect(add(base(), 'node').modules.backup).toBeUndefined();
+  });
+  it('мониторинг добавляется на контроллер, второй не появляется', () => {
+    const t = add(topo([{ id: 'ctl', roles: ['controller'] }, { id: 'n1', roles: [] }]), 'node');
+    expect(srv(t, 'ctl').roles).toEqual(['controller', 'monitoring']);
+    expect(t.modules['monitoring-gatus']).toEqual({});
+    const has = add(topo([{ id: 'ctl', roles: ['controller'] }, { id: 'n2', roles: ['monitoring'] }]), 'node');
+    expect(srv(has, 'ctl').roles).toEqual(['controller']);
+  });
+  it('сервера ещё нет в черновике: появляется', () => expect(srv(add(base(), 'node', 'n2'), 'n2').roles).toEqual(['node']));
+  it('повтор ничего не меняет, вход не мутируется', () => {
+    const t = base();
+    const once = add(t, 'panel');
+    expect(add(once, 'panel')).toEqual(once);
+    expect(t).toEqual(base());
+  });
+  it('порядок выбора ролей не меняет итог', () => {
+    const one = add(add(base(), 'panel'), 'subscription-page');
+    expect(add(add(base(), 'subscription-page'), 'panel')).toEqual(one);
+  });
+});
+
+describe('removeService', () => {
+  it('убирает добавленное, кроме бэкапов', () => {
+    const t = base();
+    expect(remove(add(t, 'panel'), 'panel')).toEqual({ ...t, modules: { ...t.modules, backup: {} } });
+    expect(remove(add(t, 'subscription-page'), 'subscription-page')).toEqual(t);
+    expect(t).toEqual(base());
+  });
+  it('роли нет на сервере: черновик не трогается', () => {
+    const t = base();
+    expect(remove(t, 'panel')).toBe(t);
+  });
+  it('последняя роль модуля: модуль, параметры роли и домен уходят', () => {
+    let t = add(add(base(), 'panel'), 'subscription-page');
+    t = { ...t, domains: { panel: 'p.x', subscription: 's.x' }, modules: { ...t.modules, remnawave: { config: { a: 1 } } } };
+    srv(t, 'n1').role_config = { panel: { k: 1 } };
+    const one = remove(t, 'panel');
+    expect(one.modules.remnawave).toEqual({ config: { a: 1 } });
+    expect(one.domains).toEqual({ subscription: 's.x' });
+    expect(srv(one, 'n1').role_config).toEqual({});
+    const none = remove(one, 'subscription-page');
+    expect(none.modules.remnawave).toBeUndefined();
+    expect(none.domains).toEqual({});
+  });
+  it('модули ingress и мониторинга сохраняют параметры', () => {
+    const t = topo([{ id: 'n1', roles: ['ingress', 'monitoring', 'monitoring-ui'], ingress: 'nginx' }], { modules: { 'ingress-nginx': { config: { email: 'a@b.c' } }, 'monitoring-gatus': { config: { x: 1 } } } });
+    const none = remove(remove(t, 'monitoring-ui'), 'monitoring');
+    expect(none.modules).toEqual(t.modules);
+    expect(srv(none, 'n1')).toEqual({ id: 'n1', roles: [] });
+  });
+  it('ingress уходит только с последним сайтом', () => {
+    const two = add(add(base(), 'panel'), 'subscription-page');
+    expect(srv(remove(two, 'panel'), 'n1').roles).toContain('ingress');
+    expect(srv(remove(remove(two, 'panel'), 'subscription-page'), 'n1')).toEqual({ id: 'n1', roles: [] });
+  });
+  it('на контроллере ingress остаётся: сайты Orbit тоже сайты', () => {
+    const t = base();
+    expect(srv(remove(add(t, 'panel', 'ctl'), 'panel', 'ctl'), 'ctl')).toEqual(ctl());
+  });
+  it('убрали и добавили до применения: совпадает, кроме удалённых с сервисом параметров', () => {
+    const t = add(add(base(), 'node'), 'panel');
+    expect(add(remove(t, 'panel'), 'panel')).toEqual(t);
+    const filled: Topology = { ...t, domains: { panel: 'p.x' }, modules: { ...t.modules, remnawave: { config: { a: 1 } } } };
+    // node держит модуль: общие параметры целы, домен потерян
+    expect(add(remove(filled, 'panel'), 'panel')).toEqual({ ...filled, domains: {} });
+    // последний сервис модуля: потеряны и общие параметры
+    expect(add(remove(remove(filled, 'node'), 'panel'), 'panel').modules.remnawave).toEqual({});
+  });
+});
+
+describe('autoChanges', () => {
+  it('всё, кроме выбранного; имя сервера только у чужого', () => {
+    const t = topo([{ id: 'ctl', roles: ['controller'] }, { id: 'n1', roles: [] }]);
+    expect(autoChanges(t, add(t, 'panel'), modules, ['panel'])).toEqual(['Добавит «Мониторинг Gatus» на сервере ctl', 'Добавит «Веб-сервер nginx»', 'Включит «Бэкапы»']);
+  });
+  it('нечего добавлять: пусто', () => expect(autoChanges(base(), add(base(), 'node'), modules, ['node'])).toEqual([]));
+});
+
+describe('unavailable', () => {
+  const why = (t: Topology, role: string, id = 'n1') => unavailable(t, modules, id, role);
+  it('нет нужной роли на этом сервере', () => {
+    expect(why(base(), 'monitoring-ui')).toBe('Сначала добавьте на этот сервер «Мониторинг Gatus».');
+    expect(why(base(), 'monitoring-ui', 'ctl')).toBeNull();
+  });
+  it('нужную возможность никто не даёт', () => {
+    expect(why(base(), 'node')).toBe('Сначала добавьте «Панель Remnawave».');
+    expect(why(add(base(), 'panel', 'ctl'), 'node')).toBeNull();
+  });
+  it('сайт с этим доменом уже на другом сервере', () => {
+    const t = add(base(), 'panel', 'ctl');
+    expect(why(t, 'panel')).toBe('«Панель Remnawave» уже стоит на сервере ctl, второй такой сервис добавить нельзя.');
+    expect(why(t, 'panel', 'ctl')).toBeNull();
+  });
+});
+
+describe('поля сервиса', () => {
+  it('primaryFields: обязательные без default', () => {
+    expect(primaryFields({ required: ['a', 'b'], properties: { a: {}, b: { default: 1 }, c: {} } })).toEqual(['a']);
+    expect(primaryFields(null)).toEqual([]);
+  });
+  it('ownsModuleConfig: первая размещённая роль по порядку манифеста', () => {
+    const remnawave = modules[4];
+    const t = add(add(base(), 'subscription-page'), 'node');
+    expect(ownsModuleConfig(t, remnawave, 'node')).toBe(true);
+    expect(ownsModuleConfig(t, remnawave, 'subscription-page')).toBe(false);
+    expect(ownsModuleConfig(add(t, 'panel'), remnawave, 'node')).toBe(false);
+  });
+});
