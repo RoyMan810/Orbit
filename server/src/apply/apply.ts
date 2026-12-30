@@ -160,12 +160,12 @@ export function readHealth(db: Db): Record<string, { status: string; message: st
   return Object.fromEntries(rows.map((r) => [r.stack, { status: r.status, message: r.message }]));
 }
 
-/** Стеки, у которых запись файлов, запуск или перезагрузка начались, но успешно не закончились. */
+/** Стеки, у которых изменение конфигурации, запись файлов, запуск или перезагрузка начались, но успешно не закончились. */
 export function readUnfinished(db: Db): string[] {
   return (db.prepare('SELECT stack FROM unfinished_stacks').all() as { stack: string }[]).map((r) => r.stack);
 }
 
-const PUTS_IN_WORK = new Set(['file.write', 'stack.deploy', 'reload']);
+const PUTS_IN_WORK = new Set(['stack.update', 'file.write', 'stack.deploy', 'reload']);
 
 function writeHealth(db: Db, stack: string, status: 'ok' | 'degraded' | 'fail' | 'unknown', message?: string): void {
   db.prepare(
@@ -585,6 +585,10 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
 
   // стеки, у которых повтор wire отказал: успешный health выдал бы несвязанную роль за «ok»
   const wireFailed = new Set<string>();
+  /** Последний шаг, менявший стек, выполнен: пометка о незавершённом больше не нужна. */
+  const settle = (i: number, s: Step) => {
+    if (PUTS_IN_WORK.has(s.kind) && !plan.steps.slice(i + 1).some((x) => x.stack === s.stack && PUTS_IN_WORK.has(x.kind))) db.prepare('DELETE FROM unfinished_stacks WHERE stack = ?').run(s.stack);
+  };
   for (const [i, s] of plan.steps.entries()) {
     emit({ type: 'step', id: s.id, summary: s.summary, state: 'start' });
     if (isHealth(s) && wireFailed.has(s.stack)) {
@@ -599,7 +603,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       // только принудительный деплой перезапускает контейнер с новым значением Variable; обычный деплой пометку regrant не снимает
       if (s.kind === 'stack.deploy' && s.data?.force) deployedOk.add(s.stack);
       track(s);
-      if (PUTS_IN_WORK.has(s.kind) && !plan.steps.slice(i + 1).some((x) => x.stack === s.stack && PUTS_IN_WORK.has(x.kind))) db.prepare('DELETE FROM unfinished_stacks WHERE stack = ?').run(s.stack);
+      settle(i, s);
       if (isHealth(s)) writeHealth(db, s.stack, note ? 'degraded' : 'ok', note ? scrub(String(note)) : undefined);
       emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', ...(note ? { message: String(note) } : {}) });
     } catch (e) {
@@ -612,6 +616,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
           // шаг сервера, который сейчас недоступен, в свежем плане отфильтрован: это не «применено»
           if (!fresh.steps.some((x) => x.id === s.id) && !fresh.skipped_servers?.includes(s.server)) {
             track(s);
+            settle(i, s);
             if (s.kind === 'file.write') written.push(writtenOf(s)); // подтверждено сверкой: откат должен знать и об этой записи
             emit({ type: 'step', id: s.id, summary: s.summary, state: 'done', message: 'ответа не было, сверкой подтверждено, что применено' });
             continue;
