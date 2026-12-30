@@ -214,7 +214,8 @@ async function execute(d: BackupDeps, t: Topology, built0: ReturnType<typeof bui
  */
 export async function reconcileCopies(d: Pick<BackupDeps, 'db'>, client: TerminalClient, server: string, localDir: string): Promise<number> {
   const dir = localDir.replace(/\/+$/, '');
-  const cmd = `cd ${q(dir)} && now=$(date +%s) && for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true`;
+  // true только для пустого каталога: упавший cd не должен выглядеть как «копий нет»
+  const cmd = `cd ${q(dir)} && { now=$(date +%s); for f in ${q(server)}-*.tar.gz.age; do [ -f "$f" ] && echo "$f $(stat -c '%s %Y' "$f") $now"; done; true; }`;
   // до чтения каталога: копия, записанная во время чтения, удалённой не считается
   const live = d.db.prepare('SELECT id, file FROM backups WHERE server = ? AND dir = ? AND deleted_at IS NULL').all(server, dir) as { id: number; file: string }[];
   const r = await client.executeTerminal(server, onHost(d.db, server, cmd), BACKUP_CHECK_TERMINAL, LABEL_TIMEOUT_MS);

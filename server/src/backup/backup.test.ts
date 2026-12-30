@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createAndConfirm } from '../../test/backup-key.ts';
 import { tmpdir } from 'node:os';
@@ -374,6 +375,17 @@ describe('выполнение и планировщик', () => {
     const exec = vi.fn(async () => ok(['main-svc-daily-20261216T030000Z.tar.gz.age 10 1000 9000']));
     expect(await reconcileCopies({ db }, { executeTerminal: exec, getVersion: vi.fn() }, 'main', '/bk/')).toBe(0);
     expect(db.prepare('SELECT file FROM backups WHERE deleted_at IS NOT NULL').all()).toEqual([{ file: 'main-svc-daily-20261215T030000Z.tar.gz.age' }]);
+  });
+
+  it('сверка каталога: недоступный каталог не помечает копии удалёнными', async () => {
+    db.prepare("INSERT INTO backups (server, scope, level, file, created_at, dir) VALUES ('main', 'service', 'daily', 'main-svc-daily-20261215T030000Z.tar.gz.age', 'x', '/nonexistent/orbit')").run();
+    // настоящая оболочка: проверяется код выхода самой команды
+    const exec = vi.fn(async (_server: string, command: string) => ok([], spawnSync('sh', ['-c', command]).status));
+    const t = topo();
+    t.servers[0].roles = ['bpanel']; // не контроллер: команда без перехода в пространства имён хоста
+    setApplied(t);
+    await expect(reconcileCopies({ db }, { executeTerminal: exec, getVersion: vi.fn() }, 'main', '/nonexistent/orbit')).rejects.toThrow(/код выхода/);
+    expect(db.prepare('SELECT deleted_at FROM backups').all()).toEqual([{ deleted_at: null }]);
   });
 
   it('расписание чаще раза в сутки: monthly только первая копия даты, дальше daily', async () => {
