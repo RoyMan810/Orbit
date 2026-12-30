@@ -12,7 +12,8 @@ import { Servers } from './Servers.tsx';
 import { Adopt } from './Adopt.tsx';
 import { Topology } from './Topology.tsx';
 import { Modules } from './Modules.tsx';
-import { Plan } from './Plan.tsx';
+import { DraftProvider } from './draft.tsx';
+import { PlanDialog } from './PlanDialog.tsx';
 import { Firewall } from './Firewall.tsx';
 import { Incidents } from './Incidents.tsx';
 import { Cascades } from './Cascades.tsx';
@@ -25,14 +26,14 @@ import { RestoreNotice } from './RestoreNotice.tsx';
 import { Setup, Welcome } from './Setup.tsx';
 import { Import } from './Import.tsx';
 import { Login } from './Login.tsx';
-import { hasUnsaved, LinkButton, mayLeave, setDirty, usePath } from './nav.tsx';
+import { hasUnsaved, LinkButton, mayLeave, usePath } from './nav.tsx';
 import { api, ApiError, SESSION_ENDED } from './api.ts';
 import { DialogHost } from './ui/dialog.tsx';
 import { Outside, Shell } from './ui/Shell.tsx';
 import { cssVariables, theme } from './ui/theme.ts';
 import { Empty, Loading, LoadError, Notice, Page } from './ui/ui.tsx';
 
-function screen(path: string) {
+function screenAt(path: string) {
   if (/^\/incidents(\/\d+)?$/.test(path)) return <Incidents key={path} />;
   if (path.startsWith('/rollback/')) return <Rollback key={path} id={path.slice('/rollback/'.length)} />;
   switch (path) {
@@ -47,7 +48,6 @@ function screen(path: string) {
     case '/topology': return <Topology />;
     case '/modules': return <Modules />;
     case '/firewall': return <Firewall />;
-    case '/plan': return <Plan />;
     case '/backups': return <Backups />;
     case '/updates': return <Updates />;
     default: return <Page title={text.shell.notFound}><Empty action={<LinkButton href="/">{text.shell.toOverview}</LinkButton>}>{text.shell.notFoundHint}</Empty></Page>;
@@ -56,7 +56,7 @@ function screen(path: string) {
 
 function App() {
   // undefined = проверяем сессию, null = не вошли, false = сессия кончилась посреди работы
-  const path = usePath();
+  const { screen: path, plan, removeServer } = usePath();
   const [user, setUser] = useState<string | null | false | undefined>(undefined);
   const end = () => { if (!hasUnsaved()) setUser((u) => (u || u === false ? false : null)); };
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -77,15 +77,18 @@ function App() {
   }, []);
   // не каждый переход сразу что-то запрашивает: при переходе сессия проверяется отдельно; обрыв связи из системы не выкидывает
   useEffect(() => {
-    void fetch('/api/auth/me').then((r) => { if (r.status === 401) end(); }, () => undefined);
+    void fetch('/api/auth/me').then(async (r) => {
+      if (r.status === 401) return end();
+      // в другой вкладке вошёл другой пользователь: черновик прежнего в памяти не остаётся (key у DraftProvider)
+      if (r.ok) { const { username } = (await r.json()) as { username: string }; setUser((u) => (u ? username : u)); }
+    }).catch(() => undefined);
   }, [path]);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const logout = async () => {
-    if (!(await mayLeave())) return;
+    if (!(await mayLeave(true))) return;
     setLogoutError(null);
     try {
       await api('/api/auth/logout', 'POST');
-      setDirty(false);
       setUser(null);
     } catch (e) {
       // сессия на сервере жива: показать «вышли» нельзя
@@ -95,7 +98,12 @@ function App() {
 
   if (user === undefined) return <Outside>{checkError ? <LoadError onRetry={() => void check()}>{checkError}</LoadError> : <Loading />}</Outside>;
   if (!user) return <Login expired={user === false} onDone={() => void check()} />;
-  return <Shell path={path} user={user} onLogout={() => void logout()}>{logoutError && <Notice kind="fail">{text.shell.logoutFailed(logoutError)}</Notice>}<RestoreNotice />{screen(path)}</Shell>;
+  return (
+    <DraftProvider key={user}>
+      <Shell path={path} planOpen={plan} user={user} onLogout={() => void logout()}>{logoutError && <Notice kind="fail">{text.shell.logoutFailed(logoutError)}</Notice>}<RestoreNotice />{screenAt(path)}</Shell>
+      <PlanDialog open={plan} removeServer={removeServer} />
+    </DraftProvider>
+  );
 }
 
 createRoot(document.getElementById('root')!).render(

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { domainKeys, roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { changeSummary, draftDiffers, fieldHref, domainKeys, roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -584,4 +584,64 @@ describe('выбор источника SSH', () => {
     expect(any.firewall.per_server).toEqual({ x: { ssh: { port: 2200, allow_from: ['0.0.0.0/0'] } } });
     expect(sshChoice(setSshAllow(base, 'x', []), 'x').mode).toBe('list');
   });
+});
+
+describe('changeSummary', () => {
+  const role = (name: string, title: string, domain_key?: string) => ({ name, title, optional: false, ...(domain_key ? { expose: { domain_key } } : {}) });
+  const module = (id: string, title: string, roles: ModuleInfo['roles']): ModuleInfo => ({ id, title, version: '1', roles, config_schema: null });
+  const modules = [
+    module('ingress-nginx', 'nginx', [role('ingress', 'Веб-сервер nginx')]),
+    module('ingress-caddy', 'Caddy', [role('ingress', 'Веб-сервер Caddy')]),
+    module('remnawave', 'Remnawave', [role('panel', 'Панель Remnawave', 'panel'), role('node', 'Нода Remnawave')]),
+  ];
+  const topo = (servers: Topology['servers'], p: Partial<Topology> = {}): Topology => ({ version: 1, servers, modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] }, ...p });
+  const applied = topo([{ id: 'node-main', roles: ['controller'] }, { id: 'node-de', roles: ['node'] }], { modules: { remnawave: {} } });
+  const diff = (t: Topology) => changeSummary(applied, t, modules);
+
+  it('без отличий пусто, порядок ключей не важен', () => {
+    expect(diff(structuredClone(applied))).toEqual([]);
+    expect(diff(Object.fromEntries(Object.entries(applied).reverse()) as Topology)).toEqual([]);
+  });
+  it('сервис с доменом: одна строка, домен отдельно не назван', () => {
+    const t = { ...applied, servers: [{ id: 'node-main', roles: ['controller', 'panel'] }, applied.servers[1]], domains: { panel: 'p.example.com' } };
+    expect(diff(t)).toEqual(['Добавлен сервис: Панель Remnawave (node-main)']);
+  });
+  it('убранный сервер: его сервисы и их модули отдельно не названы', () => {
+    expect(diff({ ...applied, servers: [applied.servers[0]], modules: {} })).toEqual(['Убран сервер: node-de']);
+  });
+  it('ничего не применялось: всё новое', () => {
+    expect(changeSummary(null, applied, modules)).toEqual(['Добавлен сервер: node-main', 'Добавлен сервис: Контроллер Orbit (node-main)', 'Добавлен сервер: node-de', 'Добавлен сервис: Нода Remnawave (node-de)']);
+    expect(changeSummary(null, topo([]), modules)).toEqual([]);
+  });
+  it('правки полей названы без ключей из кода; любое отличие даёт хотя бы одну строку', () => {
+    const [main, de] = applied.servers;
+    expect(diff({ ...applied, servers: [{ ...main, address: '203.0.113.1' }, { ...de, role_config: { node: { port: 1 } } }] })).toEqual(['Изменён адрес сервера: node-main', 'Изменён сервис: Нода Remnawave (node-de)']);
+    expect(diff({ ...applied, domains: { panel: 'x.example.com', controller: 'o.example.com' } })).toEqual(['Изменён домен: Панель Remnawave', 'Изменён домен: Контроллер Orbit']);
+    expect(diff({ ...applied, modules: { remnawave: { auto_update: true } }, firewall: { admin_allow_from: ['198.51.100.7'], per_server: { 'node-de': { manage: true } } } }))
+      .toEqual(['Изменены общие параметры: Remnawave', 'Изменены адреса администратора', 'Изменён файрвол: node-de']);
+    expect(diff({ ...applied, servers: [de, main] })).toEqual(['Другие изменения']);
+    expect(diff({ ...applied, backups: { telegram: true }, monitoring: { interval_seconds: 60 }, maintenance: { update_window_minutes: 5 }, notifications: { deadman_url: 'https://x' } })).toHaveLength(4);
+  });
+  it('каскады: убран, изменён, добавлен', () => {
+    const l = (id: string, bridge_port = 1) => ({ id, kind: 'cascade' as const, from: 'a', to: 'b', outbound: 'vless' as const, bridge_port, expected_exit_ip: '' });
+    expect(changeSummary(topo([], { links: [l('one'), l('two')] }), topo([], { links: [l('two', 2), l('three')] }), [])).toEqual(['Убран каскад: one', 'Изменён каскад: two', 'Добавлен каскад: three']);
+  });
+});
+
+describe('draftDiffers', () => {
+  const a: Topology = { version: 1, servers: [{ id: 'm', roles: ['x', 'y'] }], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
+  it('порядок ключей не важен, порядок в списках важен', () => {
+    expect(draftDiffers(Object.fromEntries(Object.entries(a).reverse()) as Topology, a)).toBe(false);
+    expect(draftDiffers({ ...a, servers: [{ id: 'm', roles: ['y', 'x'] }] }, a)).toBe(true);
+  });
+  it('ничего не применялось: пустой черновик не изменение', () => {
+    expect(draftDiffers(a, null)).toBe(true);
+    expect(draftDiffers({ ...a, servers: [] }, null)).toBe(false);
+  });
+});
+
+it('fieldHref: поле ошибки плана ведёт на экран, где его правят', () => {
+  expect(['servers[0].address', 'domains.panel', 'firewall.admin_allow_from[0]', ''].map(fieldHref)).toEqual(['/topology', '/topology', '/topology', '/topology']);
+  expect(['firewall.per_server.n1.ssh', 'modules.x.config.token', 'links[0].from', 'backups.schedule', 'maintenance'].map(fieldHref)).toEqual(['/firewall', '/modules', '/cascades', '/backups', '/updates']);
+  expect(['monitoring.points[0]', 'notifications.deadman_url'].map(fieldHref)).toEqual(['/settings#monitoring', '/settings#deadman']);
 });

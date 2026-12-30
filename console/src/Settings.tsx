@@ -1,14 +1,14 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Button, Checkbox, Input, NumberInput, PasswordInput, TextInput } from '@mantine/core';
-import { api, ApiError, saveFile, useDraft } from './api.ts';
+import { api, ApiError, saveFile } from './api.ts';
+import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { ExportSettings } from './Export.tsx';
-import { FieldIssues, IssueList } from './Issues.tsx';
+import { FieldIssues } from './Issues.tsx';
 import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, when, type Topology, sourceRef } from './lib.ts';
 import { LinkButton, setKeyShown, useDirty } from './nav.tsx';
 import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
-import { DraftBar } from './ui/Process.tsx';
 import { CopyBlock, Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack } from './ui/ui.tsx';
 import c from './Settings.module.css';
 
@@ -165,11 +165,11 @@ export function DeadmanField({ topology, onChange }: { topology: Topology; onCha
   );
 }
 
-/** Разделы, которые правят черновик, вместе с его панелью: последними на экране. Общие с последними шагами мастера. */
-export function DraftZone({ d, children }: { d: ReturnType<typeof useDraft>; children: (top: Topology) => ReactNode }) {
-  if (d.error) return <Section title={text.ui.process.stops.draft}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
+/** Разделы, которые правят черновик: последними на экране. Общие с последними шагами мастера. */
+export function DraftZone({ d, children }: { d: SharedDraft; children: (top: Topology) => ReactNode }) {
+  if (d.error) return <Section title={t.viaPlan}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section>;
   if (!d.topology) return <Loading />;
-  return <div className={c.zone} data-active={d.dirty || d.status !== null || undefined}>{children(d.topology)}<DraftBar d={d} /></div>;
+  return <div className={c.zone}>{children(d.topology)}</div>;
 }
 
 /** Часть экрана, на которую ведёт ссылка оглавления. */
@@ -198,7 +198,7 @@ function Contents() {
   );
 }
 
-function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology }) {
+function Monitoring({ d, top }: { d: SharedDraft; top: Topology }) {
   const m = top.monitoring ?? {};
   const own = m.points ?? [];
   // кандидаты: серверы с ролью monitoring плюс уже выбранные (чтобы любую точку можно было убрать)
@@ -209,7 +209,6 @@ function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology 
   const num = (v: string | number) => numOrUndef(String(v));
   return (
     <Section title={t.monitoring} hint={t.monitoringHint}>
-      <IssueList issues={d.issues} stale={d.stale} />
       <div className={c.points}>
         {candidates.length === 0 ? <Input.Wrapper label={t.points} labelElement="div"><Empty action={<LinkButton href="/topology">{t.toTopology}</LinkButton>}>{t.pointsEmpty}</Empty></Input.Wrapper> : (
           <Checkbox.Group label={t.points} description={own.length === 0 && t.pointsDefault} value={chosen} onChange={(points) => edit(patchMonitoring(top, { points }))}>
@@ -230,7 +229,7 @@ function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology 
 }
 
 export function Settings() {
-  const d = useDraft();
+  const d = useSharedDraft();
   const [keyRevision, setKeyRevision] = useState(0);
   return (
     <Page title={text.nav.settings}>

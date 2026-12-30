@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Button, Checkbox, Fieldset, Radio, Table } from '@mantine/core';
-import { api, useDraft } from './api.ts';
+import { api } from './api.ts';
+import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { checkVerdict, dockerPortRows, toggleClose, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, setCloseAllow, setFwPerServer, setSshAllow, sshChoice, toggleForeign, when, type FirewallServer, type FirewallState, type Topology } from './lib.ts';
 import { text } from './text.ts';
 import { Lines } from './Topology.tsx';
-import { DraftBar, Process } from './ui/Process.tsx';
 import { Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Status } from './ui/ui.tsx';
 import c from './Config.module.css';
 
@@ -143,7 +143,7 @@ function Outside({ check }: { check: FirewallServer['check'] }) {
   );
 }
 
-function Card({ s, top, edit, d }: CardProps & { d: ReturnType<typeof useDraft> }) {
+function Card({ s, top, edit, d }: CardProps & { d: SharedDraft }) {
   const o = s.observed;
   const manage = fwPerServer(top, s.id).manage ?? false;
   const props = { s, top, edit };
@@ -172,12 +172,13 @@ function Card({ s, top, edit, d }: CardProps & { d: ReturnType<typeof useDraft> 
 }
 
 export function Firewall() {
-  const d = useDraft();
+  const d = useSharedDraft();
   const [servers, setServers] = useState<FirewallServer[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const load = () => api<{ servers: FirewallServer[] }>('/api/firewall').then((r) => { setServers(r.servers); setErr(null); }, (e: Error) => setErr(e.message));
-  useEffect(() => void load(), []);
+  // после сохранения и применения правила и различия пересчитываются
+  useEffect(() => void load(), [d.updatedAt, d.applied]);
   const runCheck = () => {
     setChecking(true);
     setErr(null);
@@ -185,19 +186,15 @@ export function Firewall() {
   };
 
   const top = d.topology;
-  if (d.error || (err && !servers)) return <Page title={text.nav.firewall}><LoadError onRetry={() => (d.error ? location.reload() : void load())}>{d.error ?? err}</LoadError></Page>;
+  if (d.error || (err && !servers)) return <Page title={text.nav.firewall}><LoadError onRetry={() => void (d.error ? d.reload() : load())}>{d.error ?? err}</LoadError></Page>;
   if (!top || !servers) return <Page title={text.nav.firewall}><Loading>{t.loading}</Loading></Page>;
-  // после сохранения правила и различия пересчитываются по новому черновику
-  const save = () => d.save(top, text.saved, text.saveRejected).then((ok) => { if (ok) void load(); return ok; });
   return (
     <Page title={text.nav.firewall} intro={t.intro} actions={servers.length > 0 && <Button leftSection={<Ic name="check" />} loading={checking} onClick={runCheck}>{checking ? t.checking : t.checkRun}</Button>}>
-      <Process stage="draft" />
       {err && <Notice kind="fail">{err}</Notice>}
       {checking && <Loading>{t.checking}</Loading>}
       <IssueList issues={d.issues} stale={d.stale} />
       {servers.length === 0 && <Empty>{t.noServers}</Empty>}
       {servers.map((s) => <Card key={s.id} s={s} top={top} edit={d.setTopology} d={d} />)}
-      <DraftBar d={d} save={save} />
     </Page>
   );
 }

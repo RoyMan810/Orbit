@@ -10,7 +10,8 @@
 .mark[data-kind='fail'] { color: var(--fail); } .mark[data-kind='draft'] { color: var(--draft); }
 .who { margin-top: auto; padding: 16px 8px 0 12px; display: flex; align-items: center; gap: 4px; color: var(--ink-2); }
 .who > span:first-child { margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.main { background: var(--sheet); padding: 28px 32px 72px; min-width: 0; }
+.col { display: flex; flex-direction: column; min-width: 0; }
+.main { flex: 1; background: var(--sheet); padding: 28px 32px 72px; min-width: 0; }
 .main:focus { outline: none; }
 .outside { min-height: 100vh; background: var(--panel); padding: 20px 32px 64px; }
 .outside > header { display: flex; justify-content: space-between; }

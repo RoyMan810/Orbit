@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Checkbox, PasswordInput, TextInput, Title } from '@mantine/core';
-import { useDraft } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
 import { ExportSettings } from './Export.tsx';
 import { FieldIssues } from './Issues.tsx';
 import { LinkButton, useDirty, useUnloadWarning } from './nav.tsx';
@@ -234,7 +234,7 @@ export function Setup() {
  * а сессия мастера её не даёт.
  */
 export function Welcome() {
-  const d = useDraft();
+  const d = useSharedDraft();
   return (
     <Page title={t.welcome} intro={t.welcomeIntro} actions={<LinkButton href="/" leftSection={<Ic name="overview" />}>{t.finish}</LinkButton>}>
       {/* экспорт раньше импорта: импорту из Git нужны адрес и ключи */}

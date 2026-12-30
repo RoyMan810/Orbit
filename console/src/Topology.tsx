@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Fieldset, Select, Textarea, TextInput } from '@mantine/core';
-import { api, useDraft } from './api.ts';
+import { api } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { adoptedProject, assignableRoles, domainKeys, EXTERNAL_INGRESS, linksOfServer, parseLines, removeRole, roleTitles, setDomain, setRole, withName, type Topology as T } from './lib.ts';
 import { LinkButton } from './nav.tsx';
@@ -8,14 +9,13 @@ import { SchemaForm } from './SchemaForm.tsx';
 import { removeServer } from './services.ts';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
-import { DraftBar, Process } from './ui/Process.tsx';
 import { Empty, Hint, Ic, IconButton, Loading, LoadError, Notice, Page, Row, Section } from './ui/ui.tsx';
 import c from './Topology.module.css';
 
 interface KServer { id: string; name: string; status: string }
 
 export function Topology() {
-  const d = useDraft();
+  const d = useSharedDraft();
   const [komodo, setKomodo] = useState<KServer[]>([]);
   const [komodoErr, setKomodoErr] = useState<string | null>(null);
   const [pick, setPick] = useState('');
@@ -25,7 +25,7 @@ export function Topology() {
   }, []);
 
   const t = d.topology;
-  if (d.error) return <Page title={text.nav.topology}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Page>;
+  if (d.error) return <Page title={text.nav.topology}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
   if (!t) return <Page title={text.nav.topology}><Loading /></Page>;
   const edit = (next: T) => d.setTopology(next);
   const roleOwner = (role: string) => d.modules.find((m) => m.roles.some((r) => r.name === role));
@@ -43,7 +43,6 @@ export function Topology() {
 
   return (
     <Page title={text.nav.topology} intro={text.topology.intro}>
-      <Process stage="draft" />
       <IssueList issues={d.issues} stale={d.stale} />
 
       <Section title={text.topology.servers}>
@@ -114,7 +113,6 @@ export function Topology() {
         <Lines label={text.topology.admin} description={text.topology.adminHint} value={t.firewall.admin_allow_from} onChange={(v) => edit({ ...t, firewall: { ...t.firewall, admin_allow_from: v } })} />
         <FieldIssues issues={d.issues} path="firewall.admin_allow_from" deep />
       </Section>
-      <DraftBar d={d} />
     </Page>
   );
 }

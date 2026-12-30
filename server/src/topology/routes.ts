@@ -10,10 +10,11 @@ import { ADDRESS_SCRIPT, parseRouteAddress } from './address.ts';
 import { checkDomain, type Resolve } from './domain.ts';
 import topologySchema from './topology.schema.json' with { type: 'json' };
 import { controllerOptions, ensureControllerDraft, installedDomains } from './controller.ts';
-import { emptyTopology, parseStoredTopology, storedTopology, writeDraft, type Topology } from './types.ts';
+import { draftUpdatedAt, emptyTopology, parseStoredTopology, storedTopology, writeDraft, type Topology } from './types.ts';
 import { effectiveVersions, type RevisionVersions } from '../updates/pins.ts';
 import { buildCandidate } from './candidate.ts';
-import { saveVariable } from '../apply/apply.ts';
+import { applyLock, saveVariable } from '../apply/apply.ts';
+import { addRevision } from '../journal.ts';
 import { collectSecretWrites, sealSecrets, type SecretWrite } from './secrets.ts';
 import { validateTopology } from './validate.ts';
 
@@ -21,18 +22,21 @@ const DRAFT_ID = 'topology' as const;
 
 export function registerTopology(app: FastifyInstance, config: Config, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, resolveDomain: Resolve) {
   const check = (t: Topology) => validateTopology(t, registry, installedDomains(config));
+  // base: updated_at прочитанного черновика (пусто: его ещё не было). Без base пишущий осознанно заменяет черновик целиком (импорт, откат)
+  const changedSince = (base: string | undefined) => base !== undefined && base !== (draftUpdatedAt(db) ?? '');
+  const CHANGED = { error: 'draft_changed', message: 'Черновик изменили в другой вкладке. Перечитайте его и повторите.' };
 
   app.get('/api/draft', async () => {
     // ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
     ensureControllerDraft(db, controllerOptions(config));
     const topology = storedTopology(db, DRAFT_ID) ?? emptyTopology();
     // applied отсюда, а не из /api/adoption: Обзор показывает применённое и тогда, когда Komodo не отвечает
-    return { topology, issues: check(topology), applied: storedTopology(db, 'applied') ?? null };
+    return { topology, issues: check(topology), applied: storedTopology(db, 'applied') ?? null, updated_at: draftUpdatedAt(db) };
   });
 
   // ошибки отклоняются при сохранении; ревизия появится при применении
-  // shortcut: последний пишущий побеждает (один администратор); ETag по ревизии, когда появятся роли пользователей
-  app.put('/api/draft', async (request, reply) => {
+  app.put<{ Querystring: { base?: string } }>('/api/draft', async (request, reply) => {
+    if (changedSince(request.query.base)) return reply.code(409).send(CHANGED);
     // writeOnly-поля модулей: значения не попадают в БД, уходят в секретные Variables Komodo
     const prev = storedTopology(db, DRAFT_ID);
     const { merged, writes, errors } = collectSecretWrites(request.body as Topology, prev, registry);
@@ -56,13 +60,26 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
     }
     // ничего не записалось: сохранять нечего; записалась часть: черновик с новым rev у записанных, чтобы план перезапустил роли
     if (writes.length && !done.length) return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не принял секрет, черновик не сохранён. Повторите сохранение.' });
+    // пока Komodo записывал секреты, черновик могла сменить другая вкладка
+    if (changedSince(request.query.base)) return reply.code(409).send(CHANGED);
     const topology = sealSecrets(merged, done, failed, prev);
     writeDraft(db, DRAFT_ID, topology, request.session!.username);
     if (failed.length) {
       const fields = failed.map((w) => `${w.path.join('.')} (модуль ${w.moduleId})`).join(', ');
-      return reply.code(502).send({ error: 'komodo_partial', message: `Черновик сохранён, но Komodo не принял секреты: ${fields}. Введите их снова и сохраните.`, failed: failed.map((w) => ({ module: w.moduleId, path: w.path })), topology });
+      return reply.code(502).send({ error: 'komodo_partial', message: `Черновик сохранён, но Komodo не принял секреты: ${fields}. Введите их снова и сохраните.`, failed: failed.map((w) => ({ module: w.moduleId, path: w.path })), topology, updated_at: draftUpdatedAt(db) });
     }
-    return { topology, issues };
+    return { topology, issues, updated_at: draftUpdatedAt(db) };
+  });
+
+  // черновик снова как применённый; значения секретов, уже записанные в Komodo, назад не возвращаются
+  app.post<{ Querystring: { base?: string } }>('/api/draft/discard', async (request, reply) => {
+    if (applyLock.running) return reply.code(409).send({ error: 'apply_running', message: 'Идёт применение: отменить изменения можно после него.' });
+    const applied = storedTopology(db, 'applied');
+    if (!applied) return reply.code(409).send({ error: 'nothing_applied', message: 'Ещё ничего не применялось: возвращаться не к чему.' });
+    if (changedSince(request.query.base)) return reply.code(409).send(CHANGED);
+    writeDraft(db, DRAFT_ID, applied, request.session!.username);
+    addRevision(db, request.session!.username, 'Неприменённые изменения отменены');
+    return { topology: applied, issues: check(applied), updated_at: draftUpdatedAt(db) };
   });
 
   app.post('/api/draft/validate', async (request) => ({ issues: check(request.body as Topology) }));

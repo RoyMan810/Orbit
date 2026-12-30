@@ -4,9 +4,7 @@
 .toc a { color: var(--action); }
 .part { scroll-margin-top: 0; }
 .part:focus { outline: none; }
-/* панель черновика видна у своих разделов; когда в черновике есть что терять, на всём экране */
 .zone { margin-top: 40px; }
-.zone[data-active] { display: contents; }
 .topics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 8px; }
 .wide { flex: 1; max-width: 560px; }
 .points { margin: 12px 0 18px; }

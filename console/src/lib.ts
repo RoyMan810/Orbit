@@ -851,3 +851,74 @@ export function watchStep(watch: UpdateWatch, res: { state: WatchState } | { sta
   if (!running && last && (id !== null ? last.procedure_id >= id : last.procedure_id > watch.after)) return { next: 'done' };
   return { next: 'wait', watch: { ...watch, procedureId: id }, lost: false };
 }
+
+const sameJson = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => sameJson(x[k], y[k]));
+};
+const NOTHING: Topology = { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
+/** Черновик отличается от другой топологии: порядок ключей не важен, порядок в списках важен. null: ничего ещё не применялось. */
+export const draftDiffers = (draft: Topology, applied: Topology | null): boolean => !sameJson(draft, applied ?? NOTHING);
+
+/** Что изменено относительно применённого, по строке на изменение: названия из манифестов, без ключей и ролей из кода. */
+export function changeSummary(applied: Topology | null, t: Topology, modules: ModuleInfo[]): string[] {
+  if (!draftDiffers(t, applied)) return [];
+  const was = applied ?? NOTHING;
+  const c = text.changes;
+  const title = roleTitles(modules);
+  const named = (s: TServer, role: string) => title(role, role === 'ingress' && s.ingress ? `ingress-${s.ingress}` : undefined);
+  const out: string[] = [];
+  // модули и домены, о которых уже сказала строка о сервисе или сервере
+  const told = new Set<string>();
+  const tell = (s: TServer, roles: string[]) => roles.forEach((r) => {
+    const m = r === 'ingress' ? modules.find((x) => x.id === `ingress-${s.ingress}`) : ownerOf(modules, r);
+    if (m) told.add(`module:${m.id}`);
+    domainKeysOf(m, r).forEach((k) => told.add(`domain:${k}`));
+    if (r === 'controller') told.add('domain:controller').add('domain:komodo');
+  });
+  for (const s of was.servers) if (!t.servers.some((x) => x.id === s.id)) { out.push(c.serverGone(s.id)); tell(s, s.roles); }
+  for (const s of t.servers) {
+    const old = was.servers.find((x) => x.id === s.id);
+    if (!old) out.push(c.serverNew(s.id));
+    const added = s.roles.filter((r) => !old?.roles.includes(r));
+    const gone = old?.roles.filter((r) => !s.roles.includes(r)) ?? [];
+    out.push(...added.map((r) => c.serviceNew(named(s, r), s.id)), ...gone.map((r) => c.serviceGone(named(old!, r), s.id)));
+    tell(s, added);
+    if (!old) continue;
+    tell(old, gone);
+    if (s.address !== old.address) out.push(c.address(s.id));
+    if (s.ingress !== old.ingress && ![...added, ...gone].includes('ingress')) { out.push(c.ingress(s.id)); tell(s, ['ingress']); tell(old, ['ingress']); }
+    out.push(...s.roles.filter((r) => old.roles.includes(r) && !sameJson(s.role_config?.[r], old.role_config?.[r])).map((r) => c.service(named(s, r), s.id)));
+    out.push(...(s.adopted ?? []).filter((a) => { const b = old.adopted?.find((x) => x.project === a.project); return b && !sameJson(a, b); }).map((a) => c.adopted(a.project, s.id)));
+  }
+  const keys = (a: object, b: object) => [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  for (const id of keys(was.modules, t.modules)) {
+    const [a, b] = [was.modules[id], t.modules[id]];
+    if (sameJson(a, b) || ((!a || !b) && told.has(`module:${id}`))) continue;
+    const name = modules.find((m) => m.id === id)?.title ?? id;
+    out.push(!a ? c.moduleNew(name) : !b ? c.moduleGone(name) : c.module(name));
+  }
+  for (const k of keys(was.domains, t.domains)) {
+    if (was.domains[k] === t.domains[k] || told.has(`domain:${k}`)) continue;
+    const role = modules.flatMap((m) => m.roles.filter((r) => domainKeysOf(m, r.name).includes(k)))[0];
+    out.push(c.domain(role?.title ?? (k === 'controller' ? text.lib.controller : k === 'komodo' ? 'Komodo' : k)));
+  }
+  for (const l of was.links) if (!t.links.some((x) => x.id === l.id)) out.push(c.linkGone(l.id));
+  for (const l of t.links) {
+    const old = was.links.find((x) => x.id === l.id);
+    if (!sameJson(l, old)) out.push(old ? c.link(l.id) : c.linkNew(l.id));
+  }
+  if (!sameJson(t.firewall.admin_allow_from, was.firewall.admin_allow_from)) out.push(c.admin);
+  out.push(...t.servers.filter((s) => !sameJson(fwPerServer(t, s.id), fwPerServer(was, s.id))).map((s) => c.firewall(s.id)));
+  for (const k of ['monitoring', 'backups', 'maintenance', 'notifications'] as const) if (!sameJson(t[k], was[k])) out.push(c[k]);
+  return out.length ? out : [c.other];
+}
+
+/** Экран, где сейчас правят поле из ответа проверки. shortcut: по экрану на раздел, до карты полей (fieldHome) в задаче 11. */
+export function fieldHref(path: string): string {
+  if (path.startsWith('firewall.per_server')) return '/firewall';
+  const home: Record<string, string> = { modules: '/modules', links: '/cascades', backups: '/backups', maintenance: '/updates', monitoring: '/settings#monitoring', notifications: '/settings#deadman' };
+  return home[/^\w*/.exec(path)![0]] ?? '/topology';
+}

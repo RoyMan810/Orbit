@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../app.ts';
+import { applyLock } from '../apply/apply.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { singleServer } from '../../test/topology-fixtures.ts';
@@ -34,7 +35,7 @@ describe('/api/draft', () => {
 
   it('по умолчанию пустая топология', async () => {
     const r = await send('GET', '/api/draft');
-    expect(r.json()).toEqual({ topology: emptyTopology(), issues: [], applied: null });
+    expect(r.json()).toEqual({ topology: emptyTopology(), issues: [], applied: null, updated_at: null });
   });
 
   it('applied отдаётся из базы Orbit, без обращения к Komodo', async () => {
@@ -66,6 +67,60 @@ describe('/api/draft', () => {
     expect((await send('POST', '/api/draft/validate', bad)).json().issues).toHaveLength(1);
     expect((await send('POST', '/api/draft/validate', singleServer())).json().issues).toEqual([]);
     expect(db.prepare('SELECT count(*) AS n FROM drafts').get()).toEqual({ n: 0 });
+  });
+});
+
+describe('/api/draft: чужая правка', () => {
+  const renamed = () => ({ ...singleServer(), domains: { ...singleServer().domains, panel: 'other.example.com' } });
+
+  it('запись по устаревшему чтению: 409, чужое сохранение цело', async () => {
+    const first = (await send('PUT', '/api/draft?base=', singleServer())).json();
+    expect((await send('GET', '/api/draft')).json().updated_at).toBe(first.updated_at);
+    // другая вкладка читала пустой черновик
+    const r = await send('PUT', '/api/draft?base=', renamed());
+    expect(r.statusCode).toBe(409);
+    expect(r.json()).toMatchObject({ error: 'draft_changed' });
+    expect((await send('GET', '/api/draft')).json().topology).toEqual(singleServer());
+    expect((await send('PUT', `/api/draft?base=${encodeURIComponent(first.updated_at)}`, renamed())).statusCode).toBe(200);
+  });
+});
+
+describe('/api/draft/discard', () => {
+  const applied = () => db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'admin', '')").run(JSON.stringify(singleServer()));
+  const changed = () => ({ ...singleServer(), domains: { ...singleServer().domains, panel: 'other.example.com' } });
+
+  it('черновик снова равен применённому, в журнале ревизия', async () => {
+    applied();
+    await send('PUT', '/api/draft', changed());
+    const r = await send('POST', '/api/draft/discard');
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ topology: singleServer(), issues: [] });
+    const now = (await send('GET', '/api/draft')).json();
+    expect(now.topology).toEqual(now.applied);
+    expect(now.updated_at).toBe(r.json().updated_at);
+    expect(db.prepare('SELECT summary FROM revisions').all()).toEqual([{ summary: 'Неприменённые изменения отменены' }]);
+  });
+
+  it('ничего не применялось: 409, черновик цел', async () => {
+    await send('PUT', '/api/draft', changed());
+    const r = await send('POST', '/api/draft/discard');
+    expect(r.statusCode).toBe(409);
+    expect(r.json().error).toBe('nothing_applied');
+    expect((await send('GET', '/api/draft')).json().topology).toEqual(changed());
+  });
+
+  it('идёт применение или черновик сменили в другой вкладке: 409, черновик цел', async () => {
+    applied();
+    await send('PUT', '/api/draft', changed());
+    applyLock.running = true;
+    try {
+      const r = await send('POST', '/api/draft/discard');
+      expect(r.statusCode).toBe(409);
+      expect(r.json().error).toBe('apply_running');
+    } finally { applyLock.running = false; }
+    expect((await send('POST', '/api/draft/discard?base=')).json().error).toBe('draft_changed');
+    expect((await send('GET', '/api/draft')).json().topology).toEqual(changed());
+    expect(db.prepare('SELECT count(*) AS n FROM revisions').get()).toEqual({ n: 0 });
   });
 });
 

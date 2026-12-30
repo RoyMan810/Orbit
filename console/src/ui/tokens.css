@@ -18,6 +18,8 @@
   --ok: #74d3a5; --ok-soft: #214539; --warn: #f1bd62; --warn-soft: #463d29; --fail: #ff9a8d; --on-fail: #2b1210; --fail-soft: #512f31;
   --unknown: #aebdc0; --unknown-soft: #2c434c;
 }
+/* полоса изменений не накрывает поле, к которому перешли с клавиатуры */
+html:has([data-change-bar]) { scroll-padding-bottom: 72px; }
 body { min-width: 1280px; background: var(--panel); }
 :focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 code, pre, kbd { font-family: var(--font-mono); font-size: 13px; }

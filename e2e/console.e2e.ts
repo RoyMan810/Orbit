@@ -27,6 +27,25 @@ async function login(page: Page) {
   await expect(page.getByRole('navigation')).toBeVisible();
 }
 
+const REVIEW = 'Проверить и применить';
+const bar = (page: Page) => page.getByRole('region', { name: 'Изменения' });
+const planWindow = (page: Page) => page.getByRole('dialog').filter({ hasNot: page.getByRole('button', { name: 'Подтверждаю, применить' }) });
+const confirm = (page: Page) => page.getByRole('button', { name: 'Подтверждаю, применить' });
+const panelField = (page: Page) => page.getByRole('textbox', { name: 'panel', exact: true });
+const panelDomain = async (page: Page) => ((await (await page.request.get('/api/draft')).json()) as { topology: { domains: Record<string, string> } }).topology.domains.panel;
+
+/** Заглушка Komodo применяет мгновенно: процедура в журнале остаётся идущей, а её ход держит gate, как на настоящих серверах. */
+async function holdApply(page: Page) {
+  const held = gate();
+  await page.route('**/api/journal', async (route) => {
+    const j = (await (await route.fetch()).json()) as { procedures: { kind: string; status: string }[] };
+    j.procedures.find((p) => p.kind === 'apply')!.status = 'running';
+    await route.fulfill({ json: j });
+  });
+  await page.route('**/api/procedures/*/events', async (route) => { await held.promise; await route.continue(); });
+  return { resolve: async () => { held.resolve(); await page.unroute('**/api/journal'); } };
+}
+
 test('вход с паролем и кодом, неверный код показывает ошибку', async ({ page }) => {
   await page.goto('/');
   await enterPassword(page);
@@ -37,68 +56,193 @@ test('вход с паролем и кодом, неверный код пока
   await expect(page.getByRole('button', { name: 'Выйти' })).toBeVisible();
 });
 
-test('топология: черновик, план с различиями, подтверждение, применение, итог', async ({ page }) => {
+test('топология: правка, план с различиями, подтверждение, применение, итог', async ({ page }) => {
   await login(page);
-  const result = page.getByRole('status').filter({ hasText: 'Применено' });
+  const result = planWindow(page).getByRole('status').filter({ hasText: 'Применено' });
 
   // первое развёртывание засеянного черновика: ничего не перезапускает, подтверждения нет
-  await menu(page, 'План').click();
+  await expect(bar(page)).toContainText('Добавлен сервер: main');
+  await button(page, REVIEW).click();
   await button(page, 'Применить').click();
   await expect(result).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/$/);
+  await expect(bar(page)).toHaveCount(0);
 
   await menu(page, 'Топология').click();
-  await page.getByRole('textbox', { name: 'panel', exact: true }).fill('p2.example.com');
-  await button(page, 'Сохранить и к плану').click();
+  await panelField(page).fill('p2.example.com');
+  await expect(bar(page)).toContainText('Не применено: 1');
+  await button(page, REVIEW).click();
   // раскрываем первое различие, где есть новый домен
   await page.locator('details', { hasText: '+domain: p2.example.com' }).first().getByText('Что изменится', { exact: true }).click();
   await expect(page.getByText('+domain: p2.example.com', { exact: true })).toBeVisible();
   await button(page, 'Применить').click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('main-test-panel');
-  await dialog.getByRole('button', { name: 'Подтверждаю, применить' }).click();
+  await expect(page.getByRole('dialog', { name: 'Применить план с опасными шагами?' })).toContainText('main-test-panel');
+  // Esc относится к вопросу, а не к окну под ним
+  await page.keyboard.press('Escape');
+  await expect(confirm(page)).toHaveCount(0);
+  await expect(button(page, 'Применить')).toBeVisible();
+  await button(page, 'Применить').click();
+  await confirm(page).click();
   await expect(result).toBeVisible();
+  await button(page, 'Закрыть').first().click();
+  // окно закрылось на том же экране
+  await expect(page).toHaveURL(/\/topology$/);
+  await expect(panelField(page)).toHaveValue('p2.example.com');
 });
 
 test('ввод не принимается, пока черновик сохраняется', async ({ page }) => {
   await login(page);
   await menu(page, 'Топология').click();
-  const domain = page.getByRole('textbox', { name: 'panel', exact: true });
-  await domain.fill('p4.example.com');
+  await panelField(page).fill('p4.example.com');
   const held = gate();
-  await page.route('**/api/draft', async (route) => {
+  await page.route('**/api/draft?*', async (route) => {
     if (route.request().method() === 'PUT') await held.promise;
     await route.continue();
   });
-  await button(page, 'Сохранить').click();
+  await button(page, REVIEW).click();
   await expect(page.locator('main')).toHaveAttribute('inert', '');
-  await domain.focus();
+  // фокус внутри окна
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[role=dialog]'))).toBe(true);
   await page.keyboard.type('x');
-  await expect(domain).toHaveValue('p4.example.com');
   held.resolve();
-  await expect(page.getByRole('status').filter({ hasText: 'Черновик сохранён' })).toBeVisible();
+  await expect(button(page, 'Применить')).toBeVisible();
   await expect(page.locator('main')).not.toHaveAttribute('inert', '');
+  await page.keyboard.press('Escape');
+  await expect(panelField(page)).toHaveValue('p4.example.com');
+  await expect(button(page, REVIEW)).toBeFocused();
 });
 
 test('оборванный ответ на применение: исход неизвестен и виден ход', async ({ page }) => {
   await login(page);
-  await menu(page, 'План').click();
+  // /plan открывает окно поверх Обзора
+  await page.goto('/plan');
+  await expect(button(page, 'Применить')).toBeVisible();
+  await expect(page.getByRole('main').getByRole('heading', { level: 1 })).toBeVisible();
   // сервер принял запрос, ответ не дошёл
   await page.route('**/api/apply', async (route) => { await route.fetch(); await route.abort('connectionreset'); });
-  // заглушка Komodo применяет мгновенно: в журнале оставляем процедуру идущей, как на настоящих серверах
-  await page.route('**/api/journal', async (route) => {
-    const j = (await (await route.fetch()).json()) as { procedures: { kind: string; status: string }[] };
-    j.procedures.find((p) => p.kind === 'apply')!.status = 'running';
-    await route.fulfill({ json: j });
-  });
-  const held = gate();
-  await page.route('**/api/procedures/*/events', async (route) => { await held.promise; await route.continue(); });
+  const held = await holdApply(page);
   await button(page, 'Применить').click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Подтверждаю, применить' }).click();
+  await confirm(page).click();
   await expect(page.getByText('Ответ на запуск не получен: исход неизвестен')).toBeVisible();
   await expect(page.getByText('Жду первый шаг…')).toBeVisible();
   await expect(button(page, 'Применить')).toHaveCount(0);
-  held.resolve();
-  await expect(page.getByRole('status').filter({ hasText: 'Применено' })).toBeVisible();
+  await held.resolve();
+  await expect(planWindow(page).getByRole('status').filter({ hasText: 'Применено' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/8899\/$/);
+});
+
+test('правка переживает переход между экранами, «Отменить» после вопроса возвращает прежнее', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  const before = await panelField(page).inputValue();
+  await panelField(page).fill('kept.example.com');
+  await menu(page, 'Обновления').click();
+  await expect(bar(page)).toContainText('Не применено: 1');
+  await menu(page, 'Топология').click();
+  await expect(panelField(page)).toHaveValue('kept.example.com');
+  await button(page, 'Отменить').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Оставить' }).click();
+  await expect(panelField(page)).toHaveValue('kept.example.com');
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(panelField(page)).toHaveValue(before);
+  await expect(bar(page)).toHaveCount(0);
+  // уже сохранённое, но не применённое, отменяется так же
+  await panelField(page).fill('kept.example.com');
+  await button(page, REVIEW).click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  await page.keyboard.press('Escape');
+  expect(await panelDomain(page)).toBe('kept.example.com');
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(panelField(page)).toHaveValue(before);
+  await expect(bar(page)).toHaveCount(0);
+  expect(await panelDomain(page)).toBe(before);
+});
+
+test('ошибка проверки: список в окне со ссылкой на экран поля', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await panelField(page).fill('sub.example.com');
+  await menu(page, 'Журнал').click();
+  await button(page, REVIEW).click();
+  await expect(planWindow(page).getByText('План не построен')).toBeVisible();
+  await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toHaveCount(0);
+  await planWindow(page).getByRole('link', { name: 'Перейти к полю' }).first().click();
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/topology$/);
+  await expect(panelField(page)).toHaveValue('sub.example.com');
+});
+
+test('черновик сменили в другой вкладке: план не строится, чужое цело, «Перечитать» после вопроса', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await expect(panelField(page)).toBeVisible();
+  const mine = await panelField(page).inputValue();
+  const { topology } = (await (await page.request.get('/api/draft')).json()) as { topology: { domains: Record<string, string> } };
+  const other = { ...topology, domains: { ...topology.domains, panel: 'other-tab.example.com' } };
+  expect((await page.request.put('/api/draft', { data: other })).ok()).toBe(true);
+  // своих правок нет: план по невиданному черновику всё равно не показывается
+  await menu(page, 'План').click();
+  await expect(bar(page)).toContainText('Черновик изменили в другой вкладке');
+  await expect(planWindow(page)).toHaveCount(0);
+  await panelField(page).fill('mine.example.com');
+  await expect(button(page, REVIEW)).toHaveCount(0);
+  await button(page, 'Перечитать').click();
+  await button(page, 'Оставить').click();
+  await expect(panelField(page)).toHaveValue('mine.example.com');
+  await button(page, 'Перечитать').click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Перечитать' }).click();
+  await expect(panelField(page)).toHaveValue('other-tab.example.com');
+  // свои правки против чужого сохранения: запись отклонена
+  await panelField(page).fill('mine.example.com');
+  expect((await page.request.put('/api/draft', { data: topology })).ok()).toBe(true);
+  await button(page, REVIEW).click();
+  await expect(bar(page)).toContainText('Черновик изменили в другой вкладке');
+  await expect(planWindow(page)).toHaveCount(0);
+  expect(await panelDomain(page)).toBe(mine);
+  await expect(panelField(page)).toHaveValue('mine.example.com');
+});
+
+test('применение идёт без окна: ход в полосе, после F5 тоже; новые правки не теряются', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await panelField(page).fill('run.example.com');
+  await button(page, REVIEW).click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  const held = await holdApply(page);
+  await button(page, 'Применить').click();
+  await confirm(page).click();
+  await expect(planWindow(page).getByText('Можно закрыть, работа продолжится')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toContainText('Применяется');
+  await expect(button(page, REVIEW)).toHaveCount(0);
+  await button(page, 'Показать ход').click();
+  await expect(planWindow(page).getByRole('listitem').first()).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await page.reload();
+  await expect(bar(page)).toContainText('Применяется');
+  await button(page, 'Показать ход').click();
+  await expect(planWindow(page).getByRole('listitem').first()).toBeVisible();
+  await expect(button(page, 'Применить')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await panelField(page).fill('next.example.com');
+  await expect(bar(page)).toContainText('Новые правки останутся');
+
+  await held.resolve();
+  await expect(bar(page)).toContainText('Применено успешно');
+  await expect(panelField(page)).toHaveValue('next.example.com');
+  expect(await panelDomain(page)).toBe('run.example.com');
+  await button(page, 'Показать итог').click();
+  await expect(planWindow(page).getByRole('status').filter({ hasText: 'Применено' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toContainText('Не применено: 1');
+  await expect(panelField(page)).toHaveValue('next.example.com');
 });
 
 test('коды восстановления в мастере не пропадают по F5 без вопроса', async ({ page }) => {
@@ -125,51 +269,95 @@ test('коды восстановления в мастере не пропад�
   await expect(page.getByText('code-1')).toBeVisible();
 });
 
-test('«назад» и «вперёд» с несохранённым черновиком: вопрос, отказ оставляет ввод, согласие уводит', async ({ page }) => {
+test('связь с ходом применения потеряна: исход неизвестен, «Сверить» подключается снова', async ({ page }) => {
   await login(page);
-  await menu(page, 'План').click();
   await menu(page, 'Топология').click();
-  const field = page.getByRole('textbox', { name: 'panel', exact: true });
-  await field.fill('back.example.com');
+  await panelField(page).fill('lost.example.com');
+  await button(page, REVIEW).click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  await page.route('**/api/procedures/*/events', (route) => route.abort('connectionreset'));
+  await button(page, 'Применить').click();
+  await confirm(page).click();
+  await expect(planWindow(page).getByText('Связь с ходом применения потеряна')).toBeVisible();
+  await expect(button(page, 'Применить')).toHaveCount(0);
+  await page.unroute('**/api/procedures/*/events');
+  await button(page, 'Сверить').click();
+  await expect(planWindow(page).getByRole('status').filter({ hasText: 'Применено' })).toBeVisible();
+});
+
+test('применение уже запустили в другой вкладке: второе не начинается, виден ход первого', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await panelField(page).fill('second.example.com');
+  await button(page, REVIEW).click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  const held = await holdApply(page);
+  await page.route('**/api/apply', (route) => route.fulfill({ status: 409, json: { error: 'apply_running', message: 'Уже идёт применение' } }));
+  await button(page, 'Применить').click();
+  await confirm(page).click();
+  await expect(planWindow(page).getByText('Можно закрыть, работа продолжится')).toBeVisible();
+  await held.resolve();
+  await expect(planWindow(page).getByRole('status').filter({ hasText: 'Применено' })).toBeVisible();
+  await page.unroute('**/api/apply');
+  await page.keyboard.press('Escape');
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(bar(page)).toHaveCount(0);
+});
+
+test('«назад» и «вперёд» с несохранённой формой: вопрос, отказ оставляет ввод, согласие уводит; черновик переход не теряет', async ({ page }) => {
+  await login(page);
+  await menu(page, 'Топология').click();
+  await panelField(page).fill('back.example.com');
+  await menu(page, 'Настройки').click();
+  const chat = page.getByRole('textbox', { name: 'Chat ID' });
   const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeHidden();
+  await chat.fill('-100500');
 
   await page.goBack();
   await expect(dialog).toBeVisible();
-  await expect(page).toHaveURL(/\/topology$/);
+  await expect(page).toHaveURL(/\/settings$/);
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
-  await expect(field).toHaveValue('back.example.com');
+  await expect(chat).toHaveValue('-100500');
+
+  // окно плана экран не меняет: форма под ним цела, вопроса нет
+  await button(page, REVIEW).click();
+  await expect(button(page, 'Применить')).toBeVisible();
+  await page.goBack();
+  await expect(dialog).toHaveCount(0);
+  await expect(chat).toHaveValue('-100500');
 
   await page.goBack();
   await dialog.getByRole('button').last().click();
-  await expect(page).toHaveURL(/\/plan$/);
-  // без несохранённого вопросов нет, история цела
-  await page.goForward();
   await expect(page).toHaveURL(/\/topology$/);
-  await expect(field).not.toHaveValue('back.example.com');
+  await expect(panelField(page)).toHaveValue('back.example.com');
+  // без несохранённой формы вопросов нет, история цела
+  await page.goForward();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(chat).not.toHaveValue('-100500');
   await expect(dialog).toBeHidden();
 });
 
-test('«назад» на запись с якорем настроек тоже спрашивает и не путает историю', async ({ page }) => {
+test('«назад» через запись с якорем настроек тоже спрашивает и не путает историю', async ({ page }) => {
   await login(page);
+  await menu(page, 'Журнал').click();
   await menu(page, 'Настройки').click();
   await page.locator('a[href="#telegram"]').first().click();
   await expect(page).toHaveURL(/\/settings#telegram$/);
-  await menu(page, 'Топология').click();
-  const field = page.getByRole('textbox', { name: 'panel', exact: true });
-  await field.fill('anchor.example.com');
+  const chat = page.getByRole('textbox', { name: 'Chat ID' });
+  await chat.fill('-100500');
   const dialog = page.getByRole('dialog');
-  await page.goBack();
-  await expect(dialog).toBeVisible();
-  await expect(page).toHaveURL(/\/topology$/);
-  await page.keyboard.press('Escape');
-  await expect(field).toHaveValue('anchor.example.com');
   // через якорную запись сразу на две назад: возврат приводит на то же место
   await page.evaluate(() => history.go(-2));
   await expect(dialog).toBeVisible();
-  await expect(page).toHaveURL(/\/topology$/);
+  await expect(page).toHaveURL(/\/settings#telegram$/);
+  await page.keyboard.press('Escape');
+  await expect(chat).toHaveValue('-100500');
+  await page.evaluate(() => history.go(-2));
   await dialog.getByRole('button').last().click();
-  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page).toHaveURL(/\/journal$/);
 });
 
 test('форма модуля строится из схемы и проверяет значение', async ({ page }) => {
@@ -209,6 +397,8 @@ test('экраны меню открываются без ошибок в кон
   expect(count).toBeGreaterThan(5);
   for (let i = 0; i < count; i++) {
     await links.nth(i).click();
+    // «План» открывается окном поверх экрана
+    if (page.url().endsWith('/plan')) { await expect(button(page, 'Обновить план')).toBeEnabled(); await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0); }
     await expect(page.getByRole('main').getByRole('heading').first()).toBeVisible();
     await page.waitForLoadState('networkidle');
   }
@@ -245,12 +435,12 @@ test('после конца сессии экран просит войти за
   // несохранённая форма не пропадает: вместо входа ошибка
   await login(page);
   await menu(page, 'Топология').click();
-  const domain = page.getByRole('textbox', { name: 'panel', exact: true });
-  await domain.fill('p3.example.com');
+  await panelField(page).fill('p3.example.com');
   await context.clearCookies();
-  await button(page, 'Сохранить и к плану').click();
+  await button(page, REVIEW).click();
   await expect(page.getByText('Сессия закончилась')).toBeVisible();
-  await expect(domain).toHaveValue('p3.example.com');
+  await page.keyboard.press('Escape');
+  await expect(panelField(page)).toHaveValue('p3.example.com');
   page.once('dialog', (d) => void d.accept());
   // переход на другой экран
   await login(page);

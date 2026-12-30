@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@mantine/core';
 import { api } from './api.ts';
 import { countUpdates, exportProblem, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, roleTitles, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type ModuleInfo, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
+import { useSharedDraft } from './draft.tsx';
 import { Link, LinkButton } from './nav.tsx';
-import { draftDiffers, failReasons, failures, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import { failReasons, failures, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
 import { SystemMap } from './SystemMap.tsx';
 import { text } from './text.ts';
 import { icons, iconProps, type IconName } from './ui/icons.ts';
@@ -27,6 +28,8 @@ const KEYS = Object.keys(SOURCES) as (keyof Data)[];
 
 /** Все источники Обзора. Сбой источника убирает его данные: старые не выдаются за свежие. */
 function useOverview() {
+  // план применён в окне поверх Обзора: сводка перечитывается сразу
+  const { applied } = useSharedDraft();
   const [data, setData] = useState<Partial<Data>>({});
   const [failed, setFailed] = useState<Partial<Record<keyof Data, string>>>({});
   const [at, setAt] = useState<Date | null>(null);
@@ -43,7 +46,7 @@ function useOverview() {
     void load();
     const timer = setInterval(() => void load(), REFRESH_MS);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, applied]);
   return { data, failed, at, busy, load };
 }
 
@@ -111,7 +114,6 @@ export function Overview() {
             ))}
           </ul>
         ) : <p>{lost.length ? t.todoIncomplete : t.todoNone}</p>}
-        {data.draft && draftDiffers(data.draft.topology, applied) && <Notice kind="draft" quiet title={t.draftTitle} action={<LinkButton href="/plan">{t.toPlan}</LinkButton>}>{applied ? t.draftText : null}</Notice>}
       </Section>
 
       {applied ? <SystemMap applied={applied} servers={servers} links={links} /> : (

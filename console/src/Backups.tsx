@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, NumberInput, Select, Table, TextInput } from '@mantine/core';
-import { api, ApiError, lostRun, useDraft, usePoll } from './api.ts';
-import { FieldIssues, IssueList } from './Issues.tsx';
+import { api, ApiError, lostRun, usePoll } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
+import { FieldIssues } from './Issues.tsx';
 import { fmtBytes, missingTables, numOrUndef, patchBackups, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
 import { Link, LinkButton } from './nav.tsx';
-import { Danger, Panel, Upload, useBarRoom } from './Operation.tsx';
+import { Danger, Panel, Upload } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
-import { DraftBar } from './ui/Process.tsx';
 import { Empty, Facts, Hint, Ic, IconButton, Loading, LoadError, Notice, Page, Row, Section, Stack, Status, type StatusKind } from './ui/ui.tsx';
 import c from './Operation.module.css';
 
@@ -99,18 +99,15 @@ const AFTER: ('label' | 'input' | 'description' | 'error')[] = ['label', 'input'
 
 /** Редактор topology.backups в черновике; пустое поле = умолчание сервера (ключ удаляется). */
 function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
-  const d = useDraft();
+  const d = useSharedDraft();
   const top = d.topology;
-  const bar = d.dirty || d.status !== null;
-  useBarRoom(bar);
-  if (d.error) return <Section title={t.editor}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
+  if (d.error) return <Section title={t.editor}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section>;
   if (!top) return <Section title={t.editor}><Loading /></Section>;
   const b = top.backups ?? {};
   const edit = d.setTopology;
   return (
     <>
       <Section title={t.editor} hint={t.editorHint}>
-        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} stale={d.stale} />}
         <div className={c.fields}>
           <div>
             <TextInput label={t.schedule} inputWrapperOrder={AFTER} description={t.scheduleHint(defaults.schedule)} value={b.schedule ?? ''} onChange={(e) => edit(patchBackups(top, { schedule: e.target.value }))} />
@@ -137,7 +134,6 @@ function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
           <FieldIssues issues={d.issues} path="backups.retention" deep />
         </div>
       </Section>
-      {bar && <DraftBar d={d} />}
     </>
   );
 }

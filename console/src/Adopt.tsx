@@ -1,14 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Button, Checkbox, Fieldset, PasswordInput, TextInput, Timeline, Title } from '@mantine/core';
-import { api, saveDraft, useDraft, ApiError } from './api.ts';
+import { api } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
 import { AdoptedEnv } from './AdoptedEnv.tsx';
 import { Drift } from './Drift.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { adoptRoles, domainKeys, manageRefusal, removeRole, restoreAdopted, roleTaken, setDomain, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Issue, type ModuleInfo, type Topology } from './lib.ts';
-import { Link, LinkButton, navigate } from './nav.tsx';
+import { adoptRoles, domainKeys, manageRefusal, removeRole, restoreAdopted, roleTaken, setDomain, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Topology } from './lib.ts';
+import { Link, LinkButton } from './nav.tsx';
 import { text } from './text.ts';
 import { ask, type Question } from './ui/dialog.tsx';
-import { Process } from './ui/Process.tsx';
 import { Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Status, type StatusKind } from './ui/ui.tsx';
 import c from './Adopt.module.css';
 
@@ -74,9 +74,9 @@ function ServerFacts({ f }: { f: Found }) {
   );
 }
 
-/** Мастер принятия. Отметка сразу правит черновик, поэтому отдельного состояния выбора нет; план и подтверждение на экране План. */
+/** Мастер принятия. Отметка сразу правит черновик, поэтому отдельного состояния выбора нет; план открывает полоса изменений. */
 export function Adopt() {
-  const d = useDraft();
+  const d = useSharedDraft();
   const [servers, setServers] = useState<{ name: string; status: keyof typeof text.servers.status }[] | null>(null);
   const [info, setInfo] = useState<Adoption | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
@@ -94,7 +94,7 @@ export function Adopt() {
   }, []);
 
   const top = d.topology;
-  if (d.error) return <Page title={t.title}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Page>;
+  if (d.error) return <Page title={t.title}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
   if (!top) return <Page title={t.title}><Loading /></Page>;
   const edit = (next: Topology) => { setChecks(null); d.setTopology(next); };
   const during = async (label: string, run: () => Promise<void>) => {
@@ -110,7 +110,10 @@ export function Adopt() {
   };
   const discover = () => during(t.discovering, async () => setFound((await api<{ servers: Found[] }>('/api/adoption/discover', 'POST', { servers: picked })).servers));
   const saveAndCheck = () => during(t.checking, async () => {
-    if (await d.save(top, text.saved, text.saveRejected)) setChecks((await api<{ checks: Check[] }>('/api/adoption/check', 'POST')).checks);
+    // проверка доступа идёт по сохранённому черновику; чужую правку и сбой записи показывает полоса
+    const saved = await d.save();
+    if (saved === 'rejected') throw new Error(text.saveRejected);
+    if (saved === 'saved') setChecks((await api<{ checks: Check[] }>('/api/adoption/check', 'POST')).checks);
   });
   const adopting = top.servers.map((s, i) => ({ s, i })).filter(({ s }) => s.adopted?.length || s.adopted_static?.length);
   const drop = (server: string, roles: string[]) => edit(roles.reduce((x, r) => removeRole(x, d.modules, server, r), top));
@@ -121,7 +124,6 @@ export function Adopt() {
 
   return (
     <Page title={t.title} intro={t.intro}>
-      <Process stage="draft" />
       <Timeline {...steps} active={now - 1}>
         <Timeline.Item bullet={1} title={title(t.s1)}>
           <p>{t.s1hint} <Link href="/servers">{t.toServers}</Link></p>
@@ -224,7 +226,6 @@ export function Adopt() {
           {d.issues.length > 0 && <IssueList issues={d.issues} stale={d.stale} />}
           <div className={c.pick}>
             <Button variant={now === 5 ? 'filled' : 'default'} leftSection={<Ic name="check" />} disabled={!!busy} onClick={() => void saveAndCheck()}>{t.save}</Button>
-            {d.status && <span role={d.status === text.saved ? 'status' : 'alert'}><Status kind={d.status === text.saved ? 'ok' : 'fail'}>{d.status}</Status></span>}
           </div>
           {busy === t.checking && <Loading>{busy}</Loading>}
           {err?.at === t.checking && <Notice kind="fail">{err.text}</Notice>}
@@ -233,8 +234,7 @@ export function Adopt() {
         </Timeline.Item>
 
         <Timeline.Item bullet={6} title={title(t.s6)}>
-          <p>{t.s6hint}{!canPlan && ` ${t.s6wait}`}</p>
-          <div className={c.pick}><Button variant={now === 6 ? 'filled' : 'default'} leftSection={<Ic name="plan" />} disabled={!canPlan} onClick={() => navigate('/plan')}>{t.toPlan}</Button></div>
+          <p>{t.s6hint}</p>
         </Timeline.Item>
       </Timeline>
     </Page>
@@ -247,29 +247,23 @@ const stackOf = (server: string, project: string) => `${server}-adopted-${projec
 /** Вопрос перед записью в черновик: у всех действий с установкой одно продолжение. */
 const planQuestion = (q: { title: (p: string) => string; what: string }, project: string, undo: string): Question => ({ title: q.title(project), what: <>{q.what} {t.askPlan}</>, undo, ok: t.askOk });
 
-/** Принятые установки на экране Серверы: уровень и снятие с управления. Каждое действие сохраняет черновик и открывает план. */
+/** Принятые установки на экране Серверы: уровень и снятие с управления. Каждое действие правит черновик и открывает план. */
 export function AdoptedList() {
   const [env, setEnv] = useState<string | null>(null);
-  const [data, setData] = useState<{ topology: Topology; applied: Topology | null; modules: ModuleInfo[]; servers: Adoption['servers'] } | null>(null);
-  const [loadErr, setLoadErr] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [issues, setIssues] = useState<Issue[]>([]);
+  const d = useSharedDraft();
+  const [info, setInfo] = useState<Adoption | null>(null);
+  const [infoErr, setInfoErr] = useState<string | null>(null);
   const load = () => {
-    setLoadErr(null);
-    Promise.all([api<{ topology: Topology }>('/api/draft'), api<ModuleInfo[]>('/api/modules'), api<Adoption>('/api/adoption')])
-      .then(([x, modules, a]) => setData({ topology: x.topology, modules, applied: a.applied, servers: a.servers }), (e: Error) => setLoadErr(e.message));
+    setInfoErr(null);
+    api<Adoption>('/api/adoption').then(setInfo, (e: Error) => setInfoErr(e.message));
   };
-  useEffect(load, []);
+  useEffect(load, [d.applied]);
+  const data = info && d.topology && { topology: d.topology, modules: d.modules, applied: info.applied, servers: info.servers };
+  const loadErr = infoErr ?? d.error;
   const change = async (next: Topology, question: Question) => {
     if (!(await ask(question))) return;
-    setErr(null);
-    setIssues([]);
-    try {
-      await saveDraft(next);
-      navigate('/plan');
-    } catch (e) {
-      if (e instanceof ApiError && Array.isArray(e.body.issues)) { setErr(''); setIssues(e.body.issues as Issue[]); } else setErr((e as Error).message);
-    }
+    d.setTopology(next);
+    d.openPlan();
   };
   // действует то, что применено; черновик показывается рядом как ожидающее изменение
   const list = (x: Topology | null | undefined) => x?.servers.flatMap((s) => (s.adopted ?? []).map((a) => ({ server: s.id, a }))) ?? [];
@@ -280,10 +274,8 @@ export function AdoptedList() {
   return (
     <>
       <Section title={t.list} hint={t.listHint} actions={<LinkButton href="/adopt" leftSection={<Ic name="add" />}>{t.open}</LinkButton>}>
-        {loadErr && <LoadError onRetry={load}>{loadErr}</LoadError>}
+        {loadErr && <LoadError onRetry={() => { load(); if (d.error) void d.reload(); }}>{loadErr}</LoadError>}
         {!data && !loadErr && <Loading />}
-        {err !== null && <Notice kind="fail" title={t.rejected}>{err}</Notice>}
-        {issues.length > 0 && <IssueList issues={issues} />}
         {data && rows.length === 0 && <Empty>{t.none}</Empty>}
         {data && rows.map(({ server, a, applied, draft, seen, found }) => {
           const refusal = manageRefusal(a, found);

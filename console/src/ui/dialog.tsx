@@ -24,10 +24,13 @@ export interface Question {
 type Open = Question & { id: number; answer: (yes: boolean) => void };
 let show: ((q: Open) => void) | null = null;
 let seq = 0;
+let open = false;
+/** Поверх экрана открыт вопрос: Esc относится к нему, а не к окну под ним. */
+export const isAsking = () => open;
 
 /** Вопрос администратору. true только при явном согласии: закрытие, Esc и отсутствие окна значат «нет». */
 export function ask(q: Question): Promise<boolean> {
-  return new Promise((answer) => { if (show) show({ ...q, id: ++seq, answer }); else answer(false); });
+  return new Promise((answer) => { if (show) { open = true; show({ ...q, id: ++seq, answer }); } else answer(false); });
 }
 
 export function DialogHost() {
@@ -36,17 +39,21 @@ export function DialogHost() {
     show = (next) => setQ((prev) => { prev?.answer(false); return next; });
     return () => { show = null; };
   }, []);
-  return q && <Dialog key={q.id} q={q} onAnswer={(yes) => { q.answer(yes); setQ((cur) => (cur?.id === q.id ? null : cur)); }} />;
+  return q && <Dialog key={q.id} q={q} onAnswer={(yes) => { setTimeout(() => { open = seq !== q.id; }); q.answer(yes); setQ((cur) => (cur?.id === q.id ? null : cur)); }} />;
+}
+
+/** Окно исчезает сразу, поэтому фокус возвращаем сами; если экран уже увёл его дальше, не мешаем. Кнопки, открывшей окно, может уже не быть: тогда фокус на экране. */
+export function useFocusBack(): void {
+  const from = useRef(document.activeElement);
+  useEffect(() => {
+    const back = from.current;
+    return () => { setTimeout(() => { if (document.activeElement === document.body) (back instanceof HTMLElement && back.isConnected && back !== document.body ? back : document.querySelector('main'))?.focus({ preventScroll: true }); }); };
+  }, []);
 }
 
 function Dialog({ q, onAnswer }: { q: Open; onAnswer: (yes: boolean) => void }) {
   const [typed, setTyped] = useState('');
-  // окно исчезает сразу, поэтому фокус возвращаем сами; если экран уже увёл его дальше, не мешаем
-  const from = useRef(document.activeElement);
-  useEffect(() => {
-    const back = from.current;
-    return () => { setTimeout(() => { if (document.activeElement === document.body && back instanceof HTMLElement && back.isConnected) back.focus(); }); };
-  }, []);
+  useFocusBack();
   const ready = !q.typed || typed === q.typed.value;
   return (
     <Modal opened onClose={() => onAnswer(false)} title={q.title} closeButtonProps={{ 'aria-label': t.close }} transitionProps={{ duration: 0 }}>

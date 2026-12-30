@@ -5,15 +5,6 @@ import type { StatusKind } from './ui/ui.tsx';
 
 const t = text.overview;
 
-const sameJson = (a: unknown, b: unknown): boolean => {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
-  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
-  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => sameJson(x[k], y[k]));
-};
-/** Черновик отличается от применённого (порядок ключей не важен). */
-export const draftDiffers = (draft: Topology, applied: Topology | null): boolean => !applied || !sameJson(draft, applied);
-
 export interface KServer { id: string; name: string; status: 'online' | 'offline' | 'disabled' | 'unknown' }
 export interface Check { id: string; object: string; title: string; state: 'ok' | 'fail' | 'unknown'; observation_warning: boolean; signals: { point: string; state: string }[] }
 

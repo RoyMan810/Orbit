@@ -1,11 +1,12 @@
 // Каркас: боковое меню с группами, тема, выход.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
-import { api, DRAFT_CHANGED } from '../api.ts';
-import type { Incident, Topology } from '../lib.ts';
+import { api } from '../api.ts';
+import { useSharedDraft } from '../draft.tsx';
+import { draftDiffers, type Incident } from '../lib.ts';
 import { Link } from '../nav.tsx';
-import { draftDiffers } from '../overview.ts';
 import { text } from '../text.ts';
+import { ChangeBar } from './ChangeBar.tsx';
 import { Ic, IconButton } from './ui.tsx';
 import c from './Shell.module.css';
 
@@ -20,23 +21,18 @@ export const GROUPS: { title: string; items: [href: string, name: Screen][] }[] 
 const PARENT: [string, string][] = [['/incidents/', '/incidents'], ['/rollback/', '/journal'], ['/adopt', '/servers'], ['/import', '/settings'], ['/welcome', '/settings']];
 export const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1] ?? path;
 
-/** Отметки в меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */
-function useMarks(path: string) {
-  const [marks, setMarks] = useState({ open: 0, draft: false });
+/** Число открытых инцидентов для меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */
+function useOpenIncidents(path: string) {
+  const [open, setOpen] = useState(0);
   useEffect(() => {
     let alive = true;
-    const load = () => {
-      void api<Incident[]>('/api/incidents?state=open').then((l) => alive && setMarks((m) => ({ ...m, open: l.filter((i) => i.state === 'open').length })), () => undefined);
-      void api<{ topology: Topology; applied: Topology | null }>('/api/draft')
-        .then((d) => alive && setMarks((m) => ({ ...m, draft: draftDiffers(d.topology, d.applied) })), () => undefined);
-    };
+    const load = () => void api<Incident[]>('/api/incidents?state=open').then((l) => alive && setOpen(l.filter((i) => i.state === 'open').length), () => undefined);
     load();
     // инциденты открываются и без действий пользователя
     const timer = setInterval(load, 30_000);
-    addEventListener(DRAFT_CHANGED, load);
-    return () => { alive = false; clearInterval(timer); removeEventListener(DRAFT_CHANGED, load); };
+    return () => { alive = false; clearInterval(timer); };
   }, [path]);
-  return marks;
+  return open;
 }
 
 /** Знак и название. Тот же рисунок в console/public/favicon.svg. */
@@ -50,8 +46,9 @@ const Brand = () => (
   </div>
 );
 
-export function Shell({ path, user, onLogout, children }: { path: string; user: string; onLogout: () => void; children: ReactNode }) {
-  const marks = useMarks(path);
+export function Shell({ path, planOpen, user, onLogout, children }: { path: string; planOpen: boolean; user: string; onLogout: () => void; children: ReactNode }) {
+  const open = useOpenIncidents(path);
+  const { topology, applied } = useSharedDraft();
   const here = sectionOf(path);
   const main = useRef<HTMLElement>(null);
   const shown = useRef(path);
@@ -61,8 +58,10 @@ export function Shell({ path, user, onLogout, children }: { path: string; user: 
     document.title = name ? `${text.nav[name]} | Orbit` : 'Orbit';
     if (shown.current === path) return;
     shown.current = path;
-    scrollTo(0, 0);
     main.current?.focus({ preventScroll: true });
+    // ссылка из окна плана ведёт к разделу экрана: /settings#monitoring
+    const part = document.getElementById(location.hash.slice(1));
+    if (part) part.scrollIntoView(); else scrollTo(0, 0);
   }, [path, here]);
   return (
     <div className={c.app}>
@@ -75,8 +74,8 @@ export function Shell({ path, user, onLogout, children }: { path: string; user: 
               {g.items.map(([href, name]) => (
                 <Link key={href} href={href} current={here === href} className={c.item}>
                   <Ic name={name} /><span>{text.nav[name]}</span>
-                  {name === 'incidents' && marks.open > 0 && <span className={c.mark} data-kind="fail" aria-label={t.openIncidents(marks.open)}>{marks.open}</span>}
-                  {name === 'plan' && marks.draft && <span className={c.mark} data-kind="draft">{t.draftMark}</span>}
+                  {name === 'incidents' && open > 0 && <span className={c.mark} data-kind="fail" aria-label={t.openIncidents(open)}>{open}</span>}
+                  {name === 'plan' && topology && draftDiffers(topology, applied) && <span className={c.mark} data-kind="draft">{t.draftMark}</span>}
                 </Link>
               ))}
             </div>
@@ -84,7 +83,10 @@ export function Shell({ path, user, onLogout, children }: { path: string; user: 
         </nav>
         <div className={c.who}><span title={user}>{user}</span><ThemeButton /><IconButton icon="logout" label={t.logout} onClick={onLogout} /></div>
       </header>
-      <main ref={main} tabIndex={-1} className={c.main}>{children}</main>
+      <div className={c.col}>
+        <main ref={main} tabIndex={-1} className={c.main}>{children}</main>
+        <ChangeBar planOpen={planOpen} />
+      </div>
     </div>
   );
 }

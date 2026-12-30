@@ -111,7 +111,7 @@ function checkVariables(input: PlanInput, want: RenderedStack[], scheduled: Set<
     }
   }
   if (problems.size) {
-    throw new PlanError('Секреты пропали из Komodo: сервисы получили бы пустышки вместо паролей.', undefined, `Введите значения заново и сохраните черновик. Не хватает: ${[...new Set(problems.values())].join('; ')}.`);
+    throw new PlanError('Секреты пропали из Komodo: сервисы получили бы пустышки вместо паролей.', undefined, `Введите значения заново. Не хватает: ${[...new Set(problems.values())].join('; ')}.`);
   }
 }
 

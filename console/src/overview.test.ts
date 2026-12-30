@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Incident, LinkSummary, TLink, Topology } from './lib.ts';
-import { draftDiffers, failReasons, failures, layout, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import { failReasons, failures, layout, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
 
 const link = (id: string, from: string, to: string) => ({ id, from, to, kind: 'cascade', outbound: 'vless', bridge_port: 1, expected_exit_ip: '' }) as TLink;
 const topo = (servers: Record<string, string[]>, links: TLink[] = []) => ({ version: 1, servers: Object.entries(servers).map(([id, roles]) => ({ id, roles })), modules: {}, domains: {}, links, firewall: { admin_allow_from: [] } }) as Topology;
@@ -88,13 +88,6 @@ describe('раскладка схемы', () => {
   it('связь с неизвестным сервером не роняет схему', () => {
     expect(layout(topo({ a: [] }, [link('1', 'a', 'zz')]))).toEqual({ loose: ['a'], columns: [], lanes: [] });
   });
-});
-
-it('отметка черновика не зависит от порядка ключей', () => {
-  const a = topo({ main: ['panel'] });
-  expect(draftDiffers(Object.fromEntries(Object.entries(a).reverse()) as Topology, a)).toBe(false);
-  expect(draftDiffers(topo({ main: [] }), a)).toBe(true);
-  expect(draftDiffers(a, null)).toBe(true);
 });
 
 it('причина сбоя проверки связи: текст точек, где отказ, без повторов', () => {

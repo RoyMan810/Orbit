@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, NumberInput, Table } from '@mantine/core';
-import { api, ApiError, lostRun, useDraft, usePoll } from './api.ts';
-import { FieldIssues, IssueList } from './Issues.tsx';
+import { api, ApiError, lostRun, usePoll } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
+import { FieldIssues } from './Issues.tsx';
 import { Diff } from './Diff.tsx';
 import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, when, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
 import { Link, LinkButton } from './nav.tsx';
-import { Danger, Panel, useBarRoom } from './Operation.tsx';
+import { Danger, Panel } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
-import { DraftBar } from './ui/Process.tsx';
 import { Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack, Status, type StatusKind } from './ui/ui.tsx';
 import c from './Operation.module.css';
 import p from './Plan.module.css';
@@ -187,20 +187,16 @@ function Decision({ m, u, onDone }: { m: UpdateModule; u: UpdateRow; onDone: () 
 
 /** Окно обновления (maintenance.update_window_minutes) в черновике; пусто = умолчание сервера. */
 function WindowEditor({ def }: { def: number }) {
-  const d = useDraft();
+  const d = useSharedDraft();
   const top = d.topology;
-  const bar = d.dirty || d.status !== null;
-  useBarRoom(bar);
-  if (d.error) return <Section title={t.windowTitle}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
+  if (d.error) return <Section title={t.windowTitle}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section>;
   if (!top) return <Section title={t.windowTitle}><Loading /></Section>;
   return (
     <>
       <Section title={t.windowTitle}>
-        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} stale={d.stale} />}
         <NumberInput className={c.field} maw={420} min={0} label={t.windowLabel} description={t.windowHint(def)} value={top.maintenance?.update_window_minutes ?? ''} onChange={(v) => d.setTopology(patchMaintenance(top, numOrUndef(String(v))))} />
         <FieldIssues issues={d.issues} path="maintenance" deep />
       </Section>
-      {bar && <DraftBar d={d} />}
     </>
   );
 }

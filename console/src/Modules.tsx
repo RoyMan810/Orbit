@@ -1,28 +1,26 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { Checkbox, Fieldset } from '@mantine/core';
-import { useDraft } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { omit, withName, type TModule } from './lib.ts';
 import { SchemaForm } from './SchemaForm.tsx';
 import { text } from './text.ts';
-import { DraftBar, Process } from './ui/Process.tsx';
 import { Empty, Loading, LoadError, Page } from './ui/ui.tsx';
 import c from './Config.module.css';
 
 export function Modules() {
-  const d = useDraft();
+  const d = useSharedDraft();
   const off = useRef<Record<string, TModule>>({}); // выключенные до сохранения: возврат галочки возвращает параметры
+  useEffect(() => { off.current = {}; }, [d.updatedAt]); // в них мог быть открытый секрет: после сохранения он не остаётся
   const t = d.topology;
-  if (d.error) return <Page title={text.nav.modules}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Page>;
+  if (d.error) return <Page title={text.nav.modules}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
   if (!t) return <Page title={text.nav.modules}><Loading /></Page>;
   const setModule = (id: string, m: TModule | null) => {
     const rest = omit(t.modules, id) as Record<string, TModule>;
     d.setTopology({ ...t, modules: m ? { ...rest, [id]: m } : rest });
   };
-  const save = () => d.save(t, text.saved, text.saveRejected).then((ok) => { if (ok) off.current = {}; return ok; });
   return (
     <Page title={text.nav.modules} intro={text.modules.intro}>
-      <Process stage="draft" />
       <IssueList issues={d.issues} stale={d.stale} />
       {d.modules.length === 0 && <Empty>{text.modules.none}</Empty>}
       {d.modules.map((m) => {
@@ -58,7 +56,6 @@ export function Modules() {
           </Fieldset>
         );
       })}
-      <DraftBar d={d} save={save} />
     </Page>
   );
 }

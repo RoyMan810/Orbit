@@ -146,6 +146,8 @@ export function writeDraft(db: Db, id: string, body: unknown, author: string): v
     'INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body, author = excluded.author, updated_at = excluded.updated_at',
   ).run(id, JSON.stringify(body), author, new Date().toISOString());
 }
+/** Когда черновик записали; null, если его ещё нет. По нему вкладка узнаёт, что его сменили без неё. */
+export const draftUpdatedAt = (db: Db): string | null => (db.prepare("SELECT updated_at FROM drafts WHERE id = 'topology'").get() as { updated_at: string } | undefined)?.updated_at ?? null;
 export const appliedTopology = (db: Db) => storedTopology(db, 'applied');
 
 /** Стек Komodo принятого compose-проекта. */
