@@ -437,6 +437,15 @@ describe('выполнение и планировщик', () => {
     expect(procs()).toHaveLength(2); // svc и затем ctl первого прохода; второй проход оба раза упёрся в занятый сервер
   });
 
+  it('сбой записи процедуры не оставляет замок сервера', async () => {
+    const d = deps(terminal(expectedLabel(topo(), registry, 'main')!.padEnd(64, '0')));
+    db.exec("CREATE TRIGGER full BEFORE INSERT ON procedures BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    expect(() => startBackup(d, 'main', 'manual', 'a')).toThrow(/disk full/);
+    db.exec('DROP TRIGGER full');
+    await startBackup(d, 'main', 'manual', 'a').done;
+    expect(procs()).toEqual([{ status: 'succeeded', error: null }]);
+  });
+
   describe('API', () => {
     const app = (exec: TerminalClient['executeTerminal']) => {
       const a = Fastify();

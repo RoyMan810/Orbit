@@ -121,7 +121,13 @@ export function startBackup(d: BackupDeps, server: string, level: Level, author:
     if (why !== undefined) throw new BackupError(why ? `на сервере "${server}" ${why}, копия не запущена` : `на сервере "${server}" бэкап уже выполняется`);
     busy.set(server, '');
   }
-  const id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
+  let id: number;
+  try {
+    id = startProcedure(d.db, 'backup.run', author, { server, level, scope: extra.scope ?? 'service' });
+  } catch (e) {
+    if (!extra.locked) busy.delete(server); // иначе все копии сервера отклонялись бы до перезапуска Orbit
+    throw e;
+  }
   const done = execute(d, t, built, id, server, level, extra.scope ?? 'service', extra).catch((e: unknown) => {
     // непойманный отказ завершил бы процесс Orbit, а процедура осталась бы running
     d.log.error({ server, err: msg(e) }, 'бэкап: непредвиденный сбой');
