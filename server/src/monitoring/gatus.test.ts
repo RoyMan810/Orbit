@@ -151,6 +151,20 @@ describe('каталог Gatus точек', () => {
     expect(c.checks.some((r) => r.id.startsWith('outside.'))).toBe(false);
   });
 
+  it('файрвол прочитан не полностью: прежние проверки снаружи остаются, известное правило важнее прежней проверки', () => {
+    const rule = (port: number, from: string | null) => ({ port, proto: 'tcp' as const, from, tag: `t${port}` });
+    const info = (o: Partial<FirewallInfo>): FirewallInfo => ({ state: { rules: [], docker: null } as never, error: null, desired: [], warnings: [], drift: [], skip: null, ...o });
+    const names = (o: Partial<FirewallInfo>, previous: string[]) => endpoints(catalog(t3(), { firewall: { node1: info(o) }, previousOutside: { ctl: previous } }), 'ctl', 'outside').map((e) => e.name);
+    const was = ['outside.node1.5432-tcp', 'outside.node1.9000-tcp', 'outside.gone.22-tcp', 'outside.node1-b.7000-tcp'];
+    // сервер выключен: его проверки прежние, чужие и удалённых серверов не возвращаются
+    expect(names({ state: null, error: 'нет связи' }, was)).toEqual(['outside.node1.5432-tcp', 'outside.node1.9000-tcp']);
+    // хук роли не ответил (выключена панель): известны не все правила, порядок прежний, новое в конце
+    expect(names({ skip: 'панель недоступна', desired: [rule(9100, '198.51.100.7'), rule(9000, '198.51.100.7')] }, was)).toEqual(['outside.node1.5432-tcp', 'outside.node1.9000-tcp', 'outside.node1.9100-tcp']);
+    expect(names({ skip: 'панель недоступна', desired: [rule(9000, null)] }, was)).toEqual(['outside.node1.5432-tcp']);
+    // прочитан полностью: прежнее не учитывается
+    expect(names({ desired: [rule(9000, '198.51.100.7')] }, was)).toEqual(['outside.node1.9000-tcp']);
+  });
+
   it('IPv6 в tcp:// оборачивается в квадратные скобки', () => {
     const t = t3();
     t.servers[2].address = '2001:db8::21';
@@ -198,6 +212,18 @@ describe('связка с планом и применением', () => {
     const roleSecrets = await collectRoleSecrets({ db, client: k.api as never, registry: reg, topology: t, secretsDir });
     return { ...buildPlan({ topology: t, applied, registry: reg, komodo, monitoring, roleSecrets }), monitoring };
   }
+
+  it('сервер выключился после применения: его проверки снаружи остаются в файле точки', async () => {
+    const k = fakeKomodo();
+    const t = t3();
+    const info: FirewallInfo = { state: { rules: [], docker: null } as never, error: null, desired: [{ port: 9000, proto: 'tcp', from: '198.51.100.7', tag: 'x' }], warnings: [], drift: [], skip: null };
+    const outside = async (node1: FirewallInfo) =>
+      (await collectMonitoring({ db: openDb(':memory:'), client: k.api as never, registry: withHook(), topology: t, firewall: { node1 } }))!.files['ctl-monitoring'].find((f) => f.path === 'config/outside.yaml')!.contents;
+    const before = await outside(info);
+    expect(before).toContain('outside.node1.9000-tcp');
+    k.stacks.set('ctl-monitoring', { config: {}, files: new Map([['config/outside.yaml', before]]) });
+    expect(await outside({ ...info, state: null, error: 'нет связи' })).toBe(before);
+  });
 
   it('первое применение, затем повторный план пуст; подписка нигде кроме Variable не встречается', async () => {
     const k = fakeKomodo();

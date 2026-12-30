@@ -32,6 +32,8 @@ export interface CatalogInput {
   checks: CheckDef[];
   /** Файрвол серверов с manage: источник списка портов, которые должны быть закрыты снаружи. */
   firewall?: Record<string, FirewallInfo>;
+  /** Точка -> имена проверок в её нынешнем config/outside.yaml: остаются, пока файрвол сервера прочитан не полностью. */
+  previousOutside?: Record<string, string[]>;
   /** Пороги, уже записанные в файлы (таблица checks, source gatus). */
   applied?: Record<string, { failure: number; success: number }>;
   /** Проверки, по которым открыт инцидент: пока он открыт, пороги в файле не меняются (смена порога при открытом алерте теряет RESOLVED). */
@@ -100,6 +102,9 @@ function fileOf(path: string, endpoints: Endpoint[], errors: string[]): Rendered
   return { path, contents };
 }
 
+/** Файрвол не прочитан или хук роли не ok: список закрытых портов неполный. */
+export const partialFirewall = (f: FirewallInfo) => !f.state || !!f.skip;
+
 export function buildCatalog(input: CatalogInput): Catalog {
   const { topology: t, registry } = input;
   const errors: string[] = [];
@@ -163,12 +168,16 @@ export function buildCatalog(input: CatalogInput): Catalog {
     const outside: Endpoint[] = [];
     for (const [sid, info] of Object.entries(input.firewall ?? {})) {
       const addr = t.servers.find((s) => s.id === sid)?.address;
-      if (sid === point || !info.state || !addr || isIP(addr) === 0) continue;
-      for (const x of expectations(info, addr, here?.address ?? null)) {
-        if (x.expect !== 'closed' || x.proto !== 'tcp') continue;
-        const id = `outside.${sid}.${x.port}-tcp`;
+      if (sid === point || !addr || isIP(addr) === 0) continue;
+      const known = info.state ? expectations(info, addr, here?.address ?? null).filter((x) => x.expect === 'closed' && x.proto === 'tcp').map((x) => x.port) : [];
+      // сервер выключен или хук роли не ответил: прежние проверки остаются, кроме портов, о которых уже есть правило
+      const kept = !partialFirewall(info) ? [] : (input.previousOutside?.[point] ?? [])
+        .filter((n) => n.startsWith(`outside.${sid}.`)).map((n) => Number.parseInt(n.slice(`outside.${sid}.`.length), 10))
+        .filter((p) => !info.state || known.includes(p) || !info.desired.some((r) => r.port === p && r.proto === 'tcp'));
+      for (const port of new Set([...kept, ...known])) {
+        const id = `outside.${sid}.${port}-tcp`;
         claim(`${point}:${gatusKey('outside', id)}`, id);
-        outside.push({ name: id, group: 'outside', interval: `${interval_s}s`, url: `tcp://${isIP(x.address) === 6 ? `[${x.address}]` : x.address}:${x.port}`, client: { timeout: '3s' }, conditions: ['[CONNECTED] == false'] });
+        outside.push({ name: id, group: 'outside', interval: `${interval_s}s`, url: `tcp://${isIP(addr) === 6 ? `[${addr}]` : addr}:${port}`, client: { timeout: '3s' }, conditions: ['[CONNECTED] == false'] });
       }
     }
     list.push(fileOf('config/outside.yaml', outside, errors));

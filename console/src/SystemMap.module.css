@@ -34,5 +34,5 @@
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 8px; }
 .top strong { font: 700 16px/20px var(--font-head); overflow-wrap: anywhere; }
 .route { display: block; color: var(--ink-2); overflow-wrap: anywhere; }
-.checks { display: flex; gap: 12px; margin-top: 2px; }
+.checks { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; }
 .checks svg { width: 14px; height: 14px; }

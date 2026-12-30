@@ -2,6 +2,7 @@
 // Асинхронная часть (хуки, Komodo, SQLite); сборка файлов чистая и живёт в gatus.ts.
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { parse } from 'yaml';
 import { loadRoleSecrets } from '../apply/apply.ts';
 import type { Db } from '../db/index.ts';
 import { hasPreviousHookSecrets } from '../incidents/routes.ts';
@@ -9,12 +10,12 @@ import { hookRulesOf } from '../firewall/observe.ts';
 import { hookRunOptions, runHook, type HookFirewallRule, type RunOptions } from '../hooks/runner.ts';
 import { missingVariable, type AlerterConfig, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
-import { PlanError } from '../plan/plan.ts';
+import { fetchKomodoState, PlanError } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import type { RenderedFile } from '../render/render.ts';
 import type { Topology } from '../topology/types.ts';
 import { renderChecks } from './checks.ts';
-import { buildCatalog, monitoringPoints, type Catalog } from './gatus.ts';
+import { buildCatalog, monitoringPoints, partialFirewall, type Catalog } from './gatus.ts';
 import type { FirewallInfo } from '../firewall/observe.ts';
 import { readHookRotation } from '../secrets/state.ts';
 import { msg } from '../util.ts';
@@ -60,6 +61,19 @@ const sha = (v: string) => createHash('sha256').update(v).digest('hex');
 const b64 = (x: unknown) => Buffer.from(JSON.stringify(x), 'utf8').toString('base64');
 
 interface ProbeTarget { link: string; subscription_url: string; entry_address: string; expected_exit_ip: string; depends?: string[] }
+
+/** Имена проверок в нынешних config/outside.yaml точек. */
+async function currentOutside(client: StackApi, points: string[]): Promise<Record<string, string[]>> {
+  const { stacks } = await fetchKomodoState(client, points.map((p) => `${p}-monitoring`));
+  return Object.fromEntries(points.map((p) => {
+    const text = stacks[`${p}-monitoring`]?.info?.remote_contents?.find((c) => c.path.endsWith('config/outside.yaml'))?.contents;
+    try {
+      return [p, ((parse(text ?? '') as { endpoints?: { name: string }[] } | null)?.endpoints ?? []).map((e) => String(e.name))];
+    } catch {
+      return [p, []]; // файл испорчен: сохранять нечего
+    }
+  }));
+}
 
 export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo | null | undefined> {
   const { db, client, registry, topology: t } = d;
@@ -123,7 +137,8 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   const open = new Set(
     (db.prepare("SELECT DISTINCT s.check_id AS id FROM incident_signals s JOIN incidents i ON i.id = s.incident_id WHERE i.state = 'open' AND s.role IN ('cause', 'member')").all() as { id: string }[]).map((r) => r.id),
   );
-  const catalog = buildCatalog({ topology: t, registry, checks: rendered.checks, firewall: d.firewall, applied, open, linkDepends });
+  const previousOutside = Object.values(d.firewall ?? {}).some(partialFirewall) ? await currentOutside(client, points) : undefined;
+  const catalog = buildCatalog({ topology: t, registry, checks: rendered.checks, firewall: d.firewall, previousOutside, applied, open, linkDepends });
   if (catalog.errors.length) throw new PlanError(`Конфигурация Gatus не прошла проверку, файлы не записываются: ${catalog.errors.join('; ')}`);
   warnings.push(...catalog.deferred.map((id) => `Порог проверки ${id} отложен: по ней открыт инцидент, смена порога при открытом алерте потеряла бы закрытие. Применится после закрытия`));
 
