@@ -16,10 +16,11 @@ ngx() { docker compose -p "$PROJECT" exec -T nginx nginx -c /etc/nginx/orbit/ngi
 acme() { docker compose -p "$PROJECT" exec -T acme acme.sh "$@"; }
 
 # Проверка конфигурации и перезагрузка без перезапуска контейнера; метка нужна суточной проверке
+# цепочка через &&: при вызове слева от || set -e внутри функции не действует, отказ nginx -t потерялся бы
 nginx_reload() {
-  ngx -t
-  ngx -s reload
-  touch .orbit-reloaded
+  ngx -t &&
+  ngx -s reload &&
+  touch .orbit-reloaded &&
   echo reloaded
 }
 

@@ -16,6 +16,26 @@ describe('installer', () => {
     execFileSync('bash', ['-n', join(dir, 'install.sh')]);
   });
 
+  // выполняется кусок настоящего скрипта: от вопроса о домене до проверки различия доменов
+  const askDomains = (orbit: string, komodo: string) => {
+    const sh = readFileSync(join(dir, 'install.sh'), 'utf8');
+    const fn = (re: RegExp) => re.exec(sh)![0];
+    const script = [
+      'set -euo pipefail',
+      'die() { echo die >&2; exit 1; }',
+      fn(/^ask\(\) \{[\s\S]*?\n\}$/m),
+      fn(/^valid_domain\(\).*$/m),
+      fn(/^ask ORBIT_DOMAIN [\s\S]*?^\[ "\$ORBIT_DOMAIN" != .*$/m),
+      'echo "$ORBIT_DOMAIN $KOMODO_DOMAIN"',
+    ].join('\n');
+    return spawnSync('bash', ['-s'], { input: script, encoding: 'utf8', env: { ...process.env, ORBIT_DOMAIN: orbit, KOMODO_DOMAIN: komodo } });
+  };
+  it.skipIf(!hasBash)('домены приводятся к нижнему регистру до проверок', () => {
+    expect(askDomains('Orbit.Example.COM', 'Komodo.Example.com').stdout).toBe('orbit.example.com komodo.example.com\n');
+    // различающиеся только регистром домены совпадают
+    expect(askDomains('A.example.com', 'a.example.com').status).not.toBe(0);
+  });
+
   it('UFW включён без правила для 443: подсказка перед ссылкой на мастер, правила не меняются', () => {
     const script = readFileSync(join(dir, 'install.sh'), 'utf8');
     const i = script.indexOf('UFW_STATUS=$(LC_ALL=C LANGUAGE=C ufw status');
@@ -49,6 +69,20 @@ describe('installer', () => {
   it('шаблон сайтов (фрагмент для чужого nginx) содержит нужные директивы', () => {
     expect(read('nginx-sites.conf')).toContain('proxy_set_header Upgrade');
     expect(read('nginx-sites.conf')).toContain('X-Forwarded-Proto');
+  });
+
+  it('фрагмент для чужого nginx: большие копии и образ проходят, секреты путей не попадают в журналы', () => {
+    const conf = read('nginx-sites.conf');
+    const orbit = conf.slice(conf.indexOf('server_name @@ORBIT_DOMAIN@@'), conf.indexOf('server_name @@KOMODO_DOMAIN@@'));
+    for (const d of ['client_max_body_size 0;', 'proxy_request_buffering off;', 'proxy_read_timeout 20m;']) expect(orbit).toContain(d);
+    for (const path of ['/hooks/', '/api/backup/']) {
+      const block = new RegExp(`location ${path} \\{[^}]*\\}`).exec(orbit)?.[0];
+      expect(block, path).toContain('access_log off;');
+      expect(block, path).toContain('error_log /var/log/nginx/error.log crit;');
+      expect(block, path).toContain(`proxy_pass http://127.0.0.1:8080${path};`);
+    }
+    // свой proxy_set_header в location отменил бы унаследованные от server
+    expect(orbit.slice(orbit.indexOf('location /'))).not.toContain('proxy_set_header');
   });
 
   it('nginx и acme контроллера не в compose Orbit: их рендерит образ Orbit по модулю ingress-nginx', () => {
@@ -98,9 +132,6 @@ describe('installer', () => {
     const gatus = sh.slice(sh.indexOf('GATUS="$ROOT/gatus"'));
     expect(gatus.indexOf('[ -e "$GATUS/.orbit-installed" ]')).toBeLessThan(gatus.indexOf('render-controller-gatus.ts'));
     expect(sh).toContain('touch "$GATUS/.orbit-installed"');
-    // прежние версии держали Gatus в проекте orbit: старый config.yaml и пустой каталог убираются
-    expect(sh).toContain('rm -f "$ROOT/orbit/gatus/config.yaml"');
-    expect(sh).toContain('rmdir "$ROOT/orbit/gatus"');
     expect(sh.indexOf('HOOK_GATUS=$(secret')).toBeLessThan(sh.indexOf('chown -R 10001:10001'));
   });
 

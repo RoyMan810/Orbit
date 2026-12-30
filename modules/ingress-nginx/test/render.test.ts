@@ -208,6 +208,13 @@ describe.skipIf(!hasSh)('certs.sh с поддельным docker', { timeout: 30
     expect(existsSync(join(dir, '.orbit-reloaded'))).toBe(false);
   });
 
+  it('issue: отказ nginx -t после выпуска — код не 0, метка не ставится', () => {
+    const t = setup(cfg('acme_http01', { acme_email: 'a@example.com' }), 'case "$*" in *"nginx.conf -t") exit 1;; esac');
+    expect(t.run('issue').status).not.toBe(0);
+    expect(t.calls().some((c) => c.includes('-s reload'))).toBe(false);
+    expect(existsSync(join(t.dir, '.orbit-reloaded'))).toBe(false);
+  });
+
   it('prepare при acme: самоподписанная пара только для доменов без сертификата; при custom docker не вызывается', () => {
     const acme = setup(cfg('acme_http01', { acme_email: 'a@example.com' }));
     mkdirSync(join(acme.dir, 'certs/komodo.example.com'), { recursive: true });
