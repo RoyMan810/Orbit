@@ -219,6 +219,37 @@ describe.skipIf(skipReason)(`orbit-backup.sh (${skipReason || 'заглушки 
     expect(existsSync(join(archive, result.file))).toBe(true);
   });
 
+  it('архив не разрезан (кончилось место): куски не отправляются, telegram failed, копия остаётся', () => {
+    writeFileSync(join(dir, 'bin/split'), '#!/bin/sh\nfor p; do :; done\necho x > "${p}000"\nexit 1\n');
+    chmodSync(join(dir, 'bin/split'), 0o755);
+    const { result } = run({ telegram: { enabled: true, chat_id: '-100' } }, {}, ['200|{}']);
+    expect(result).toMatchObject({ ok: true, telegram: { status: 'failed', error: expect.stringContaining('разрезать') } });
+    expect(curlLog()).toHaveLength(0);
+    expect(existsSync(join(archive, result.file))).toBe(true);
+  });
+
+  describe('оборванная копия', () => {
+    const old = ['20200101', '20200102'].map((n) => `main-svc-daily-${n}T000000Z.tar.gz.age`);
+    const backup = (tail: string) => writeFileSync(join(dir, 'bin/backup'), `#!/bin/sh\nhead -c 10 /dev/zero > "$ORBIT_ARCHIVE_DIR/$BACKUP_FILENAME.age"\n${tail}\n`);
+    beforeEach(() => old.forEach((n) => writeFileSync(join(archive, n), 'x')));
+
+    it('offen упал, оставив файл: обрывок удалён, прежние копии целы', () => {
+      backup('exit 1');
+      expect(run({}).result).toMatchObject({ ok: false, error: expect.stringContaining('offen') });
+      expect(readdirSync(archive).sort()).toEqual(old);
+    });
+    it('скрипт убит посреди записи: обрывок не похож на копию, следующий запуск его убирает и целые копии не вытесняет', () => {
+      backup('echo "$BACKUP_FILENAME.age" > "$STUB_DIR/name"');
+      const partial = 'main-svc-daily-20200103T000000Z.tar.gz.part.age'; // остался от убитого запуска
+      writeFileSync(join(archive, partial), 'x');
+      const { result } = run({ keep: 3, telegram: { enabled: false } });
+      expect(result).toMatchObject({ ok: true, pruned: [] });
+      expect(readdirSync(archive).sort()).toEqual([...old, result.file]);
+      // offen пишет под именем, которого не видят шаблоны ротации и сверки (*.tar.gz.age)
+      expect(readFileSync(join(dir, 'name'), 'utf8').trim()).toMatch(/\.tar\.gz\.part\.age$/);
+    });
+  });
+
   it('сбой pg_dump: ok=false, код 1', () => {
     writeFileSync(join(dir, 'bin/docker'), '#!/bin/sh\nexit 1\n');
     const { r, result } = run({});
