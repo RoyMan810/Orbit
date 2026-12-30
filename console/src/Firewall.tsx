@@ -194,7 +194,7 @@ export function Firewall() {
       <Process stage="draft" />
       {err && <Notice kind="fail">{err}</Notice>}
       {checking && <Loading>{t.checking}</Loading>}
-      <IssueList issues={d.issues} />
+      <IssueList issues={d.issues} stale={d.stale} />
       {servers.length === 0 && <Empty>{t.noServers}</Empty>}
       {servers.map((s) => <Card key={s.id} s={s} top={top} edit={d.setTopology} issues={d.issues} />)}
       <DraftBar d={d} save={save} />

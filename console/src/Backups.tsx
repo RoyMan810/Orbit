@@ -116,7 +116,7 @@ function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
   return (
     <>
       <Section title={t.editor} hint={t.editorHint}>
-        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} />}
+        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} stale={d.stale} />}
         <div className={c.fields}>
           <div>
             <TextInput label={t.schedule} inputWrapperOrder={AFTER} description={t.scheduleHint(defaults.schedule)} value={b.schedule ?? ''} onChange={(e) => edit(patchBackups(top, { schedule: e.target.value }))} />

@@ -209,7 +209,7 @@ function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology 
   const num = (v: string | number) => numOrUndef(String(v));
   return (
     <Section title={t.monitoring} hint={t.monitoringHint}>
-      <IssueList issues={d.issues} />
+      <IssueList issues={d.issues} stale={d.stale} />
       <div className={c.points}>
         {candidates.length === 0 ? <Input.Wrapper label={t.points} labelElement="div"><Empty action={<LinkButton href="/topology">{t.toTopology}</LinkButton>}>{t.pointsEmpty}</Empty></Input.Wrapper> : (
           <Checkbox.Group label={t.points} description={own.length === 0 && t.pointsDefault} value={chosen} onChange={(points) => edit(patchMonitoring(top, { points }))}>

@@ -172,7 +172,7 @@ function WindowEditor({ def }: { def: number }) {
   return (
     <>
       <Section title={t.windowTitle}>
-        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} />}
+        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} stale={d.stale} />}
         <NumberInput className={c.field} maw={420} min={0} label={t.windowLabel} description={t.windowHint(def)} value={top.maintenance?.update_window_minutes ?? ''} onChange={(v) => d.setTopology(patchMaintenance(top, numOrUndef(String(v))))} />
         <FieldIssues issues={d.issues} path="maintenance" deep />
       </Section>

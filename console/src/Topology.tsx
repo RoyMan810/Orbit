@@ -43,7 +43,7 @@ export function Topology() {
   return (
     <Page title={text.nav.topology} intro={text.topology.intro}>
       <Process stage="draft" />
-      <IssueList issues={d.issues} />
+      <IssueList issues={d.issues} stale={d.stale} />
 
       <Section title={text.topology.servers}>
         {t.servers.length === 0 && <Empty>{text.topology.noServers}</Empty>}
