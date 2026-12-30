@@ -640,8 +640,28 @@ describe('draftDiffers', () => {
   });
 });
 
-it('fieldHref: поле ошибки плана ведёт на экран, где его правят', () => {
-  expect(['servers[0].address', 'domains.panel', 'firewall.admin_allow_from[0]', ''].map(fieldHref)).toEqual(['/topology', '/topology', '/topology', '/topology']);
-  expect(['firewall.per_server.n1.ssh', 'modules.x.config.token', 'links[0].from', 'backups.schedule', 'maintenance'].map(fieldHref)).toEqual(['/firewall', '/modules', '/cascades', '/backups', '/updates']);
-  expect(['monitoring.points[0]', 'notifications.deadman_url'].map(fieldHref)).toEqual(['/settings#monitoring', '/settings#deadman']);
+describe('fieldHref: поле ошибки плана ведёт на экран, где его правят', () => {
+  const role = (name: string, p: object = {}) => ({ name, title: name, optional: false, ...p });
+  const mods: ModuleInfo[] = [{ id: 'ingress-nginx', title: 'nginx', version: '1', config_schema: null, roles: [role('ingress')] },
+    { id: 'm', title: 'M', version: '1', config_schema: null, roles: [role('web', { expose: { domain_key: 'panel' } }), role('agent')] }];
+  const t = { version: 1, servers: [{ id: 'main', roles: ['controller', 'ingress'], ingress: 'nginx' }, { id: 'n 1', roles: ['ingress', 'agent', 'web'], ingress: 'nginx' }], modules: { m: {} }, domains: {}, links: [], firewall: { admin_allow_from: [] } } as Topology;
+  const at = (p: string) => fieldHref(p, t, mods);
+  it('поля сервера: его страница и карточка', () => {
+    expect(['servers[1].address', 'servers[1].ingress', 'servers[1].roles[0]', 'servers[1].roles[2]', 'servers[1].role_config.agent.port', 'servers[1].roles', 'servers[1]'].map(at))
+      .toEqual(['/servers/n%201#address', '/servers/n%201#sites', '/servers/n%201#sites', '/servers/n%201#service-web', '/servers/n%201#service-agent', '/servers/n%201', '/servers/n%201']);
+  });
+  it('домен и общие параметры: карточка сервиса, который их показывает', () => {
+    expect(['domains.panel', 'domains.controller', 'domains.komodo', 'modules.m.config.token'].map(at)).toEqual(['/servers/n%201#service-web', '/servers/main#service-controller', '/servers/main#service-controller', '/servers/n%201#service-web']);
+  });
+  it('чего на странице сервера нет: прежние экраны', () => {
+    expect(['domains.lost', 'modules.ingress-nginx.config.x', 'modules.zz', 'servers[7].address', 'firewall.admin_allow_from[0]', ''].map(at)).toEqual(['/topology', '/modules', '/modules', '/topology', '/topology', '/topology']);
+    expect(['firewall.per_server.n1.ssh', 'links[0].from', 'backups.schedule', 'maintenance'].map(at)).toEqual(['/firewall', '/cascades', '/backups', '/updates']);
+    expect(['monitoring.points[0]', 'notifications.deadman_url'].map(at)).toEqual(['/settings#monitoring', '/settings#deadman']);
+  });
+});
+
+it('issuesAt: одно замечание поля от нескольких серверов показано один раз', () => {
+  const i = (path: string, message: string, hint: string): Issue => ({ rule: 'R6', severity: 'error', path, message, hint });
+  const list = [i('servers[0].address', 'Нужен IP-адрес сервера.', 'для a'), i('servers[0].address', 'Нужен IP-адрес сервера.', 'для b'), i('servers[0].address', 'Другое', '')];
+  expect(issuesAt(list, 'servers[0].address').map((x) => x.hint)).toEqual(['для a', '']);
 });

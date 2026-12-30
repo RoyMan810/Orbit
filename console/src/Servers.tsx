@@ -1,95 +1,118 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Button, Table, TextInput } from '@mantine/core';
+// Серверы: полоса со всеми серверами сверху, под ней страница открытого. Настройки берутся из черновика и видны, даже если Komodo не ответил.
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button, Modal, TextInput } from '@mantine/core';
 import { AdoptedList } from './Adopt.tsx';
 import { api } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
+import { roleTitles, serverHref, type Incident } from './lib.ts';
+import { Link } from './nav.tsx';
+import { mapServers, type Check } from './overview.ts';
+import { ServerPage } from './server/ServerPage.tsx';
+import { mergeServers, pickServer, serverState, type ServerRow } from './server/state.ts';
 import { text } from './text.ts';
-import { ask } from './ui/dialog.tsx';
-import { CopyBlock, Empty, Ic, Loading, LoadError, Notice, Page, Section, Status, type StatusKind } from './ui/ui.tsx';
-import c from './Servers.module.css';
+import { CopyBlock, Empty, Hint, Ic, Loading, LoadError, Notice, Page, Row, Status } from './ui/ui.tsx';
+import c from './server/server.module.css';
 
-const t = text.servers;
+const t = text.server;
+interface Live { checks: Check[] | null; incidents: Incident[]; error: string | null }
 
-interface Server { id: string; name: string; status: 'online' | 'offline' | 'disabled' | 'unknown'; version: string | null; err: string | null }
-
-const serverKind: Record<Server['status'], StatusKind> = { online: 'ok', offline: 'fail', disabled: 'disabled', unknown: 'unknown' };
-
-export function Servers() {
-  const [servers, setServers] = useState<Server[] | null>(null);
+export function Servers({ name }: { name?: string }) {
+  const d = useSharedDraft();
+  // undefined: ещё читаю, null: Komodo не ответил и состояние связи неизвестно
+  const [rows, setRows] = useState<ServerRow[] | null>();
   const [error, setError] = useState<string | null>(null);
-  const [name, setName] = useState('');
-  const [added, setAdded] = useState<{ command: string; expiresAt: number } | null>(null);
-  const [formError, setFormError] = useState<string | null>(null);
-  const [removeError, setRemoveError] = useState<{ name: string; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const load = useCallback(() => api<Server[]>('/api/servers').then((r) => { setServers(r); setError(null); }, (e: Error) => setError(e.message)), []);
+  const [live, setLive] = useState<Live>();
+  const [adding, setAdding] = useState(false);
+  const load = useCallback(() => api<ServerRow[]>('/api/servers').then((r) => { setRows(r); setError(null); }, (e: Error) => { setRows(null); setError(e.message); }), []);
+  const loadLive = useCallback(() => Promise.all([api<{ checks: Check[] }>('/api/monitoring/state'), api<Incident[]>('/api/incidents?state=open')])
+    .then(([m, incidents]) => setLive({ checks: m.checks, incidents, error: null }), (e: Error) => setLive({ checks: null, incidents: [], error: e.message })), []);
   useEffect(() => {
     void load();
     const timer = setInterval(() => void load(), 10_000);
     return () => clearInterval(timer);
   }, [load]);
+  useEffect(() => {
+    void loadLive();
+    const timer = setInterval(() => void loadLive(), 30_000);
+    return () => clearInterval(timer);
+  }, [loadLive, d.applied]);
 
+  const title = useMemo(() => roleTitles(d.modules), [d.modules]);
+  const maps = useMemo(() => (d.applied ? mapServers(d.applied, rows ?? null, live?.checks ?? null, live?.incidents ?? [], title) : []), [d.applied, rows, live, title]);
+  const listed = d.topology && mergeServers(rows ?? null, d.topology);
+  const states = listed?.map((r) => ({ ...r, state: serverState(r, maps.find((m) => m.id === r.name)) }));
+  // без имени в адресе сервер выбирается один раз: при обновлении данных страница не перескакивает на другой
+  const [picked, setPicked] = useState<string | null>(null);
+  const ready = rows !== undefined && live !== undefined && !!states;
+  useEffect(() => {
+    if (!name && ready && picked === null) setPicked(pickServer(states.map((s) => ({ ...s, attention: s.state.kind === 'fail' || s.state.kind === 'warn' }))));
+  }, [name, ready, picked, states]);
+
+  if (d.error) return <Page title={text.nav.servers}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
+  if (!d.topology || !states) return <Page title={text.nav.servers}><Loading /></Page>;
+  const shown = name ?? picked;
+  const open = states.find((s) => s.name === shown);
+  const summary = (id: string) => d.topology!.servers.find((s) => s.id === id)?.roles.filter((r) => r !== 'ingress').map((r) => title(r)).join(', ') || t.noServices;
+  const adopted = [d.topology, d.applied].some((x) => x?.servers.some((s) => s.adopted?.length));
+
+  return (
+    <div className={c.screen}>
+      <nav className={c.strip} aria-label={t.strip}>
+        {states.map((s) => (
+          <Link key={s.name} href={serverHref(s.name)} current={s.name === shown} className={c.tile}>
+            <span className={c.tileHead}><strong>{s.name}</strong><Status kind={s.state.kind}>{s.state.label}</Status></span>
+            <span className={c.tileText} title={summary(s.name)}>{summary(s.name)}</span>
+          </Link>
+        ))}
+        <Button className={c.tileAdd} leftSection={<Ic name="add" />} onClick={() => setAdding(true)}>{text.servers.add}</Button>
+      </nav>
+      {error && <LoadError onRetry={() => void load()}>{t.listFailed} {error}</LoadError>}
+      {live?.error && !error && <LoadError onRetry={() => void loadLive()}>{t.checksFailed}: {live.error}</LoadError>}
+      {open ? <ServerPage key={open.name} row={open} info={rows?.find((r) => r.name === open.name)} map={maps.find((m) => m.id === open.name)} />
+        : !ready ? <Loading />
+          : name ? <Page title={t.unknownName(name)}><Empty>{rows ? t.unknownHint : t.maybeHint}</Empty></Page>
+            : states.length === 0 && <Page title={t.noServers}><Empty>{t.noServersHint}</Empty></Page>}
+      {adopted && <AdoptedList />}
+      <Modal opened={adding} onClose={() => setAdding(false)} title={text.servers.add} closeButtonProps={{ 'aria-label': text.ui.dialog.close }} transitionProps={{ duration: 0 }}>
+        <Connect />
+      </Modal>
+    </div>
+  );
+}
+
+/** Команда подключения нового сервера. */
+function Connect() {
+  const x = text.servers;
+  const [name, setName] = useState('');
+  const [added, setAdded] = useState<{ command: string; expiresAt: number } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const add = async () => {
-    setFormError(null);
+    setError(null);
     setBusy(true);
     try {
       setAdded(await api<{ command: string; expiresAt: number }>('/api/servers', 'POST', { name }));
       setName('');
     } catch (e) {
-      setFormError((e as Error).message);
+      setError((e as Error).message);
     }
     setBusy(false);
   };
-
-  const remove = async (s: Server) => {
-    setRemoveError(null);
-    if (!(await ask({ title: t.removeTitle(s.name), what: t.removeWhat, undo: t.removeUndo, ok: t.removeOk, danger: true, typed: { label: t.removeTyped(s.name), value: s.name } }))) return;
-    // диалог пропускает только точно введённое имя, поэтому оно же и уходит на сервер
-    await api(`/api/servers/${encodeURIComponent(s.id)}`, 'DELETE', { confirm: s.name }).catch((e: Error) => setRemoveError({ name: s.name, text: e.message }));
-    void load();
-  };
-
   return (
-    <Page title={text.nav.servers} intro={t.intro}>
-      <Section title={t.connected}>
-        {error && <LoadError onRetry={() => void load()}>{error}</LoadError>}
-        {removeError && <Notice kind="fail" title={t.removeFailed(removeError.name)}>{removeError.text}</Notice>}
-        {!servers && !error && <Loading />}
-        {servers?.length === 0 && !error && <Empty>{t.empty}</Empty>}
-        {!!servers?.length && (
-          <Table className={c.table}>
-            <Table.Thead><Table.Tr><Table.Th>{t.cols.name}</Table.Th><Table.Th>{t.cols.status}</Table.Th><Table.Th>{t.cols.version}</Table.Th><Table.Th>{t.cols.error}</Table.Th><Table.Th /></Table.Tr></Table.Thead>
-            <Table.Tbody>
-              {servers.map((s) => (
-                <Table.Tr key={s.id}>
-                  <Table.Td className={c.name}>{s.name}</Table.Td>
-                  {/* список не обновился: прежний статус не выдаётся за нынешний */}
-                  <Table.Td>{error ? <Status kind="stale">{t.stale(t.status[s.status])}</Status> : <Status kind={serverKind[s.status]}>{t.status[s.status]}</Status>}</Table.Td>
-                  <Table.Td>{s.version ?? '—'}</Table.Td>
-                  <Table.Td>{s.err ?? '—'}</Table.Td>
-                  <Table.Td className={c.act}><Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} aria-label={`${t.remove} ${s.name}`} onClick={() => void remove(s)}>{t.remove}</Button></Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        )}
-      </Section>
-
-      <Section title={t.add} hint={t.addHint}>
-        <form className={c.form} onSubmit={(e) => { e.preventDefault(); void add(); }}>
-          <TextInput label={t.name} description={t.nameHint} value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" title={t.nameHint} autoComplete="off" required />
-          <Button type="submit" variant="filled" leftSection={<Ic name="add" />} loading={busy}>{t.getCommand}</Button>
-        </form>
-        {formError && <Notice kind="fail" title={t.addFailed}>{formError}</Notice>}
-        {added && (
-          <Notice kind="info" title={t.commandTitle(new Date(added.expiresAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))}>
-            <strong>{t.commandSecret}</strong> {t.commandAppears}
-            <CopyBlock value={added.command} copyLabel={t.copyCommand} />
-            {t.commandOther} <code>/etc/komodo/*.orbit-old</code>.
-          </Notice>
-        )}
-      </Section>
-      <AdoptedList />
-    </Page>
+    <>
+      <Hint>{x.addHint}</Hint>
+      <form onSubmit={(e) => { e.preventDefault(); void add(); }}>
+        <TextInput my="sm" data-autofocus label={x.name} description={x.nameHint} value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" title={x.nameHint} autoComplete="off" required />
+        <Row><Button type="submit" variant="filled" leftSection={<Ic name="add" />} loading={busy}>{x.getCommand}</Button></Row>
+      </form>
+      {error && <Notice kind="fail" title={x.addFailed}>{error}</Notice>}
+      {added && (
+        <Notice kind="info" title={x.commandTitle(new Date(added.expiresAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))}>
+          <strong>{x.commandSecret}</strong> {t.commandAppears}
+          <CopyBlock value={added.command} copyLabel={x.copyCommand} />
+          {x.commandOther} <code>/etc/komodo/*.orbit-old</code>.
+        </Notice>
+      )}
+    </>
   );
 }

@@ -9,6 +9,7 @@ import { MantineProvider } from '@mantine/core';
 import { Journal } from './Journal.tsx';
 import { Rollback } from './Candidate.tsx';
 import { Servers } from './Servers.tsx';
+import { serverAt } from './server/state.ts';
 import { Adopt } from './Adopt.tsx';
 import { Topology } from './Topology.tsx';
 import { Modules } from './Modules.tsx';
@@ -36,6 +37,7 @@ import { Empty, Loading, LoadError, Notice, Page } from './ui/ui.tsx';
 function screenAt(path: string) {
   if (/^\/incidents(\/\d+)?$/.test(path)) return <Incidents key={path} />;
   if (path.startsWith('/rollback/')) return <Rollback key={path} id={path.slice('/rollback/'.length)} />;
+  if (path === '/servers' || path.startsWith('/servers/')) return <Servers name={serverAt(path)} />;
   switch (path) {
     case '/': return <Overview />;
     case '/cascades': return <Cascades />;
@@ -43,7 +45,6 @@ function screenAt(path: string) {
     case '/import': return <Import />;
     case '/welcome': return <Welcome />;
     case '/journal': return <Journal />;
-    case '/servers': return <Servers />;
     case '/adopt': return <Adopt />;
     case '/topology': return <Topology />;
     case '/modules': return <Modules />;

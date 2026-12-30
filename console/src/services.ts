@@ -1,11 +1,11 @@
 // Добавление и удаление сервиса: чистые функции над черновиком по манифестам (ADR 0011, «Что Orbit делает сам»).
-import { domainKeysOf, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
+import { configRole, domainKeysOf, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
 import { text } from './text.ts';
 
 const roleInfo = (modules: ModuleInfo[], role: string): ModuleRole | undefined => ownerOf(modules, role)?.roles.find((r) => r.name === role);
 const placed = (t: Topology, role: string) => t.servers.some((s) => s.roles.includes(role));
 const serverOf = (t: Topology, id: string) => t.servers.find((s) => s.id === id);
-const patchServer = (t: Topology, id: string, patch: (s: TServer) => TServer): Topology => ({ ...t, servers: t.servers.map((s) => (s.id === id ? patch(s) : s)) });
+export const patchServer = (t: Topology, id: string, patch: (s: TServer) => TServer): Topology => ({ ...t, servers: t.servers.map((s) => (s.id === id ? patch(s) : s)) });
 const enable = (t: Topology, id: string | undefined): Topology => (!id || t.modules[id] ? t : { ...t, modules: { ...t.modules, [id]: {} } });
 const ingressModule = (modules: ModuleInfo[], type: string | undefined) => modules.find((m) => m.id === `ingress-${type}`);
 
@@ -19,15 +19,17 @@ function place(t: Topology, modules: ModuleInfo[], serverId: string, role: strin
   });
 }
 
+/** Веб-сервер Orbit на сервере: роль, тип и модуль. */
+function withIngress(t: Topology, modules: ModuleInfo[], serverId: string, type: string): Topology {
+  return enable(patchServer(place(t, modules, serverId, 'ingress'), serverId, (s) => ({ ...s, ingress: type })), ingressModule(modules, type)?.id);
+}
+
 export function addService(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {
   const info = roleInfo(modules, role);
   let next = serverOf(t, serverId) ? t : { ...t, servers: [...t.servers, { id: serverId, roles: [] }] };
   next = enable(place(next, modules, serverId, role), ownerOf(modules, role)?.id);
   const { ingress } = serverOf(next, serverId)!;
-  if (info?.expose && ingress !== EXTERNAL_INGRESS) {
-    next = patchServer(place(next, modules, serverId, 'ingress'), serverId, (s) => ({ ...s, ingress: s.ingress ?? 'nginx' }));
-    next = enable(next, ingressModule(modules, ingress ?? 'nginx')?.id);
-  }
+  if (info?.expose && ingress !== EXTERNAL_INGRESS) next = withIngress(next, modules, serverId, ingress ?? 'nginx');
   if (info?.has_backup) next = enable(next, modules.find((m) => m.roles.some((r) => r.placement === 'has-backup'))?.id);
   const controller = next.servers.find((s) => s.roles.includes('controller'));
   const monitoring = ownerOf(modules, 'monitoring');
@@ -57,13 +59,53 @@ export function removeService(t: Topology, modules: ModuleInfo[], serverId: stri
   const gone = domainKeysOf(ownerOf(modules, role), role).filter((k) => !used.has(k));
   next = { ...next, domains: omit(next.domains, ...gone) as Topology['domains'] };
   const server = serverOf(next, serverId)!;
-  // сайты контроллера объявлены в ядре, а не в манифестах
-  const sites = server.roles.some((r) => r === 'controller' || roleInfo(modules, r)?.expose);
+  const sites = hasSites(modules, server);
   if (roleInfo(modules, role)?.expose && !sites && server.ingress !== EXTERNAL_INGRESS) {
     next = patchServer(setRole(next, serverId, 'ingress', false), serverId, (s) => omit(s, 'ingress') as unknown as TServer);
     next = disableUnused(next, ingressModule(modules, server.ingress));
   }
+  // с последней принятой установкой ушёл внешний веб-сервер, а сайты остались (R4)
+  if (sites && !server.ingress && serverOf(t, serverId)!.ingress === EXTERNAL_INGRESS) next = withIngress(next, modules, serverId, 'nginx');
   return disableUnused(next, ownerOf(modules, role));
+}
+
+/** Меняет тип веб-сервера. undefined: не нужен. Модуль прежнего типа без параметров выключается. */
+export function setIngress(t: Topology, modules: ModuleInfo[], serverId: string, type: string | undefined): Topology {
+  const old = serverOf(t, serverId)?.ingress;
+  const bare = patchServer(setRole(t, serverId, 'ingress', false), serverId, (s) => omit(s, 'ingress') as unknown as TServer);
+  const next = type === EXTERNAL_INGRESS ? patchServer(bare, serverId, (s) => ({ ...s, ingress: type })) : type ? withIngress(bare, modules, serverId, type) : bare;
+  return disableUnused(next, ingressModule(modules, old));
+}
+
+/** Адрес сервера; пустой убирает поле. */
+export const setAddress = (t: Topology, serverId: string, address: string): Topology =>
+  patchServer(t, serverId, (s) => ({ ...(omit(s, 'address') as unknown as TServer), ...(address.trim() ? { address: address.trim() } : {}) }));
+
+/** Есть ли на сервере сайты: без них веб-сервер не нужен. Сайты контроллера объявлены в ядре, а не в манифестах. */
+export const hasSites = (modules: ModuleInfo[], s: TServer): boolean => s.roles.some((r) => r === 'controller' || roleInfo(modules, r)?.expose);
+
+/** Что уйдёт вместе с сервисом: по разнице черновиков, как и «Orbit сделает сам». */
+export function removalLosses(before: Topology, after: Topology, modules: ModuleInfo[], serverId: string, role: string): string[] {
+  const x = text.services.lost;
+  const title = roleTitles(modules);
+  const [was, now] = [serverOf(before, serverId)!, serverOf(after, serverId)!];
+  const filled = (o: object | undefined) => Object.keys(o ?? {}).length > 0;
+  const gone = was.roles.filter((r) => !now.roles.includes(r) && r !== 'ingress');
+  return [
+    ...[role, ...gone.filter((r) => r !== role)].map((r) => (r === role ? `«${title(r)}»` : x.dependent(title(r), title(role))) + (filled(was.role_config?.[r]) ? x.params : '')),
+    ...(was.roles.includes('ingress') && !now.roles.includes('ingress') ? [x.ingress(title('ingress', `ingress-${was.ingress}`))] : []),
+    ...Object.keys(before.domains).filter((k) => !(k in after.domains)).map((k) => x.domain(before.domains[k])),
+    ...modules.filter((m) => filled(before.modules[m.id]?.config) && !after.modules[m.id]).map((m) => x.module(m.title)),
+    ...(before.monitoring?.points?.includes(serverId) && !after.monitoring?.points?.includes(serverId) ? [x.point] : []),
+  ];
+}
+
+/** Роли, которые ядро поставит на сервер само (placement), как autoRoles на сервере. */
+export function autoRoles(t: Topology, modules: ModuleInfo[], serverId: string): string[] {
+  const roles = serverOf(t, serverId)?.roles ?? [];
+  const data = roles.some((r) => r === 'controller' || (roleInfo(modules, r)?.has_backup && t.modules[ownerOf(modules, r)!.id]));
+  const entry = t.links.some((l) => l.from === serverId);
+  return modules.filter((m) => t.modules[m.id]).flatMap((m) => m.roles.filter((r) => (r.placement === 'has-backup' && data) || (r.placement === 'link-from' && entry)).map((r) => r.name));
 }
 
 /** Черновик без сервера: с ним уходят его сервисы (как в removeService), каскады, настройки файрвола и точка мониторинга. */
@@ -90,7 +132,8 @@ export function autoChanges(before: Topology, after: Topology, modules: ModuleIn
     text.services.adds(title(r, r === 'ingress' ? `ingress-${s.ingress}` : undefined), chosen.has(s.id) ? null : s.id)));
   const explained = new Set(added.flatMap(({ s, roles }) => roles.map((r) => (r === 'ingress' ? `ingress-${s.ingress}` : ownerOf(modules, r)?.id))));
   const enabled = modules.filter((m) => after.modules[m.id] && !before.modules[m.id] && !explained.has(m.id));
-  return [...roles, ...enabled.map((m) => text.services.enables(m.title))];
+  const addresses = after.servers.flatMap((s) => (s.address && !serverOf(before, s.id)?.address ? [text.services.fills(s.address)] : []));
+  return [...roles, ...addresses, ...enabled.map((m) => text.services.enables(m.title))];
 }
 
 /** Почему сервис нельзя добавить на сервер; null: можно. */
@@ -112,11 +155,19 @@ export function unavailable(t: Topology, modules: ModuleInfo[], serverId: string
   return null;
 }
 
+export const addServices = (t: Topology, modules: ModuleInfo[], serverId: string, roles: string[]): Topology => roles.reduce((acc, r) => addService(acc, modules, serverId, r), t);
+
+/** Выбор без тех сервисов, которым не хватает снятого: остальные выбранные считаются уже добавленными. */
+export function prunePicked(t: Topology, modules: ModuleInfo[], serverId: string, picked: string[]): string[] {
+  const left = picked.filter((r) => unavailable(addServices(t, modules, serverId, picked.filter((x) => x !== r)), modules, serverId, r) === null);
+  return left.length === picked.length ? left : prunePicked(t, modules, serverId, left);
+}
+
 /** Поля, которые видны сразу: обязательные без значения по умолчанию. */
 export function primaryFields(schema: Record<string, unknown> | null): string[] {
   const props = (schema?.properties ?? {}) as Record<string, { default?: unknown }>;
   return ((schema?.required ?? []) as string[]).filter((k) => props[k]?.default === undefined);
 }
 
-/** Общие параметры модуля показывает первая размещённая роль по порядку манифеста. */
-export const ownsModuleConfig = (t: Topology, m: ModuleInfo, role: string): boolean => m.roles.find((r) => placed(t, r.name))?.name === role;
+/** Общие параметры модуля показывает первая размещённая роль по порядку манифеста; у веб-сервера и мониторинга они не на странице сервера. */
+export const ownsModuleConfig = (t: Topology, m: ModuleInfo, role: string): boolean => configRole(t, m) === role;

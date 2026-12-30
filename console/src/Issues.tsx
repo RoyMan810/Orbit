@@ -1,25 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@mantine/core';
-import { api } from './api.ts';
-import type { SharedDraft } from './draft.tsx';
+import { apiOnce, readAddress } from './api.ts';
+import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { ADDRESS_PATH, fixFor, SSH_PATH } from './fixes.ts';
 import { fieldHref, issuesAt, type Issue } from './lib.ts';
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 import { Hint, Ic, Status } from './ui/ui.tsx';
 import c from './Issues.module.css';
-
-// один запрос на всех, кто спросил одновременно: чтение адреса запускает команду на сервере
-const pending = new Map<string, Promise<string | null>>();
-function ask(url: string, pick: (r: { address: string | null; public?: boolean }) => string | null) {
-  let p = pending.get(url);
-  if (!p) {
-    // не прочиталось: кнопки просто нет
-    p = api<{ address: string | null; public?: boolean }>(url).then(pick, () => null).finally(() => pending.delete(url));
-    pending.set(url, p);
-  }
-  return p;
-}
 
 function FixButton({ i, d }: { i: Issue; d: SharedDraft }) {
   const top = d.topology;
@@ -29,9 +17,10 @@ function FixButton({ i, d }: { i: Issue; d: SharedDraft }) {
   const [myAddress, setMine] = useState<string | null>(null);
   const [read, setRead] = useState<{ id: string; address: string }>();
   useEffect(() => {
-    if (wantsMe) void ask('/api/auth/me', (r) => r.address).then(setMine);
+    // не прочиталось: кнопки просто нет
+    if (wantsMe) apiOnce<{ address: string | null }>('/api/auth/me').then((r) => setMine(r.address), () => undefined);
     // частный адрес из таблицы маршрутов снаружи недостижим: не предлагаем
-    if (wanted) void ask(`/api/servers/${encodeURIComponent(wanted)}/address`, (r) => (r.public ? r.address : null)).then((a) => a && setRead({ id: wanted, address: a }));
+    if (wanted) readAddress(wanted).then((r) => r.public && r.address && setRead({ id: wanted, address: r.address }), () => undefined);
   }, [wantsMe, wanted]);
   const fix = top && fixFor(i, top, { myAddress, readAddress: read ? { [read.id]: read.address } : {} });
   if (!top || !fix) return null;
@@ -48,6 +37,11 @@ function FixButton({ i, d }: { i: Issue; d: SharedDraft }) {
   );
 }
 
+function FieldLink({ path }: { path: string }) {
+  const { topology, modules } = useSharedDraft();
+  return topology && <Link href={fieldHref(path, topology, modules)}>{text.toField}</Link>;
+}
+
 export function IssueItem({ i, named, linked, d }: { i: Issue; /** Перед текстом имя сервера: в общем списке его не видно рядом */ named?: boolean; /** Ссылка на поле: список стоит не на экране этого поля */ linked?: boolean; d?: SharedDraft }) {
   return (
     <li className={c.item} data-kind={i.severity}>
@@ -55,7 +49,7 @@ export function IssueItem({ i, named, linked, d }: { i: Issue; /** Перед т
       <div>
         {named && i.server && <strong>{i.server}: </strong>}{i.message}
         {i.hint && <div>{i.hint}</div>}
-        {linked && <div><Link href={fieldHref(i.path)}>{text.toField}</Link></div>}
+        {linked && <div><FieldLink path={i.path} /></div>}
         {d && <FixButton i={i} d={d} />}
       </div>
     </li>

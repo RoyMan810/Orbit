@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModuleInfo, ModuleRole, Topology, TServer } from './lib.ts';
-import { addService, autoChanges, ownsModuleConfig, primaryFields, removeServer, removeService, unavailable } from './services.ts';
+import { addService, autoChanges, autoRoles, ownsModuleConfig, primaryFields, prunePicked, removalLosses, removeServer, removeService, setAddress, setIngress, unavailable } from './services.ts';
 
 const r = (name: string, title: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title, optional: false, ...p });
 const m = (id: string, title: string, roles: ModuleRole[]): ModuleInfo => ({ id, title, version: '1', roles, config_schema: null });
@@ -137,6 +137,75 @@ describe('removeService: зависимые от убранного', () => {
   });
 });
 
+describe('removeService: принятая установка с внешним веб-сервером', () => {
+  const adopted = (role: string, project: string) => ({ project, run_directory: `/opt/${project}`, files: [], level: 'observe' as const, roles: { [role]: {} } });
+  const ext = (...roles: string[]) => topo([ctl(), { id: 'n1', roles, ingress: 'external', adopted: [adopted('panel', 'rw')] }], { modules: { ...base().modules, remnawave: {} } });
+  it('другие сайты остались: сервер получает nginx и его модуль', () => {
+    const next = remove({ ...ext('panel', 'subscription-page'), modules: { remnawave: {} } }, 'panel');
+    expect(srv(next, 'n1')).toEqual({ id: 'n1', roles: ['ingress', 'subscription-page'], ingress: 'nginx', adopted: [] });
+    expect(next.modules['ingress-nginx']).toEqual({});
+  });
+  it('сайтов не осталось: веб-сервер не нужен', () => {
+    expect(srv(remove(ext('panel'), 'panel'), 'n1')).toEqual({ id: 'n1', roles: [], adopted: [] });
+    expect(srv(remove(ext('panel', 'node'), 'panel'), 'n1').roles).toEqual(['node']);
+  });
+  it('другая принятая установка осталась: внешний веб-сервер на месте', () => {
+    const t = ext('panel', 'subscription-page');
+    srv(t, 'n1').adopted!.push(adopted('subscription-page', 'sub'));
+    expect(srv(remove(t, 'panel'), 'n1').ingress).toBe('external');
+  });
+  it('сервер убирают целиком: лишний модуль веб-сервера не появляется', () => {
+    expect(removeServer({ ...ext('panel', 'subscription-page'), servers: ext('panel', 'subscription-page').servers.slice(1), modules: { remnawave: {} } }, modules, 'n1').modules).toEqual({});
+  });
+});
+
+describe('setIngress', () => {
+  it('смена типа: прежний модуль без параметров выключен, с параметрами остаётся', () => {
+    const t = add(topo([{ id: 'n1', roles: [] }]), 'panel');
+    const caddy = setIngress(t, modules, 'n1', 'caddy');
+    expect(srv(caddy, 'n1')).toEqual({ id: 'n1', roles: ['ingress', 'panel'], ingress: 'caddy' });
+    expect(Object.keys(caddy.modules).sort()).toEqual(['backup', 'ingress-caddy', 'remnawave']);
+    expect(setIngress(caddy, modules, 'n1', 'nginx')).toEqual(t);
+    expect(setIngress(base(), modules, 'ctl', 'caddy').modules['ingress-nginx']).toEqual({ config: { email: 'a@b.c' } });
+  });
+  it('внешний и «не нужен» убирают веб-сервер Orbit', () => {
+    const t = add(base(), 'panel');
+    expect(srv(setIngress(t, modules, 'n1', 'external'), 'n1')).toEqual({ id: 'n1', roles: ['panel'], ingress: 'external' });
+    expect(srv(setIngress(t, modules, 'n1', undefined), 'n1')).toEqual({ id: 'n1', roles: ['panel'] });
+  });
+});
+
+describe('removalLosses', () => {
+  const lost = (t: Topology, role: string, id = 'n1') => removalLosses(t, remove(t, role, id), modules, id, role);
+  it('сервис, домен, параметры и nginx последнего сайта', () => {
+    const t: Topology = { ...add(topo([{ id: 'n1', roles: [] }]), 'panel'), domains: { panel: 'p.x' } };
+    srv(t, 'n1').role_config = { panel: { k: 1 } };
+    t.modules.remnawave = { config: { a: 1 } };
+    expect(lost(t, 'panel')).toEqual(['«Панель Remnawave» и параметры этого сервиса', '«Веб-сервер nginx»: других сайтов на сервере нет', 'Домен p.x', 'Общие параметры «Remnawave»']);
+  });
+  it('зависимые сервисы и точка наблюдения; домена и параметров нет: о них ни слова', () => {
+    const t = topo([ctl(), { id: 'n1', roles: ['ingress', 'monitoring', 'monitoring-ui'], ingress: 'nginx' }], { modules: base().modules, monitoring: { points: ['n1'] } });
+    expect(lost(t, 'monitoring')).toEqual(['«Мониторинг Gatus»', '«Веб-страница Gatus»: без «Мониторинг Gatus» не работает', '«Веб-сервер nginx»: других сайтов на сервере нет', 'Проверки с этого сервера']);
+  });
+});
+
+describe('autoRoles', () => {
+  it('бэкап там, где есть данные или Orbit; модуль выключен: ничего', () => {
+    const t = add(base(), 'panel');
+    expect(autoRoles(t, modules, 'n1')).toEqual(['backup']);
+    expect(autoRoles(t, modules, 'ctl')).toEqual(['backup']);
+    expect(autoRoles(base(), modules, 'ctl')).toEqual([]);
+    expect(autoRoles(add(t, 'node', 'n2'), modules, 'n2')).toEqual([]);
+  });
+});
+
+describe('prunePicked', () => {
+  it('сняли нужный сервис: зависимые выборы тоже снимаются', () => {
+    expect(prunePicked(base(), modules, 'n1', ['subscription-page', 'panel'])).toEqual(['subscription-page', 'panel']);
+    expect(prunePicked(base(), modules, 'n1', ['subscription-page', 'node'])).toEqual([]);
+  });
+});
+
 describe('removeServer', () => {
   const link = (id: string, from: string, to: string) => ({ id, kind: 'cascade', from, to, outbound: 'vless', bridge_port: 1, expected_exit_ip: '203.0.113.1' }) as Topology['links'][number];
   const drop = (t: Topology, id = 'n1') => removeServer(t, modules, id);
@@ -172,6 +241,11 @@ describe('autoChanges', () => {
     const t = topo([{ id: 'ctl', roles: ['controller'] }, { id: 'n1', roles: [] }]);
     expect(autoChanges(t, add(t, 'panel'), modules, ['panel'])).toEqual(['Добавит «Мониторинг Gatus» на сервере ctl', 'Добавит «Веб-сервер nginx»', 'Включит «Бэкапы»']);
   });
+  it('подставленный адрес назван', () => {
+    const t = base();
+    expect(autoChanges(t, setAddress(add(t, 'node'), 'n1', '203.0.113.5'), modules, ['node'])).toEqual(['Подставит адрес сервера 203.0.113.5']);
+    expect(srv(setAddress(setAddress(t, 'n1', 'x'), 'n1', ' '), 'n1')).toEqual({ id: 'n1', roles: [] });
+  });
   it('нечего добавлять: пусто', () => expect(autoChanges(base(), add(base(), 'node'), modules, ['node'])).toEqual([]));
 });
 
@@ -184,6 +258,9 @@ describe('unavailable', () => {
   it('нужную возможность никто не даёт', () => {
     expect(why(base(), 'node')).toBe('Сначала добавьте «Панель Remnawave».');
     expect(why(add(base(), 'panel', 'ctl'), 'node')).toBeNull();
+  });
+  it('поставщика нет среди установленных модулей', () => {
+    expect(unavailable(base(), modules.map((x) => ({ ...x, roles: x.roles.filter((y) => y.name !== 'panel') })), 'n1', 'node')).toBe('В установленных модулях нет того, без чего этот сервис не работает.');
   });
   it('сайт с этим доменом уже на другом сервере', () => {
     const t = add(base(), 'panel', 'ctl');

@@ -10,7 +10,7 @@ presets:
 roles:
   bot:
     title: Бот Bedolaga
-    description: Бот Bedolaga, PostgreSQL и Redis одним стеком по docker-compose.local.yml; веб-сервер бота только на 127.0.0.1
+    description: Telegram-бот продажи подписок вместе со своей базой данных
     restart_dangerous: true
     # Бот мигрирует БД (Alembic) при старте, пути отката нет
     migrates_on_start: true
@@ -55,7 +55,7 @@ roles:
         - {template: templates/bot.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   cabinet:
     title: Кабинет Bedolaga
-    description: Веб-кабинет Bedolaga (готовый образ, nginx внутри); /api/ на своём домене ingress направляет в бот
+    description: Личный кабинет пользователя бота на своём домене
     checks: templates/checks/cabinet.yaml.hbs
     expose:
       port: {config_key: cabinet_port, default: 3020}

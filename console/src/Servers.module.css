@@ -1,7 +1,0 @@
-.table { margin-bottom: 8px; }
-.table td { vertical-align: middle; }
-.table [data-kind] { vertical-align: middle; }
-.name { font: 700 16px/22px var(--font-head); }
-.act { width: 1%; white-space: nowrap; }
-.form { display: flex; align-items: flex-end; gap: 10px; }
-.form > :first-child { width: 320px; }

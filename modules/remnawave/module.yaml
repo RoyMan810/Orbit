@@ -13,7 +13,7 @@ roles:
     tokens:
       API_TOKEN: {title: API-токен панели Remnawave, what: 'Токен, которым Orbit ходит в API панели', used_by: 'хуки Orbit (ноды, страница подписки, проверки)'}
     title: Панель Remnawave
-    description: Панель Remnawave (backend, PostgreSQL, Valkey) по docs.rw; порты только на 127.0.0.1
+    description: Управляет пользователями, подписками и нодами; база данных ставится вместе с ней
     restart_dangerous: true
     avoid_monitoring_point: true
     link_options: true
@@ -48,7 +48,7 @@ roles:
         - {template: templates/panel.compose.yaml.hbs, path: docker-compose.yml, compose: true}
   node:
     title: Нода Remnawave
-    description: Нода remnawave/node в host-сети; порт управления и профиль задаются для каждого сервера отдельно
+    description: Через неё идёт трафик пользователей; ей нужен профиль из панели
     network_mode: host
     checks: templates/checks/node.yaml.hbs
     # wire и health ноды ходят в панель токеном Orbit
@@ -76,7 +76,7 @@ roles:
     tokens:
       SUB_API_TOKEN: {title: Токен Subscription Page, what: Токен панели страницы подписки, used_by: стек страницы подписки (перезапуск через план)}
     title: Страница подписки Remnawave
-    description: Subscription Page (необязательно); без неё подписки раздаёт сама панель
+    description: Страница подписки на своём домене; без неё подписки раздаёт сама панель
     optional: true
     config_schema: subscription-page.config_schema.json
     expose: {port: 3010, kind: http, domain_key: subscription}

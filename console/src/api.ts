@@ -27,6 +27,19 @@ export async function api<T>(url: string, method = 'GET', body?: unknown): Promi
   return data as T;
 }
 
+const pending = new Map<string, Promise<unknown>>();
+/** Чтение, общее для всех, кто спросил одновременно. */
+export function apiOnce<T>(url: string): Promise<T> {
+  const p = pending.get(url) ?? api<T>(url).finally(() => pending.delete(url));
+  pending.set(url, p);
+  return p as Promise<T>;
+}
+
+/** Адрес из таблицы маршрутов сервера. null: не прочитан, причина в reason. */
+export interface AddressReply { address: string | null; public: boolean; reason?: string }
+/** Параллельные чтения адреса одного сервера обрывают друг друга, поэтому запрос один на всех. */
+export const readAddress = (server: string) => apiOnce<AddressReply>(`/api/servers/${encodeURIComponent(server)}/address`);
+
 /** id идущей процедуры этого вида по журналу; null: такой нет. Журнал не прочитан: ошибка, а не «ничего не идёт». */
 export async function runningProcedure(kind: string, pauseMs = 1000): Promise<number | null> {
   for (let left = 60; ; left--) {

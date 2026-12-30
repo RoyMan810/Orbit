@@ -34,6 +34,8 @@ const confirm = (page: Page) => page.getByRole('button', { name: 'Подтвер
 const panelField = (page: Page) => page.getByRole('textbox', { name: 'panel', exact: true });
 const panelDomain = async (page: Page) => ((await (await page.request.get('/api/draft')).json()) as { topology: { domains: Record<string, string> } }).topology.domains.panel;
 
+const card = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
+
 /** Заглушка Komodo применяет мгновенно: процедура в журнале остаётся идущей, а её ход держит gate, как на настоящих серверах. */
 async function holdApply(page: Page) {
   const held = gate();
@@ -174,8 +176,8 @@ test('ошибка проверки: список в окне со ссылко�
   await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toHaveCount(0);
   await planWindow(page).getByRole('link', { name: 'Перейти к полю' }).first().click();
   await expect(planWindow(page)).toHaveCount(0);
-  await expect(page).toHaveURL(/\/topology$/);
-  await expect(panelField(page)).toHaveValue('sub.example.com');
+  await expect(page).toHaveURL(/\/servers\/main#service-test-(panel|sub)$/);
+  await expect(card(page, 'test-panel').getByLabel('Домен')).toHaveValue('sub.example.com');
 });
 
 test('черновик сменили в другой вкладке: план не строится, чужое цело, «Перечитать» после вопроса', async ({ page }) => {
@@ -691,4 +693,85 @@ test('latest ставится с экрана «Обновления» толь�
   await button(page, 'Показать план').click();
   await expect(page.getByText('Digest тега latest не получен')).toBeVisible();
   expect(sent).toEqual({ module: 'allowed', image: 'example/allowed', tag: 'latest', confirm_unverified: true });
+});
+
+test('страница сервера: сервис с доменом, «Orbit сделает сам», адрес, применение, удаление с вопросом', async ({ page }) => {
+  await page.route('**/api/domain/check', (route) => route.fulfill({ json: { state: 'other', found: ['198.51.100.9'] } }));
+  await login(page);
+  await menu(page, 'Серверы').click();
+  const strip = page.getByRole('navigation', { name: 'Серверы', exact: true });
+  await expect(strip.getByRole('link', { name: /^sub/ })).toContainText('не настроен');
+  await strip.getByRole('link', { name: /^sub/ }).click();
+  await expect(page).toHaveURL(/\/servers\/sub$/);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('sub');
+  await page.getByRole('checkbox', { name: 'dummy-web' }).check();
+  const auto = page.getByRole('status').filter({ hasText: 'Orbit сделает сам' });
+  await expect(auto).toContainText('Добавит «Веб-сервер nginx»');
+  await expect(auto).toContainText('Подставит адрес сервера 203.0.113.12');
+  await button(page, 'Добавить').click();
+  await expect(page.getByLabel('IP-адрес сервера')).toHaveValue('203.0.113.12');
+  await expect(card(page, 'dummy-web')).toContainText('ещё не применено');
+  const domain = card(page, 'dummy-web').getByLabel('Домен');
+  await domain.fill('dummy.example.com');
+  await domain.blur();
+  await expect(card(page, 'dummy-web')).toContainText('Указывает на другой адрес: 198.51.100.9');
+  await card(page, 'dummy-web').getByLabel('title').fill('Тест'); // без него шаблон фикстуры не собирается
+  await button(page, REVIEW).click();
+  await planWindow(page).getByRole('button', { name: 'Применить', exact: true }).click();
+  // опасные шаги спрашивают отдельно, а здесь их может и не быть
+  const done = planWindow(page).getByText('Применено успешно');
+  await expect(confirm(page).or(done)).toBeVisible();
+  if (await confirm(page).isVisible()) await confirm(page).click();
+  await expect(done).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(card(page, 'dummy-web')).not.toContainText('ещё не применено');
+
+  await button(page, 'Убрать сервис «dummy-web»').click();
+  const question = page.getByRole('dialog');
+  await expect(question).toContainText('Домен dummy.example.com');
+  await expect(question).toContainText('«Веб-сервер nginx»: других сайтов на сервере нет');
+  await expect(question).toContainText('данные на диске сервера останутся');
+  await question.getByRole('button', { name: 'Убрать сервис' }).click();
+  await expect(page.getByRole('heading', { name: 'Что поставить на этот сервер' })).toBeVisible();
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(card(page, 'dummy-web')).toBeVisible();
+});
+
+test('Komodo не отвечает: страница сервера открывается из черновика, состояние неизвестно, домен правится', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/servers', (route) => route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }));
+  await page.goto('/servers/main');
+  await expect(page.getByRole('navigation', { name: 'Серверы', exact: true }).getByRole('link', { name: /^main/ })).toContainText('неизвестно');
+  await expect(page.getByText('Komodo не ответил')).toBeVisible();
+  const domain = card(page, 'test-panel').getByLabel('Домен');
+  await domain.fill('new-panel.example.com');
+  await expect(bar(page)).toBeVisible();
+  await expect(domain).toHaveValue('new-panel.example.com');
+});
+
+test('пароль сервиса: после «Скрыть» его нет на странице, фокус остаётся на кнопке', async ({ page }) => {
+  await login(page);
+  // у фикстур нет сервисов с входом
+  await page.route('**/api/modules', async (route) => {
+    const list = (await (await route.fetch()).json()) as { id: string; roles: { has_login: boolean }[] }[];
+    list.find((m) => m.id === 'test-panel')!.roles[0].has_login = true;
+    await route.fulfill({ json: list });
+  });
+  let broken = true;
+  await page.route('**/api/servers/main/login/test-panel', (route) => {
+    if (route.request().method() === 'POST') return route.fulfill({ json: { username: 'orbit-admin', password: 'example-password' } });
+    return broken ? route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }) : route.fulfill({ json: { username: 'orbit-admin' } });
+  });
+  await page.goto('/servers/main');
+  const panel = card(page, 'test-panel');
+  await expect(panel.getByRole('alert')).toContainText('Komodo не ответил');
+  broken = false;
+  await panel.getByRole('button', { name: 'Повторить' }).click();
+  await panel.getByRole('button', { name: 'Показать' }).click();
+  await expect(panel).toContainText('example-password');
+  await expect(panel.getByRole('button', { name: 'Скрыть' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(panel).not.toContainText('example-password');
+  await expect(panel.getByRole('button', { name: 'Показать' })).toBeFocused();
 });

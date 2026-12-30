@@ -39,7 +39,9 @@ export interface ModuleInfo { id: string; title: string; version: string; roles:
 
 /** Ошибки поля: точное совпадение path; deep = и вложенные (servers[0] включает servers[0].roles[1]). */
 export function issuesAt(issues: Issue[], path: string, deep = false): Issue[] {
-  return issues.filter((i) => i.path === path || (deep && (i.path.startsWith(`${path}.`) || i.path.startsWith(`${path}[`))));
+  const at = issues.filter((i) => i.path === path || (deep && (i.path.startsWith(`${path}.`) || i.path.startsWith(`${path}[`))));
+  // «Нужен IP-адрес сервера» приходит от каждого сервера, которому он нужен
+  return at.filter((i, n) => at.findIndex((x) => x.path === i.path && x.message === i.message) === n);
 }
 
 /** Роли, которые можно назначить вручную: без повторов (monitoring есть и в ядре, ingress у двух модулей) и без тех, что ядро ставит само (placement). */
@@ -916,9 +918,31 @@ export function changeSummary(applied: Topology | null, t: Topology, modules: Mo
   return out.length ? out : [c.other];
 }
 
-/** Экран, где сейчас правят поле из ответа проверки. shortcut: по экрану на раздел, до карты полей (fieldHome) в задаче 11. */
-export function fieldHref(path: string): string {
+/** Роль, в карточке которой показаны общие параметры модуля: первая размещённая по порядку манифеста. У веб-сервера и мониторинга они на своих экранах. */
+export const configRole = (t: Topology, m: ModuleInfo): string | undefined =>
+  m.roles.some((r) => r.name === 'ingress' || r.name === 'monitoring') ? undefined : m.roles.find((r) => t.servers.some((s) => s.roles.includes(r.name)))?.name;
+
+/** Страница сервера и часть на ней: address, sites или service-<роль>. */
+export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
+
+/** Где сейчас правят поле из ответа проверки. shortcut: по экрану на раздел, до карты полей (fieldHome) в задаче 11. */
+export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): string {
+  const [section, key = ''] = [/^\w*/.exec(path)![0], /^\w+\.([^.[]+)/.exec(path)?.[1]];
+  const card = (s: TServer, role: string) => serverHref(s.id, role === 'ingress' ? 'sites' : `service-${role}`);
+  if (section === 'servers') {
+    const [, n, rest] = /^servers\[(\d+)\]\.?(.*)$/.exec(path) ?? [];
+    const s = t.servers[Number(n)];
+    if (!s) return '/topology';
+    const role = s.roles[Number(/^roles\[(\d+)\]/.exec(rest)?.[1] ?? -1)] ?? /^role_config\.([^.[]+)/.exec(rest)?.[1];
+    return role ? card(s, role) : serverHref(s.id, rest === 'address' ? 'address' : rest === 'ingress' ? 'sites' : undefined);
+  }
+  if (section === 'domains' || section === 'modules') {
+    const m = modules.find((x) => x.id === key);
+    const role = section === 'modules' ? m && configRole(t, m) : ['controller', 'komodo'].includes(key) ? 'controller' : modules.flatMap((x) => x.roles).find((r) => domainKeysOf(ownerOf(modules, r.name), r.name).includes(key))?.name;
+    const s = t.servers.find((x) => role && x.roles.includes(role));
+    return s ? card(s, role!) : section === 'modules' ? '/modules' : '/topology';
+  }
   if (path.startsWith('firewall.per_server')) return '/firewall';
-  const home: Record<string, string> = { modules: '/modules', links: '/cascades', backups: '/backups', maintenance: '/updates', monitoring: '/settings#monitoring', notifications: '/settings#deadman' };
-  return home[/^\w*/.exec(path)![0]] ?? '/topology';
+  const home: Record<string, string> = { links: '/cascades', backups: '/backups', maintenance: '/updates', monitoring: '/settings#monitoring', notifications: '/settings#deadman' };
+  return home[section] ?? '/topology';
 }
