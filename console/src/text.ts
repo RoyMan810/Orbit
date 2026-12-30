@@ -488,7 +488,7 @@ export const text = {
   },
   overviewWarn: {
     toBackups: 'К бэкапам', toSettings: 'К настройкам',
-    toUpdates: 'К обновлениям', updatesAvail: (n: number) => `Есть обновления: ${n}`,
+    toCascades: 'К каскадам', toUpdates: 'К обновлениям', updatesAvail: (n: number) => `Есть обновления: ${n}`,
     needsDecision: 'Обновление ждёт решения: откатить и восстановить копию или отметить решённым вручную',
   },
   proc: {

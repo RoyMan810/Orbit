@@ -70,6 +70,14 @@ describe('разбор statuses', () => {
     expect(probeMessage({ key: 'k', results: [{ success: false, errors: ['timeout'], conditionResults: [{ condition: '[STATUS] == 200', success: false }, { condition: 'x', success: true }] }] })).toBe('timeout; условие не выполнено: [STATUS] == 200');
     expect(probeMessage({ key: 'k', results: res(true, 1) })).toBe('');
   });
+  it('сбой пробы: вместо условия её собственный текст, целиком; без текста остаётся условие', () => {
+    const status = { condition: '[BODY].l1.c2.status (fail) == any(ok, skipped)', success: false };
+    const msg = (text: string, success = false) => probeMessage({ key: 'k', results: [{ success, conditionResults: [{ condition: '[STATUS] (200) == 200', success: true }, status, { condition: `[BODY].l1.c2.message${text} != -`, success: true }] }] });
+    const reason = `vless: тайм-аут 15 с. ${'Адрес точки частный. '.repeat(20)}Добавьте правило {"ip":["10.10.0.22/32"]} (ключ finalRules).`;
+    expect(msg(` (${reason})`)).toBe(reason);
+    expect(msg(` (${reason})`, true)).toBe('');
+    expect(msg(' (INVALID)')).toBe(`условие не выполнено: ${status.condition}`);
+  });
 });
 
 describe('цикл мониторинга', () => {

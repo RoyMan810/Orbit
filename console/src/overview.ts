@@ -17,6 +17,10 @@ export const draftDiffers = (draft: Topology, applied: Topology | null): boolean
 export interface KServer { id: string; name: string; status: 'online' | 'offline' | 'disabled' | 'unknown' }
 export interface Check { id: string; object: string; title: string; state: 'ok' | 'fail' | 'unknown'; observation_warning: boolean; signals: { point: string; state: string }[] }
 
+/** Почему проверка связи не прошла: тексты точек с отказом без повторов. У остальных проверок текста нет. */
+export const failReasons = (links: LinkSummary[] | undefined, checkId: string): string =>
+  [...new Set((links ?? []).flatMap((l) => l.checks).find((k) => k.check_id === checkId)?.points.filter((p) => p.state === 'fail' && p.message).map((p) => p.message))].join(' ');
+
 /** Названия не загрузились: остаются технические имена. */
 const plain: RoleTitle = (role) => role;
 

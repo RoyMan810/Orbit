@@ -55,10 +55,15 @@ export async function fetchStatuses(client: Pick<KomodoClient, 'executeTerminal'
   return st;
 }
 
-/** Текст неудачи последнего результата: errors или невыполненные условия; пусто, если результат удачный или его нет. */
+/** Подставленный Gatus текст пробы: `[BODY].x.c2.message (текст) != -`. (INVALID): текста в ответе нет. */
+const PROBE_TEXT = /^\[BODY\]\.\S+\.message \((?!INVALID\) != )(.+)\) != -$/s;
+
+/** Текст неудачи последнего результата: слова самой пробы, иначе errors и невыполненные условия; пусто, если результат удачный или его нет. */
 export function probeMessage(s: GatusEndpointStatus | undefined): string {
   const r = s?.results?.at(-1);
   if (!r || r.success) return '';
+  const own = (r.conditionResults ?? []).map((c) => PROBE_TEXT.exec(c.condition)?.[1]).find(Boolean);
+  if (own) return own.slice(0, 1000);
   const parts = [...(r.errors ?? []), ...(r.conditionResults ?? []).filter((c) => !c.success).map((c) => `условие не выполнено: ${c.condition}`)];
   return parts.join('; ').slice(0, 300);
 }
