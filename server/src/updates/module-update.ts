@@ -363,8 +363,8 @@ async function execute(d: UpdateDeps, p: Awaited<ReturnType<typeof planUpdate>>,
         error = r.detail;
         break stop;
       }
-      // контейнер принятой установки не тронут, файлы возвращены: откатывать нечего
-      if (adopted && r.deployed === false) {
+      // контейнер не тронут, файлы возвращены: откатывать и восстанавливать нечего
+      if (r.deployed === false) {
         push({ state: 'failed', detail: r.detail });
         error = `${st.stack}: ${r.detail}`;
         break stop;
@@ -540,28 +540,32 @@ async function deployStack(d: UpdateDeps, module: string, st: UpdatePlan['stacks
     if (force && at >= 0) mine[at] = { ...mine[at], data: { ...mine[at].data, force: true } };
     else if (force) {
       const wire = mine.findIndex((s) => s.kind === 'reload' || s.kind === 'hook');
-      const step: Step = { id: `${st.stack}:stack.deploy`, server: st.server, stack: st.stack, kind: 'stack.deploy', summary: `Принудительно запустить стек ${st.stack} с прежним образом`, restarts: [], dangerous: false, data: { force: true } };
+      const step: Step = { id: deployId, server: st.server, stack: st.stack, kind: 'stack.deploy', summary: `Принудительно запустить стек ${st.stack} с прежним образом`, restarts: [], dangerous: false, data: { force: true } };
       mine.splice(wire < 0 ? mine.length : wire, 0, step);
     }
     return { ...plan, steps: [...hookStep('upgrade_pre'), ...mine] };
   };
   const hookStep = (hook: 'upgrade_pre' | 'upgrade_post'): Step[] =>
     manifest.hooks?.[hook] ? [{ id: `${st.stack}:hook:${hook}`, server: st.server, stack: st.stack, kind: 'hook', summary: `Хук ${hook} роли ${st.role}`, restarts: [], dangerous: false, data: { hook, module, role: st.role } }] : [];
+  const deployId = `${st.stack}:stack.deploy`;
+  let started = false; // деплой начат: контейнер мог запуститься с новой версией
   const run = async (plan: Plan, replan: () => Promise<Plan>) => {
     if (!plan.steps.length) return 'succeeded' as const;
     const t = appliedTopology(d.db)!;
     const procedure = startProcedure(d.db, 'update.deploy', author, { stack: st.stack, parent });
     // топологию обновление не меняет: applied не пишется, иначе снимок t затрёт применение, закончившееся раньше
-    return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, recordApplied: false, emit: () => {}, hookOptions: d.hook, poll: d.poll, ...(d.background ? { roleSecretsDir: d.config.secretsDir } : {}) });
+    return runApply({ db: d.db, client: d.client, registry: d.registry, topology: t, applied: t, plan, replan, author, procedure, recordApplied: false, emit: (e) => { started ||= e.type === 'step' && e.id === deployId; }, hookOptions: d.hook, poll: d.poll, ...(d.background ? { roleSecretsDir: d.config.secretsDir } : {}) });
   };
   let plan: Plan;
   try {
     plan = await stackPlan();
   } catch (e) {
-    return { state: 'failed', detail: `план выкатки не построен (ничего не изменено): ${msg(e)}` };
+    return { state: 'failed', deployed: false, detail: `план выкатки не построен (ничего не изменено): ${msg(e)}` };
   }
   const r = await run(plan, stackPlan).catch(() => 'unknown' as const);
-  if (r !== 'succeeded') return { state: r === 'unknown' ? 'unknown' : 'failed', detail: lastError(d.db, st.stack) };
+  // деплой был в плане, но до него не дошло: контейнер прежний. Плана без деплоя это не касается: новая версия уже могла работать
+  const untouched = !started && plan.steps.some((s) => s.id === deployId);
+  if (r !== 'succeeded') return { state: r === 'unknown' ? 'unknown' : 'failed', ...(untouched ? { deployed: false } : {}), detail: lastError(d.db, st.stack) };
   try {
     const project = manifest.roles[st.role].stack?.project_name;
     const dh = project ? await dockerHealth(d, st.server, project) : { ok: true, detail: '' };
