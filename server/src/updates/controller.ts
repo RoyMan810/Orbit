@@ -714,9 +714,9 @@ export interface ServerOutcome { server: string; state: 'updated' | 'current' | 
 let serversRunning = false;
 export const serversUpdating = () => serversRunning;
 
-/** Официальный скрипт установки periphery нужной версии (не проверено). */
+/** Официальный скрипт установки periphery нужной версии (не проверено). Не конвейер: иначе сбой curl даёт код 0, и ошибка видна лишь по таймауту. */
 export const peripheryCommand = (tag: string) =>
-  `S=; [ "$(id -u)" = 0 ] || S=sudo; curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py | $S python3 - --version v${tag}`;
+  `S=; [ "$(id -u)" = 0 ] || S=sudo; P=$(curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py) && [ -n "$P" ] && printf '%s\\n' "$P" | $S python3 - --version v${tag}`;
 
 /**
  * Серверы по одному: скрипт `setup-periphery.py --version` через терминал Komodo. Скрипт перезапускает periphery, терминал при этом закрывается:

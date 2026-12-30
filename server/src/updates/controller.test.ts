@@ -9,7 +9,7 @@ import { openDb, type Db } from '../db/index.ts';
 import { loadModules } from '../modules/registry.ts';
 import { getSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
-import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
+import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, peripheryCommand, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
 import { loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { applyLock } from '../apply/apply.ts';
 import { startUpdate } from './module-update.ts';
@@ -350,6 +350,16 @@ describe('periphery серверов', () => {
     const { id, done } = await updateServers(deps(), 'admin');
     expect((await done).map((o) => o.state)).toEqual(['unknown', 'failed', 'skipped']);
     expect(proc(id).status).toBe('unknown');
+  });
+  it.skipIf(spawnSync('bash', ['-c', 'true']).status !== 0).each([
+    ['curl не достучался', 'exit 6', false],
+    ['curl ответил пусто с кодом 0', 'exit 0', false],
+    ['скрипт получен', 'echo script', true],
+  ])('команда агента, %s: код выхода это показывает', (_n, curl, ok) => {
+    const stubs = [`curl() { ${curl}; }`, 'id() { echo 1000; }', 'sudo() { echo sudo; "$@"; }', 'python3() { cat; echo "args $*"; }'].join('; ');
+    const r = spawnSync('bash', ['-c', `${stubs}; ${peripheryCommand('2.4.0')}`], { encoding: 'utf8' });
+    expect(r.status === 0).toBe(ok);
+    expect(r.stdout).toBe(ok ? 'sudo\nscript\nargs - --version v2.4.0\n' : '');
   });
   it('во время обновления контроллера серверы и модули не обновляются', async () => {
     const d = deps();
