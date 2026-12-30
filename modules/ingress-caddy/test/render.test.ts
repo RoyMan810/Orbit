@@ -95,7 +95,7 @@ describe('ingress-caddy', () => {
     const t = t1();
     t.firewall.admin_allow_from = ['203.0.113.7'];
     const b = block(caddyfile(t), 'orbit.example.com');
-    expect(b).toMatch(/path \/ws\/periphery\n\s+expression `\{http\.request\.uri\.path\} == "\/ws\/periphery"`\n\s+\}\n\s+handle @port0 \{\n\s+reverse_proxy http:\/\/127\.0\.0\.1:9120 \{/);
+    expect(b).toMatch(/path \/ws\/periphery\n\s+expression `\{http\.request\.uri\.path\} == "\/ws\/periphery"`\n\s+\}\n\s+handle @port0 \{\n\s+rewrite \* \/ws\/periphery\n\s+reverse_proxy http:\/\/127\.0\.0\.1:9120 \{/);
     expect(b.match(/127\.0\.0\.1:9120/g)).toHaveLength(1);
     expect(b.indexOf('@port0')).toBeLessThan(b.indexOf('@denied'));
   });

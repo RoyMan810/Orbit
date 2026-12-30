@@ -115,6 +115,7 @@ orbit.example.com {
         expression `{http.request.uri.path} == "/ws/periphery"`
     }
     handle @port0 {
+        rewrite * /ws/periphery
         reverse_proxy http://127.0.0.1:9120 {
             header_up X-Real-IP {remote_host}
             header_up X-Forwarded-Host {host}

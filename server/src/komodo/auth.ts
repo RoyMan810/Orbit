@@ -1,5 +1,5 @@
 // Вход в Komodo в два шага. Клиент cookie не хранит: её держит серверная сессия Orbit не дольше 180 с.
-// baseUrl должен быть https://KOMODO_HOST: cookie входа с Secure и Domain=KOMODO_HOST на http://localhost не сохраняется.
+// baseUrl: https://KOMODO_HOST или http:// только на loopback (assertHttps).
 import { KomodoError, assertHttps, authHeaders, komodoFetch } from './client.ts';
 
 export type LoginResult =

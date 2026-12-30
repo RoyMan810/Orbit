@@ -68,6 +68,8 @@ respond 403
         expression `{http.request.uri.path} == "{{path}}"`
     }
     handle @port{{@index}} {
+        {{!-- матчер видит раскодированный путь, а дальше ушёл бы сырой (/ws%2Fperiphery): Komodo отдал бы на него свой интерфейс --}}
+        rewrite * {{path}}
         {{> proxy ws=true}}
     }
 {{/each}}
