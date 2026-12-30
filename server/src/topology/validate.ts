@@ -61,10 +61,13 @@ function schemaIssues(t: unknown): Issue[] {
   });
 }
 
-/** Чистая проверка топологии по объявлениям модулей (R1-R7). Без БД и сети. */
 const SYSTEM_DIR = /^\/(?:(?:bin|boot|dev|etc|home|lib\w*|media|mnt|opt|proc|root|run|sbin|srv|sys|tmp|usr|var)\/)?$/;
 
-export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[] {
+/**
+ * Чистая проверка топологии по объявлениям модулей (R1-R7). Без БД и сети.
+ * komodoDomain: отдельный домен Komodo этой установки; агенты подключены к нему, поэтому убрать его из топологии нельзя.
+ */
+export function validateTopology(t: Topology, registry: ModuleRegistry, komodoDomain?: string): Issue[] {
   const shape = schemaIssues(t);
   if (shape.length) return shape; // дальше доверять структуре нельзя
 
@@ -344,6 +347,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   for (const p of placed) {
     for (const e of asList<ExposeSpec>(p.role.expose)) {
       if (!e.domain_key || Object.hasOwn(t.domains, e.domain_key) || reported.has(e.domain_key)) continue;
+      if (e.domain_optional && !komodoDomain) continue;
       // принятая служба webhook могла и не публиковаться (бот в режиме polling): домен не требуется, проверки по нему нет
       if (e.kind === 'webhook' && isAdopted(t.servers[p.si], p.name)) continue;
       reported.add(e.domain_key);

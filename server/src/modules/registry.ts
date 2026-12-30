@@ -22,6 +22,8 @@ export interface ExposeSpec {
   port: ExposePort;
   kind: 'http' | 'webhook' | 'ws';
   domain_key?: string;
+  /** Только роли ядра: без домена сайта просто нет (домен Komodo: агентам хватает домена Orbit). */
+  domain_optional?: boolean;
   /** Маршруты по путям на домене роли; role: другая роль того же модуля с expose. */
   routes?: { path: string; role: string; strip_prefix?: boolean }[];
   /** Пути без allow/deny (например, приёмники /hooks/); в журнале доступа остаток пути после префикса маскируется. */

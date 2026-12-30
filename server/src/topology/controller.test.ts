@@ -11,13 +11,13 @@ import { loadModules } from '../modules/registry.ts';
 import { renderTopology } from '../render/render.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { buildPlan, fetchKomodoState } from '../plan/plan.ts';
-import { controllerTopology, ensureControllerDraft, type ControllerOptions } from './controller.ts';
+import { controllerOptions, controllerTopology, ensureControllerDraft, type ControllerOptions } from './controller.ts';
 import { validateTopology } from './validate.ts';
 import { komodoStub, loginCookie } from '../../test/auth.ts';
 
 const modulesDir = resolve(import.meta.dirname, '../../../modules');
 const registry = loadModules(modulesDir);
-const opts: ControllerOptions = { serverName: 'orbit-ctl', orbitDomain: 'orbit.lab.internal', komodoDomain: 'komodo.lab.internal', certMode: 'acme_http01', acmeEmail: 'a@example.com', acmeServer: 'letsencrypt_test' };
+const opts = { serverName: 'orbit-ctl', orbitDomain: 'orbit.lab.internal', komodoDomain: 'komodo.lab.internal', certMode: 'acme_http01', acmeEmail: 'a@example.com', acmeServer: 'letsencrypt_test' } satisfies ControllerOptions;
 
 describe('топология контроллера', () => {
 
@@ -28,6 +28,26 @@ describe('топология контроллера', () => {
     const sites = renderTopology(t, registry).servers['orbit-ctl'].stacks[0].files.find((f) => f.path === 'conf/conf.d/sites.conf')!.contents;
     expect(sites).toContain('allow 203.0.113.5;');
     expect(sites).toContain('allow 10.0.0.0/8;');
+  });
+
+  it('один домен: ключа komodo нет, проверка проходит, агенты идут через сайт Orbit; со вторым доменом он остаётся', () => {
+    const t = controllerTopology({ ...opts, komodoDomain: undefined });
+    expect(t.domains).toEqual({ controller: 'orbit.lab.internal' });
+    expect(controllerTopology(opts).domains.komodo).toBe('komodo.lab.internal');
+    expect(validateTopology(t, registry).filter((i) => i.severity === 'error')).toEqual([]);
+    const sites = renderTopology(t, registry).servers['orbit-ctl'].stacks[0].files.find((f) => f.path === 'conf/conf.d/sites.conf')!.contents;
+    expect(sites).toContain('proxy_pass http://127.0.0.1:9120/ws/periphery;');
+    expect(sites.match(/127\.0\.0\.1:9120/g)).toHaveLength(1);
+    expect(sites.match(/^\s+server_name [^_]/gm)).toHaveLength(1);
+  });
+
+  it('CLI без --komodo-domain пишет те же файлы, что рендер Orbit', () => {
+    const out = mkdtempSync(join(tmpdir(), 'orbit-cli-one-'));
+    const one = { ...opts, komodoDomain: undefined, acmeEmail: undefined, certMode: 'custom' as const };
+    renderControllerIngress(['--out', out, '--orbit-domain', opts.orbitDomain, '--cert-mode', 'custom', '--server-name', 'orbit-ctl'], modulesDir);
+    renderControllerGatus(['--out', join(out, 'gatus'), '--orbit-domain', opts.orbitDomain, '--server-name', 'orbit-ctl'], { ORBIT_HOOK_GATUS: 'x'.repeat(20) }, modulesDir);
+    const ingress = renderTopology(controllerTopology(one), registry).servers['orbit-ctl'].stacks.find((s) => s.role === 'ingress')!;
+    for (const f of ingress.files) expect(readFileSync(join(out, f.path), 'utf8')).toBe(f.contents);
   });
 
   it('ipv6: false: CLI --no-ipv6 и топология дают один sites.conf без [::]', () => {
@@ -110,6 +130,26 @@ describe('черновик контроллера', () => {
     const db2 = openDb(':memory:');
     db2.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', '{}', 'a', 'x')").run();
     expect(ensureControllerDraft(db2, opts)).toBe(false);
+  });
+
+  it('controllerOptions: домен Komodo только если он отличается от домена Orbit', () => {
+    expect(controllerOptions(loadConfig(env))?.komodoDomain).toBe('komodo.lab.internal');
+    expect(controllerOptions(loadConfig({ ...env, KOMODO_URL: 'http://127.0.0.1:9120', KOMODO_PUBLIC_URL: 'https://orbit.lab.internal' }))?.komodoDomain).toBeUndefined();
+  });
+
+  it('стереть домен Komodo нельзя, если агенты подключены к нему; с одним доменом он не нужен', async () => {
+    const put = async (e: Record<string, string>) => {
+      const app = await buildApp({ ...loadConfig(e), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir }, openDb(':memory:'), komodoStub() as never, () => ({}) as never);
+      const cookie = await loginCookie(app, 'admin', { origin: 'https://orbit.lab.internal' });
+      const headers = { cookie, origin: 'https://orbit.lab.internal' };
+      const payload = controllerTopology({ ...opts, certMode: 'custom', komodoDomain: undefined });
+      const saved = await app.inject({ method: 'PUT', url: '/api/draft', headers, payload });
+      const checked = await app.inject({ method: 'POST', url: '/api/draft/validate', headers, payload });
+      await app.close();
+      return { code: saved.statusCode, issues: checked.json().issues as unknown[] };
+    };
+    expect(await put(env)).toMatchObject({ code: 422, issues: [{ rule: 'R6', severity: 'error', path: 'domains.komodo' }] });
+    expect(await put({ ...env, KOMODO_URL: 'http://127.0.0.1:9120', KOMODO_PUBLIC_URL: 'https://orbit.lab.internal' })).toEqual({ code: 200, issues: [] });
   });
 
   it('GET /api/draft при первом обращении отдаёт топологию контроллера без адресов администратора', async () => {

@@ -32,6 +32,8 @@ interface Run {
 export interface PlanOptions {
   /** Каталог секретов контроллера (файлы секретов ролей для фоновых проверок). */
   secretsDir?: string;
+  /** Отдельный домен Komodo этой установки (см. validateTopology). */
+  komodoDomain?: string;
   hook?: RunOptions;
   poll?: { intervalMs?: number; timeoutMs?: number };
 }
@@ -69,7 +71,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
   /** Ошибка плана для ответа, либо план. */
   async function computePlan(jwt: string) {
     const topology = readTopology('topology') ?? emptyTopology();
-    const issues = validateTopology(topology, registry);
+    const issues = validateTopology(topology, registry, opts.komodoDomain);
     if (issues.some((i) => i.severity === 'error')) return { fail: { code: 409, body: { error: 'draft_invalid', issues } } };
     const applied = readTopology('applied');
     const client = makeClient(jwt);

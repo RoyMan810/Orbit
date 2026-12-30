@@ -4,7 +4,7 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { KomodoError } from '../komodo/client.ts';
 import type { ClientFactory } from '../servers.ts';
-import { controllerOptions, ensureControllerDraft } from './controller.ts';
+import { controllerOptions, ensureControllerDraft, separateKomodoDomain } from './controller.ts';
 import { emptyTopology, parseStoredTopology, storedTopology, writeDraft, type Topology } from './types.ts';
 import { effectiveVersions, type RevisionVersions } from '../updates/pins.ts';
 import { buildCandidate } from './candidate.ts';
@@ -15,13 +15,14 @@ import { validateTopology } from './validate.ts';
 const DRAFT_ID = 'topology' as const;
 
 export function registerTopology(app: FastifyInstance, config: Config, db: Db, registry: ModuleRegistry, makeClient: ClientFactory) {
+  const check = (t: Topology) => validateTopology(t, registry, separateKomodoDomain(config));
 
   app.get('/api/draft', async () => {
     // ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями
     ensureControllerDraft(db, controllerOptions(config));
     const topology = storedTopology(db, DRAFT_ID) ?? emptyTopology();
     // applied отсюда, а не из /api/adoption: Обзор показывает применённое и тогда, когда Komodo не отвечает
-    return { topology, issues: validateTopology(topology, registry), applied: storedTopology(db, 'applied') ?? null };
+    return { topology, issues: check(topology), applied: storedTopology(db, 'applied') ?? null };
   });
 
   // ошибки отклоняются при сохранении; ревизия появится при применении
@@ -31,7 +32,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
     const prev = storedTopology(db, DRAFT_ID);
     const { merged, writes, errors } = collectSecretWrites(request.body as Topology, prev, registry);
     if (errors.length) return reply.code(400).send({ error: 'secret_invalid', message: errors.join(' ') });
-    const issues = validateTopology(merged, registry);
+    const issues = check(merged);
     if (issues.some((i) => i.severity === 'error')) return reply.code(422).send({ issues });
     const done: SecretWrite[] = [];
     const failed: SecretWrite[] = [];
@@ -59,7 +60,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
     return { topology, issues };
   });
 
-  app.post('/api/draft/validate', async (request) => ({ issues: validateTopology(request.body as Topology, registry) }));
+  app.post('/api/draft/validate', async (request) => ({ issues: check(request.body as Topology) }));
 
   // откат: только расчёт, черновик меняет PUT /api/draft
   app.post<{ Params: { id: string } }>('/api/revisions/:id/candidate', async (request, reply) => {

@@ -252,7 +252,7 @@ export function manageRefusal(a: AdoptedEntry, found: DiscoveredProject | undefi
 export function domainKeys(t: Topology, modules: ModuleInfo[]): string[] {
   const keys = new Set(Object.keys(t.domains));
   const placed = new Set(t.servers.flatMap((s) => s.roles));
-  if (placed.has('controller')) ['controller', 'komodo'].forEach((k) => keys.add(k)); // встроенная роль ядра
+  if (placed.has('controller')) keys.add('controller'); // встроенная роль ядра; домен komodo необязателен
   for (const m of modules)
     for (const r of m.roles) {
       if (!placed.has(r.name)) continue;
