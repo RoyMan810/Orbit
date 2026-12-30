@@ -96,6 +96,7 @@ export async function extractArchive(file: string, privateKey: string, out: stri
     // опечатка (не сошлась контрольная сумма): текст ошибки библиотеки содержит сам ключ, наружу его не отдаём
     throw new RestoreRefusal('bad_key', 'В ключе опечатка: контрольная сумма не сошлась. Скопируйте ключ целиком ещё раз.');
   }
+  if (!existsSync(file)) throw new RestoreRefusal('file_missing', 'Файла копии на контроллере больше нет: загрузите его заново.');
   await mkdir(out, { recursive: true, mode: 0o700 });
   await chmod(out, 0o700);
   let plain: WebStream<Uint8Array>;

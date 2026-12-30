@@ -112,6 +112,9 @@ describe('проверка архива контроллера', () => {
     expect(e).toMatchObject({ code: 'bad_key' });
     expect((e as Error).message).not.toContain(typo);
   });
+  it('файла копии нет: file_missing, а не неверный ключ', async () => {
+    expect(await refusalOf(extractArchive(join(dir, 'gone'), await generateX25519Identity(), join(dir, 'o')))).toBe('file_missing');
+  });
   it('распакованные данные: каталог 700', async () => {
     await inspect();
     if (process.platform !== 'win32') expect(statSync(join(dir, 'out')).mode & 0o777).toBe(0o700);
