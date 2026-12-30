@@ -37,7 +37,7 @@ export function registerLogin(app: FastifyInstance, db: Db, registry: ModuleRegi
     const found = find(request.params);
     if (!found) return notFound(reply);
     const fail = (message: string) => reply.code(502).send({ error: 'no_password', message });
-    const missing = 'Пароля нет в секретах Komodo. Примените план ещё раз.';
+    const missing = 'Сохранённого пароля нет. Войдите с тем паролем, который знаете.';
     let password: string;
     try {
       password = (await clientFor(request.session!.jwt).getVariable(found.variable)).value;
@@ -45,6 +45,8 @@ export function registerLogin(app: FastifyInstance, db: Db, registry: ModuleRegi
       request.log.warn('пароль для входа не получен из Komodo');
       return fail(missingVariable(e) ? missing : 'Komodo не отдал пароль. Повторите; если не поможет, выйдите из Orbit и войдите снова.');
     }
+    // повторное применение пароль не вернёт: совет только войти со своим
+    if (!password) return fail(missing);
     if (isMasked(password)) return fail('Komodo скрыл пароль. Выйдите из Orbit и войдите администратором Komodo.');
     const { name, role } = request.params;
     finishProcedure(db, startProcedure(db, 'login.show', request.session!.username, { server: name, role }), 'succeeded');

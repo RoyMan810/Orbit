@@ -89,8 +89,18 @@ describe('вход в установленную панель', () => {
   });
 
   it.each([
+    ['Variable нет', () => { k.variables.clear(); }],
+    ['значение пустое', () => { k.variables.set('REMNAWAVE_ADMIN_PASSWORD', ''); }],
+  ])('сохранённого пароля нет (%s): честный текст без записи', async (_, breakIt) => {
+    breakIt();
+    const r = await call('POST');
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toEqual({ error: 'no_password', message: 'Сохранённого пароля нет. Войдите с тем паролем, который знаете.' });
+    expect(listJournal(db).procedures).toEqual([]);
+  });
+
+  it.each([
     ['не отвечает', () => { k.api.getVariable.mockRejectedValue(new KomodoError('/read', 500, 'INTERNAL-komodo-body')); }],
-    ['не знает пароля', () => { k.variables.clear(); }],
     ['отдал маску', () => { k.variables.set('REMNAWAVE_ADMIN_PASSWORD', '##############'); }],
   ])('Komodo %s: 502 без его ответа и без записи', async (_, breakIt) => {
     breakIt();
