@@ -60,7 +60,7 @@ export function Cascades() {
   return (
     <Page title={text.nav.cascades} intro={t.intro}>
       <Process stage="draft" />
-      <IssueList issues={d.issues} />
+      <IssueList issues={d.issues} stale={d.stale} />
       {stateErr && <LoadError onRetry={() => void loadState()}>{t.results}: {stateErr}</LoadError>}
       {top.links.length === 0 && <Empty action={add}>{t.none}</Empty>}
       {top.links.map((l, i) => {

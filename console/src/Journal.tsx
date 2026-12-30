@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Table, VisuallyHidden } from '@mantine/core';
+import { api } from './api.ts';
 import { revisionDiff, when } from './lib.ts';
 import { LinkButton } from './nav.tsx';
 import { Diff } from './Diff.tsx';
@@ -34,9 +35,7 @@ export function Journal() {
 
   const load = useCallback(() => {
     setError(null);
-    fetch('/api/journal')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then(setData, (e: Error) => setError(e.message));
+    api<{ revisions: Revision[]; procedures: Procedure[] }>('/api/journal').then(setData, (e: Error) => setError(e.message));
   }, []);
   useEffect(load, [load]);
 

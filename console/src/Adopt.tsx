@@ -221,7 +221,7 @@ export function Adopt() {
               ))}
             </div>
           )}
-          {d.issues.length > 0 && <IssueList issues={d.issues} />}
+          {d.issues.length > 0 && <IssueList issues={d.issues} stale={d.stale} />}
           <div className={c.pick}>
             <Button variant={now === 5 ? 'filled' : 'default'} leftSection={<Ic name="check" />} disabled={!!busy} onClick={() => void saveAndCheck()}>{t.save}</Button>
             {d.status && <span role={d.status === text.saved ? 'status' : 'alert'}><Status kind={d.status === text.saved ? 'ok' : 'fail'}>{d.status}</Status></span>}
