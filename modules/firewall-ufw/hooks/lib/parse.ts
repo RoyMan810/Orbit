@@ -68,7 +68,7 @@ function parseDocker(s: Record<string, string[]>): FirewallState['docker'] {
     for (const [key, binds] of Object.entries(ports ?? {})) {
       const proto = key.split('/')[1];
       if (proto !== 'tcp' && proto !== 'udp') continue;
-      for (const b of binds ?? []) if (['', '0.0.0.0', '::'].includes(b.HostIp)) published.push({ container: name.replace(/^\//, ''), port: Number(b.HostPort), proto, host_ip: b.HostIp });
+      for (const b of binds ?? []) if (!/^(127\.|::1$)/.test(b.HostIp)) published.push({ container: name.replace(/^\//, ''), port: Number(b.HostPort), proto, host_ip: b.HostIp });
     }
   }
   if (!backendOk && published.length === 0) return null; // docker не установлен или не отвечает
