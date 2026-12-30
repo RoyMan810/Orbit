@@ -21,7 +21,7 @@ import { type Topology, isAdopted } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { changing } from '../busy.ts';
 import { currentOf, effectiveVersions, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
-import { fetchDigest, isOlder, isVerified } from './versions.ts';
+import { fetchDigest, isOlder, isVerified, releaseDigest } from './versions.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
 export const UPDATE_TERMINAL = 'orbit-update';
@@ -134,7 +134,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   else if (!unpin) {
     const tag = req.tag!;
     if (isFloating(tag) && !mod.allow_latest) throw new UpdateRefusal('floating_tag', `Тег ${tag} плавающий: он допустим только при allow_latest модуля.`);
-    let digest = req.digest;
+    let digest = releaseDigest(d.registry, req.module, req.image, tag) ?? req.digest;
     if (!digest) {
       const known = d.db.prepare('SELECT available_digest FROM versions WHERE module = ? AND image = ? AND available_tag = ?').get(req.module, req.image, tag) as { available_digest: string | null } | undefined;
       try {
@@ -243,7 +243,7 @@ async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | und
   if (v.refusal !== undefined) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${v.refusal}.`);
   let digest: string;
   try {
-    digest = v.digest ?? (await fetchDigest(fetch, req.image, v.tag));
+    digest = v.digest ?? releaseDigest(d.registry, req.module, req.image, v.tag) ?? (await fetchDigest(fetch, req.image, v.tag));
   } catch (e) {
     throw new UpdateRefusal('digest_unknown', `Опубликованный образ ${req.image}:${v.tag} не получен: ${msg(e)}`);
   }

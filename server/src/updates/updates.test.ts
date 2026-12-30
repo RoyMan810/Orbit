@@ -203,6 +203,16 @@ describe('планирование и совместимость', () => {
     db.prepare("UPDATE procedures SET details = json_set(details, '$.resolved_manually', json('true')) WHERE id = ?").run(id);
     expect((await planUpdate(deps(), { module: 'test-upd', image: 'ghcr.io/example/core' })).to.tag).toBe('v1.0.0');
   });
+  it('тег из images.lock ставится по digest релиза, даже если реестр отдаёт другой', async () => {
+    setPin(db, { module: 'test-upd', role: 'web', image: 'example/web', tag: '0.9.0', digest: D1, verified: true, author: 'a' });
+    const f = (async (url: string) => {
+      if (url.includes('api.github.com')) return new Response(JSON.stringify(url.includes('/releases?') ? [] : { tag_name: '1.0.0' }));
+      return url.includes('/token') ? new Response(JSON.stringify({ token: 'T' })) : new Response('', { headers: { 'docker-content-digest': D2 } });
+    }) as never;
+    await checkVersions({ db, registry, log, fetch: f });
+    expect(db.prepare("SELECT available_digest FROM versions WHERE image = 'example/web'").get()).toEqual({ available_digest: OLD_WEB });
+    expect((await planUpdate(deps(), { module: 'test-upd', image: 'example/web', tag: '1.0.0', digest: D2 })).to.digest).toBe(OLD_WEB);
+  });
   it('плавающий тег только при allow_latest; digest при этом запоминается', async () => {
     const d = deps();
     const req = { module: 'test-upd', image: 'example/web', tag: 'latest', digest: D1, confirm_unverified: true };

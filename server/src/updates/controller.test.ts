@@ -10,10 +10,10 @@ import { loadModules } from '../modules/registry.ts';
 import { getSetting } from '../setup/index.ts';
 import { emptyTopology } from '../topology/types.ts';
 import { ControllerRefusal, finalizeUpgrade, planController, readImages, startControllerUpdate, startUpgradeWatcher, updateServers, uploadOrbitImage, type ControllerDeps, type UpgradeResult } from './controller.ts';
-import { requireKomodoCliImage } from './controller-compat.ts';
+import { loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { applyLock } from '../apply/apply.ts';
 import { startUpdate } from './module-update.ts';
-import { checkVersions } from './versions.ts';
+import { checkController, checkVersions } from './versions.ts';
 
 const D = (c: string) => `sha256:${c.repeat(64)}`;
 const registry = loadModules(join(import.meta.dirname, '../../../modules'));
@@ -74,6 +74,12 @@ describe('план', () => {
   });
   it('2.3.4 -> 2.4.0: проверенный переход на новую minor, дамп снимает km прежней версии', async () => {
     expect((await planController(deps(), { komodo_tag: '2.4.0' })).komodo).toMatchObject({ from: '2.3.4', verified: true, km_image: requireKomodoCliImage('2.3.4') });
+  });
+  it('проверенная версия Komodo: digest из compat.yaml, а не из реестра', async () => {
+    const images = loadControllerCompat().verified.find((v) => String(v.komodo) === '2.4.0')!.images!;
+    expect((await planController(deps(), { komodo_tag: '2.4.0' })).komodo!.to).toEqual({ tag: '2.4.0', core: images.core, periphery: images.periphery });
+    await checkController({ db, registry: undefined as never, log: { warn: vi.fn() } }, '2.3.4', (async () => new Response(null, { status: 500 })) as never);
+    expect(db.prepare("SELECT available_digest FROM versions WHERE module = 'controller'").get()).toEqual({ available_digest: images.core });
   });
   it('непроверенная версия с флагом: digest обоих образов в плане, шаги опасные, hash стабилен', async () => {
     const p = await planController(deps(), { komodo_tag: 'v2.3.5', confirm_unverified: true });

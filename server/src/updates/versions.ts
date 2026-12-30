@@ -10,7 +10,7 @@ import { enqueue } from '../notifier/queue.ts';
 import { knownVersions } from '../adoption/version.ts';
 import { appliedTopology } from '../backup/run.ts';
 import { setSetting } from '../setup/index.ts';
-import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, loadControllerCompat } from './controller-compat.ts';
+import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, komodoDigests, loadControllerCompat } from './controller-compat.ts';
 import { stacksUsing } from './module-update.ts';
 import { currentOf, readLock } from './pins.ts';
 
@@ -165,6 +165,10 @@ export function isVerified(registry: ModuleRegistry, moduleId: string, image: st
   return (doc?.verified ?? []).some((e) => e[key] !== undefined && typeof e[key] !== 'object' && stripV(String(e[key])) === stripV(tag));
 }
 
+/** Digest тега из images.lock: тег в реестре могли перевыпустить, проверенным остаётся то, что вошло в релиз Orbit. */
+export const releaseDigest = (registry: ModuleRegistry, moduleId: string, image: string, tag: string): string | undefined =>
+  readLock(registry, moduleId).find((i) => i.image === image && i.tag === tag)?.digest;
+
 /** Модули применённой топологии (включённые) с объявленными источниками. */
 export function updatableModules(db: Db, registry: ModuleRegistry): string[] {
   const t = appliedTopology(db);
@@ -208,7 +212,7 @@ export async function checkVersions(d: VersionDeps): Promise<CheckSummary> {
         tag = `${src.tag_prefix ?? ''}${stripV(src.release_prefix && rel.startsWith(src.release_prefix) ? rel.slice(src.release_prefix.length) : rel)}`;
         // последним по дате бывает релиз старой ветки: он не обновление; для того же тега digest не запрашиваем
         if (isOlder(tag, cur.tag)) tag = cur.tag;
-        digest = tag === cur.tag ? cur.digest : await fetchDigest(f, src.image, tag);
+        digest = tag === cur.tag ? cur.digest : releaseDigest(d.registry, moduleId, src.image, tag) ?? (await fetchDigest(f, src.image, tag));
       } catch (e) {
         if (e instanceof RateLimitError) sum.rate_limited = true;
         error = e instanceof Error ? e.message : String(e);
@@ -264,7 +268,7 @@ export async function checkController(d: VersionDeps, current: string, f: Fetch 
     const verified = c.verified.map((v) => stripV(String(v.komodo))).filter((v) => isOlder(current, v)).sort(newestFirst)[0];
     tag = verified ?? stripV(await latestControllerRelease(f, c.sources.komodo.github, current));
     if (isOlder(tag, current)) tag = current;
-    digest = tag === current ? '' : await fetchDigest(f, image, tag);
+    digest = tag === current ? '' : komodoDigests(tag, c)?.core ?? (await fetchDigest(f, image, tag));
   } catch (e) {
     error = e instanceof Error ? e.message : String(e);
     tag = digest = null;

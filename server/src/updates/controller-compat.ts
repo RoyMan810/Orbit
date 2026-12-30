@@ -27,6 +27,9 @@ export const isKomodoSameMinor = (tag: string, c = loadControllerCompat()): bool
   return c.verified.some((v) => v.komodo !== undefined && mm(String(v.komodo)) === mm(tag));
 };
 
+/** Digest образов проверенной версии: берутся из релиза Orbit, а не по тегу из реестра. */
+export const komodoDigests = (tag: string, c = loadControllerCompat()) => c.verified.find((v) => v.komodo !== undefined && stripV(String(v.komodo)) === stripV(tag))?.images;
+
 /** Версия Komodo, которую ставит установщик. */
 export const installerKomodoTag = (c = loadControllerCompat()): string => stripV(String(c.installer_komodo));
 

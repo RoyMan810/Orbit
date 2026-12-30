@@ -25,7 +25,7 @@ import type { KomodoClient } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
+import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, komodoDigests, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { changing } from '../busy.ts';
 import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
@@ -507,7 +507,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
     const c = loadControllerCompat().sources.komodo.images;
     let core: string, periphery: string;
     try {
-      [core, periphery] = await Promise.all([fetchDigest(d.fetch ?? fetch, c.core, tag), fetchDigest(d.fetch ?? fetch, c.periphery, tag)]);
+      const release = komodoDigests(tag);
+      [core, periphery] = await Promise.all([release?.core ?? fetchDigest(d.fetch ?? fetch, c.core, tag), release?.periphery ?? fetchDigest(d.fetch ?? fetch, c.periphery, tag)]);
     } catch (e) {
       throw new ControllerRefusal('digest_unknown', `Digest образов Komodo ${tag} не получен: ${msg(e)}`);
     }
