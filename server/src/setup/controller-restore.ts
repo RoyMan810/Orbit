@@ -22,7 +22,7 @@ import { appliedTopology } from '../backup/run.ts';
 import { MAX_TRANSFER_BYTES, receiveFile, transferDir } from '../backup/transfer.ts';
 import { hostCommand } from '../firewall/host.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
-import type { StackApi } from '../komodo/client.ts';
+import { KomodoError, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { msg, shellQuote } from '../util.ts';
 
@@ -96,6 +96,7 @@ export async function extractArchive(file: string, privateKey: string, out: stri
     // опечатка (не сошлась контрольная сумма): текст ошибки библиотеки содержит сам ключ, наружу его не отдаём
     throw new RestoreRefusal('bad_key', 'В ключе опечатка: контрольная сумма не сошлась. Скопируйте ключ целиком ещё раз.');
   }
+  if (!existsSync(file)) throw new RestoreRefusal('file_missing', 'Файла копии на контроллере больше нет: загрузите его заново.');
   await mkdir(out, { recursive: true, mode: 0o700 });
   await chmod(out, 0o700);
   let plain: WebStream<Uint8Array>;
@@ -319,8 +320,11 @@ export async function launchRestore(config: Pick<Config, 'dataDir' | 'controller
     // обрыв потока (fetch: TypeError): скрипт уже остановил Core, через который шёл ответ. result.json running уже лежит,
     // исход решает сверка: юнит работает, пишет итог или исчез (finalizeRestore)
     if (e instanceof TypeError) return;
+    // Komodo отказал: юнит не запускался, иначе running час блокировал бы повтор и кончился бы удалением архива
+    if (e instanceof KomodoError) await writeMarker(config, info.file);
     throw e;
   }
+  if (r.exitCode !== null && r.exitCode !== 0) await writeMarker(config, info.file);
   if (r.exitCode !== 0) throw new RestoreRefusal('launch_failed', r.exitCode === null ? 'Исход запуска неизвестен: проверьте статус восстановления.' : `Не удалось запустить юнит восстановления (код ${r.exitCode}).`);
 }
 

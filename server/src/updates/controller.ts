@@ -25,7 +25,7 @@ import type { KomodoClient } from '../komodo/client.ts';
 import { enqueue } from '../notifier/queue.ts';
 import type { ClientFactory } from '../servers.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
+import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoSameMinor, isKomodoVerified, komodoDigests, loadControllerCompat, requireKomodoCliImage } from './controller-compat.ts';
 import { changing } from '../busy.ts';
 import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
@@ -507,7 +507,8 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
     const c = loadControllerCompat().sources.komodo.images;
     let core: string, periphery: string;
     try {
-      [core, periphery] = await Promise.all([fetchDigest(d.fetch ?? fetch, c.core, tag), fetchDigest(d.fetch ?? fetch, c.periphery, tag)]);
+      const release = komodoDigests(tag);
+      [core, periphery] = await Promise.all([release?.core ?? fetchDigest(d.fetch ?? fetch, c.core, tag), release?.periphery ?? fetchDigest(d.fetch ?? fetch, c.periphery, tag)]);
     } catch (e) {
       throw new ControllerRefusal('digest_unknown', `Digest образов Komodo ${tag} не получен: ${msg(e)}`);
     }
@@ -713,9 +714,9 @@ export interface ServerOutcome { server: string; state: 'updated' | 'current' | 
 let serversRunning = false;
 export const serversUpdating = () => serversRunning;
 
-/** Официальный скрипт установки periphery нужной версии (не проверено). */
+/** Официальный скрипт установки periphery нужной версии (не проверено). Не конвейер: иначе сбой curl даёт код 0, и ошибка видна лишь по таймауту. */
 export const peripheryCommand = (tag: string) =>
-  `S=; [ "$(id -u)" = 0 ] || S=sudo; curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py | $S python3 - --version v${tag}`;
+  `S=; [ "$(id -u)" = 0 ] || S=sudo; P=$(curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v${tag}/scripts/setup-periphery.py) && [ -n "$P" ] && printf '%s\\n' "$P" | $S python3 - --version v${tag}`;
 
 /**
  * Серверы по одному: скрипт `setup-periphery.py --version` через терминал Komodo. Скрипт перезапускает periphery, терминал при этом закрывается:

@@ -21,7 +21,7 @@ import { type Topology, isAdopted } from '../topology/types.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { changing } from '../busy.ts';
 import { currentOf, effectiveVersions, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
-import { fetchDigest, isOlder, isVerified } from './versions.ts';
+import { fetchDigest, isOlder, isVerified, releaseDigest } from './versions.ts';
 import { msg, shellQuote as q } from '../util.ts';
 
 export const UPDATE_TERMINAL = 'orbit-update';
@@ -134,7 +134,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   else if (!unpin) {
     const tag = req.tag!;
     if (isFloating(tag) && !mod.allow_latest) throw new UpdateRefusal('floating_tag', `Тег ${tag} плавающий: он допустим только при allow_latest модуля.`);
-    let digest = req.digest;
+    let digest = releaseDigest(d.registry, req.module, req.image, tag) ?? req.digest;
     if (!digest) {
       const known = d.db.prepare('SELECT available_digest FROM versions WHERE module = ? AND image = ? AND available_tag = ?').get(req.module, req.image, tag) as { available_digest: string | null } | undefined;
       try {
@@ -180,6 +180,10 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
       throw new UpdateRefusal('role_secrets_missing', `Секреты роли ${s.module}.${s.role} (сервер ${s.server}) для обновления в фоне не сохранены (${lack.join(', ')}): примените план от имени администратора, шаг «записать файлы ролей» их сохранит.`);
     }
   }
+  // прежний образ на мигрированной базе не запускают; откат с восстановлением копии идёт мимо плана (rollbackDeploy)
+  if (isOlder(to.tag, cur.tag) && stacks.some((s) => migrates(d, s.module, s.role)) && !returnedByHand(d.db, req.module, req.image, to.digest)) {
+    throw new UpdateRefusal('downgrade', `Понизить ${cur.tag} до ${to.tag} нельзя: роль мигрирует базу данных при старте, прежний образ на ней не запускают. Восстановите данные из копии, снятой до обновления.`);
+  }
   const names = new Set(stacks.map((s) => s.name));
   let plan: Plan;
   try {
@@ -223,6 +227,13 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   return out;
 }
 
+/** «Решено вручную» по последнему обновлению образа: прежний образ и данные администратор уже вернул, снятие закрепления лишь догоняет это. */
+function returnedByHand(db: Db, module: string, image: string, digest: string): boolean {
+  const row = db.prepare("SELECT details FROM procedures WHERE kind = 'module.update' AND json_extract(details, '$.module') = ? AND json_extract(details, '$.image') = ? ORDER BY id DESC LIMIT 1").get(module, image) as { details: string } | undefined;
+  const det = row ? (JSON.parse(row.details) as { resolved_manually?: boolean; from?: { digest: string } }) : null;
+  return !!det?.resolved_manually && det.from?.digest === digest;
+}
+
 /** Версия, которую закрепит запрос stack: та же, что работает; у собранного на сервере образа опубликованный образ этой версии. */
 async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | undefined): Promise<{ tag: string; digest: string }> {
   if (!i) throw new UpdateRefusal('no_stacks', `Принятого стека ${req.stack} с образом ${req.image} в применённой топологии нет.`);
@@ -232,7 +243,7 @@ async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | und
   if (v.refusal !== undefined) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${v.refusal}.`);
   let digest: string;
   try {
-    digest = v.digest ?? (await fetchDigest(fetch, req.image, v.tag));
+    digest = v.digest ?? releaseDigest(d.registry, req.module, req.image, v.tag) ?? (await fetchDigest(fetch, req.image, v.tag));
   } catch (e) {
     throw new UpdateRefusal('digest_unknown', `Опубликованный образ ${req.image}:${v.tag} не получен: ${msg(e)}`);
   }
