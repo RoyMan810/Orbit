@@ -25,6 +25,7 @@ import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import { KomodoError, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { msg, shellQuote } from '../util.ts';
+import { getSetting, setSetting } from './index.ts';
 
 /** Каталог восстановления внутри dataDir Orbit; на хосте это HOST_RESTORE_DIR (dataDir смонтирован на /opt/orbit/orbit/data). */
 export const RESTORE_SUBDIR = 'restore';
@@ -358,9 +359,6 @@ export interface LastRestore {
   warnings?: string[];
   recovery?: RestoreResult['recovery'];
 }
-
-const getSetting = (db: Db, key: string) => (db.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
-const setSetting = (db: Db, key: string, value: string) => db.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(key, value, new Date().toISOString());
 
 /**
  * После перезапуска Orbit (а также по таймеру, пока юнит работает): итог из result.json в журнал и настройку restore.last, затем удаление

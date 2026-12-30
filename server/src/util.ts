@@ -1,6 +1,9 @@
 /** Текст ошибки любого типа. */
 export const msg = (e: unknown) => (e instanceof Error ? (e.name === 'TimeoutError' ? 'нет ответа вовремя' : e.message) : String(e));
 
+/** Версия без ведущей v: v2.4.0 и 2.4.0 это одно и то же. */
+export const stripV = (t: string) => t.replace(/^v/, '');
+
 /** Кавычки для shell: значение остаётся одним словом, что бы в нём ни было. Единственная копия: команды выполняются на серверах от root. */
 export const shellQuote = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
 

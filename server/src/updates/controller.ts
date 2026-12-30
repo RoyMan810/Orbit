@@ -31,7 +31,7 @@ import { DEFAULT_WINDOW_MIN, defaultBackup } from './module-update.ts';
 import { isFloating } from './pins.ts';
 import { compareSemver, fetchDigest, isOlder } from './versions.ts';
 import { keysFingerprint, ORBIT_VERSION, readRelease, signedSums, UnsignedRelease, verifySums, type ReleaseDeps } from './orbit-release.ts';
-import { msg, pullLines, shellQuote as q } from '../util.ts';
+import { msg, pullLines, shellQuote as q, stripV } from '../util.ts';
 
 export const UPGRADE_SUBDIR = 'upgrade';
 export const HOST_UPGRADE_DIR = '/opt/orbit/orbit/data/upgrade';
@@ -69,7 +69,6 @@ const IMAGE_SCRIPT = '/app/server/src/updates/controller-upgrade.sh';
 const RUNNING_PROBE = `C=$(docker ps -q --filter label=com.docker.compose.project=orbit --filter label=com.docker.compose.service=orbit | head -n1); docker inspect -f 'ORBIT_RUNNING={{.Config.Image}} {{.Image}}' "$C"`;
 const SCRIPT = resolve(import.meta.dirname, 'controller-upgrade.sh');
 const STALE_RUNNING_MS = 60 * 60_000;
-const stripV = (t: string) => t.replace(/^v/, '');
 
 export class ControllerRefusal extends Error {
   code: string;
@@ -688,8 +687,7 @@ async function finalizeOnce(db: Db, config: Pick<Config, 'dataDir'>, getVersion:
   setPending(db, null);
   if (p.window_id) db.prepare('DELETE FROM maintenance_windows WHERE id = ?').run(p.window_id);
   const done = steps.some((s) => s.step === 'komodo' && s.ok);
-  if (state === 'ok' && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag);
-  else if (state !== 'ok' && done && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag); // Komodo обновлён, сбой позже (Orbit)
+  if ((state === 'ok' || done) && p.komodo_tag) setSetting(db, 'controller.komodo_tag', p.komodo_tag); // Komodo мог быть обновлён, сбой позже (Orbit)
   db.prepare('UPDATE procedures SET details = json_set(details, \'$.steps\', json(?), \'$.stage\', \'done\') WHERE id = ?').run(JSON.stringify(steps), p.procedure_id);
   finishProcedure(db, p.procedure_id, state === 'ok' ? 'succeeded' : state, error ?? undefined, true);
   addRevision(db, 'controller-upgrade', state === 'ok' ? 'Контроллер обновлён' : 'Обновление контроллера не удалось', { state, error, steps });

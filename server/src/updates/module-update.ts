@@ -22,12 +22,10 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { changing } from '../busy.ts';
 import { currentOf, effectiveVersions, isFloating, readLock, readPins, removePin, setPin, type PinRow } from './pins.ts';
 import { fetchDigest, isOlder, isVerified, releaseDigest } from './versions.ts';
-import { msg, shellQuote as q } from '../util.ts';
+import { msg, plain, shellQuote as q } from '../util.ts';
 
 export const UPDATE_TERMINAL = 'orbit-update';
 export const DEFAULT_WINDOW_MIN = 30;
-// eslint-disable-next-line no-control-regex
-const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
 
 export type BackupOutcome = { ok: true; backupId: number } | { ok: false; error: string };
 export interface UpdateDeps extends BackupDeps {
@@ -534,7 +532,7 @@ async function containerHealth(d: UpdateDeps, server: string, container: string)
     if (i) await (d.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))))(5000);
     const r = await d.client.executeTerminal(server, `docker inspect -f 'health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' ${q(container)}`, UPDATE_TERMINAL, 60_000);
     if (r.exitCode === null) throw new Error(`healthcheck контейнера ${container}: код выхода не получен`);
-    state = r.lines.map((l) => /health=(\w+)/.exec(l.replace(ANSI, ''))?.[1]).find(Boolean) ?? 'не прочитан';
+    state = r.lines.map((l) => /health=(\w+)/.exec(plain(l))?.[1]).find(Boolean) ?? 'не прочитан';
   }
   return state;
 }
@@ -598,7 +596,7 @@ export async function dockerHealth(d: Pick<UpdateDeps, 'healthWatchMs' | 'sleep'
   const snap = async () => {
     const r = await d.client.executeTerminal(server, cmd, d.terminal ?? UPDATE_TERMINAL, 2 * 60_000);
     if (r.exitCode === null) throw new Error(`проверка Docker на ${server}: код выхода не получен`);
-    const items = r.lines.map((l) => l.replace(ANSI, '').trim()).flatMap((l) => {
+    const items = r.lines.map(plain).flatMap((l) => {
       const m = /^\/?([\w.-]+) (\w+) (\d+)$/.exec(l);
       return m ? [{ name: m[1], state: m[2], restarts: Number(m[3]) }] : [];
     });

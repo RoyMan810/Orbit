@@ -13,6 +13,7 @@ import { setSetting } from '../setup/index.ts';
 import { CONTROLLER_MODULE, controllerKomodoTag, isKomodoVerified, komodoDigests, loadControllerCompat } from './controller-compat.ts';
 import { stacksUsing } from './module-update.ts';
 import { currentOf, readLock } from './pins.ts';
+import { stripV } from '../util.ts';
 
 type Fetch = typeof fetch;
 export interface VersionDeps {
@@ -123,7 +124,6 @@ export async function fetchDigest(f: Fetch, image: string, tag: string): Promise
   return digest;
 }
 
-const stripV = (t: string) => t.replace(/^v/, '');
 const semver = (t: string) => stripV(t).split('.').map(Number);
 const newestFirst = (a: string, b: string) => { const [x, y] = [semver(a), semver(b)]; return (y[0] - x[0]) || (y[1] - x[1]) || (y[2] - x[2]); };
 const SEMVER = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;

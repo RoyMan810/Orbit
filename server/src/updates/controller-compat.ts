@@ -4,11 +4,10 @@ import { resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { Db } from '../db/index.ts';
 import { getSetting } from '../setup/index.ts';
-import { msg } from '../util.ts';
+import { msg, stripV } from '../util.ts';
 
 export const COMPAT_FILE = resolve(import.meta.dirname, '../../../installer/compat.yaml');
 export const CONTROLLER_MODULE = 'controller';
-const stripV = (t: string) => t.replace(/^v/, '');
 
 export interface ControllerCompat {
   installer_komodo: string;
