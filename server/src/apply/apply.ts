@@ -435,7 +435,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         await applyAlerter(s, client);
         return;
       case 'stack.remove':
-        await wait(await client.destroyStack(s.stack));
+        // сервер удалён из Komodo: стек отвязан, останавливать нечего, а destroy Core отклоняет
+        if ((await client.getStack(s.stack)).config.server_id !== '') await wait(await client.destroyStack(s.stack));
         await client.deleteStack(s.stack);
         return;
       case 'hook': {
@@ -704,7 +705,8 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     } catch (e) {
       // применение выполнено, но фоновые проверки без секретов будут пропускаться: статус failed с понятной причиной
       softFail = true;
-      error = scrub(`Секреты ролей для фоновых проверок не записаны: ${msg(e)}`);
+      const line = scrub(`Секреты ролей для фоновых проверок не записаны: ${msg(e)}`);
+      error = error ? `${error}; ${line}` : line;
     }
   }
   if (softFail && status === 'succeeded') status = 'failed';

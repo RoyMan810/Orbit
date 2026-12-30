@@ -190,7 +190,7 @@ function desiredConfig(st: RenderedStack, spec: NonNullable<RoleSpec['stack']>, 
   };
 }
 
-/** Поля, по которым фактическая конфигурация стека отличается от желаемой (server_id не сравниваем: Komodo может хранить id). */
+/** Поля, по которым фактическая конфигурация стека отличается от желаемой (server_id не сравниваем: Komodo может хранить id; пустой значит, что сервер удалён из Komodo и стек отвязан). */
 export function configDiff(want: StackConfig, have: Partial<StackConfig>): (keyof StackConfig)[] {
   const norm = (c: Partial<StackConfig>) => ({
     files_on_host: !!c.files_on_host,
@@ -204,7 +204,8 @@ export function configDiff(want: StackConfig, have: Partial<StackConfig>): (keyo
   });
   const w = norm(want);
   const h = norm(have);
-  return (Object.keys(w) as (keyof typeof w)[]).filter((k) => JSON.stringify(w[k]) !== JSON.stringify(h[k]));
+  const diff: (keyof StackConfig)[] = (Object.keys(w) as (keyof typeof w)[]).filter((k) => JSON.stringify(w[k]) !== JSON.stringify(h[k]));
+  return have.server_id === '' ? [...diff, 'server_id'] : diff;
 }
 
 /** `afterSwitch`: прерванная смена ingress, конфигурация стека уже новая; нужен принудительный DeployStack и проверка сайтов без отката. */
@@ -329,7 +330,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
   }
 
   // Komodo обновляет кэш remote_contents раз в resource_poll_interval: у остановленного стека он устарел, а каталог на хосте может быть пуст
-  const stopped = exists && have.state === 'down';
+  // отвязанный стек (сервер удалён из Komodo и подключён снова): что осталось на сервере, неизвестно, ставим заново
+  const stopped = exists && (have.state === 'down' || have.config.server_id === '');
   if (stopped) force = changed = true;
   const remote = have?.info?.remote_contents ?? [];
   for (const f of [...st.files, ...extra]) {
@@ -652,12 +654,16 @@ export function buildPlan(input: PlanInput): Plan {
     if (n) skipped.push(server);
     if (n) warnings.push(`Сервер ${server} недоступен (${state}): его шаги пропущены (${n}), они вернутся в план, когда сервер ответит`);
   }
-  // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его
-  if (!kept.length) {
-    const before = applied ?? emptyTopology(topology.firewall?.admin_allow_from);
-    // то, что действительно запишется: пропущенные серверы остаются прежними
-    const next = appliedAfter(topology, applied, skipped, registry);
-    const paths = changedPaths(before, next);
+  const before = applied ?? emptyTopology(topology.firewall?.admin_allow_from);
+  // то, что действительно запишется: пропущенные серверы остаются прежними
+  const next = appliedAfter(topology, applied, skipped, registry);
+  const paths = changedPaths(before, next);
+  if (kept.length) {
+    // серверы, модули и домены видны в шагах; остальное (хранение копий, пороги, уведомления) сохранилось бы молча
+    const silent = applied ? paths.filter((p) => !/^(servers|modules|domains)\b/.test(p)) : [];
+    if (silent.length) warnings.push(`Вместе с планом сохранятся настройки Orbit: ${silent.join(', ')}`);
+  } else {
+    // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его
     if (paths.length) {
       const pretty = (t: Topology) => JSON.stringify(JSON.parse(canonical(t)), null, 2);
       kept.push({
@@ -672,5 +678,6 @@ export function buildPlan(input: PlanInput): Plan {
       });
     }
   }
-  return { steps: kept, ...(warnings.length ? { warnings } : {}), ...(skipped.length ? { skipped_servers: skipped } : {}), hash: createHash('sha256').update(canonical(kept)).digest('hex') };
+  // вместе с шагами в applied уходит вся топология: правка настроек после показа плана тоже делает его устаревшим
+  return { steps: kept, ...(warnings.length ? { warnings } : {}), ...(skipped.length ? { skipped_servers: skipped } : {}), hash: createHash('sha256').update(canonical([kept, next])).digest('hex') };
 }
