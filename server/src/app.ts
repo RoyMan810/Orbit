@@ -42,6 +42,7 @@ import { serviceClient } from './backup/run.ts';
 import { createExport } from './export/service.ts';
 import { registerExport } from './export/routes.ts';
 import { registerSecrets } from './secrets/routes.ts';
+import { registerLogin } from './secrets/login.ts';
 import { registerImport } from './import/routes.ts';
 import { applyLock } from './apply/apply.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
@@ -137,6 +138,7 @@ export async function buildApp(
   registerBackupSettings(app, config, db);
   registerExport(app, db, exporter);
   registerSecrets(app, { db, config, registry, log: app.log });
+  registerLogin(app, db, registry, makeClient);
   registerImport(app, { config, db, registry, makeClient, exporter });
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient, resolveDomain);

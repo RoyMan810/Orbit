@@ -153,7 +153,7 @@ export const text = {
     kinds: {
       apply: 'Применение плана', 'adopted.env': 'Параметры принятой установки', 'backup.run': 'Бэкап', 'backup.verify': 'Проверка бэкапа', 'backup.fetch': 'Получение копии с сервера', 'backup.restore': 'Восстановление из бэкапа', 'restore.health': 'Проверка после восстановления',
       'ingress.reload': 'Перезагрузка ingress', 'secret.rotate': 'Замена секрета', 'server.add': 'Подключение сервера', 'server.delete': 'Удаление сервера', 'module.update': 'Обновление модуля', 'update.deploy': 'Выкатка обновления',
-      'controller.update': 'Обновление контроллера', 'controller.servers': 'Обновление агентов на серверах', 'controller.restore': 'Восстановление контроллера',
+      'controller.update': 'Обновление контроллера', 'controller.servers': 'Обновление агентов на серверах', 'controller.restore': 'Восстановление контроллера', 'login.show': 'Показ пароля',
     },
   },
   rollback: {
@@ -369,6 +369,10 @@ export const text = {
     telegramRejected: 'Сервер отклонил поля Telegram: проверьте токен и Chat ID.',
     interval: 'Интервал проверок, с (30..3600)', failure: 'Порог отказов (1..10)', success: 'Порог успехов (1..10)',
     deadman: 'Адрес «мёртвого человека» (https)', deadmanClear: 'Очистить',
+  },
+  loginInfo: {
+    open: 'Открыть', user: 'Имя', password: 'Пароль', show: 'Показать', failed: 'Данные для входа не получены',
+    changed: 'Если пароль сменили в самой панели, здесь остаётся прежний.',
   },
   secrets: {
     title: 'Секреты',
