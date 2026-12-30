@@ -270,3 +270,29 @@ test('Komodo недоступен после F5: вместо формы вхо�
   await button(page, 'Повторить').click();
   await expect(page.getByRole('navigation')).toBeVisible();
 });
+
+test('latest ставится с экрана «Обновления» только при разрешении модуля и после подтверждения риска', async ({ page }) => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const mod = (module: string, allow_latest: boolean) => ({
+    module, auto_update: false, allow_latest, updating: false, auto_refusal: null, last_update: null, pending: [],
+    roles: [{ role: 'web', migrates_on_start: false, auto_update_risk: false, images: [{
+      adopted: [], image: `example/${module}`, role: 'web', current_tag: '1.0.0', current_digest: digest, pin_id: null, available_tag: '1.0.0', available_digest: digest,
+      verified: true, checked_at: new Date().toISOString(), error: null, status: 'current',
+    }] }],
+  });
+  let sent: unknown;
+  await page.route('**/api/updates', async (route) => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { window_default: 30, modules: [mod('allowed', true), mod('denied', false)] } });
+    sent = route.request().postDataJSON();
+    return route.fulfill({ status: 409, json: { error: 'digest_unknown', message: 'Digest тега latest не получен' } });
+  });
+  await login(page);
+  await menu(page, 'Обновления').click();
+  await expect(button(page, 'Поставить latest: example/denied')).toHaveCount(0);
+  await button(page, 'Поставить latest: example/allowed').click();
+  await expect(button(page, 'Показать план')).toBeDisabled();
+  await page.getByLabel('Понимаю риск, ставлю непроверенную версию').check();
+  await button(page, 'Показать план').click();
+  await expect(page.getByText('Digest тега latest не получен')).toBeVisible();
+  expect(sent).toEqual({ module: 'allowed', image: 'example/allowed', tag: 'latest', confirm_unverified: true });
+});

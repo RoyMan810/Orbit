@@ -501,7 +501,7 @@ export interface UpdateImage {
   status: 'current' | 'update_available' | 'unknown' | 'unused';
 }
 export interface UpdateModule {
-  module: string; auto_update: boolean; updating: boolean;
+  module: string; auto_update: boolean; allow_latest: boolean; updating: boolean;
   roles: { role: string; migrates_on_start: boolean; auto_update_risk: boolean; images: UpdateImage[] }[];
   last_update: UpdateRow | null;
   /** Последний отказ автообновления (причина); null: отказов не было или автообновление потом запустилось. */

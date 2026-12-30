@@ -223,6 +223,15 @@ describe('планирование и совместимость', () => {
     await update({ ...req });
     expect(readPins(db)[0]).toMatchObject({ tag: 'latest', digest: D1 });
   });
+  it('с latest роль с миграциями не возвращается на версию с другим digest; на тот же образ и на новый latest можно', async () => {
+    setApplied(topo({ allow_latest: true }));
+    const core = { module: 'test-upd', image: 'ghcr.io/example/core', confirm_unverified: true };
+    await update({ ...core, tag: 'latest', digest: D2 });
+    expect(await refusal(planUpdate(deps(), { module: core.module, image: core.image }))).toBe('downgrade');
+    expect(await refusal(planUpdate(deps(), { ...core, tag: 'v1.2.0', digest: D1 }))).toBe('downgrade');
+    expect((await planUpdate(deps(), { ...core, tag: 'v1.2.0', digest: D2 })).to.tag).toBe('v1.2.0');
+    expect((await planUpdate(deps(), { ...core, tag: 'latest', digest: D1 })).to.digest).toBe(D1);
+  });
   it('план показывает стеки, шаги и бэкап; hash меняется с версией', async () => {
     const a = await planUpdate(deps(), { module: 'test-upd', image: 'example/web', tag: '1.1.0', digest: D1 });
     expect(a.stacks.map((s) => s.stack)).toEqual(['main-web', 'n2-web']);

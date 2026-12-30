@@ -2,10 +2,13 @@
 {{#*inline "acme_http01"}}
   acme:
     # Orbit: закреплён по digest; без docker.sock, перезагрузку nginx выполняет планировщик Orbit
-    image: ghcr.io/acmesh-official/acme.sh:latest@sha256:bdea869aee4ffb5571692564caf20bab6a1eb656cda8efa0a78d4db3a8b5a395
+    image: ghcr.io/acmesh-official/acme.sh:3.1.8@sha256:dfe04d8b59da9d3cfaaf3fc9339ad06492a6c85fc4cce0c0ba94ed9966a9f22f
     container_name: orbit-acme
     restart: unless-stopped
     command: daemon
+    # Orbit: без этого acme.sh раз в сутки обновляет себя из ветки разработки в обход закреплённой версии
+    environment:
+      ACME_PACKAGED: "1"
     volumes:
       - ./acme:/acme.sh
       - ./webroot:/webroot

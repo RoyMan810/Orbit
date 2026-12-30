@@ -9,7 +9,7 @@ MODE='acme_http01'
 ACME_SERVER='letsencrypt'
 ACME_EMAIL=''
 # Orbit: тот же образ и digest, что у сервиса acme в compose.yaml
-ACME_IMAGE='ghcr.io/acmesh-official/acme.sh:latest@sha256:bdea869aee4ffb5571692564caf20bab6a1eb656cda8efa0a78d4db3a8b5a395'
+ACME_IMAGE='ghcr.io/acmesh-official/acme.sh:3.1.8@sha256:dfe04d8b59da9d3cfaaf3fc9339ad06492a6c85fc4cce0c0ba94ed9966a9f22f'
 PROJECT=orbit-ingress
 
 ngx() { docker compose -p "$PROJECT" exec -T nginx nginx -c /etc/nginx/orbit/nginx.conf "$@"; }
@@ -79,7 +79,7 @@ issue() {
     fi
     mkdir -p "certs/$d"
     echo "$ACME_SERVER" > "certs/$d/.acme-issued"
-    # --ecc обязателен: ключ по умолчанию ec-256
+    # --ecc обязателен: ключ по умолчанию на эллиптической кривой
     if acme --install-cert --ecc -d "$d" --key-file "/certs/$d/privkey.pem" --fullchain-file "/certs/$d/fullchain.pem"; then
       mkdir -p "certs/$d"
       echo "$ACME_SERVER" > "certs/$d/.acme-server"
