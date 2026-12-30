@@ -225,6 +225,8 @@ describe.skipIf(!hasTools)('install.sh: образы и compose Orbit', { timeou
     expect(log().split(`docker pull ${IMAGE}\n`)).toHaveLength(4); // два сбоя и успех
     expect(log()).toContain('sleep 10\n');
     for (const project of ['komodo', 'orbit-ingress', 'orbit-gatus']) expect(log()).toMatch(new RegExp(`compose -p ${project} [^\\n]*pull --policy missing`));
+    // Core прочёл ключ своего агента до того, как агент его создал: без перезапуска контроллер остался бы недоступен
+    expect(log().match(/compose -p komodo [^\n]*(up -d|exec -T periphery|restart core)/g)?.map((l) => l.replace(/.* (up|exec|restart) /, '$1 '))).toEqual(['up -d', 'exec -T periphery', 'restart core']);
     expect(compose()).toContain(`image: ${IMAGE}\n`);
     expect(renderControllerOrbit(['--from', join(dir, 'opt/orbit/compose.yaml'), '--image', IMAGE])).toBe(compose());
 
@@ -232,8 +234,18 @@ describe.skipIf(!hasTools)('install.sh: образы и compose Orbit', { timeou
     rmSync(join(dir, 'i/orbit-image.ref'));
     const again = install();
     expect(again.status, again.stderr).toBe(0);
-    expect(log()).not.toMatch(/ pull|render-controller|image inspect/);
+    expect(log()).not.toMatch(/ pull|render-controller|image inspect|restart core/);
     expect(log()).toContain('compose -p orbit -f');
+  });
+
+  it('один домен: рендеру отдельный домен Komodo не передаётся, Komodo и агенты получают домен Orbit', () => {
+    release();
+    const x = install(['--komodo-domain', 'o.example.com']);
+    expect(x.status, x.stderr).toBe(0);
+    expect(log()).toContain('render-controller-ingress.ts');
+    expect(log()).not.toContain('--komodo-domain');
+    expect(compose()).toContain('KOMODO_PUBLIC_URL: https://o.example.com\n');
+    expect(readFileSync(join(dir, 'opt/komodo/compose.env'), 'utf8')).toContain('KOMODO_HOST=https://o.example.com\n');
   });
 
   it('образ так и не скачался: названо что и что повтор безопасен, ничего не запущено', () => {

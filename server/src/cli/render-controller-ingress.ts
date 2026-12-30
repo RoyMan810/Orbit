@@ -1,6 +1,6 @@
 // CLI установщика: рендерит файлы стека ingress контроллера (modules/ingress-nginx) в каталог.
 // Тот же renderTopology, что у Orbit, поэтому файлы совпадают с теми, что Orbit потом сверит и возьмёт под управление.
-// Пример: node server/src/cli/render-controller-ingress.ts --out /out --orbit-domain o.example.com --komodo-domain k.example.com --cert-mode custom --server-name ctl
+// Пример: node server/src/cli/render-controller-ingress.ts --out /out --orbit-domain o.example.com [--komodo-domain k.example.com] --cert-mode custom --server-name ctl
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -17,12 +17,12 @@ export function renderControllerIngress(argv: string[], modulesDir = process.env
       'cert-mode': { type: 'string' }, 'acme-email': { type: 'string' }, 'acme-server': { type: 'string' }, 'server-name': { type: 'string' }, 'no-ipv6': { type: 'boolean' },
     },
   });
-  for (const k of ['out', 'orbit-domain', 'komodo-domain', 'cert-mode', 'server-name'] as const) if (!v[k]) throw new Error(`не задан --${k}`);
+  for (const k of ['out', 'orbit-domain', 'cert-mode', 'server-name'] as const) if (!v[k]) throw new Error(`не задан --${k}`);
   if (v['cert-mode'] !== 'acme_http01' && v['cert-mode'] !== 'custom') throw new Error('--cert-mode: acme_http01 или custom');
   const topology = controllerTopology({
     serverName: v['server-name']!,
     orbitDomain: v['orbit-domain']!,
-    komodoDomain: v['komodo-domain']!,
+    komodoDomain: v['komodo-domain'],
     certMode: v['cert-mode'],
     ipv6: !v['no-ipv6'],
     acmeEmail: v['acme-email'],

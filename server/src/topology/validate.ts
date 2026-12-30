@@ -61,10 +61,19 @@ function schemaIssues(t: unknown): Issue[] {
   });
 }
 
-/** Чистая проверка топологии по объявлениям модулей (R1-R7). Без БД и сети. */
 const SYSTEM_DIR = /^\/(?:(?:bin|boot|dev|etc|home|lib\w*|media|mnt|opt|proc|root|run|sbin|srv|sys|tmp|usr|var)\/)?$/;
 
-export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[] {
+export interface InstalledDomains {
+  controller: string;
+  /** Только если он отличается от домена Orbit. */
+  komodo?: string;
+}
+
+/**
+ * Чистая проверка топологии по объявлениям модулей (R1-R7). Без БД и сети.
+ * installed: домены, заданные при установке. Вход в Orbit и агенты серверов привязаны к ним, поэтому сменить их в топологии нельзя.
+ */
+export function validateTopology(t: Topology, registry: ModuleRegistry, installed?: InstalledDomains): Issue[] {
   const shape = schemaIssues(t);
   if (shape.length) return shape; // дальше доверять структуре нельзя
 
@@ -343,7 +352,15 @@ export function validateTopology(t: Topology, registry: ModuleRegistry): Issue[]
   const reported = new Set<string>();
   for (const p of placed) {
     for (const e of asList<ExposeSpec>(p.role.expose)) {
-      if (!e.domain_key || Object.hasOwn(t.domains, e.domain_key) || reported.has(e.domain_key)) continue;
+      if (!e.domain_key || reported.has(e.domain_key)) continue;
+      const fixed = p.moduleId ? undefined : installed?.[e.domain_key as keyof InstalledDomains];
+      if (Object.hasOwn(t.domains, e.domain_key)) {
+        if (!fixed || t.domains[e.domain_key].trim().toLowerCase() === fixed) continue;
+        reported.add(e.domain_key);
+        add('R6', `domains.${e.domain_key}`, `Домен "${e.domain_key}" задан при установке контроллера (${fixed}): с другим пропадут вход в Orbit или связь с серверами.`, `Верните ${fixed}.`);
+        continue;
+      }
+      if (e.domain_optional && !fixed) continue;
       // принятая служба webhook могла и не публиковаться (бот в режиме polling): домен не требуется, проверки по нему нет
       if (e.kind === 'webhook' && isAdopted(t.servers[p.si], p.name)) continue;
       reported.add(e.domain_key);

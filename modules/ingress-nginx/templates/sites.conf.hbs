@@ -68,6 +68,14 @@ location {{path}} {
     {{> proxy_headers}}
 }
 {{/each}}
+{{! Точный путь на другой порт роли, открыт всем (агенты Komodo). Путь в proxy_pass: в upstream уходит нормализованный, а не сырой с ..%2F }}
+{{#each open_ports}}
+location = {{path}} {
+    allow all;
+    proxy_pass {{upstream}}{{path}};
+    {{> proxy_headers}}
+}
+{{/each}}
 location / {
     {{> proxy}}
 }

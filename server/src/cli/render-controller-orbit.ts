@@ -1,5 +1,5 @@
 // CLI: compose.yaml службы Orbit по шаблону installer/templates/orbit.compose.yaml, печатает в stdout. Общий для установщика и обновления контроллера.
-// Установка: node server/src/cli/render-controller-orbit.ts --image <образ> --orbit-domain o.example.com --komodo-domain k.example.com --server-name ctl --cert-mode custom [--ca] [--no-ipv6] [--acme-email a@b.c --acme-server letsencrypt]
+// Установка: node server/src/cli/render-controller-orbit.ts --image <образ> --orbit-domain o.example.com [--komodo-domain k.example.com] --server-name ctl --cert-mode custom [--ca] [--no-ipv6] [--acme-email a@b.c --acme-server letsencrypt]
 // Обновление: node server/src/cli/render-controller-orbit.ts --from /in/compose.yaml --image <новый образ>: все значения берутся из действующего файла.
 // Добавленные администратором extra_hosts и environment переносятся; другие поля и тома сверх шаблона это отказ с названием поля.
 // Значения, заданные самим шаблоном (порт, адрес Komodo, user и т. п.), берутся из нового шаблона. Каждое такое отличие печатается в stderr строкой
@@ -116,11 +116,11 @@ export function renderControllerOrbit(argv: string[], templateFile = TEMPLATE, w
     if (extra.length) throw new Error(`с --from задаётся только --image, лишнее: --${extra.join(', --')}`);
     return fromExisting(v.from, v.image, template, warn);
   }
-  for (const k of ['orbit-domain', 'komodo-domain', 'server-name'] as const) if (!v[k]) throw new Error(`не задан --${k}`);
+  for (const k of ['orbit-domain', 'server-name'] as const) if (!v[k]) throw new Error(`не задан --${k}`);
   return render({
     ORBIT_IMAGE: v.image,
     ORBIT_DOMAIN: v['orbit-domain']!,
-    KOMODO_DOMAIN: v['komodo-domain']!,
+    KOMODO_DOMAIN: v['komodo-domain'] ?? v['orbit-domain']!,
     SERVER_NAME: v['server-name']!,
     CERT_MODE: v['cert-mode'] ?? '',
     ACME_EMAIL: v['acme-email'] ?? '',

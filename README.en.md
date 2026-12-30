@@ -25,7 +25,7 @@ You still manage users, prices and the cascades themselves in the Remnawave pane
 ## What you need
 
 - **A separate clean server for Orbit:** Ubuntu 24.04 or newer, or Debian 13, 2 cores (amd64), 4 GB of memory, 40 GB of disk.
-- **Two domains (or subdomains),** for example `orbit.example.com` and `komodo.example.com`. Both must point to this server. The second one is for [Komodo](https://komo.do), the program Orbit uses to manage servers.
+- **A domain (or subdomain) for Orbit,** for example `orbit.example.com`. It must point to this server. Your servers connect through it too.
 - **Domains for the services** you install: the panel, the subscription page, the bot and the cabinet.
 - **Free ports 80 and 443** on the server, reachable from the internet.
 - **A Telegram bot and a private chat** for notifications. You can add them later.
@@ -40,7 +40,7 @@ Connect to the server over SSH and run:
 curl -fsSL https://github.com/RoyMan810/Orbit/releases/latest/download/get.sh | sudo bash
 ```
 
-The installer asks for the domains and how to get a certificate. At the end it prints a link, open it in your browser.
+The installer asks for the domain and how to get a certificate. At the end it prints a link, open it in your browser.
 
 ## First steps
 
@@ -58,7 +58,7 @@ After that, change settings only in Orbit, not in files on the servers.
 
 **How do I update Orbit?** In "Обновления" (Updates). Orbit never updates itself without your click. The panel, nodes and bot can be updated with a button or automatically if you turn that on.
 
-**The Orbit server broke. Will the VPN stop?** No, the panel and nodes on other servers work without it. Install Orbit on a new server with the same domains, choose to restore from a backup in the wizard, and give it the backup file and the key. [More](installer/README.md#восстановление-контроллера).
+**The Orbit server broke. Will the VPN stop?** No, the panel and nodes on other servers work without it. Install Orbit on a new server with the same domain, choose to restore from a backup in the wizard, and give it the backup file and the key. [More](installer/README.md#восстановление-контроллера).
 
 **Is it safe?** Login needs a password and a code from the app. But Orbit controls all your servers, so protect its server and password. If your internet address does not change, allow login only from it in "Топология" (Topology). [More](SECURITY.md).
 

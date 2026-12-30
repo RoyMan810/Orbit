@@ -11,7 +11,7 @@ import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { RenderError } from '../render/render.ts';
 import { emptyTopology, storedTopology, type Topology } from '../topology/types.ts';
-import { validateTopology } from '../topology/validate.ts';
+import { validateTopology, type InstalledDomains } from '../topology/validate.ts';
 import { join } from 'node:path';
 import { collectBackupToken } from '../backup/token.ts';
 import { collectFirewall } from '../firewall/observe.ts';
@@ -32,6 +32,8 @@ interface Run {
 export interface PlanOptions {
   /** Каталог секретов контроллера (файлы секретов ролей для фоновых проверок). */
   secretsDir?: string;
+  /** Домены, заданные при установке (см. validateTopology). */
+  installed?: InstalledDomains;
   hook?: RunOptions;
   poll?: { intervalMs?: number; timeoutMs?: number };
 }
@@ -69,7 +71,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
   /** Ошибка плана для ответа, либо план. */
   async function computePlan(jwt: string) {
     const topology = readTopology('topology') ?? emptyTopology();
-    const issues = validateTopology(topology, registry);
+    const issues = validateTopology(topology, registry, opts.installed);
     if (issues.some((i) => i.severity === 'error')) return { fail: { code: 409, body: { error: 'draft_invalid', issues } } };
     const applied = readTopology('applied');
     const client = makeClient(jwt);

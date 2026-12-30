@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { domainKeys, roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -15,6 +15,11 @@ describe('домены и списки топологии', () => {
     const t = { domains: { panel: 'a.b', cabinet: 'c.d' } } as unknown as Topology;
     expect(setDomain(t, 'panel', ' ').domains).toEqual({ cabinet: 'c.d' });
     expect(setDomain(t, 'panel', 'x.y').domains).toEqual({ panel: 'x.y', cabinet: 'c.d' });
+  });
+  it('домен Komodo виден, только если задан: новой установке хватает домена Orbit', () => {
+    const t = (domains: Record<string, string>) => ({ servers: [{ id: 'ctl', roles: ['controller'] }], domains }) as unknown as Topology;
+    expect(domainKeys(t({}), [])).toEqual(['controller']);
+    expect(domainKeys(t({ controller: 'o.example.com', komodo: 'k.example.com' }), [])).toEqual(['controller', 'komodo']);
   });
   it('parseLines отбрасывает пустые строки и пробелы', () => expect(parseLines(' 1.1.1.1 \n\n2.2.2.2\n')).toEqual(['1.1.1.1', '2.2.2.2']));
 });

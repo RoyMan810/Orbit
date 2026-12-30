@@ -61,6 +61,18 @@ respond 403
         {{> proxy upstream=../upstream}}
     }
 {{/each}}
+{{! Точный путь на другой порт роли, без guard (агенты Komodo) }}
+{{#each open_ports}}
+    @port{{@index}} {
+        path {{path}}
+        expression `{http.request.uri.path} == "{{path}}"`
+    }
+    handle @port{{@index}} {
+        {{!-- матчер видит раскодированный путь, а дальше ушёл бы сырой (/ws%2Fperiphery): Komodo отдал бы на него свой интерфейс --}}
+        rewrite * {{path}}
+        {{> proxy ws=true}}
+    }
+{{/each}}
 {{#each routes}}
     handle{{#if strip_prefix}}_path{{/if}} {{path}}* {
         {{> guard restricted=../restricted allow=../allow}}

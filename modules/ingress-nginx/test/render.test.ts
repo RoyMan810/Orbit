@@ -102,6 +102,17 @@ describe('ingress-nginx', () => {
     expect(of('komodo.example.com').replace(/allow (127\.0\.0\.1|::1|all);/g, '')).not.toMatch(/allow /);
     expectGolden(join(modDir, 'test/golden/open'), { 'sites.conf': site(t) });
   });
+  it('агенты Komodo на домене Orbit: точный путь открыт всем и при списке администратора, остальное закрыто', () => {
+    const t = withNginx(topologyFixtures.t1());
+    t.firewall.admin_allow_from = ['203.0.113.7'];
+    const orbit = site(t).split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
+    expect(orbit).toContain('deny all;');
+    expect(orbit).toMatch(/location = \/ws\/periphery \{\n\s+allow all;/);
+    // путь в proxy_pass: в Core уходит нормализованный адрес, а не сырой с ..%2F
+    expect(orbit).toContain('proxy_pass http://127.0.0.1:9120/ws/periphery;');
+    expect(orbit).toMatch(/location = \/ws\/periphery \{[^}]*proxy_set_header Upgrade \$http_upgrade;/);
+    expect(orbit.match(/127\.0\.0\.1:9120/g)).toHaveLength(1);
+  });
   it('open_paths: /hooks/ без allow/deny, путь маскируется в журнале; allow = админ + IP серверов без дублей', () => {
     const t = withNginx(topologyFixtures.t2());
     t.servers[1].address = 'host.example.com';
@@ -118,7 +129,7 @@ describe('ingress-nginx', () => {
   it('extra_config не попадает в сайты контроллера; фигурные скобки запрещены схемой', () => {
     const s = site(withNginx(topologyFixtures.t1(), { cert_mode: 'custom', extra_config: { 'orbit.example.com': 'allow all;' } }));
     const orbit = s.split('\nserver {').find((x) => x.includes('server_name orbit.example.com;'))!;
-    expect(orbit.replace(/location \/(hooks|api\/backup)\/ \{[\s\S]*?\n {4}\}/g, '')).not.toContain('allow all');
+    expect(orbit.replace(/location (?:\/(?:hooks|api\/backup)\/|= \/ws\/periphery) \{[\s\S]*?\n {4}\}/g, '')).not.toContain('allow all');
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'location / { }' } })).not.toEqual([]);
     expect(registry.validateConfig('ingress-nginx', { extra_config: { 'a.example.com': 'client_max_body_size 5m;' } })).toEqual([]);
     // домены сайтов строчные: с заглавными настройка молча не действовала бы

@@ -97,7 +97,8 @@ export function Topology() {
 
       <Section title={text.topology.domains}>
         <div className={c.domains}>
-          {domainKeys(t, d.modules).map((k) => (
+          {/* стёртый домен Komodo возвращается вместе с ошибкой проверки */}
+          {[...new Set([...domainKeys(t, d.modules), ...(d.issues.some((i) => i.path === 'domains.komodo') ? ['komodo'] : [])])].map((k) => (
             <div key={k}>
               <TextInput label={k} value={t.domains[k] ?? ''} onChange={(e) => edit(setDomain(t, k, e.target.value))} />
               <FieldIssues issues={d.issues} path={`domains.${k}`} />
