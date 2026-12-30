@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { LongTask } from './LongTask.tsx';
-import { elapsedSince, stepKind, taskPhase } from './longTask.ts';
+import { elapsedSince, stepKind, taskPhase, taskShown } from './longTask.ts';
 
 describe('taskPhase', () => {
   it('до секунды ничего, потом идёт, дольше обычного только при известной длительности', () => {
@@ -17,6 +17,13 @@ describe('taskPhase', () => {
     expect(elapsedSince(5000, 2000)).toBe(0);
     expect(elapsedSince(2000, 5000)).toBe(3000);
   });
+  it('часы отстают на минуты: название всё равно появляется через секунду на экране', () => {
+    const mounted = 10_000;
+    const startedAt = mounted + 180_000;
+    expect(taskShown(startedAt, mounted, mounted + 900)).toBe(false);
+    expect(taskShown(startedAt, mounted, mounted + 1000)).toBe(true);
+  });
+  it('открыли экран посреди операции: видно сразу', () => expect(taskShown(0, 60_000, 60_000)).toBe(true));
   it('неизвестный шаг не зелёный', () => expect(stepKind.unknown).toBe('unknown'));
 });
 
@@ -31,6 +38,10 @@ describe('LongTask', () => {
     expect(out).toMatch(/aria-hidden="true">идёт 1 мин 5 с</);
     expect(out).not.toContain('обычно');
     expect(out).not.toContain('Дольше обычного');
+  });
+  it('обычная длительность не теряет секунды, ровные минуты без «0 с»', () => {
+    expect(html({ usualMs: 90_000 })).toContain('обычно около 1 мин 30 с');
+    expect(html({ usualMs: 60_000 })).toMatch(/обычно около 1 мин</);
   });
   it('затянулось, на сервере, шаги словами', () => {
     const out = html({ usualMs: 30_000, stays: 'server', steps: [{ title: 'Копия', state: 'unknown' }] });

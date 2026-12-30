@@ -14,3 +14,6 @@ export function taskPhase(elapsedMs: number, usualMs?: number): TaskPhase {
 
 /** startedAt может прийти с сервера, а часы браузера отставать. */
 export const elapsedSince = (startedAt: number, now: number): number => Math.max(0, now - startedAt);
+
+/** Часы браузера отстают от сервера: прошедшее время стоит на 0, поэтому секунда считается и от появления на экране. */
+export const taskShown = (startedAt: number, mountedAt: number, now: number): boolean => taskPhase(elapsedSince(startedAt, now)) !== 'start' || now - mountedAt >= 1000;
