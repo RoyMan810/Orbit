@@ -215,6 +215,24 @@ test('экраны меню открываются без ошибок в кон
   expect(errors).toEqual([]);
 });
 
+test('схема на Обзоре: много проверок каскада не выходят за карточку', async ({ page }) => {
+  await login(page);
+  const draft = (await (await page.request.get('/api/draft')).json()) as { topology: { servers: object[] } };
+  const applied = {
+    ...draft.topology,
+    servers: ['in', 'out'].map((id) => ({ id, address: '203.0.113.1', roles: [] })),
+    links: [{ id: 'in-out', kind: 'cascade', from: 'in', to: 'out', outbound: 'vless', bridge_port: 1, expected_exit_ip: '' }],
+  };
+  await page.route('**/api/draft', (r) => r.fulfill({ json: { ...draft, applied } }));
+  const checks = ['c1', 'c2', 'c3', 'c3', 'c3'].map((kind, i) => ({ kind, check_id: `${i}`, title: '', points: [{ point: 'in', state: 'ok', message: '', at: null }] }));
+  await page.route('**/api/monitoring/state', (r) => r.fulfill({ json: { checks: [], links: [{ link: 'in-out', checks }] } }));
+  await page.goto('/');
+  const pill = page.locator('[data-link="in-out"]');
+  await expect(pill.locator('[aria-label]')).toHaveCount(5);
+  const right = async (l: ReturnType<typeof page.locator>) => { const b = (await l.boundingBox())!; return b.x + b.width; };
+  for (const x of await pill.locator('[aria-label]').all()) expect(await right(x)).toBeLessThanOrEqual(await right(pill));
+});
+
 test('после конца сессии экран просит войти заново', async ({ page, context }) => {
   const loginForm = page.getByRole('heading', { name: 'Вход' });
   // действие на открытом экране
