@@ -24,8 +24,16 @@ case "$*" in
   "volume inspect"*) exit "\${STUB_VOL_EXISTS:-1}" ;;
   *"km database restore"*) cat "$STUB_KM_OUT"; exit "\${STUB_KM_RC:-0}" ;;
   *"ps -aq core"*) echo cid-core ;;
+  *"ps -q core periphery"*) echo cid-core ;;
+  "inspect"*) echo "running healthy 0" ;;
 esac
 exit 0
+`;
+
+// curl-заглушка: STUB_CURL_FAIL = подстрока адреса, который не отвечает
+const CURL = `#!/bin/bash
+[ -n "\${STUB_CURL_FAIL:-}" ] && [[ "$*" == *"$STUB_CURL_FAIL"* ]] && exit 7
+echo 2.4.0
 `;
 
 let dir: string, root: string, work: string, stubs: string;
@@ -56,13 +64,15 @@ function setup() {
   put(join(dir, 'km.out'), '2026-12-17T16:47:04Z  INFO [Server]: Restored 12 items\nFinished restoring database\n');
   put(join(stubs, 'docker'), DOCKER);
   chmodSync(join(stubs, 'docker'), 0o755);
+  put(join(stubs, 'curl'), CURL);
+  chmodSync(join(stubs, 'curl'), 0o755);
 }
 
 /** resume: повторный запуск юнитом с тем же result.json; иначе запуск из мастера (launchRestore пишет running). */
 function run(env: Record<string, string> = {}, resume = false) {
   if (!resume) put(join(work, 'result.json'), JSON.stringify({ state: 'running', started: 'a', updated: 'a', steps: [], error: null, file: 'f' }));
   const r = spawnSync('bash', [posix(SCRIPT), posix(work)], {
-    env: { ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_RESTORE_ROOT: posix(root), ORBIT_RESTORE_SHM: posix(dir), STUB_LOG: posix(join(dir, 'docker.log')), STUB_KM_OUT: posix(join(dir, 'km.out')), ...env },
+    env: { ...process.env, PATH: `${posix(stubs)}:${process.env.PATH}`, ORBIT_RESTORE_ROOT: posix(root), ORBIT_RESTORE_SHM: posix(dir), WAIT_SECS: '2', STABLE_SECS: '0', STUB_LOG: posix(join(dir, 'docker.log')), STUB_KM_OUT: posix(join(dir, 'km.out')), ...env },
     encoding: 'utf8',
   });
   const result = JSON.parse(readFileSync(join(work, 'result.json'), 'utf8')) as { state: string; error: string | null; steps: { step: string; ok: boolean }[]; warnings: string[]; recovery: string | null };
@@ -172,6 +182,19 @@ const stepNames = (x: { steps: { step: string }[] }) => x.steps.map((s) => s.ste
     const { log, result } = run();
     expect(result.state).toBe('ok');
     expect(log).not.toContain('orbit-ingress down');
+  });
+
+  it('Core не отвечает на /version: шаг up не пройден, возвращено состояние установщика', () => {
+    const { result, log } = run({ STUB_CURL_FAIL: ':9120/version' });
+    expect(result).toMatchObject({ state: 'failed', recovery: 'installer_restored' });
+    expect(result.steps.at(-1)).toMatchObject({ step: 'up', ok: false });
+    expect(log).not.toContain('stop orbit');
+    expect(readFileSync(join(root, 'komodo/compose.env'), 'utf8')).toBe('NEW=1\n');
+  });
+  it('Orbit не отвечает на /api/health: шаг orbit не пройден, итог failed', () => {
+    const { result } = run({ STUB_CURL_FAIL: ':8080/api/health' });
+    expect(result.state).toBe('failed');
+    expect(result.steps.at(-1)).toMatchObject({ step: 'orbit', ok: false });
   });
 
   it('том БД остался после down -v: отказ (восстановление только в пустую БД)', () => {

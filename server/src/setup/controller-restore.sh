@@ -20,6 +20,8 @@ RESULT=$DIR/result.json
 # shellcheck disable=SC1091
 . "$DIR/restore.env"
 : "${KM_IMAGE:?}"
+WAIT=${WAIT_SECS:-180}
+STABLE=${STABLE_SECS:-15}
 
 umask 077
 STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -69,6 +71,33 @@ own() { [ "$(id -u)" -ne 0 ] || chown -R 10001:10001 "$@"; }
 KOMODO=$ROOT/komodo
 dc() { docker compose -p komodo -f "$KOMODO/ferretdb.compose.yaml" --env-file "$KOMODO/compose.env" "$@"; }
 oc() { docker compose -p orbit -f "$ROOT/orbit/compose.yaml" "$@"; }
+# up -d возвращает 0 и тогда, когда Core тут же падает: шаг засчитывается по ответу службы (как в updates/controller-upgrade.sh)
+containers_state() { docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}healthy{{end}} {{.RestartCount}}' "$@" 2>/dev/null; }
+wait_komodo() {
+  local i=0 ids a b
+  while [ "$i" -lt "$WAIT" ]; do
+    if curl -fsS -m 5 -o /dev/null http://127.0.0.1:9120/version 2>/dev/null; then
+      ids=$(dc ps -q core periphery 2>/dev/null | tr '\n' ' ')
+      if [ -n "$ids" ]; then
+        # shellcheck disable=SC2086
+        a=$(containers_state $ids); sleep "$STABLE"; i=$((i + STABLE))
+        # shellcheck disable=SC2086
+        b=$(containers_state $ids)
+        if [ "$a" = "$b" ] && ! grep -qv '^running healthy ' <<<"$b"; then return 0; fi
+      fi
+    fi
+    sleep 2; i=$((i + 2))
+  done
+  return 1
+}
+wait_orbit() {
+  local i=0
+  while [ "$i" -lt "$WAIT" ]; do
+    curl -fsS -m 5 -o /dev/null http://127.0.0.1:8080/api/health 2>/dev/null && return 0
+    sleep 2; i=$((i + 2))
+  done
+  return 1
+}
 # каталог стека из архива -> хост: пустой каталог, затем копия (права и время сохраняются)
 replace_dir() { mkdir -p "$2" && find "$2" -mindepth 1 -delete && cp -a "$1/." "$2/"; }
 
@@ -160,6 +189,7 @@ if ! has_step up; then
 
   # 6.
   dc up -d core periphery >/dev/null 2>&1 || fail up "core и periphery не запустились"
+  wait_komodo || fail up "Core не отвечает на 127.0.0.1:9120 или контейнеры core и periphery перезапускаются"
   ok_step up
   sync
   ROLLBACK=0 # данные Komodo приняты в работу: возврат к состоянию установщика невозможен
@@ -178,6 +208,7 @@ if ! has_step orbit; then
   if [ -d "$SRC/files/orbit.ca" ]; then replace_dir "$SRC/files/orbit.ca" "$O/ca" || fail orbit "не удалось вернуть ca"; fi
   own "$O/data/orbit.db" "$O/secrets" "$O/ca" 2>/dev/null
   oc up -d orbit >/dev/null 2>&1 || fail orbit "Orbit не запустился"
+  wait_orbit || fail orbit "Orbit не отвечает на 127.0.0.1:8080/api/health"
   ok_step orbit
 fi
 
