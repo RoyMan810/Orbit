@@ -440,6 +440,13 @@ function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null,
       if (server && !ctx.stackObject(server, c.id.slice('komodo.stack.'.length))) dropCheck(db, ctx, c.id);
     }
   }
+  // стек вне списка (пропал из ListStacks или без проекта compose): прежнее «ок» больше нечем подтвердить
+  if (stacks) {
+    const seen = new Set(stacks.map((st) => `komodo.stack.${st.stack}`));
+    for (const s of rows<Sig>(db, "SELECT * FROM signals WHERE check_id LIKE 'komodo.stack.%' AND state = 'ok'")) {
+      if (!seen.has(s.check_id)) setSignal(db, ctx, s.check_id, '', 'unknown');
+    }
+  }
   const serverChecks = rows<Check>(db, "SELECT * FROM checks WHERE source = 'komodo' AND (id LIKE 'komodo.server.%' OR id LIKE 'komodo.resource.%')");
   if (openAlerts === null) {
     for (const c of serverChecks) { setSignal(db, ctx, c.id, '', 'unknown'); reevaluate(db, ctx, c.id); }

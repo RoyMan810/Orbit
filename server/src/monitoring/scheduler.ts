@@ -67,7 +67,7 @@ async function openAlerts(c: MonitorClient, o: MonitoringOptions): Promise<Komod
 
 /**
  * Состояния стеков; null: недоступны. Стек без проекта compose (project_missing) пропускается: его могли ещё не деплоить,
- * и «нет проекта» не отказ службы; сигнал такого стека остаётся прежним.
+ * и «нет проекта» не отказ службы; прежнее «ок» такого стека сверка переводит в «неизвестно».
  */
 async function stackStates(c: MonitorClient, o: MonitoringOptions): Promise<StackInfo[] | null> {
   try {

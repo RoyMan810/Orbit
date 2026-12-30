@@ -419,6 +419,29 @@ describe('Gatus перестал отдавать данные', () => {
   });
 });
 
+describe('стек вне сверки', () => {
+  const run = (stacks: { server: string; stack: string; state: string }[]) => reconcileKomodo(db, { ...at(0), stackObject: (s, n) => `service:${s}:mg.${n}` }, [], stacks);
+  const state = () => monitoringState(db, at(0)).checks.find((c) => c.id === 'komodo.stack.web')!.state;
+  const web = (st: string) => [{ server: 'n1', stack: 'web', state: st }];
+
+  it('пропал из ListStacks: прежнее «ок» становится unknown; переходное состояние его не трогает', () => {
+    run(web('running'));
+    run(web('deploying'));
+    expect(state()).toBe('ok');
+    run([]);
+    expect(state()).toBe('unknown');
+    expect(incidents()).toHaveLength(0);
+  });
+
+  it('упавший стек, пропав из списка, остаётся в отказе, инцидент открыт', () => {
+    run(web('down'));
+    run([]);
+    expect(state()).toBe('fail');
+    expect(incidents().map((i) => i.state)).toEqual(['open']);
+    expect(queue().map((q) => q.kind)).toEqual(['incident.open']);
+  });
+});
+
 describe('приёмники', () => {
   const stackBody = (to: string) => JSON.stringify({ _id: { $oid: 'a1' }, ts: T0, resolved: true, data: { type: 'StackStateChange', data: { name: 'node2-node', server_name: 'node2', from: 'running', to } } });
   async function app() {
