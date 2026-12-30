@@ -15,7 +15,7 @@
 ## Модель доверия
 
 - **Контроллер имеет полный доступ ко всем серверам.** На каждом сервере работает агент Komodo, который выполняет команды, поступающие от контроллера. Взлом контроллера означает доступ ко всем серверам.
-- **Вход.** В Orbit и Komodo входит только администратор. Вход требует двухфакторный код (TOTP). Других учётных записей и ролей в версии 1.0 нет.
+- **Вход.** В Orbit и Komodo входит только администратор. Вход требует двухфакторный код (TOTP). Других учётных записей и ролей нет.
 - **Доступ по адресам.** Сайт Orbit по умолчанию открыт с любого адреса: его защищают пароль и двухфакторный код. Интерфейс Komodo и веб мониторинга (у него нет своего входа) снаружи закрыты для всех. Если на экране «Топология» задан список адресов администратора, все три открыты только этим адресам, а Orbit ещё и серверам топологии. Komodo серверам не показывается: с адреса ноды в интернет выходят и клиенты VPN. Агенты серверов подключаются по своим парам ключей. Приёмники событий и передача копий открыты для всех адресов и защищены секретом или одноразовым кодом в адресе.
 - **Подбор пароля.** Не больше 5 неудачных попыток за 15 минут с одного адреса (IPv6: с одной подсети /64) и на одно имя. Устройство, с которого уже входили с кодом, получает подписанную cookie на 180 дней и считается отдельно, поэтому чужой перебор не закрывает вход администратору. Новый браузер без этой cookie чужой перебор закрыть может: войдите с прежнего устройства или перезапустите Orbit на контроллере (`docker restart orbit-orbit-1`), это обнуляет счётчики. Cookie отдельно не отзывается.
 - **Файрвол.** Входящий трафик на серверах закрыт правилами UFW. Откуда разрешён SSH, администратор выбирает при включении управления файрволом: с указанных адресов или с любого. Порт управления ноды открыт только адресу панели.
@@ -27,7 +27,7 @@
 Каждый релиз подписан ключом владельца. Установщик и Orbit проверяют подпись перед установкой и обновлением. Проверить файлы можно вручную:
 
 ```bash
-gh release download v1.0.0 -R RoyMan810/Orbit -p SHA256SUMS -p SHA256SUMS.sig
+gh release download v1.1.0 -R RoyMan810/Orbit -p SHA256SUMS -p SHA256SUMS.sig
 openssl pkeyutl -verify -pubin -inkey installer/keys/release.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
 sha256sum -c --ignore-missing SHA256SUMS
 ```
@@ -74,7 +74,7 @@ After the 1.0 release, only the latest release of Orbit (the latest release on G
 ## Trust model
 
 - **The controller has full access to all servers.** Each server runs a Komodo agent that executes commands sent by the controller. A compromised controller means access to every server.
-- **Login.** Only the administrator logs in to Orbit and Komodo. Login requires a two-factor code (TOTP). Version 1.0 has no other accounts and no roles.
+- **Login.** Only the administrator logs in to Orbit and Komodo. Login requires a two-factor code (TOTP). There are no other accounts and no roles.
 - **Access by address.** By default the Orbit site is open from any address: it is protected by a password and a two-factor code. The Komodo interface and the monitoring web page (which has no login of its own) are closed from outside. If the administrator's address list is filled on the "Топология" (Topology) screen, all three are open only to these addresses and to the servers of the topology. Server agents connect with their own key pairs. Event receivers and backup transfers are open to all addresses and protected by a secret or a one-time code in the address.
 - **Password guessing.** At most 5 failed attempts per 15 minutes from one address (IPv6: one /64 subnet) and for one user name. A device that has already logged in with a code gets a signed cookie for 180 days and is counted separately, so guessing by others does not lock the administrator out. The cookie cannot be revoked on its own.
 - **Firewall.** Incoming traffic on the servers is closed by UFW rules. When firewall management is turned on, the administrator chooses where SSH is allowed from: the listed addresses or any address. The node management port is open only to the panel's address.
@@ -86,7 +86,7 @@ After the 1.0 release, only the latest release of Orbit (the latest release on G
 Each release is signed with the owner's key. The installer and Orbit check the signature before installing or updating. You can check the files yourself:
 
 ```bash
-gh release download v1.0.0 -R RoyMan810/Orbit -p SHA256SUMS -p SHA256SUMS.sig
+gh release download v1.1.0 -R RoyMan810/Orbit -p SHA256SUMS -p SHA256SUMS.sig
 openssl pkeyutl -verify -pubin -inkey installer/keys/release.pub.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
 sha256sum -c --ignore-missing SHA256SUMS
 ```
