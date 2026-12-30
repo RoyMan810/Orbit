@@ -472,6 +472,25 @@ describe('автообновление', () => {
     await runAutoUpdates(d);
     expect(webFile('main-web')).toContain('1.1.0');
   });
+  const seedBoth = () => {
+    seed('1.1.0', 1);
+    db.prepare("INSERT INTO versions (module, role, image, current_tag, current_digest, available_tag, available_digest, verified, checked_at) VALUES ('test-upd', 'core', 'ghcr.io/example/core', 'v1.0.0', 'x', 'v1.1.0', ?, 1, 'x')").run(D2);
+  };
+  const count = () => (db.prepare("SELECT COUNT(*) AS n FROM procedures WHERE kind = 'module.update'").get() as { n: number }).n;
+  it('модуль, ждущий решения по миграции, не меняется', async () => {
+    seedBoth();
+    const id = startProcedure(db, 'module.update', 'auto-update', { module: 'test-upd', needs_restore: true });
+    finishProcedure(db, id, 'failed');
+    await runAutoUpdates({ ...deps(), client: async () => k.api as never });
+    expect(count()).toBe(1);
+  });
+  it('итог не succeeded: остальные образы модуля в этом цикле не трогаются', async () => {
+    seedBoth();
+    // падает любой новый образ: какой из двух пойдёт первым, тест не задаёт
+    terminal(() => webFile('main-core').includes('v1.1.0') || webFile('main-web').includes('1.1.0'));
+    await runAutoUpdates({ ...deps(), client: async () => k.api as never });
+    expect(count()).toBe(1);
+  });
   it('непроверенную версию не берёт никогда, и без auto_update не берёт', async () => {
     seed('1.2.0', 0);
     await runAutoUpdates({ ...deps(), client: async () => k.api as never });
