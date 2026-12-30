@@ -359,8 +359,8 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     const stale = deployed === null ? [] : st.files.map((f) => ({ f, file: spec.files.find((x) => x.path === f.path)! })).filter(({ f, file }) =>
       !(f.path !== st.compose_path && file.on_change === 'reload')
       && deployed.find((c) => c.path === f.path || c.path === posix.join(st.run_directory, f.path))?.contents !== f.contents);
-    // не деплоенному стеку перезапускать нечего: первый запуск не опасен. Сорванный первый запуск оставляет часть служб работающими
-    if (deployed === null && (!have.running || input.unfinished?.includes(st.name))) force = changed = true;
+    // не деплоенному стеку перезапускать нечего: первый запуск не опасен
+    if (deployed === null && !have.running) force = changed = true;
     for (const { f, file } of stale) {
       changed = true;
       if (f.path !== st.compose_path && file.on_change === 'restart' && file.services?.length) file.services.forEach((s) => restartSvc.add(s));
@@ -368,9 +368,14 @@ function stackSteps(st: RenderedStack, input: PlanInput, scheduled: Set<string>,
     }
   }
 
-  // прошлый запуск или перезагрузка сорвались, а файлы на диске уже совпадают: сверка выше этого не видит (on_change: reload, deployed_contents null)
-  const again = exists && !!spec.reload && !!input.unfinished?.includes(st.name);
-  if (again) force = changed = needReload = true;
+  // прошлый запуск или перезагрузка сорвались, а файлы и конфигурация уже совпадают: сверка выше этого не видит
+  // (environment в Komodo новая, а контейнер со старой; on_change: reload; deployed_contents null)
+  const again = exists && !!input.unfinished?.includes(st.name);
+  if (again) {
+    force = changed = true;
+    if (spec.reload) needReload = true;
+    else if (deployed) restartAll = true; // контейнер может быть со старым .env: compose up его пересоздаст
+  }
 
   // ingress на сервере контроллера: проект там уже поднят установщиком (захват). compose up его не пересоздаёт, новые сайты включает reload
   const adopting = !exists && st.role === 'ingress' && !!input.topology.servers.find((x) => x.id === st.server)?.roles.includes('controller');
