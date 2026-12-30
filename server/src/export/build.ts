@@ -46,7 +46,7 @@ export function topologyYaml(t: Topology, registry: ModuleRegistry): string {
     }
   }
   if (t.notifications) {
-    out.notifications = { panel_notifications: t.notifications.panel_notifications, deadman_url: t.notifications.deadman_url ? DEADMAN_SET : null };
+    out.notifications = { deadman_url: t.notifications.deadman_url ? DEADMAN_SET : null };
   }
   return toYaml(out);
 }

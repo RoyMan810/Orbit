@@ -210,7 +210,6 @@ describe('связи и настройки в черновике', () => {
     const t = setDeadman(base, ' https://hc.example/p ');
     expect(t.notifications).toEqual({ deadman_url: 'https://hc.example/p' });
     expect('notifications' in setDeadman(t, '')).toBe(false);
-    expect(setDeadman({ ...t, notifications: { deadman_url: 'https://x.y', panel_notifications: true } }, '').notifications).toEqual({ panel_notifications: true });
   });
   it('r8Issues отбирает только R8', () => {
     const mk = (rule: string) => ({ rule, severity: 'warning', path: 'p', message: 'm', hint: '' }) as Issue;

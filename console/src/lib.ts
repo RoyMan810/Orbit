@@ -29,7 +29,7 @@ export interface Topology {
   monitoring?: TMonitoring;
   backups?: TBackups;
   maintenance?: { update_window_minutes?: number };
-  notifications?: { panel_notifications?: boolean; deadman_url?: string | null };
+  notifications?: { deadman_url?: string | null };
   [k: string]: unknown;
 }
 
@@ -464,11 +464,8 @@ export function patchMonitoring(t: Topology, p: Partial<TMonitoring>): Topology 
 
 /** Копия топологии с deadman_url; пустая строка убирает ключ (и пустой раздел notifications). */
 export function setDeadman(t: Topology, url: string): Topology {
-  const n = { ...t.notifications };
-  if (url.trim()) n.deadman_url = url.trim();
-  else delete n.deadman_url;
   const rest = omit(t, 'notifications') as unknown as Topology;
-  return Object.keys(n).length ? { ...rest, notifications: n } : rest;
+  return url.trim() ? { ...rest, notifications: { deadman_url: url.trim() } } : rest;
 }
 
 /** Предупреждения R8 из валидации для блока на Обзоре. */

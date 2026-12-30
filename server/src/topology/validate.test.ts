@@ -416,6 +416,11 @@ describe('link-from, мониторинг, схема', () => {
     t.domains.panel = 'mon.example.com';
     expect(check(t).some((i) => i.rule === 'R6' && i.message.includes('mon.example.com'))).toBe(true);
   });
+  it('старый черновик с notifications.panel_notifications читается, поле отбрасывается', () => {
+    const t = parseStoredTopology(JSON.stringify({ ...twoServers(), notifications: { panel_notifications: true, deadman_url: 'https://hc.example/p' } }));
+    expect(t.notifications).toEqual({ deadman_url: 'https://hc.example/p' });
+    expect(check({ ...twoServers(), notifications: { panel_notifications: true } } as Topology).some((i) => i.rule === 'schema')).toBe(true);
+  });
   it('старый черновик с maintenance.windows читается без ошибки', () => {
     const t = parseStoredTopology(JSON.stringify({ ...twoServers(), maintenance: { update_window_minutes: 30, windows: [{}] } }));
     expect(t.maintenance).toEqual({ update_window_minutes: 30 });
