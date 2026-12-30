@@ -14,7 +14,9 @@ import { pipeline } from 'node:stream/promises';
 import { createGunzip } from 'node:zlib';
 import type { FastifyInstance } from 'fastify';
 import { BackupError } from '../backup/job.ts';
+import { hasKey } from '../backup/key.ts';
 import { anyBusy, appliedTopology, type BackupDeps } from '../backup/run.ts';
+import { backupServers } from '../backup/scheduler.ts';
 import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
@@ -569,6 +571,9 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
   if (!req.komodo_tag && !req.orbit_image && !req.orbit_release) throw new ControllerRefusal('nothing', 'Не выбрано, что обновлять.');
   if (req.orbit_image && req.orbit_release) throw new ControllerRefusal('nothing', 'Выберите что-то одно: релиз или загруженный образ Orbit.');
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Обновление контроллера уже идёт.');
+  // без роли или ключа копия точно не сделается: отказ до скачивания образа и подтверждения, а не после
+  if (!backupServers(d).includes(ctl.id)) throw new ControllerRefusal('no_backup_role', 'Перед обновлением нужна копия контроллера, а бэкапы не настроены. Включите модуль «Бэкапы» на экране «Модули», примените план и повторите обновление.');
+  if (!hasKey(d.db)) throw new ControllerRefusal('no_backup_key', 'Перед обновлением нужна копия контроллера, а ключа шифрования бэкапов нет. Создайте его на экране «Настройки» и повторите обновление.');
   const steps: ControllerPlan['steps'] = [{ id: 'backup', summary: `Копия контроллера (pre_update) сервера ${ctl.id}; без успешной копии обновление не начинается`, dangerous: false }];
   let komodo: ControllerPlan['komodo'] = null;
   if (req.komodo_tag) {
@@ -892,7 +897,7 @@ export function registerControllerUpdates(app: FastifyInstance, d: ControllerRou
    * images[]: { id, tag, image_id, version, bytes, loaded_at, sha256, signed, signature_note, modules }.
    * POST /api/updates/controller: { orbit_release: версия | orbit_image: id, komodo_tag?, confirm_unsigned?, confirm_unverified? },
    * ответ { plan: { ..., orbit: { to, source: 'release' | 'file', signed, compose_diff: string[] } } }; отказ { error, message }:
-   * downgrade, no_release, unsigned, modules_missing, pull_failed, render_failed, image_changed, image_missing, reupload.
+   * downgrade, no_release, unsigned, modules_missing, pull_failed, render_failed, image_changed, image_missing, reupload, no_backup_role, no_backup_key.
    * План с релизом скачивает образ на контроллер и может идти несколько минут. Затем тот же запрос с confirm, hash, confirm_dangerous.
    * POST /api/updates/controller/orbit-image/:id/signature { sha256sums: текст файла, signature: base64 SHA256SUMS.sig }: подпись без интернета.
    */
