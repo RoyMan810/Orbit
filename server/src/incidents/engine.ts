@@ -189,7 +189,7 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string, closeReason?: string) {
     while (parent?.state === 'absorbed' && parent.parent_id) parent = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', parent.parent_id);
     if (parent?.state === 'open') return addSignal(db, ctx, parent.id, c, 'skipped');
   }
-  if (suppressed(db, ctx.now, c.object, deps)) return;
+  if (suppressed(db, ctx.now, c.object, ancestors(db, deps))) return;
 
   const last = row<Incident>(db, "SELECT * FROM incidents WHERE object = ? AND state = 'closed' AND cause_check = ? ORDER BY closed_at DESC LIMIT 1", c.object, c.id);
   // объединяется повторное открытие «того же инцидента», то есть с той же причиной; другая причина на том же объекте даёт новый

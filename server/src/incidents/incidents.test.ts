@@ -246,6 +246,14 @@ describe('окна, дребезг, дубли', () => {
     expect(incidents()).toHaveLength(1);
   });
 
+  it('окно сервера глушит и транзитивно зависимые: каскад через сервис панели', () => {
+    check('link.3', 'gatus', 'link:l3', ['service:n1:app.web']);
+    db.prepare("INSERT INTO maintenance_windows (starts_at, duration_minutes, repeat, scope, created_at) VALUES (?, 30, 'none', '[\"server:n1\"]', 'x')")
+      .run(new Date(T0).toISOString());
+    for (const p of ['p1', 'p2']) gatus(at(5), 'link.3', 'TRIGGERED', p);
+    expect(incidents()).toHaveLength(0);
+  });
+
   it('повторяющееся окно действует на следующий день', () => {
     db.prepare("INSERT INTO maintenance_windows (starts_at, duration_minutes, repeat, scope, created_at) VALUES (?, 30, 'daily', '[]', 'x')")
       .run(new Date(T0).toISOString());
