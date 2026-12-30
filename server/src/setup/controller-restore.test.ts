@@ -18,7 +18,7 @@ import type { WizardDeps } from './index.ts';
 const root = resolve(import.meta.dirname, '../../..');
 const registry = loadModules(join(root, 'modules'));
 const FILE = 'main-ctl-daily-20261217T060000Z.tar.gz.age';
-const cfg = { komodoPublicUrl: 'https://komodo.test' };
+const cfg = { komodoPublicUrl: 'https://komodo.test', orbitDomain: 'orbit.example.com' };
 const TAG = installerKomodoTag();
 
 const topo = (): Topology => ({
@@ -66,14 +66,14 @@ let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'orbit-crestore-')); resetPrepared(); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-async function inspect(o: Opts = {}) {
+async function inspect(o: Opts = {}, config = cfg) {
   const work = join(dir, 'w'); mkdirSync(work);
   buildTree(work, o);
   const file = join(dir, FILE);
   const key = await encrypt(work, file);
   const out = join(dir, 'out');
   await extractArchive(file, key, out);
-  return checkArchive(out, FILE, cfg, registry, TAG);
+  return checkArchive(out, FILE, config, registry, TAG);
 }
 const refusalOf = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => (e instanceof RestoreRefusal ? e.code : String(e)));
 
@@ -92,8 +92,17 @@ describe('проверка архива контроллера', () => {
     const info = await inspect({ host: 'https://other.test', counts: null });
     expect(info.komodoHostMatches).toBe(false);
     expect(info.warnings).toHaveLength(2);
-    // как исправить: домен задаётся только при установке
-    expect(info.warnings[0]).toContain('--komodo-domain other.test');
+    // как исправить: домены задаются только при установке
+    expect(info.warnings[0]).toContain('--orbit-domain orbit.example.com --komodo-domain other.test');
+    expect(info.warnings[0]).toContain('/opt/orbit/ingress/.orbit-installed');
+    expect(info.warnings[0]).not.toContain('Войти');
+  });
+  it('другой домен Orbit: предупреждение о входе; копия с одним доменом не советует --komodo-domain', async () => {
+    const info = await inspect({ host: 'https://orbit.example.com' }, { komodoPublicUrl: 'https://new.test', orbitDomain: 'new.test' });
+    expect(info.warnings).toHaveLength(1);
+    expect(info.warnings[0]).toContain('Войти в Orbit');
+    expect(info.warnings[0]).toContain('--orbit-domain orbit.example.com');
+    expect(info.warnings[0]).not.toContain('--komodo-domain');
   });
   it('без дампа km: отказ', async () => expect(await refusalOf(inspect({ dump: false }))).toBe('no_dump'));
   it('копия сервиса (scope svc): отказ', async () => expect(await refusalOf(inspect({ scope: 'svc' }))).toBe('wrong_scope'));

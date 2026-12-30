@@ -9,7 +9,7 @@ import { KomodoClient } from './komodo/client.ts';
 import { registerServers, type ClientFactory } from './servers.ts';
 import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index.ts';
 import { loadModules, moduleNames } from './modules/registry.ts';
-import { separateKomodoDomain } from './topology/controller.ts';
+import { installedDomains } from './topology/controller.ts';
 import { registerTopology } from './topology/routes.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
@@ -138,7 +138,7 @@ export async function buildApp(
   registerImport(app, { config, db, registry, makeClient, exporter });
   registerServers(app, config, db, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient);
-  registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir, komodoDomain: separateKomodoDomain(config) });
+  registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir, installed: installedDomains(config) });
   registerAdoption(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerDrift(app, db, registry, makeClient);
   registerFirewall(app, db, registry, makeClient, { secretsDir: config.secretsDir });

@@ -83,8 +83,15 @@ function mergeController(t: Topology, current: Topology, registry: ModuleRegistr
   for (const role of srv.roles) {
     for (const e of [(BUILTIN_ROLES[role] ?? registry.roleOwner(role)?.role)?.expose ?? []].flat()) {
       const now = e.domain_key && (BUILTIN_ROLES[role] || e.admin_only) ? current.domains[e.domain_key] : undefined;
-      if (now === undefined) continue;
       const before = t.domains[e.domain_key!];
+      if (now === undefined) {
+        // отдельный домен Komodo прежнего контроллера: здесь агенты подключаются через домен Orbit
+        if (e.domain_optional && before !== undefined) {
+          changed.add(before);
+          delete t.domains[e.domain_key!];
+        }
+        continue;
+      }
       if (before !== undefined && before !== now) changed.add(before);
       own.add(now);
       t.domains[e.domain_key!] = now;

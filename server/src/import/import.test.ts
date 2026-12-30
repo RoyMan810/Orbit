@@ -99,6 +99,17 @@ describe('кандидат импорта', () => {
     known.servers.push({ id: 'entry', address: '203.0.113.11', roles: [] }, { id: 'exit', address: '203.0.113.12', roles: [] });
     expect(line((await candidate(old(), known)).warnings)).toEqual([]);
   });
+  it('контроллер с одним доменом: домен Komodo из файла и его сертификат не берутся', async () => {
+    const draft = controllerTopology({ serverName: 'main', orbitDomain: 'orbit.new.example.com', adminAllow: [], certMode: 'custom' });
+    const file = old();
+    file.modules['ingress-nginx'].config = { cert_mode: 'custom', custom_certs: { 'komodo.old.example.com': { fullchain: 'x', key: { $secret: 'set', rev: 0 } } } };
+    const { topology } = await candidate(file, draft);
+    expect(topology.domains).toEqual({ controller: 'orbit.new.example.com', panel: 'panel.example.com' });
+    expect(JSON.stringify(topology)).not.toContain('komodo.old.example.com');
+    // новый домен Orbit совпал со старым доменом Komodo: не ошибка
+    draft.domains.controller = 'komodo.old.example.com';
+    expect((await candidate(old(), draft)).topology.domains).toEqual({ controller: 'komodo.old.example.com', panel: 'panel.example.com' });
+  });
   it('контроллер переименован: нынешние имя и домены, ссылки переписаны, доступ администратора прежний', async () => {
     const c = await candidate(old(), fresh(), null);
     expect(c.errors).toEqual([]);

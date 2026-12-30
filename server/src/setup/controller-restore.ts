@@ -145,7 +145,7 @@ export interface ArchiveInfo {
 const envValue = (env: string, key: string): string | undefined => env.match(new RegExp(`^${key}=(?:"([^"\\n]*)"|([^\\s#]*))`, 'm'))?.slice(1).find((x) => x !== undefined);
 
 /** Проверка распакованного архива (out/backup) до любых изменений. installed: версия Komodo этой установки. Бросает RestoreRefusal. */
-export function checkArchive(out: string, file: string, config: Pick<Config, 'komodoPublicUrl'>, registry: ModuleRegistry, installed: string): ArchiveInfo {
+export function checkArchive(out: string, file: string, config: Pick<Config, 'komodoPublicUrl' | 'orbitDomain'>, registry: ModuleRegistry, installed: string): ArchiveInfo {
   const src = join(out, 'backup');
   const refuse = (code: string, m: string): never => { throw new RestoreRefusal(code, m); };
   if (!existsSync(src)) refuse('not_controller', 'В архиве нет каталога backup/: это не копия Orbit.');
@@ -189,10 +189,6 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
   const warnings: string[] = [];
   const host = new URL(config.komodoPublicUrl).host;
   const komodoHostMatches = (envValue(env, 'KOMODO_HOST') ?? '').replace(/^https?:\/\//, '') === host;
-  if (!komodoHostMatches) {
-    const archived = envValue(env, 'KOMODO_HOST')?.replace(/^https?:\/\//, '');
-    warnings.push(`Агенты серверов подключены к домену ${archived ?? '(в архиве не указан)'}, а этот контроллер установлен с доменом ${host}: связи с серверами не будет.${archived ? ` Установите контроллер заново с --orbit-domain или --komodo-domain ${archived}.` : ''}`);
-  }
 
   // целостность и версия схемы SQLite: Orbit стартует с этой базой
   const check = new DatabaseSync(dbFile, { readOnly: true });
@@ -204,6 +200,20 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
     try { topology = appliedTopology(check as Db); } catch { /* применённой топологии ещё не было */ }
   } finally {
     check.close();
+  }
+
+  // домены задаются только при установке; установщик применит их заново, если убрать его метки
+  const agents = envValue(env, 'KOMODO_HOST')?.replace(/^https?:\/\//, '');
+  const orbit = topology?.domains.controller;
+  const orbitDiffers = !!orbit && !!config.orbitDomain && orbit !== config.orbitDomain;
+  if (orbitDiffers || !komodoHostMatches) {
+    const args = orbit && agents ? `с параметрами --orbit-domain ${orbit}${agents === orbit ? '' : ` --komodo-domain ${agents}`}` : 'с доменами прежнего контроллера';
+    warnings.unshift([
+      'Домены этой установки не совпадают с доменами в копии.',
+      ...(orbitDiffers ? ['Войти в Orbit после восстановления не получится.'] : []),
+      ...(komodoHostMatches ? [] : ['Серверы могут не подключиться.']),
+      `До восстановления выполните на этом сервере: rm -f /opt/orbit/.orbit-installed /opt/orbit/ingress/.orbit-installed /opt/orbit/gatus/.orbit-installed, затем повторите установщик ${args}, остальные параметры прежние.`,
+    ].join(' '));
   }
 
   // стеки ingress и Gatus: те же каталоги, что собирал бэкап (controllerParts по применённой топологии из архива)

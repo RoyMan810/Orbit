@@ -4,7 +4,7 @@ import type { Db } from '../db/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { KomodoError } from '../komodo/client.ts';
 import type { ClientFactory } from '../servers.ts';
-import { controllerOptions, ensureControllerDraft, separateKomodoDomain } from './controller.ts';
+import { controllerOptions, ensureControllerDraft, installedDomains } from './controller.ts';
 import { emptyTopology, parseStoredTopology, storedTopology, writeDraft, type Topology } from './types.ts';
 import { effectiveVersions, type RevisionVersions } from '../updates/pins.ts';
 import { buildCandidate } from './candidate.ts';
@@ -15,7 +15,7 @@ import { validateTopology } from './validate.ts';
 const DRAFT_ID = 'topology' as const;
 
 export function registerTopology(app: FastifyInstance, config: Config, db: Db, registry: ModuleRegistry, makeClient: ClientFactory) {
-  const check = (t: Topology) => validateTopology(t, registry, separateKomodoDomain(config));
+  const check = (t: Topology) => validateTopology(t, registry, installedDomains(config));
 
   app.get('/api/draft', async () => {
     // ingress, поставленный установщиком, Orbit берёт под управление черновиком с теми же значениями

@@ -138,18 +138,24 @@ describe('черновик контроллера', () => {
   });
 
   it('стереть домен Komodo нельзя, если агенты подключены к нему; с одним доменом он не нужен', async () => {
-    const put = async (e: Record<string, string>) => {
+    const put = async (e: Record<string, string>, domains: Record<string, string> = {}) => {
       const app = await buildApp({ ...loadConfig(e), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir }, openDb(':memory:'), komodoStub() as never, () => ({}) as never);
       const cookie = await loginCookie(app, 'admin', { origin: 'https://orbit.lab.internal' });
       const headers = { cookie, origin: 'https://orbit.lab.internal' };
       const payload = controllerTopology({ ...opts, certMode: 'custom', komodoDomain: undefined });
+      Object.assign(payload.domains, domains);
       const saved = await app.inject({ method: 'PUT', url: '/api/draft', headers, payload });
       const checked = await app.inject({ method: 'POST', url: '/api/draft/validate', headers, payload });
       await app.close();
       return { code: saved.statusCode, issues: checked.json().issues as unknown[] };
     };
     expect(await put(env)).toMatchObject({ code: 422, issues: [{ rule: 'R6', severity: 'error', path: 'domains.komodo' }] });
-    expect(await put({ ...env, KOMODO_URL: 'http://127.0.0.1:9120', KOMODO_PUBLIC_URL: 'https://orbit.lab.internal' })).toEqual({ code: 200, issues: [] });
+    const one = { ...env, KOMODO_URL: 'http://127.0.0.1:9120', KOMODO_PUBLIC_URL: 'https://orbit.lab.internal' };
+    expect(await put(one)).toEqual({ code: 200, issues: [] });
+    // другой домен вместо установочного: вход и агенты остались бы на прежнем
+    expect(await put(one, { controller: 'typo.lab.internal' })).toMatchObject({ code: 422, issues: [{ rule: 'R6', severity: 'error', path: 'domains.controller' }] });
+    expect(await put(env, { komodo: 'typo.lab.internal' })).toMatchObject({ code: 422, issues: [{ rule: 'R6', severity: 'error', path: 'domains.komodo' }] });
+    expect(await put(env, { controller: 'Orbit.lab.internal', komodo: 'komodo.lab.internal' })).toEqual({ code: 200, issues: [] });
   });
 
   it('GET /api/draft при первом обращении отдаёт топологию контроллера без адресов администратора', async () => {

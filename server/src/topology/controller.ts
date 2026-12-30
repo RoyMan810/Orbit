@@ -4,6 +4,7 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
 import { emptyTopology, type Topology } from './types.ts';
+import type { InstalledDomains } from './validate.ts';
 
 export interface ControllerOptions {
   /** Имя сервера контроллера в Komodo (и id в топологии). */
@@ -43,6 +44,10 @@ export function separateKomodoDomain(config: Config): string | undefined {
   const host = new URL(config.komodoPublicUrl).hostname;
   return config.orbitDomain && host !== config.orbitDomain ? host : undefined;
 }
+
+/** Домены установки для validateTopology; без ORBIT_DOMAIN (dev) сверять не с чем. */
+export const installedDomains = (config: Config): InstalledDomains | undefined =>
+  (config.orbitDomain ? { controller: config.orbitDomain, komodo: separateKomodoDomain(config) } : undefined);
 
 /** Параметры из окружения Orbit (задаёт установщик) и адреса администратора, если заданы; null: ingress установщиком не ставился. */
 export function controllerOptions(config: Config, adminAllow?: string[]): ControllerOptions | null {
