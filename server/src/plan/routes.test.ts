@@ -2,11 +2,13 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:f
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../app.ts';
+import { applyLock } from '../apply/apply.ts';
 import { loadConfig } from '../config.ts';
 import { openDb, type Db } from '../db/index.ts';
 import { KomodoError } from '../komodo/client.ts';
 import { fakeKomodo } from '../../test/fake-komodo.ts';
-import { singleServer } from '../../test/topology-fixtures.ts';
+import { singleServer, tenServers, twoServers } from '../../test/topology-fixtures.ts';
+import { textProblems } from '../../test/message-check.ts';
 import type { Topology } from '../topology/types.ts';
 import { komodoStub, loginCookie } from '../../test/auth.ts';
 
@@ -21,7 +23,7 @@ let app: Awaited<ReturnType<typeof buildApp>>;
 let db: Db;
 let k: ReturnType<typeof fakeKomodo>;
 let cookie = '';
-const send = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
+const send = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: object) => app.inject({ method, url, payload, headers: { cookie } });
 const setDraft = async (t: Topology) => { const r = await send('PUT', '/api/draft', t); expect(r.statusCode, r.body).toBe(200); };
 const getPlan = async () => (await send('GET', '/api/plan')).json() as { steps: { server?: string; id: string; kind: string; stack: string; summary: string; dangerous: boolean; diff?: string; restarts: string[] }[]; hash: string };
 const proc = (id: number) => db.prepare('SELECT status, error FROM procedures WHERE id = ?').get(id) as { status: string; error: string | null };
@@ -468,6 +470,289 @@ describe('сбои и повторы применения', () => {
     const res = await send('POST', '/api/apply', { hash: plan.hash });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('confirm_dangerous');
+  });
+});
+
+describe('убрать сервер', () => {
+  /** Как у консоли: сервер, его домен и модуль без ролей уходят из черновика. */
+  const withoutSub = (t = twoServers()) => {
+    t.servers = t.servers.filter((s) => s.id !== 'sub');
+    delete t.modules['test-sub'];
+    t.domains = { ...t.domains };
+    delete t.domains.subscription;
+    return t;
+  };
+  const remove = async (name = 'sub') => {
+    const plan = await getPlan();
+    const res = await send('POST', '/api/apply', { hash: plan.hash ?? '', confirm_dangerous: true, remove_server: name });
+    const id = res.statusCode === 200 ? (res.json().procedure_id as number) : null;
+    return { res, plan, id, ...(id === null ? { status: 'rejected', error: null } : await waitDone(id)) };
+  };
+  const forget = (name = 'sub', body: object = { forget: true }) => send('DELETE', `/api/servers/id-${name}`, { confirm: name, ...body });
+  const topology = (id: string) => JSON.parse((db.prepare('SELECT body FROM drafts WHERE id = ?').get(id) as { body: string }).body) as Topology;
+  const ids = (id: string) => topology(id).servers.map((s) => s.id);
+  const details = (id: number) => JSON.parse((db.prepare('SELECT details FROM procedures WHERE id = ?').get(id) as { details: string }).details) as { remove_server?: object };
+  /** Komodo отвечает, что сервер в этом состоянии. */
+  const stateOf = (name: string, state: string | undefined) => {
+    const list = k.api.listServers.getMockImplementation()!;
+    k.api.listServers.mockImplementation(async () => (await list()).map((s) => (s.name === name ? { ...s, info: { state } } : s)));
+  };
+  const deploy = async (t = twoServers()) => { await setDraft(t); expect((await applyNow(true)).status).toBe('succeeded'); };
+  const stops = () => k.calls.filter((c) => c.startsWith('destroyStack'));
+
+  it('успех: запись Komodo удаляется один раз и после последней остановки; итог говорит об агенте', async () => {
+    await deploy();
+    await setDraft(withoutSub());
+    k.calls.length = 0;
+    const r = await remove();
+    expect(r).toMatchObject({ status: 'succeeded', error: null });
+    expect(k.api.deleteServer.mock.calls).toEqual([['id-sub']]);
+    expect(stops().sort()).toEqual(['destroyStack:sub-ingress', 'destroyStack:sub-test-sub']);
+    expect(k.calls.indexOf('deleteServer:id-sub')).toBeGreaterThan(Math.max(...k.calls.flatMap((c, i) => (/^(destroy|delete)Stack/.test(c) ? [i] : []))));
+    expect(details(r.id!).remove_server).toEqual({ id: 'id-sub', name: 'sub' });
+    expect(ids('applied')).toEqual(['main']);
+    const events = (await send('GET', `/api/procedures/${r.id}/events`)).body;
+    expect(events).toMatch(/"type":"done","status":"succeeded","message":"[^"]*Агент Komodo на нём остаётся/);
+    expect((await getPlan()).steps).toEqual([]);
+  });
+  it('без remove_server обычное применение сервер из Komodo не удаляет', async () => {
+    await deploy();
+    await setDraft(withoutSub());
+    expect((await applyNow(true)).status).toBe('succeeded');
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['отказ', new KomodoError('/execute', 500, 'bad'), 'failed'],
+    ['обрыв', new TypeError('fetch failed'), 'unknown'],
+  ])('остановка: %s: запись остаётся, повтор доводит до конца', async (_name, error, status) => {
+    await deploy();
+    await setDraft(withoutSub());
+    k.api.destroyStack.mockRejectedValueOnce(error);
+    expect((await remove()).status).toBe(status);
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+    expect(ids('applied')).toEqual(['main', 'sub']);
+    expect((await remove()).status).toBe('succeeded');
+    expect(k.api.deleteServer).toHaveBeenCalledTimes(1);
+  });
+  it('сервисы остановлены, удаление записи не ответило: unknown; повтор с пустым планом доводит и закрывает прежнюю', async () => {
+    await deploy();
+    await setDraft(withoutSub());
+    k.api.deleteServer.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const first = await remove();
+    expect(first.status).toBe('unknown');
+    expect(first.error).toContain('sub не отключён');
+    const again = await remove();
+    expect(again.plan.steps).toEqual([]);
+    expect(again.status).toBe('succeeded');
+    expect(k.api.deleteServer).toHaveBeenCalledTimes(2);
+    expect(proc(first.id!).status).toBe('succeeded');
+    expect((await remove()).res.statusCode).toBe(404);
+  });
+  it('ответ потерялся, а запись удалена: сверка подтверждает', async () => {
+    await deploy();
+    await setDraft(withoutSub());
+    const real = k.api.deleteServer.getMockImplementation()!;
+    k.api.deleteServer.mockImplementationOnce(async (id: string) => { await real(id); throw new KomodoError('/write', 504, 'timeout'); });
+    expect((await remove()).status).toBe('succeeded');
+  });
+  it('Orbit остановлен после удаления записи: повтор завершает и без неё', async () => {
+    await deploy();
+    await setDraft(withoutSub());
+    k.api.deleteServer.mockRejectedValueOnce(new TypeError('fetch failed'));
+    const first = await remove();
+    const list = await k.api.listServers();
+    k.api.listServers.mockImplementation(async () => list.filter((s) => s.name !== 'sub'));
+    expect((await remove()).status).toBe('succeeded');
+    expect(k.api.deleteServer).toHaveBeenCalledTimes(1);
+    expect(proc(first.id!).status).toBe('succeeded');
+  });
+  it('сервер ещё в черновике, другие изменения: 409, ничего не тронуто', async () => {
+    await deploy();
+    k.calls.length = 0;
+    expect((await remove()).res.json()).toMatchObject({ error: 'still_in_draft' });
+    const changes: ((t: Topology) => void)[] = [
+      (t) => { t.domains.panel = 'p2.example.com'; },
+      (t) => { t.backups = { schedule: '0 3 * * *' }; },
+      (t) => { t.servers[0].address = '203.0.113.99'; },
+      (t) => { t.modules['test-dummy'] = {}; },
+      (t) => { t.modules['test-sub'] = { auto_update: true }; },
+      (t) => { t.firewall.admin_allow_from = []; },
+      (t) => { t.servers.push({ id: 'a', roles: [] }); },
+    ];
+    for (const change of changes) {
+      const t = withoutSub();
+      change(t);
+      await setDraft(t);
+      const { res } = await remove();
+      expect(res.statusCode, String(change)).toBe(409);
+      expect(res.json(), String(change)).toMatchObject({ error: 'other_changes', message: expect.stringContaining('другие изменения') });
+    }
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+    expect(stops()).toEqual([]);
+  });
+  it('следы убранного сервера и порядок ролей другими изменениями не считаются', async () => {
+    const t = tenServers();
+    t.firewall.per_server = { sub: { manage: false } };
+    t.links = [{ id: 'l1', kind: 'cascade', from: 'node1', to: 'sub', outbound: 'vless', bridge_port: 8443, expected_exit_ip: '203.0.113.12' }];
+    await deploy(t);
+    const next = withoutSub(structuredClone(t));
+    next.links = [];
+    next.firewall.per_server = {};
+    next.servers[0].roles.reverse();
+    next.modules['test-sub'] = {}; // модуль без ролей может и остаться прежним
+    await setDraft(next);
+    expect((await remove()).status).toBe('succeeded');
+  });
+  it('контроллер: 409 в обоих маршрутах, по применённому и по черновику', async () => {
+    await setDraft(twoServers());
+    expect((await forget('main')).json()).toMatchObject({ error: 'controller' }); // ещё не применено
+    await deploy();
+    const t = twoServers();
+    t.servers[0].roles = ['ingress', 'test-panel'];
+    await setDraft(t);
+    stateOf('main', 'NotOk');
+    for (const res of [(await remove('main')).res, await forget('main'), await forget('main', {})]) {
+      expect(res.statusCode).toBe(409);
+      expect(res.json()).toMatchObject({ error: 'controller' });
+    }
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+  });
+  it('сервер не в сети: 409, а не «успех» без остановки', async () => {
+    await deploy();
+    await setDraft(withoutSub());
+    stateOf('sub', 'NotOk');
+    expect((await remove()).res.json()).toMatchObject({ error: 'server_unreachable' });
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+    expect(ids('applied')).toEqual(['main', 'sub']);
+  });
+  it('неизвестный сервер: 404', async () => {
+    await deploy();
+    expect((await remove('nope')).res.statusCode).toBe(404);
+  });
+  it('принятая установка: команд остановки нет, стек отвязан до удаления', async () => {
+    k.api.executeTerminal.mockImplementation(async () => ({ lines: ['c /web id created started 0 running'], exitCode: 0 }));
+    const t = twoServers();
+    t.servers[1] = { id: 'sub', address: '203.0.113.12', ingress: 'external', roles: ['test-sub'], adopted: [{ project: 'web', run_directory: '/srv/web', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-sub': { containers: ['web'] } } }] };
+    await deploy(t);
+    await setDraft(withoutSub(structuredClone(t)));
+    k.calls.length = 0;
+    expect((await remove()).status).toBe('succeeded');
+    expect(stops()).toEqual([]);
+    expect(k.calls.indexOf('updateStack:sub-adopted-web')).toBeLessThan(k.calls.indexOf('deleteStack:sub-adopted-web'));
+    expect(k.calls).toContain('deleteServer:id-sub');
+  });
+  it('единственная панель нужна ноде другого сервера: черновик не сохраняется, текст понятен', async () => {
+    const t = twoServers();
+    t.servers = [{ id: 'main', roles: ['controller', 'ingress'], ingress: 'test' }, { id: 'a', address: '203.0.113.13', roles: ['ingress', 'test-panel'], ingress: 'test' }, t.servers[1]];
+    await deploy(t);
+    const next = structuredClone(t);
+    next.servers.splice(1, 1);
+    const res = await send('PUT', '/api/draft', next);
+    expect(res.statusCode).toBe(422);
+    const errors = (res.json().issues as { severity: string; message: string; hint: string; server?: string }[]).filter((i) => i.severity === 'error');
+    expect(errors).toEqual([expect.objectContaining({ message: expect.stringContaining('Не хватает роли'), server: 'sub' })]);
+    // «Забыть» отказывает по той же причине: иначе следующий план не построился бы
+    stateOf('a', 'NotOk');
+    expect((await forget('a')).json()).toMatchObject({ error: 'still_needed', message: expect.stringContaining('Не хватает роли') });
+    expect(k.api.deleteServer).not.toHaveBeenCalled();
+  });
+
+  describe('забыть', () => {
+    /** Без адресов администратора: иначе адрес каждого сервера стоит в списке доступа на контроллере, и план его оттуда уберёт. */
+    const open = () => { const t = twoServers(); t.firewall.admin_allow_from = []; return t; };
+    it('адрес забытого сервера уходит из доступа к Orbit: шаги только на контроллере', async () => {
+      await deploy();
+      stateOf('sub', 'NotOk');
+      expect((await forget()).statusCode).toBe(200);
+      expect((await getPlan()).steps.map((s) => s.id)).toEqual(['main-ingress:file.write:conf.d/sites.conf', 'main-ingress:reload']);
+    });
+    it.each(['NotOk', 'Disabled'])('%s: нет в черновике и применённом, данных по имени нет, следующий план пуст', async (state) => {
+      await deploy(open());
+      db.prepare("INSERT INTO unfinished_stacks (stack) VALUES ('sub-test-sub')").run();
+      db.prepare("INSERT INTO firewall_apply (server, started_at) VALUES ('sub', 'x'), ('main', 'x')").run();
+      db.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('adoption.discovered', ?, 'x')").run(JSON.stringify({ sub: {}, main: {} }));
+      stateOf('sub', state);
+      k.calls.length = 0;
+      const res = await forget();
+      expect(res.statusCode, res.body).toBe(200);
+      expect(ids('topology')).toEqual(['main']);
+      expect(ids('applied')).toEqual(['main']);
+      expect(topology('applied').domains).not.toHaveProperty('subscription');
+      expect(topology('applied').modules).toEqual({ 'test-panel': {} });
+      expect(stops()).toEqual([]);
+      expect([...k.stacks.keys()].sort()).toEqual(['main-ingress', 'main-test-panel']);
+      expect(db.prepare('SELECT stack FROM unfinished_stacks').all()).toEqual([]);
+      expect(db.prepare('SELECT server FROM firewall_apply').all()).toEqual([{ server: 'main' }]);
+      expect(JSON.stringify(db.prepare("SELECT body AS v FROM drafts UNION ALL SELECT value FROM settings").all())).not.toMatch(/\bsub\b(?!\.example)/);
+      expect((await getPlan()).steps).toEqual([]);
+    });
+    it('принятая установка: следующий план не предлагает её снять, привязанный стек не удаляется', async () => {
+      k.api.executeTerminal.mockImplementation(async () => ({ lines: ['c /web id created started 0 running'], exitCode: 0 }));
+      const t = open();
+      t.servers[1] = { id: 'sub', address: '203.0.113.12', ingress: 'external', roles: ['test-sub'], adopted: [{ project: 'web', run_directory: '/srv/web', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-sub': { containers: ['web'] } } }] };
+      await deploy(t);
+      stateOf('sub', 'NotOk');
+      k.api.deleteServer.mockImplementationOnce(async () => {}); // Komodo не отвязал стек
+      expect((await forget()).statusCode).toBe(200);
+      expect(k.api.deleteStack).not.toHaveBeenCalled();
+      expect((await getPlan()).steps).toEqual([]);
+    });
+    it.each([['Ok', 'has_services'], [undefined, 'state_unknown'], ['Weird', 'state_unknown']])('состояние %s, есть сервисы: 409, и без forget тоже', async (state, error) => {
+      await deploy();
+      await setDraft(withoutSub()); // решает применённое, а не черновик
+      stateOf('sub', state);
+      for (const body of [{ forget: true }, {}]) {
+        const res = await forget('sub', body);
+        expect(res.statusCode).toBe(409);
+        expect(res.json()).toMatchObject({ error });
+      }
+      expect(k.api.deleteServer).not.toHaveBeenCalled();
+      expect(ids('applied')).toEqual(['main', 'sub']);
+    });
+    it('Komodo не ответил: 502; идёт применение: 409; применённое цело', async () => {
+      await deploy();
+      stateOf('sub', 'NotOk');
+      k.api.listServers.mockRejectedValueOnce(new TypeError('fetch failed'));
+      expect((await forget()).statusCode).toBe(502);
+      applyLock.running = true;
+      try { expect((await forget()).json()).toMatchObject({ error: 'busy' }); } finally { applyLock.running = false; }
+      expect(ids('applied')).toEqual(['main', 'sub']);
+      expect(k.api.deleteServer).not.toHaveBeenCalled();
+      expect((await forget()).statusCode).toBe(200);
+      expect(applyLock.running).toBe(false);
+    });
+    it('удаление записи оборвалось: конфигурация цела, повтор завершает и тогда, когда записи уже нет', async () => {
+      await deploy();
+      stateOf('sub', 'NotOk');
+      k.api.deleteServer.mockRejectedValueOnce(new TypeError('fetch failed'));
+      expect((await forget()).statusCode).toBe(502);
+      expect(ids('applied')).toEqual(['main', 'sub']);
+      expect(proc(2).status).toBe('unknown');
+      const list = await k.api.listServers();
+      k.api.listServers.mockImplementation(async () => list.filter((s) => s.name !== 'sub'));
+      expect((await forget()).statusCode).toBe(200);
+      expect(ids('applied')).toEqual(['main']);
+      expect(proc(2).status).toBe('succeeded');
+      expect((await forget()).statusCode).toBe(404);
+    });
+    it('под тем же именем подключён новый сервер: прерванное удаление старого его не трогает', async () => {
+      await deploy();
+      stateOf('sub', 'NotOk');
+      k.api.deleteServer.mockRejectedValueOnce(new TypeError('fetch failed'));
+      await forget();
+      const list = await k.api.listServers();
+      k.api.listServers.mockImplementation(async () => list.map((s) => (s.name === 'sub' ? { ...s, id: 'new', info: { state: 'Ok' } } : s)));
+      expect((await forget()).statusCode).toBe(404);
+      expect(ids('applied')).toEqual(['main', 'sub']);
+    });
+    it('тексты отказов без кодов, путей и имён полей', async () => {
+      await deploy();
+      const online = (await forget()).json() as { message: string };
+      stateOf('sub', 'NotOk');
+      await setDraft(withoutSub());
+      const off = (await remove()).res.json() as { message: string };
+      expect(textProblems([{ message: 'x', hint: online.message }, { message: 'x', hint: off.message }], [])).toEqual([]);
+    });
   });
 });
 

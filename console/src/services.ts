@@ -1,5 +1,5 @@
 // Добавление и удаление сервиса: чистые функции над черновиком по манифестам (ADR 0011, «Что Orbit делает сам»).
-import { domainKeysOf, EXTERNAL_INGRESS, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
+import { domainKeysOf, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
 import { text } from './text.ts';
 
 const roleInfo = (modules: ModuleInfo[], role: string): ModuleRole | undefined => ownerOf(modules, role)?.roles.find((r) => r.name === role);
@@ -64,6 +64,20 @@ export function removeService(t: Topology, modules: ModuleInfo[], serverId: stri
     next = disableUnused(next, ingressModule(modules, server.ingress));
   }
   return disableUnused(next, ownerOf(modules, role));
+}
+
+/** Черновик без сервера: с ним уходят его сервисы (как в removeService), каскады, настройки файрвола и точка мониторинга. */
+export function removeServer(t: Topology, modules: ModuleInfo[], id: string): Topology {
+  const server = serverOf(t, id);
+  if (!server) return t;
+  const gone = linksOfServer(t, id);
+  // каскады раньше сервисов: модуль их проверок без каскадов не нужен; веб-сервер последним, его модуль зависит от типа
+  let next = server.roles.filter((r) => r !== 'ingress').reduce((acc, r) => removeService(acc, modules, id, r), { ...t, links: t.links.filter((l) => !gone.includes(l.id)) });
+  next = { ...next, servers: next.servers.filter((s) => s.id !== id) };
+  if (server.roles.includes('ingress')) next = disableUnused(next, ingressModule(modules, server.ingress));
+  if (next.firewall.per_server) next = { ...next, firewall: { ...next.firewall, per_server: omit(next.firewall.per_server as object, id) } };
+  const points = next.monitoring?.points;
+  return points?.includes(id) ? patchMonitoring(next, { points: points.filter((p) => p !== id) }) : next;
 }
 
 /** Строки «Orbit сделает сам»: различия черновиков без того, что выбрал человек (asked). */

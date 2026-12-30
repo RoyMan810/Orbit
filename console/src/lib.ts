@@ -372,14 +372,7 @@ export function sshChoice(t: Topology, id: string): { mode: 'list' | 'any' | nul
 export function setSshAllow(t: Topology, id: string, allow: string[]): Topology {
   return setFwPerServer(t, id, { ssh: { ...(fwPerServer(t, id).ssh as object | undefined), allow_from: allow } });
 }
-/** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик) и точка из monitoring.points. Связи не трогаются: их правят на экране Каскады. */
-export function removeServer(t: Topology, id: string): Topology {
-  const per = { ...((t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {}) };
-  delete per[id];
-  const next = { ...t, servers: t.servers.filter((s) => s.id !== id), firewall: { ...t.firewall, ...(t.firewall.per_server ? { per_server: per } : {}) } };
-  return t.monitoring?.points?.includes(id) ? patchMonitoring(next, { points: t.monitoring.points.filter((x) => x !== id) }) : next;
-}
-/** Связи, где сервер на одном из концов: после его удаления их нужно поправить. */
+/** Связи, где сервер на одном из концов: они уходят вместе с ним. */
 export const linksOfServer = (t: Topology, id: string): string[] => t.links.filter((l) => l.from === id || l.to === id).map((l) => l.id);
 /** Следующий свободный id новой связи: link-1, link-2, ... без повторов с существующими. */
 export function nextLinkId(links: { id: string }[]): string {

@@ -75,6 +75,12 @@ export function fakeKomodo() {
     // план отклоняет серверы, которых нет в Komodo: по умолчанию в нём есть имена из тестовых топологий
     listServers: rec<[], { id: string; name: string; info: { state?: string } }[]>('listServers', () =>
       ['main', 'sub', 'a', 'd', ...Array.from({ length: 8 }, (_, i) => `node${i + 1}`)].map((name) => ({ id: `id-${name}`, name, info: { state: 'Ok' } }))),
+    // запись сервера пропадает из списка, его стеки отвязываются (dev/docs/m7/stand-results.md)
+    deleteServer: rec('deleteServer', (id: string): void => {
+      const list = api.listServers.getMockImplementation()!;
+      api.listServers.mockImplementation(async () => (await list()).filter((s) => s.id !== id));
+      for (const s of stacks.values()) if (s.config.server_id === id.replace(/^id-/, '')) s.config.server_id = '';
+    }),
     executeTerminal: rec<[server?: string, command?: string], { lines: string[]; exitCode: number | null }>('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
   };
   return { api, stacks, variables, alerters, calls };

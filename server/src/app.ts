@@ -140,7 +140,7 @@ export async function buildApp(
   registerSecrets(app, { db, config, registry, log: app.log });
   registerLogin(app, db, registry, makeClient);
   registerImport(app, { config, db, registry, makeClient, exporter });
-  registerServers(app, config, db, makeClient, auth);
+  registerServers(app, config, db, registry, makeClient, auth);
   registerTopology(app, config, db, registry, makeClient, resolveDomain);
   registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir, installed: installedDomains(config) });
   registerAdoption(app, db, registry, makeClient, { secretsDir: config.secretsDir });

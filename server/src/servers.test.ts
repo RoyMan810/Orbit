@@ -164,6 +164,18 @@ describe('DELETE /api/servers/:id', () => {
     expect(api.deleteServer).toHaveBeenCalledWith('i1');
     expect(listJournal(db).procedures[0].status).toBe('succeeded');
   });
+  it('сервер контроллера -> 409, даже если черновика ещё нет', async () => {
+    const own = await buildApp({ ...config, controller: { serverName: 'edge' } as never }, openDb(':memory:'), komodoStub() as never, () => api as never);
+    const res = await own.inject({ method: 'DELETE', url: '/api/servers/i1', payload: { confirm: 'edge' }, headers: { cookie: await loginCookie(own) } });
+    expect(res.statusCode).toBe(409);
+    expect(api.deleteServer).not.toHaveBeenCalled();
+    await own.close();
+  });
+  it('ответ потерялся, а записи уже нет -> succeeded', async () => {
+    api.deleteServer.mockImplementation(async () => { api.listServers.mockResolvedValue([]); throw new Error('timeout'); });
+    expect((await send('DELETE', '/api/servers/i1', { confirm: 'edge' })).statusCode).toBe(200);
+    expect(listJournal(db).procedures[0].status).toBe('succeeded');
+  });
   it('таймаут -> unknown', async () => {
     api.deleteServer.mockRejectedValue(new Error('timeout'));
     await send('DELETE', '/api/servers/i1', { confirm: 'edge' });

@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react';
 import { Button, Fieldset, Select, Textarea, TextInput } from '@mantine/core';
 import { api, useDraft } from './api.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
-import { adoptedProject, assignableRoles, domainKeys, EXTERNAL_INGRESS, linksOfServer, parseLines, removeRole, removeServer, roleTitles, setDomain, setRole, withName, type Topology as T } from './lib.ts';
+import { adoptedProject, assignableRoles, domainKeys, EXTERNAL_INGRESS, linksOfServer, parseLines, removeRole, roleTitles, setDomain, setRole, withName, type Topology as T } from './lib.ts';
 import { LinkButton } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
+import { removeServer } from './services.ts';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
 import { DraftBar, Process } from './ui/Process.tsx';
@@ -37,7 +38,7 @@ export function Topology() {
   const setServer = (i: number, p: Partial<T['servers'][number]>) => edit({ ...t, servers: t.servers.map((x, n) => (n === i ? { ...x, ...p } : x)) });
   const dropServer = async (id: string) => {
     const links = linksOfServer(t, id);
-    if (await ask({ title: text.topology.dropTitle(id), what: <>{text.topology.dropWhat}{links.length > 0 && <Notice kind="warn">{text.topology.removeServerLinks(links)}</Notice>}</>, undo: text.topology.dropUndo, ok: text.topology.removeServer })) edit(removeServer(t, id));
+    if (await ask({ title: text.topology.dropTitle(id), what: <>{text.topology.dropWhat}{links.length > 0 && <Notice kind="warn">{text.topology.removeServerLinks(links)}</Notice>}</>, undo: text.topology.dropUndo, ok: text.topology.removeServer })) edit(removeServer(t, d.modules, id));
   };
 
   return (

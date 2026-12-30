@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { domainKeys, roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { domainKeys, roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -108,19 +108,10 @@ describe('firewall helpers', () => {
     const n = setFwPerServer(t, 'x', { delete_foreign: ['r'] });
     expect(n.firewall.per_server).toEqual({ x: { manage: true, delete_foreign: ['r'] } });
   });
-  it('removeServer убирает сервер и его per_server, соседей не трогает', () => {
-    const t = { version: 1, servers: [{ id: 'x', roles: [] }, { id: 'y', roles: [] }], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [], per_server: { x: { manage: true }, y: { manage: false } } } } as unknown as Topology;
-    const n = removeServer(t, 'x');
-    expect(n.servers.map((s) => s.id)).toEqual(['y']);
-    expect(n.firewall.per_server).toEqual({ y: { manage: false } });
-    expect(removeServer({ ...t, firewall: { admin_allow_from: [] } } as Topology, 'x').firewall).toEqual({ admin_allow_from: [] });
-  });
-  it('removeServer убирает сервер из monitoring.points, связи остаются; linksOfServer их находит', () => {
-    const t = { version: 1, servers: [{ id: 'x', roles: [] }, { id: 'y', roles: [] }], modules: {}, domains: {}, links: [{ id: 'link-1', from: 'x', to: 'y' }], firewall: { admin_allow_from: [] }, monitoring: { points: ['x', 'y'], interval_seconds: 30 } } as unknown as Topology;
-    const n = removeServer(t, 'x');
-    expect(n.monitoring).toEqual({ points: ['y'], interval_seconds: 30 });
-    expect(n.links).toHaveLength(1);
+  it('linksOfServer находит связи с любого конца', () => {
+    const t = { version: 1, servers: [], modules: {}, domains: {}, links: [{ id: 'link-1', from: 'x', to: 'y' }], firewall: { admin_allow_from: [] } } as unknown as Topology;
     expect(linksOfServer(t, 'x')).toEqual(['link-1']);
+    expect(linksOfServer(t, 'y')).toEqual(['link-1']);
     expect(linksOfServer(t, 'z')).toEqual([]);
   });
   it('nextLinkId: следующий свободный номер, а не длина списка', () => {

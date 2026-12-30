@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModuleInfo, ModuleRole, Topology, TServer } from './lib.ts';
-import { addService, autoChanges, ownsModuleConfig, primaryFields, removeService, unavailable } from './services.ts';
+import { addService, autoChanges, ownsModuleConfig, primaryFields, removeServer, removeService, unavailable } from './services.ts';
 
 const r = (name: string, title: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title, optional: false, ...p });
 const m = (id: string, title: string, roles: ModuleRole[]): ModuleInfo => ({ id, title, version: '1', roles, config_schema: null });
@@ -134,6 +134,36 @@ describe('removeService: зависимые от убранного', () => {
   it('убрал и вернул monitoring: лишних полей нет', () => {
     const t = base();
     expect(add(remove(t, 'monitoring', 'ctl'), 'monitoring', 'ctl')).toEqual(t);
+  });
+});
+
+describe('removeServer', () => {
+  const link = (id: string, from: string, to: string) => ({ id, kind: 'cascade', from, to, outbound: 'vless', bridge_port: 1, expected_exit_ip: '203.0.113.1' }) as Topology['links'][number];
+  const drop = (t: Topology, id = 'n1') => removeServer(t, modules, id);
+  it('уходят сервер, его файрвол, точка, каскады, домены и модули без ролей; соседи целы', () => {
+    const before = topo([ctl(), { id: 'n1', roles: [] }, { id: 'n2', roles: ['node'] }], {
+      modules: { 'ingress-nginx': { config: {} }, 'monitoring-gatus': { config: {} }, remnawave: { config: { a: 1 } } }, domains: { controller: 'o.x' },
+      firewall: { admin_allow_from: [], per_server: { n2: { manage: false } } }, monitoring: { points: ['ctl'], interval_seconds: 30 }, links: [link('l2', 'n2', 'ctl')],
+    });
+    const t: Topology = { ...add(before, 'subscription-page'), domains: { controller: 'o.x', subscription: 's.x' }, links: [link('l1', 'n1', 'n2'), link('l2', 'n2', 'ctl'), link('l3', 'n2', 'n1')],
+      firewall: { admin_allow_from: [], per_server: { n1: { manage: true }, n2: { manage: false } } }, monitoring: { points: ['ctl', 'n1'], interval_seconds: 30 } };
+    const copy = structuredClone(t);
+    expect(drop(t)).toEqual({ ...before, servers: before.servers.filter((s) => s.id !== 'n1') });
+    expect(t).toEqual(copy);
+  });
+  it('последний сервис модуля: модуль уходит вместе с параметрами, Caddy без параметров тоже', () => {
+    const t = add(topo([ctl(), { id: 'n1', roles: [], ingress: 'caddy' }], { modules: base().modules }), 'subscription-page');
+    expect(Object.keys(t.modules)).toContain('ingress-caddy');
+    expect(drop({ ...t, domains: { subscription: 's.x' } })).toEqual(topo([ctl()], { modules: base().modules }));
+  });
+  it('один ingress без сайтов: чужой выключенный тип не трогается', () => {
+    const t = topo([ctl(), { id: 'n1', roles: ['ingress'], ingress: 'nginx' }], { modules: { ...base().modules, 'ingress-caddy': {} } });
+    expect(drop(t)).toEqual({ ...t, servers: [ctl()] });
+  });
+  it('сервера нет в черновике: ничего не меняется; лишних разделов не появляется', () => {
+    const t = base();
+    expect(drop(t, 'zz')).toBe(t);
+    expect(drop(t)).toEqual({ ...t, servers: [ctl()] });
   });
 });
 
