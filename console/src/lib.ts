@@ -33,8 +33,8 @@ export interface Topology {
   [k: string]: unknown;
 }
 
-export interface ModuleRole { name: string; title: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null }
-export interface ModuleInfo { id: string; title: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null }
+export interface ModuleRole { name: string; title: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null; requires?: string[]; requires_role?: string; provides?: string[]; has_backup?: boolean; has_login?: boolean }
+export interface ModuleInfo { id: string; title: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null; presets?: { title: string; roles: string[] }[] }
 
 /** Ошибки поля: точное совпадение path; deep = и вложенные (servers[0] включает servers[0].roles[1]). */
 export function issuesAt(issues: Issue[], path: string, deep = false): Issue[] {

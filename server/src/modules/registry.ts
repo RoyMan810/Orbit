@@ -102,6 +102,8 @@ export interface RoleSpec {
   network_mode?: string;
   /** Перезапуск роли требует отдельного подтверждения (например, панель). */
   restart_dangerous?: boolean;
+  /** Как войти в сайт роли: ключ параметра модуля с именем и имя пароля из secrets или hook_secrets. */
+  login?: { username_key: string; password_secret: string };
   /** Роли нужен адрес сервера: без корректного адреса топология невалидна (R1). По умолчанию false. */
   requires_address?: boolean;
   /** Роль требует на том же сервере другую роль (R1). */
@@ -183,6 +185,8 @@ export interface ModuleManifest {
   title?: string;
   version: string;
   roles: Record<string, RoleSpec>;
+  /** Готовые наборы сервисов для мастера нового сервера; роли этого же модуля. */
+  presets?: { title: string; roles: string[] }[];
   requires?: Requirement[];
   provides?: Provision[];
   config_schema?: string;
@@ -337,6 +341,8 @@ export function loadModules(dir: string): ModuleRegistry {
       for (const f of ['checks_secrets', 'update_secrets'] as const) {
         for (const s of role[f] ?? []) if (!own.has(s)) err(`roles.${rn}.${f}`, `секрет "${s}" не объявлен в stack.secrets или stack.hook_secrets роли`);
       }
+      const password = role.login?.password_secret;
+      if (password && !own.has(password)) err(`roles.${rn}.login.password_secret`, `секрет "${password}" не объявлен в stack.secrets или stack.hook_secrets роли`);
       if (files.filter((f) => f.compose).length > 1) err(`roles.${rn}.stack.files`, 'compose: true указан у нескольких файлов, нужен не более чем один');
       const paths = new Set<string>();
       for (const f of files) {
@@ -385,6 +391,9 @@ export function loadModules(dir: string): ModuleRegistry {
         }
       }
     }
+    (m.presets ?? []).forEach((p, i) => {
+      for (const r of p.roles) if (!m.roles[r]) err(`presets[${i}].roles`, `роль "${r}" не объявлена в модуле "${m.id}"`);
+    });
     for (const [rn, spec] of Object.entries(m.detect?.roles ?? {})) {
       if (!m.roles[rn]) err(`detect.roles.${rn}`, `роль не объявлена в модуле "${m.id}"`);
       for (const name of Object.keys(spec.paths ?? {})) if (!m.roles[rn]?.backup?.files?.includes(name)) err(`detect.roles.${rn}.paths`, `"${name}" нет в backup.files роли`);

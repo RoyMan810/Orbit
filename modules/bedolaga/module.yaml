@@ -5,6 +5,8 @@ version: 1.0.0
 config_schema: config_schema.json
 images: images.lock
 compatibility: compat.yaml
+presets:
+  - {title: Магазин с ботом, roles: [bot, cabinet]}
 roles:
   bot:
     title: Бот Bedolaga

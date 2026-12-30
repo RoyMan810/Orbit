@@ -98,9 +98,15 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
         placement: r.placement,
         expose: r.expose,
         ports: r.ports,
+        requires: (r.requires ?? []).map((q) => q.capability),
+        requires_role: r.requires_role,
+        provides: (r.provides ?? []).map((p) => p.capability),
+        has_backup: !!r.backup,
+        has_login: !!r.login,
         config_schema: registry.roleConfigSchema(m.id, name) ?? null,
       })),
       config_schema: registry.configSchema(m.id) ?? null,
+      presets: m.presets ?? [],
     })),
   );
 }

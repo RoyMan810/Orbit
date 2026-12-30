@@ -91,3 +91,17 @@ describe('/api/modules', () => {
     expect((await get(app, cookie)).flatMap((m) => m.roles).find((r) => r.name === 'dummy-web')?.config_schema).toBeNull();
   });
 });
+
+describe('/api/modules: модули из репозитория', () => {
+  it('зависимости, копии, вход и наборы; имя секрета не отдаётся', async () => {
+    app = await buildApp({ ...config, modulesDir: resolve(import.meta.dirname, '../../../modules') }, openDb(':memory:'), komodoStub() as never, () => ({}) as never);
+    cookie = await loginCookie(app);
+    const m = (await send('GET', '/api/modules')).json() as { id: string; presets: { title: string; roles: string[] }[]; roles: { name: string; requires: string[] }[] }[];
+    const role = (id: string, r: string) => m.find((x) => x.id === id)!.roles.find((x) => x.name === r)!;
+    expect(role('remnawave', 'panel')).toMatchObject({ has_backup: true, has_login: true, provides: ['remnawave.api'], requires: [] });
+    expect(role('remnawave', 'node')).toMatchObject({ has_backup: false, has_login: false, requires: ['remnawave.api'] });
+    expect(JSON.stringify(m)).not.toContain('ADMIN_PASSWORD');
+    expect(m.flatMap((x) => x.presets.map((p) => p.title))).toEqual(expect.arrayContaining(['Панель и страница подписки', 'Нода', 'Магазин с ботом']));
+    expect(m.find((x) => x.id === 'ingress-nginx')!.presets).toEqual([]);
+  });
+});
