@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Incident, LinkSummary, TLink, Topology } from './lib.ts';
-import { draftDiffers, layout, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import { draftDiffers, failures, layout, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
 
 const link = (id: string, from: string, to: string) => ({ id, from, to, kind: 'cascade', outbound: 'vless', bridge_port: 1, expected_exit_ip: '' }) as TLink;
 const topo = (servers: Record<string, string[]>, links: TLink[] = []) => ({ version: 1, servers: Object.entries(servers).map(([id, roles]) => ({ id, roles })), modules: {}, domains: {}, links, firewall: { admin_allow_from: [] } }) as Topology;
@@ -51,6 +51,24 @@ describe('вывод Обзора', () => {
   it('пропущенная проверка каскада не сбой и не ок', () => {
     const r = see({ applied: topo({ a: [], b: [] }, [link('a-b', 'a', 'b')]), servers: online('a', 'b'), checks: [check('a-b.c2', 'link:a-b', 'fail')], links: [summary('a-b', 'skipped')] });
     expect(r.links[0].status).toBe('skipped');
+  });
+});
+
+describe('Обзор не противоречит сам себе', () => {
+  const applied = topo({ main: ['panel'] });
+  const ok = check('p', 'service:main:remnawave.panel', 'ok');
+  it('выключенный в Komodo сервер не считается работающим', () => {
+    expect(see({ applied, servers: [{ id: '1', name: 'main', status: 'disabled' }], checks: [ok] }).verdict.kind).toBe('unknown');
+  });
+  it('неизвестные проверки сервера и точки наблюдения не дают «Всё работает»', () => {
+    for (const object of ['server:main', 'monitoring:main']) expect(see({ applied, servers: online('main'), checks: [ok, check('x', object, 'unknown')] }).verdict.kind).toBe('unknown');
+  });
+  it('падающие сервис и каскад без инцидента перечислены, с инцидентом нет', () => {
+    const t = topo({ a: ['panel'], b: [] }, [link('a-b', 'a', 'b')]);
+    const checks = [check('p', 'service:a:remnawave.panel', 'fail'), check('a-b.c2', 'link:a-b', 'fail')];
+    const r = see({ applied: t, servers: online('a', 'b'), checks, links: [summary('a-b', 'fail')] });
+    expect(failures(r.servers, r.links, []).filter((x) => x.orphan).map((x) => x.object)).toEqual(['link:a-b', 'service:a:panel']);
+    expect(failures(r.servers, r.links, [incident('link:a-b'), incident('service:a:remnawave.panel')]).filter((x) => x.orphan)).toEqual([]);
   });
 });
 
