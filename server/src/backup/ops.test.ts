@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createAndConfirm } from '../../test/backup-key.ts';
-import { appendFileSync, cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -12,6 +12,7 @@ import { markInterruptedProcedures } from '../journal.ts';
 import { loadModules, type ModuleRegistry } from '../modules/registry.ts';
 import { formatMessage } from '../notifier/texts.ts';
 import { registerPlan } from '../plan/routes.ts';
+import { writeMarker } from '../setup/controller-restore.ts';
 import { setSetting } from '../setup/index.ts';
 import { emptyTopology, type Topology } from '../topology/types.ts';
 import { startControllerUpdate, updateServers } from '../updates/controller.ts';
@@ -233,6 +234,19 @@ describe('потоковая запись и очистка', () => {
     expect(await cleanupTransfers(deps())).toBe(1);
     expect(existsSync(join(dir, 'transfer', f2))).toBe(false);
     expect(existsSync(join(dir, 'transfer', FILE))).toBe(true);
+  });
+  it('автоочистка: старый файл без записи удаляется, свежий и файл маркера восстановления остаются', async () => {
+    const a = 'main-ctl-daily-20261215T030000Z.tar.gz.age';
+    const marked = 'main-ctl-daily-20261216T030000Z.tar.gz.age';
+    const fresh = 'main-ctl-daily-20261217T030000Z.tar.gz.age';
+    mkdirSync(join(dir, 'transfer'));
+    const old = new Date(NOW.getTime() - TRANSFER_MAX_AGE_MS - 1000);
+    for (const f of [a, marked, fresh]) writeFileSync(join(dir, 'transfer', f), DATA);
+    for (const f of [a, marked]) utimesSync(join(dir, 'transfer', f), old, old);
+    utimesSync(join(dir, 'transfer', fresh), NOW, NOW);
+    await writeMarker({ dataDir: dir }, marked);
+    await cleanupTransfers(deps());
+    expect(readdirSync(join(dir, 'transfer')).sort()).toEqual([marked, fresh]);
   });
   it('автоочистка: свежая запись без файла (после восстановления контроллера) удаляется', async () => {
     await receiveFile(deps(), Readable.from([DATA]), FILE, 'main');
