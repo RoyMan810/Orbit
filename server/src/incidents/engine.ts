@@ -198,7 +198,9 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string, closeReason?: string) {
   if (last?.closed_at && ctx.now.getTime() - Date.parse(last.closed_at) <= FLAP_MS) {
     db.prepare("UPDATE incidents SET state = 'open', closed_at = NULL, reopen_count = reopen_count + 1 WHERE id = ?").run(last.id);
     addSignal(db, ctx, last.id, c, 'member');
-    return notify(db, ctx, 'incident.reopen', { ...last, state: 'open', closed_at: null });
+    const reopened: Incident = { ...last, state: 'open', closed_at: null };
+    notify(db, ctx, 'incident.reopen', reopened);
+    return absorbDependents(db, ctx, reopened);
   }
 
   const r = db.prepare('INSERT INTO incidents (object, state, cause_check, title, started_at, opened_at) VALUES (?, ?, ?, ?, ?, ?)')
@@ -206,10 +208,14 @@ function reevaluate(db: Db, ctx: Ctx, checkId: string, closeReason?: string) {
   const inc = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', Number(r.lastInsertRowid))!;
   addSignal(db, ctx, inc.id, c, 'cause');
   notify(db, ctx, 'incident.open', inc);
-  // зависимые объекты, открытые раньше родителя, поглощаются
+  absorbDependents(db, ctx, inc);
+}
+
+/** Зависимые объекты, открытые раньше родителя, поглощаются. */
+function absorbDependents(db: Db, ctx: Ctx, inc: Incident) {
   for (const o of rows<Incident>(db, "SELECT * FROM incidents WHERE state = 'open' AND id <> ?", inc.id)) {
     const oc = getCheck(db, o.cause_check);
-    if (oc && ancestors(db, dependsOf(oc)).includes(c.object)) {
+    if (oc && ancestors(db, dependsOf(oc)).includes(inc.object)) {
       db.prepare("UPDATE incidents SET state = 'absorbed', parent_id = ? WHERE id = ?").run(inc.id, o.id);
       notify(db, ctx, 'incident.absorbed', { ...o, state: 'absorbed' }, { cause: { incident_id: inc.id, object: inc.object, title: inc.title } });
     }

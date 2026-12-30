@@ -194,6 +194,18 @@ describe('остановлен сервер', () => {
     expect(queue().at(-1)?.kind).toMatch(/incident\.(open|reopen)/);
   });
 
+  it('переоткрытый инцидент сервера снова поглощает инциденты его сервисов', () => {
+    down(at(0), 'n1', false);
+    down(at(1), 'n1', true);
+    for (const p of ['p1', 'p2']) gatus(at(4), 'svc.a', 'TRIGGERED', p); // серия началась позже восстановления сервера
+    expect(incidents().filter((i) => i.state === 'open').map((i) => i.object)).toEqual(['service:n1:app.web']);
+    down(at(5), 'n1', false);
+    const [server, service] = incidents();
+    expect(server).toMatchObject({ state: 'open', reopen_count: 1 });
+    expect(service).toMatchObject({ state: 'absorbed', parent_id: server!.id });
+    expect(queue().slice(-2).map((q) => q.kind)).toEqual(['incident.reopen', 'incident.absorbed']);
+  });
+
   it('зависимый открыт раньше родителя: absorbed', () => {
     gatus(at(0), 'svc.a', 'TRIGGERED', 'p1'); gatus(at(0), 'svc.a', 'TRIGGERED', 'p2');
     expect(incidents()[0].state).toBe('open');
