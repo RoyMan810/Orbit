@@ -88,6 +88,19 @@ describe('вход', () => {
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);
   });
 
+  it('Komodo недоступен: 502, сессия цела', async () => {
+    const cookies = await session();
+    vi.advanceTimersByTime(31_000);
+    komodo.getUser.mockRejectedValue(new TypeError('fetch failed'));
+    for (const url of ['/api/journal', '/api/auth/me']) {
+      const res = await app.inject({ url, cookies });
+      expect(res.statusCode, url).toBe(502);
+      expect(res.json()).toMatchObject({ error: 'komodo_unavailable' });
+    }
+    komodo.getUser.mockResolvedValue(ADMIN);
+    expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(200);
+  });
+
   it.each([{ admin: false }, { enabled: false }])('права сняты (%o): сессия завершается', async (patch) => {
     const cookies = await session();
     vi.advanceTimersByTime(31_000);
