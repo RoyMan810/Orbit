@@ -14,6 +14,8 @@
 .facts dl { margin: 0; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .buttons { display: flex; gap: 10px; }
 .columns { flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+/* в узком окне текст «Кто что делает» длиннее соседей: ему больше ширины, и под ними нет пустот */
+@media (max-width: 1500px) { .columns { grid-template-columns: minmax(0, 1.17fr) minmax(0, .92fr) minmax(0, 1.4fr); } }
 .columns .who { grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .columns .who li { padding: 5px 0; }
 /* высоты разные: строки растут, но не выше 62 px */

@@ -249,7 +249,7 @@ function Find({ top, scan, onFollow, onOpen, onManual, onHow }: FindProps) {
   const taken = r.fresh.filter((f) => !free.includes(f));
   // один список с ключом по самой находке: введённое не сбрасывается, когда соседняя ушла или сменила место
   // «похоже на каскад» окно не держит: за ним, скорее всего, уже следят
-  const row = (f: FoundLink, note?: string) => <FoundRow key={JSON.stringify(f)} f={f} top={top} note={note} onFollow={(l) => onFollow(l, free.every((o) => o === f))} />;
+  const row = (f: FoundLink, note?: string) => <FoundRow key={JSON.stringify(f)} f={f} top={top} note={note} onFollow={(l) => onFollow(l, free.every((o) => o === f || twinOf([l], o, o.to)))} />;
   const followed = (l: TLink, status: ReactNode) => <li key={l.id} className={c.found}><div className={c.foundBody}><strong>{t.route(l.from, l.to)}</strong><Hint>{t.via(t.protocol[l.outbound], l.bridge_port)}, {l.id}</Hint>{status}</div><Button onClick={() => onOpen(l.id)}>{x.open}</Button></li>;
   return (
     <>

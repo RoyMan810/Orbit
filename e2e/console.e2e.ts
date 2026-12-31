@@ -2299,6 +2299,25 @@ test('«Забыть» прошло: сказано об этом, открыт 
   await expect(bar(page)).toHaveCount(0);
 });
 
+test('«Забыть»: о портах каскадов сказано, только если каскады пропадут', async ({ page }) => {
+  await login(page);
+  await forgettable(page);
+  const ports = 'Следующий план может закрыть порты этих каскадов на выходе или открыть их всем';
+  await page.goto('/servers/sub');
+  await button(page, 'Забыть сервер').click();
+  await expect(page.getByRole('dialog')).toContainText('перестанет за ним следить');
+  await expect(page.getByRole('dialog')).not.toContainText(ports);
+  await page.route('**/api/draft', async (route) => {
+    const d = (await (await route.fetch()).json()) as Record<'topology' | 'applied', object>;
+    const links = [{ id: 'one', kind: 'cascade', from: 'sub', to: 'main', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '203.0.113.4' }];
+    await route.fulfill({ json: { ...d, topology: { ...d.topology, links }, applied: { ...d.applied, links } } });
+  });
+  await page.reload();
+  await button(page, 'Забыть сервер').click();
+  await expect(page.getByRole('dialog')).toContainText('Пропадут каскады');
+  await expect(page.getByRole('dialog')).toContainText(ports);
+});
+
 test('файрвол: пустой список SSH назван ошибкой у поля; после сбоя чтения прежние правила устарели', async ({ page }) => {
   await login(page);
   let down = false;
@@ -3103,6 +3122,16 @@ test('каскады: окно закрывается, когда следить
   await expect(cascadeWindow(page)).not.toContainText('Orbit ещё не следит за ними');
 });
 
+test('каскады: два пользователя на одном порту: после «Следить» за одним окно закрывается', async ({ page }) => {
+  await showCascades(page, [], () => ({ json: { links: [foundLink(), foundLink({ service_user: 'other' })] } }));
+  await button(page, 'Добавить каскад').click();
+  const follow = cascadeWindow(page).getByRole('button', { name: /^Следить/ });
+  await expect(follow).toHaveCount(2);
+  await follow.first().click();
+  await expect(cascadeWindow(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/cascades\/main-sub$/);
+});
+
 test('каскады: переименованный в черновике помнит о правиле файрвола', async ({ page }) => {
   await showCascades(page, [cascade()], () => ({ json: { links: [] } }));
   await button(page, 'Изменить вручную').click();
@@ -3167,9 +3196,10 @@ test('каскады: убранный из черновика не показы
 });
 
 test('каскады: на рабочих размерах нет крупных пустот и обрезанных плиток', async ({ page }) => {
+  const sizes = [[1920, 869], [1366, 768], [1280, 720]] as const;
   const at = async (width: number, height: number, path: string) => { await page.setViewportSize({ width, height }); await page.goto(path); };
   await showCascades(page, [], () => ({ json: { links: [] } }));
-  for (const [width, height] of [[1920, 869], [1366, 768], [1280, 720]] as const) {
+  for (const [width, height] of sizes) {
     await at(width, height, '/cascades');
     const step = card(page, '1. Профиль сервера выхода').getByRole('listitem');
     await expect(step).toHaveCount(4);
@@ -3182,21 +3212,35 @@ test('каскады: на рабочих размерах нет крупных
   expect(await route.evaluate((x) => x.scrollWidth <= x.clientWidth)).toBe(true);
   // мониторинг ещё молчит: видно, что именно Orbit проверит
   await expect(card(page, 'Проверки').getByRole('listitem').filter({ hasText: 'неизвестно' })).toHaveCount(5);
-  expect(await emptyBelow(page)).toBeLessThanOrEqual(70);
-  // много сбоев: соседние панели не растянуты
+  for (const [width, height] of sizes) {
+    await at(width, height, '/cascades');
+    await expect(card(page, 'Проверки').getByRole('listitem').filter({ hasText: 'неизвестно' })).toHaveCount(5);
+    expect(await emptyBelow(page), `до первых данных, ${width}`).toBeLessThanOrEqual(70);
+  }
+  // сбоев нет, проверки идут
   const checks = [['c1', 'cascade.main-sub.c1'], ['c2', 'cascade.main-sub.c2'], ...['monitor', 'service-user', 'credentials'].map((k) => ['c3', `c3.main-sub.${k}`])];
   await page.route('**/api/monitoring/state', (route) => route.fulfill({ json: { checks: [], observed: [], links: [{ link: 'main-sub', checks: checks.map(([kind, check_id]) => ({ kind, check_id, title: '', points: [{ point: 'main', state: 'ok', message: '', at: null }] })) }] } }));
+  for (const [width, height] of sizes) {
+    await at(width, height, '/cascades');
+    await expect(card(page, 'Проверки').getByRole('listitem').filter({ hasText: 'работает' })).toHaveCount(5);
+    expect(await emptyBelow(page), `без сбоев, ${width}`).toBeLessThanOrEqual(70);
+  }
+  // много сбоев: соседние панели не растянуты
   await page.route('**/api/incidents?state=closed**', (route) => route.fulfill({ json: [4, 3, 2, 1].map((id) => ({ id, object: 'link:main-sub', state: 'closed', cause_check: '', title: 'C2: выходной IP', message: '', started_at: `2026-12-0${id}T10:00:00Z`, opened_at: '', closed_at: `2026-12-0${id}T10:04:00Z`, parent_id: null, reopen_count: 0 })) }));
-  await at(1920, 869, '/cascades');
-  await expect(card(page, 'Сбои').getByRole('listitem').first()).toBeVisible();
-  expect(await emptyBelow(page)).toBeLessThanOrEqual(70);
+  for (const [width, height] of sizes) {
+    await at(width, height, '/cascades');
+    await expect(card(page, 'Сбои').getByRole('listitem').first()).toBeVisible();
+    expect(await emptyBelow(page), `много сбоев, ${width}`).toBeLessThanOrEqual(70);
+  }
   // без пользователя каскада и до первых данных
   await page.unroute('**/api/monitoring/state');
   await page.route('**/api/incidents?state=closed**', (route) => route.fulfill({ json: [] }));
   await showLoad(page, () => [], undefined, { servers: ['main', 'sub'].map((id) => ({ id, address: '203.0.113.5', roles: [] })), links: [cascade({ id: 'main-sub' })] });
-  await at(1920, 869, '/cascades');
-  await expect(card(page, 'Проверки').getByRole('listitem').filter({ hasText: 'неизвестно' })).toHaveCount(3);
-  expect(await emptyBelow(page)).toBeLessThanOrEqual(70);
+  for (const [width, height] of sizes) {
+    await at(width, height, '/cascades');
+    await expect(card(page, 'Проверки').getByRole('listitem').filter({ hasText: 'неизвестно' })).toHaveCount(3);
+    expect(await emptyBelow(page), `без пользователя, ${width}`).toBeLessThanOrEqual(70);
+  }
 });
 /** Наибольшее свободное место внизу панелей и под последней из них. */
 const emptyBelow = (page: Page) => page.evaluate(() => {
