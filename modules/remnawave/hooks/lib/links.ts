@@ -25,24 +25,37 @@ const findLinks: Handler = async (input, deps) => {
 
   const found: { link: FoundLink; id: string | null }[] = [];
   const unread: string[] = [];
+  const byName: string[] = [];
+  const noIp = new Set<string>();
   for (const from of ctx.placed_roles.node ?? []) {
-    const node = nodeOf(nodes, from, ctx.server_addresses[from]) as PanelNode | undefined;
+    const own = ctx.server_addresses[from];
+    const node = nodeOf(nodes, from, own) as PanelNode | undefined;
+    if (node && own && compareAddr(node.address, own) !== 'same') byName.push(from);
     if (node?.isDisabled) continue;
     const profile = profiles.find((p) => p.uuid === node?.configProfile?.activeConfigProfileUuid);
-    if (!profile) {
+    const outbounds = profile && outboundsOf(profile.config);
+    if (!outbounds) {
       unread.push(from);
       continue;
     }
-    for (const { kind, address, port, id } of outboundsOf(profile.config)) {
+    for (const { kind, address, port, id } of outbounds) {
       if (typeof address !== 'string' || !address || !Number.isInteger(port) || (port as number) < 1 || (port as number) > 65535) continue;
       const to = Object.entries(ctx.server_addresses).find(([, a]) => a && compareAddr(address, a) === 'same')?.[0] ?? null;
       // свой же сервер или IP не из Orbit: не каскад; домен без совпадения решает человек
-      if (to === from || (!to && isIP(address))) continue;
+      if (to === from) continue;
+      if (!to && isIP(address)) {
+        // IP мог принадлежать серверу, у которого в Orbit имя хоста или адреса нет
+        for (const [id, a] of Object.entries(ctx.server_addresses)) if (id !== from && !isIP(a ?? '')) noIp.add(id);
+        continue;
+      }
       found.push({ link: { from, to, address, outbound: kind, bridge_port: port as number, exact: to !== null }, id });
     }
   }
 
-  const notes = unread.length ? [`В панели не найдены ноды или их профили, каскады с этих серверов не проверены: ${unread.join(', ')}.`] : [];
+  const notes: string[] = [];
+  if (unread.length) notes.push(`Ноды или их профили не прочитаны, каскады с этих серверов не проверены: ${unread.join(', ')}.`);
+  if (byName.length) notes.push(`Нода найдена только по имени, адрес в панели другой: ${byName.join(', ')}. Проверьте адрес сервера.`);
+  if (noIp.size) notes.push(`В Orbit не указан IP серверов: ${[...noIp].join(', ')}. Каскады к ним могли не найтись: укажите IP и повторите поиск.`);
   if (found.length) {
     const manual = 'Выберите пользователя каскада вручную.';
     try {

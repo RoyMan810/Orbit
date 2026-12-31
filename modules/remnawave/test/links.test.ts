@@ -27,8 +27,10 @@ function setup(...outbounds: unknown[]) {
   const node = (uuid: string, name: string, address: string, profile: string) => ({ uuid, name, address, isConnected: true, configProfile: { activeConfigProfileUuid: profile } });
   p.state.nodes = [node('n1', 'ru-entry', '203.0.113.21', PROFILE), node('n2', 'de-exit', EXIT, EXIT_PROFILE)];
   p.state.users = [{ username: 'monitor', vlessUuid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' }, { username: 'cascade', vlessUuid: UUID.toUpperCase() }];
-  const run = async (patch: Partial<HookInput> = {}) => {
-    const input: HookInput = { hook: 'options', module: 'remnawave', role: 'panel', server: 'main', context: buildContext(t2(), registry, 'main', 'panel'), secrets: { API_TOKEN: 'api-1' }, query: 'links', ...patch };
+  const run = async (patch: Partial<HookInput> = {}, addresses: Record<string, string | undefined> = {}) => {
+    const topo = t2();
+    for (const s of topo.servers) if (s.id in addresses) s.address = addresses[s.id];
+    const input: HookInput = { hook: 'options', module: 'remnawave', role: 'panel', server: 'main', context: buildContext(topo, registry, 'main', 'panel'), secrets: { API_TOKEN: 'api-1' }, query: 'links', ...patch };
     const r = await execute(optionsOrLinks, input, p.deps);
     expect(r.code).toBe(0);
     const out = JSON.parse(r.out!) as { status: string; message?: string; options?: { links?: FoundLink[] } & Record<string, unknown> };
@@ -84,6 +86,64 @@ describe('поиск каскадов', () => {
     const r = await run();
     expect(r).toMatchObject({ status: 'degraded', options: { links: [] } });
     expect(r.message).toContain('node1, node2');
+  });
+
+  it.each([['config нет', undefined], ['config null', null], ['config не объект', 'x'], ['config массив', []], ['outbounds не массив', { outbounds: 'x' }], ['outbounds null', { outbounds: null }]])('профиль не читается (%s): сервер назван, а не «каскадов нет»', async (_n, config) => {
+    const { p, run } = setup();
+    const real = p.deps.fetch;
+    const configProfiles = [{ uuid: PROFILE, name: 'entry', config }, { uuid: EXIT_PROFILE, name: 'exit', config: {} }];
+    p.deps.fetch = async (u, i) => (String(u).endsWith('/api/config-profiles') ? Response.json({ response: { configProfiles } }) : real(u, i));
+    const r = await run();
+    expect(r).toMatchObject({ status: 'degraded', options: { links: [] } });
+    expect(r.message).toContain('не проверены: node1.');
+  });
+
+  it('config без outbounds допустим в Xray: каскадов нет, замечаний тоже', async () => {
+    const { p, run } = setup();
+    p.state.profiles[0].config = { inbounds: [] };
+    expect(await run()).toEqual({ status: 'ok', options: { links: [] } });
+  });
+
+  it.each([['имя хоста', 'exit.example.com'], ['адреса нет', undefined]])('IP выхода не опознан, у сервера вместо IP %s: находки нет, но сервер назван', async (_n, address) => {
+    const r = await setup(flat(EXIT)).run({}, { node2: address });
+    expect(r).toMatchObject({ status: 'degraded', options: { links: [] } });
+    expect(r.message).toMatch(/IP.*: node2\./);
+  });
+
+  it('IP не указан только у самого входа, или все выходы опознаны: замечания об IP нет', async () => {
+    const { p, run } = setup(flat('198.51.100.99'));
+    p.state.nodes[0].address = 'entry.example.com';
+    expect(await run({}, { node1: 'entry.example.com' })).toEqual({ status: 'ok', options: { links: [] } });
+    expect(await setup(flat(EXIT)).run({}, { main: 'panel.example.com' })).toEqual({ status: 'ok', options: { links: [found()] } });
+  });
+
+  it('адрес сервера и выхода одно и то же имя хоста: совпадение', async () => {
+    const { p, run } = setup(flat('Exit.example.com'));
+    p.state.nodes[1].address = 'exit.example.com';
+    expect(await run({}, { node2: 'exit.example.com' })).toEqual({ status: 'ok', options: { links: [found({ address: 'Exit.example.com' })] } });
+  });
+
+  it('нода найдена только по имени, адрес другой: находка остаётся, об этом сказано', async () => {
+    const { p, run } = setup(flat(EXIT));
+    Object.assign(p.state.nodes[0], { name: 'node1', address: '198.51.100.50' });
+    const r = await run();
+    expect(r).toMatchObject({ status: 'degraded', options: { links: [found()] } });
+    expect(r.message).toMatch(/по имени.*: node1\./);
+  });
+
+  it('IPv6 с зоной не срывает поиск', async () => {
+    expect(await setup(flat('fe80::1%eth0'), flat(EXIT)).run()).toEqual({ status: 'ok', options: { links: [found()] } });
+  });
+
+  it('список пользователей неполный: сказано, только если пользователь не найден', async () => {
+    const { p, run } = setup(flat(EXIT));
+    const real = p.deps.fetch;
+    let known = p.state.users;
+    p.deps.fetch = async (u, i) => (String(u).includes('/api/users?') ? Response.json({ response: { total: 9, users: String(u).includes('start=0&') ? known : [] } }) : real(u, i));
+    expect(await run()).toEqual({ status: 'ok', options: { links: [found()] } });
+    known = known.slice(0, 1);
+    const r = await run();
+    expect(r).toEqual({ status: 'degraded', message: expect.stringContaining('не весь'), options: { links: [found({ service_user: undefined })] } });
   });
 
   it('пользователь не найден: поля нет', async () => {

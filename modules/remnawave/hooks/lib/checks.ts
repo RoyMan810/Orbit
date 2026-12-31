@@ -30,7 +30,9 @@ export const limitNote = (u: PanelUser | null): string => (u?.trafficLimitBytes 
 
 const normIp = (a: string): string | null => {
   const v = isIP(a);
-  return v === 4 ? a : v === 6 ? new URL(`http://[${a}]`).hostname.slice(1, -1) : null;
+  if (v !== 6) return v ? a : null;
+  const [ip, zone] = a.split('%'); // URL не принимает зону (fe80::1%eth0)
+  return new URL(`http://[${ip}]`).hostname.slice(1, -1) + (zone ? `%${zone}` : '');
 };
 /** same/differ: оба IP (сравнение нормализованное) или строки равны; unknown: хотя бы одна сторона домен и строки разные. */
 export function compareAddr(a: string, b: string): 'same' | 'differ' | 'unknown' {
@@ -53,16 +55,18 @@ export function readOutbound(o: unknown): { kind: TopologyLink['outbound']; addr
   const id = hy ? obj(obj(ob.streamSettings).hysteriaSettings).auth : flat ? st.id : obj(Array.isArray(vnext.users) ? vnext.users[0] : undefined).id;
   return { kind: hy ? 'hysteria2' : 'vless', address, port, id: typeof id === 'string' ? id.toLowerCase() : null };
 }
+/** null: профиль не прочитан (config не объект, outbounds не массив). Без outbounds config допустим: Xray-core его принимает (infra/conf/xray.go). */
 export const outboundsOf = (config: unknown) => {
-  const list = obj(config).outbounds;
-  return (Array.isArray(list) ? (list as unknown[]) : []).map(readOutbound).filter((o) => o !== null);
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+  const { outbounds: list = [] } = config as Obj;
+  return Array.isArray(list) ? (list as unknown[]).map(readOutbound).filter((o) => o !== null) : null;
 };
 
 /** Учётные данные outbound ноды-входа к выходу связи. undecided: нашёлся outbound с тем же портом, но адреса домен и IP несопоставимы. */
 export function findOutboundId(config: unknown, exit: { address: string | null; port: number }, kind: 'vless' | 'hysteria2' = 'vless'): { id: string | null; seen: string[]; undecided: boolean } {
   const seen: string[] = [];
   let undecided = false;
-  for (const { kind: k, address, port, id } of outboundsOf(config)) {
+  for (const { kind: k, address, port, id } of outboundsOf(config) ?? []) {
     if (k !== kind) continue;
     seen.push(`${String(address)}:${String(port)}`);
     if (port !== exit.port) continue;
