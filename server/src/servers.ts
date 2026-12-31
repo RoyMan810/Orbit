@@ -113,7 +113,7 @@ export function registerServers(app: FastifyInstance, config: Config, db: Db, re
         name: s.name,
         status: mapState(s.info?.state),
         version: s.info?.version ?? null,
-        err: s.info?.err ?? null,
+        err: s.info?.err?.error ?? null,
       }));
     } catch (e) {
       request.log.warn({ err: msg(e) }, 'ListServers не удался');

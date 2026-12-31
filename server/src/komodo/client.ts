@@ -85,7 +85,8 @@ export interface KomodoServerItem {
   info: {
     state?: string;
     version?: string;
-    err?: string | null;
+    /** Komodo 2.4.0: объект ошибки, а не строка. */
+    err?: { error: string; trace?: string[] } | null;
     address?: string;
     /** Действующие пороги тревог (свои или умолчания Komodo). */
     alerting_thresholds?: Record<`${'cpu' | 'mem' | 'disk'}_${'warning' | 'critical'}`, number>;

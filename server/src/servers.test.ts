@@ -50,6 +50,10 @@ describe('GET /api/servers', () => {
     const res = await send('GET', '/api/servers');
     expect(res.json()).toEqual([{ id: 'i1', name: 'edge', status: 'online', version: 'v2.3.4', err: null }]);
   });
+  it('сервер не в сети: объект ошибки Komodo отдаётся текстом', async () => {
+    api.listServers.mockResolvedValue([{ id: 'i1', name: 'edge', info: { state: 'NotOk', err: { error: 'Server i1 is not connected', trace: [] } } }]);
+    expect((await send('GET', '/api/servers')).json()).toEqual([{ id: 'i1', name: 'edge', status: 'offline', version: null, err: 'Server i1 is not connected' }]);
+  });
   it('502, если Komodo не ответил', async () => {
     api.listServers.mockRejectedValue(new Error('timeout'));
     expect((await send('GET', '/api/servers')).statusCode).toBe(502);
