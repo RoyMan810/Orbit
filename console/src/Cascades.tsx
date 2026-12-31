@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Autocomplete, Button, Modal, NumberInput, Select, TextInput, VisuallyHidden } from '@mantine/core';
 import { api, apiOnce, usePollVisible } from './api.ts';
-import { bridgeApplied, checkKey, checkName, compareFound, fillFrom, linkId, toLink, type FoundLink, type PanelField } from './cascades.ts';
+import { bridgeApplied, byImportance, checkKey, checkName, compareFound, fillFrom, linkId, toLink, type FoundLink, type PanelField } from './cascades.ts';
 import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { changeDraft, FieldIssues } from './Issues.tsx';
 import { cascadeHref, fmtDuration, incidentDuration, issuesAt, numOrUndef, patchLink, removeLink, sameJson, when, type Incident, type LinkSummary, type TLink, type Topology } from './lib.ts';
@@ -20,7 +20,7 @@ import c from './Cascades.module.css';
 const t = text.cascades;
 const DOCS = 'https://docs.rw/docs/learn-en/server-routing';
 const REFRESH_MS = 60_000;
-const INCIDENTS_SHOWN = 6;
+const INCIDENTS_SHOWN = 4;
 
 const addressOf = (top: Topology, id: string) => top.servers.find((x) => x.id === id)?.address ?? '';
 /** Выходной IP по адресу сервера. Домен вместо адреса его не говорит. */
@@ -100,38 +100,39 @@ function FromPanel({ l, top, scan, onEdit, onTake }: { l: TLink; top: Topology; 
   const changed = r?.changed.find(mine);
   const unsure = r?.unsure.find(mine);
   return (
-    <Panel title={x.title}>
-      <Facts items={[[x.protocol, t.protocol[l.outbound]], [x.port, l.bridge_port], [x.exitIp, l.expected_exit_ip || x.noUser], [x.user, l.service_user || x.noUser]]} />
+    <Panel title={x.title} actions={<div className={`${s.right} ${c.buttons}`}><Button leftSection={<Ic name="refresh" />} loading={scan.since !== null} onClick={scan.run}>{x.reread}</Button><Button onClick={onEdit}>{x.edit}</Button></div>}>
+      <div className={c.facts}><Facts items={[[x.protocol, t.protocol[l.outbound]], [x.port, l.bridge_port], [x.exitIp, l.expected_exit_ip || x.noUser], [x.user, l.service_user || x.noUser]]} /></div>
       <div className={c.compare} aria-live="polite">
         {scan.since !== null && <LongTask key={scan.since} title={x.reading} startedAt={scan.since} stays="screen" />}
         {scan.error && <Notice kind="fail" title={x.failed}>{scan.error}</Notice>}
         {!reply && scan.since === null && !scan.error && <Hint>{x.hint}</Hint>}
         {r?.same.some(mine) && <Status kind="ok">{x.same}</Status>}
+        {r?.noUser.some(mine) && <Status kind="unknown">{x.sameNoUser}</Status>}
         {changed && <Notice kind="draft" title={x.changed} action={<Button onClick={() => onTake(changed.found)}>{x.take}</Button>}><ul>{changed.fields.map((k) => <li key={k}>{x.differs(FIELD[k], shownField(k, l), shownField(k, changed.found))}</li>)}</ul></Notice>}
         {unsure && <Notice kind="unknown">{x.unsure(unsure.found.address)}</Notice>}
         {r?.missing.some((m) => m.id === l.id) && (reply!.message ? <Notice kind="unknown">{x.missingPart}</Notice> : <Notice kind="warn" title={x.missing}>{x.missingHint}</Notice>)}
         {reply?.message && <Notice kind="unknown" title={x.partial}>{reply.message}</Notice>}
         {reply && <Hint>{x.at(when(new Date(reply.at).toISOString()))}</Hint>}
       </div>
-      <Row><Button leftSection={<Ic name="refresh" />} loading={scan.since !== null} onClick={scan.run}>{x.reread}</Button><Button variant="subtle" onClick={onEdit}>{x.edit}</Button></Row>
     </Panel>
   );
 }
 
 function Checks({ l, applied, live, error, map }: { l: TLink; applied: Topology | null; live: Live | null; error: string | null; map: MapLink | undefined }) {
   const current = bridgeApplied(l, applied);
-  const own = live?.links.find((x) => x.link === l.id)?.checks ?? [];
+  const own = (map && live ? live.links.find((x) => x.link === l.id)?.checks ?? [] : []).map((k, n) => ({ k, st: map!.checks[n] })).toSorted((a, b) => byImportance(a.k, b.k));
+  // то, что Orbit проверит: до применения и пока мониторинг молчит
+  const expected = (kind: 'draft' | 'unknown', label: string) => <ul className={`${s.list} ${c.grow}`}>{(['c1', 'c2', ...(l.service_user ? ['service-user', 'credentials'] as const : [])] as const).map((k) => <li key={k}>{t.checks[k].name}<Status kind={kind}>{label}</Status></li>)}</ul>;
   return (
     <Panel title={t.checksTitle}>
-      {!current ? <><Hint>{t.checksLater}</Hint><ul className={s.list}>{(['c1', 'c2', ...(l.service_user ? ['service-user', 'credentials'] as const : [])] as const).map((k) => <li key={k}>{t.checks[k].name}<Status kind="draft">{t.waits}</Status></li>)}</ul></>
-        : error ? <Status kind="unknown">{t.checksFailed}</Status> : !live ? <Loading /> : own.length === 0 ? <Status kind="unknown">{t.noChecks}</Status> : (
-          <ul className={s.list}>{own.map((k, n) => {
-            const st = map!.checks[n];
+      {!current ? <><Hint>{t.checksLater}</Hint>{expected('draft', t.waits)}</>
+        : error ? <Status kind="unknown">{t.checksFailed}</Status> : !live ? <Loading /> : own.length === 0 ? <><Hint>{t.noChecks}</Hint>{expected('unknown', text.overview.service.unknown)}</> : (
+          <ul className={`${s.list} ${c.grow}`}>{own.map(({ k, st }) => {
             const key = checkKey(k);
             const udp = k.kind === 'c1' && l.outbound === 'hysteria2' && st.status === 'skipped';
             const said = st.status === 'ok' || udp ? [] : k.points.filter((x) => x.message && x.state !== 'ok');
             return (
-              <li key={k.check_id}>
+              <li key={k.check_id} data-tall={udp || said.length > 0 || st.status === 'fail' || st.status === 'warn' || undefined}>
                 <div>
                   {checkName(k)}
                   {udp && <div><Hint>{t.udp}</Hint></div>}
@@ -150,20 +151,21 @@ function Checks({ l, applied, live, error, map }: { l: TLink; applied: Topology 
 /** Сбои каскада и когда о них сообщать. */
 function Incidents({ l, i, d, top, live, error }: { l: TLink; i: number; d: SharedDraft; top: Topology; live: Live | null; error: string | null }) {
   const list = live && [...live.open, ...live.closed].filter((x) => x.object === `link:${l.id}`).slice(0, INCIDENTS_SHOWN);
+  const wrong = (v?: number) => v !== undefined && (v < 1 || v > 10);
   const limit = (k: 'failure' | 'success', usual: number) => (
-    <NumberInput label={t[k]} allowNegative={false} allowDecimal={false} placeholder={String(top.monitoring?.thresholds?.[k] ?? usual)} value={l.thresholds?.[k] ?? ''}
+    <NumberInput label={t[k]} min={1} max={10} error={wrong(l.thresholds?.[k]) && t.limitsRange} allowNegative={false} allowDecimal={false} placeholder={String(top.monitoring?.thresholds?.[k] ?? usual)} value={l.thresholds?.[k] ?? ''}
       onChange={(v) => { const n = numOrUndef(String(v)); if (n !== l.thresholds?.[k]) d.setTopology({ ...top, links: top.links.map((x, at) => (at === i ? patchLink(x, { thresholds: { ...x.thresholds, [k]: n } }) : x)) }); }} />
   );
   return (
     <Panel title={t.incidents}>
       {error ? <Status kind="unknown">{t.checksFailed}</Status> : !list ? <Loading /> : list.length === 0 ? <Hint>{t.noIncidents}</Hint> : (
-        <ul className={s.list}>{list.map((x) => {
+        <ul className={`${s.list} ${c.grow}`}>{list.map((x) => {
           const lasted = fmtDuration(incidentDuration(x, Date.now()));
           const st = x.state === 'open' ? openState(x) : { kind: 'disabled' as const, label: x.state === 'absorbed' ? text.monitoring.isAbsorbed : text.monitoring.isClosed };
           return <li key={x.id}><div><Link href={`/incidents/${x.id}`}>{x.title.replace(/^C\d:? /, '')}</Link><div><Hint>{when(x.started_at)}, {x.closed_at ? t.took(lasted) : t.going(lasted)}</Hint></div></div><Status kind={st.kind}>{st.label}</Status></li>;
         })}</ul>
       )}
-      <div className={c.notify}>
+      <div>
         <h3 className={c.h}>{t.limits}</h3>
         <div className={c.limits}>{limit('failure', 3)}{limit('success', 2)}</div>
         <Hint>{t.limitsHint}</Hint>
@@ -181,12 +183,14 @@ const Who = () => (
   </Panel>
 );
 
+const Limits = () => <div className={c.wideHint}><Hint>{t.find.limits} <a href={DOCS} target="_blank" rel="noreferrer">{t.find.docs}</a></Hint></div>;
+
 /** Каскадов нет: что это такое и как его создать. */
 function About({ add }: { add: ReactNode }) {
   const p = t.path;
   return (
     <>
-      <Panel title={p.what} actions={<div className={s.right}>{add}</div>}>
+      <Panel className={c.tall} title={p.what} actions={<div className={s.right}>{add}</div>}>
         <ol className={c.path}>
           <Hop top={p.who} name={p.user} hint={p.userHint} end /><Arrow />
           <Hop top={p.entry} name={p.entryAny} hint={p.entryHint} /><Arrow><span>{p.between}</span></Arrow>
@@ -194,7 +198,8 @@ function About({ add }: { add: ReactNode }) {
           <Hop top={p.where} name={p.internet} hint={p.seenAny} end />
         </ol>
       </Panel>
-      <div className={c.columns}>{t.guide.map((g) => <Panel key={g.title} title={g.title}><ul className={c.steps}>{g.steps.map((x) => <li key={x}>{x}</li>)}</ul></Panel>)}</div>
+      <div className={c.guides}>{t.guide.map((g) => <Panel key={g.title} title={g.title}><ul className={c.steps}>{g.steps.map((x) => <li key={x}>{x}</li>)}</ul></Panel>)}</div>
+      <Limits />
     </>
   );
 }
@@ -207,7 +212,7 @@ function FoundRow({ f, top, note, onFollow }: { f: FoundLink; top: Topology; not
   const to = f.to ?? picked;
   const known = exitIpOf(top, to);
   const ip = known || typed.trim();
-  const twin = top.links.some((l) => l.from === f.from && l.to === to && l.outbound === f.outbound && l.bridge_port === f.bridge_port);
+  const twin = top.links.find((l) => l.from === f.from && l.to === to && l.outbound === f.outbound && l.bridge_port === f.bridge_port);
   return (
     <li className={c.found}>
       <div className={c.foundBody}>
@@ -216,9 +221,9 @@ function FoundRow({ f, top, note, onFollow }: { f: FoundLink; top: Topology; not
         {note && <Status kind="unknown">{note}</Status>}
         {f.to === null && <Select label={x.checkExit} description={x.checkExitHint(f.address)} placeholder={t.noServer} data={top.servers.map((v) => v.id).filter((id) => id !== f.from)} value={picked || null} onChange={(v) => setPicked(v ?? '')} />}
         {to && !known && <TextInput label={x.exitIp} description={x.exitIpHint} value={typed} onChange={(e) => setTyped(e.target.value)} />}
-        {f.to === null && twin && <Status kind="ok">{x.followed}</Status>}
+        {twin && (!f.service_user ? <Status kind="unknown">{x.followedNoUser}</Status> : twin.service_user === f.service_user ? <Status kind="ok">{x.followed}</Status> : <Hint>{x.twin(twin.id)}</Hint>)}
       </div>
-      <Button variant="filled" disabled={!to || !isIp(ip) || twin} aria-label={`${x.follow}: ${t.route(f.from, to || f.address)}`} onClick={() => onFollow(toLink(top.links, f, to, ip))}>{x.follow}</Button>
+      <Button variant="filled" disabled={!to || !isIp(ip) || !!twin} aria-label={`${x.follow}: ${t.route(f.from, to || f.address)}`} onClick={() => onFollow(toLink(top.links, f, to, ip))}>{x.follow}</Button>
     </li>
   );
 }
@@ -241,17 +246,18 @@ function Find({ top, scan, onFollow, onOpen, onManual, onHow }: FindProps) {
   const r = compareFound(top.links, reply.links);
   const maybe = r.unsure.filter((p) => !r.fresh.includes(p.found));
   const left = r.fresh.length + maybe.length;
-  const row = (f: FoundLink, n: number, note?: string) => <FoundRow key={`${n} ${JSON.stringify(f)}`} f={f} top={top} note={note} onFollow={(l) => onFollow(l, left === 1)} />;
+  // один список с ключом по самой находке: введённое не сбрасывается, когда соседняя ушла или сменила место
+  const rows = [...r.fresh.map((f) => ({ f, note: undefined })), ...maybe.map((p) => ({ f: p.found, note: x.maybe(p.link.id) }))].map(({ f, note }) => <FoundRow key={JSON.stringify(f)} f={f} top={top} note={note} onFollow={(l) => onFollow(l, left === 1)} />);
   const followed = (l: TLink, status: ReactNode) => <li key={l.id} className={c.found}><div className={c.foundBody}><strong>{t.route(l.from, l.to)}</strong><Hint>{t.via(t.protocol[l.outbound], l.bridge_port)}, {l.id}</Hint>{status}</div><Button onClick={() => onOpen(l.id)}>{x.open}</Button></li>;
   return (
     <>
       {reply.message && <Notice kind="unknown" title={t.data.partial} action={<Button leftSection={<Ic name="refresh" />} onClick={scan.run}>{text.ui.retry}</Button>}>{reply.message}</Notice>}
       {r.fresh.length > 0 ? <p>{x.fresh}</p> : !reply.message && <p>{x.none}</p>}
       <ul className={c.foundList}>
-        {r.fresh.map((f, n) => row(f, n))}
-        {maybe.map((p, n) => row(p.found, n, x.maybe(p.link.id)))}
+        {rows}
         {r.changed.map((p) => followed(p.link, <Status kind="draft">{x.differs}</Status>))}
         {r.same.map((p) => followed(p.link, <Status kind="ok">{x.followed}</Status>))}
+        {r.noUser.map((p) => followed(p.link, <Status kind="unknown">{x.followedNoUser}</Status>))}
       </ul>
       <div className={c.foot}><strong>{x.need}</strong><Button onClick={onHow}>{x.how}</Button><Button onClick={onManual}>{x.manual}</Button></div>
     </>
@@ -262,7 +268,7 @@ const Guide = ({ intro, scan, onManual, onScan }: { intro: string; scan: Scanner
   <>
     <p>{intro}</p>
     <ol className={c.guide}>{t.guide.map((g) => <li key={g.title}><strong>{g.title}</strong> {g.steps.join(' ')}</li>)}</ol>
-    <Hint>{t.find.limits} <a href={DOCS} target="_blank" rel="noreferrer">{t.find.docs}</a></Hint>
+    <Limits />
     <div className={c.foot}><Button variant="filled" leftSection={<Ic name="refresh" />} onClick={() => { scan.run(); onScan?.(); }}>{t.find.again}</Button><Button onClick={onManual}>{t.find.manual}</Button></div>
   </>
 );
@@ -270,7 +276,7 @@ const Guide = ({ intro, scan, onManual, onScan }: { intro: string; scan: Scanner
 /** Ввод вручную и правка. Пустое имя у нового каскада заполняет Orbit. */
 function LinkForm({ was, top, onSave }: { was?: TLink; top: Topology; onSave: (l: TLink) => void }) {
   const x = t.form;
-  const [l, setL] = useState<TLink>(was ?? { id: '', kind: 'cascade', from: '', to: '', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '' });
+  const [l, setL] = useState<TLink>(was ?? { id: '', kind: 'cascade', from: '', to: '', outbound: 'vless', bridge_port: 0, expected_exit_ip: '' });
   const [tried, setTried] = useState(false);
   const [users, setUsers] = useState<{ const: string; title?: string }[]>([]);
   const [usersNote, setUsersNote] = useState<string | null>(null);
@@ -314,7 +320,7 @@ function CascadeDialog({ first, top, scan, onClose, onFollow, onSave, onOpen }: 
   useFocusBack();
   // вид сменился, и нажатой кнопки уже нет: клавиатура и диктор продолжают с нового
   const body = useRef<HTMLDivElement>(null);
-  const view = `${typeof step === 'object' ? 'edit' : step} ${scan.since !== null}`;
+  const view = `${typeof step === 'object' ? 'edit' : step} ${scan.since !== null} ${top.links.length}`;
   const seen = useRef(view);
   useEffect(() => { if (seen.current !== view) { seen.current = view; if (!body.current?.contains(document.activeElement)) body.current?.focus(); } }, [view]);
   const manual = () => setStep('manual');
@@ -336,20 +342,24 @@ export function Cascades({ name }: { name?: string }) {
   const scan = useScan();
   const { live, error, load } = useLive(d.applied);
   const [dialog, setDialog] = useState<Step | null>(null);
+  // за чем начали следить, пока окно открыто: переход под окном увёл бы из него фокус
+  const followed = useRef<string>(undefined);
   const top = d.topology;
   if (d.error) return <Page title={text.nav.cascades}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
   if (!top) return <Page title={text.nav.cascades}><Loading /></Page>;
 
   const maps = d.applied ? mapLinks(d.applied, live?.links ?? null, live?.checks ?? null, live?.open ?? []) : [];
   const mapOf = (id: string) => maps.find((m) => m.id === id);
-  const i = Math.max(0, top.links.findIndex((l) => l.id === name));
+  // каскада из адреса нет: данных другого под его именем не показываем
+  const i = name ? top.links.findIndex((l) => l.id === name) : 0;
   const l: TLink | undefined = top.links[i];
   const setLinks = (links: TLink[]) => changeDraft(d, { ...top, links });
-  const open = (id: string) => { setDialog(null); navigate(cascadeHref(id)); };
+  const open = (id: string) => { followed.current = undefined; setDialog(null); navigate(cascadeHref(id)); };
+  const close = () => { if (followed.current) open(followed.current); else setDialog(null); };
   const follow = (next: TLink, last: boolean) => {
     setLinks([...top.links, next]);
-    navigate(cascadeHref(next.id));
-    if (last) setDialog(null);
+    followed.current = next.id;
+    if (last) close();
   };
   const save = (next: TLink, was?: TLink) => {
     const t2 = { ...top, links: was ? top.links.map((x) => (x.id === was.id ? next : x)) : [...top.links, next] };
@@ -358,17 +368,20 @@ export function Cascades({ name }: { name?: string }) {
     open(next.id);
   };
   const remove = async () => {
-    if (!(await ask({ ...t.removeAsk(l.id, l.to, l.bridge_port), danger: true }))) return;
+    // правило на сервере стоит по применённому, а не по черновику
+    const was = d.applied?.links.find((x) => x.id === l.id);
+    if (!(await ask({ ...t.removeAsk(l.id, was && { exit: was.to, port: was.bridge_port }), danger: true }))) return;
     changeDraft(d, removeLink(top, i));
     navigate(cascadeHref());
   };
-  const add = <Button className={l && s.tileAdd} variant={l ? undefined : 'filled'} leftSection={<Ic name="add" />} onClick={() => { scan.run(); setDialog('find'); }}>{t.add}</Button>;
+  const any = top.links.length > 0;
+  const add = <Button className={any ? s.tileAdd : undefined} variant={any ? undefined : 'filled'} leftSection={<Ic name="add" />} onClick={() => { scan.run(); setDialog('find'); }}>{t.add}</Button>;
   return (
     // после правки порогов прежние замечания перепроверяются при уходе с поля
     <div className={s.screen} onBlur={() => { if (d.issues.length && d.stale) void d.validate(top); }}>
       <VisuallyHidden component="h1">{text.nav.cascades}</VisuallyHidden>
-      {l && (
-        <nav className={s.strip} aria-label={t.strip}>
+      {any && (
+        <nav className={c.strip} aria-label={t.strip}>
           {top.links.map((x, n) => {
             const bad = issuesAt(d.issues, `links[${n}]`, true).some((v) => v.severity === 'error');
             const st = bad ? { kind: 'fail' as const, label: text.error } : linkState(x, d.applied, mapOf(x.id));
@@ -382,24 +395,24 @@ export function Cascades({ name }: { name?: string }) {
           {add}
         </nav>
       )}
-      {name && !top.links.some((x) => x.id === name) && <Notice kind="unknown" title={t.gone(name)}>{t.goneHint}</Notice>}
+      {name && !l && <Notice kind="unknown" title={t.gone(name)}>{t.goneHint}</Notice>}
       {error && l && <LoadError onRetry={() => void load()}>{error}</LoadError>}
       <FieldIssues issues={d.issues} path="links" />
       {l ? (
         <>
-          <Panel title={t.path.title} actions={<Button className={s.right} variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void remove()}>{t.remove}</Button>}>
+          <Panel className={c.tall} title={t.path.title} actions={<Button className={s.right} variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void remove()}>{t.remove}</Button>}>
             <Path l={l} top={top} applied={d.applied} live={live} map={mapOf(l.id)} />
             <FieldIssues issues={d.issues} path={`links[${i}]`} deep />
           </Panel>
+          <FromPanel l={l} top={top} scan={scan} onEdit={() => setDialog({ edit: l })} onTake={(f) => setLinks(top.links.map((x) => (x.id === l.id ? fillFrom(x, f) : x)))} />
           <div className={c.columns}>
-            <FromPanel l={l} top={top} scan={scan} onEdit={() => setDialog({ edit: l })} onTake={(f) => setLinks(top.links.map((x) => (x.id === l.id ? fillFrom(x, f) : x)))} />
             <Checks l={l} applied={d.applied} live={live} error={error} map={mapOf(l.id)} />
             <Incidents key={l.id} l={l} i={i} d={d} top={top} live={live} error={error} />
+            <Who />
           </div>
         </>
-      ) : <About add={add} />}
-      <Who />
-      {dialog && <CascadeDialog first={dialog} top={top} scan={scan} onClose={() => setDialog(null)} onFollow={follow} onSave={save} onOpen={open} />}
+      ) : <><About add={!any && add} /><Who /></>}
+      {dialog && <CascadeDialog first={dialog} top={top} scan={scan} onClose={close} onFollow={follow} onSave={save} onOpen={open} />}
     </div>
   );
 }

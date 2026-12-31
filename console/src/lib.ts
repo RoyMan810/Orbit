@@ -877,9 +877,9 @@ export function configPlace(t: Topology, m: ModuleInfo): { server: string; role:
 }
 
 /** Страница сервера и часть на ней: address, sites, firewall или service-<роль>. */
+export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
 /** Адрес каскада. Пока имени нет, сам экран. */
 export const cascadeHref = (id?: string): string => (id ? `/cascades/${encodeURIComponent(id)}` : '/cascades');
-export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
 
 const SERVERS = '/servers';
 /** Где правят поле из ответа проверки; адреса из таблицы FIELD_HOME. Незнакомое поле: «Серверы». */

@@ -8,17 +8,28 @@
 .arrow > :first-child { align-self: end; }
 .arrow::before { content: ''; position: absolute; inset: calc(50% - 2px) 10px auto 0; height: 4px; background: var(--action); }
 .arrow::after { content: ''; position: absolute; right: 0; top: calc(50% - 8px); border: 8px solid transparent; border-left: 11px solid var(--action); border-right: 0; }
-.columns { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.columns dl { margin: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* плитка по содержимому: маршрут не обрезан, пока в ряду есть место */
+.strip { display: flex; flex-wrap: wrap; gap: 10px; }
+.strip > a { min-width: 220px; max-width: 100%; }
+.facts dl { margin: 0; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.buttons { display: flex; gap: 10px; }
+.columns { flex: 0 0 auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+.columns .who { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.columns .who li { padding: 5px 0; }
+/* высоты разные: строки растут, но не выше 62 px */
+.grow { flex: 1 0 auto; display: flex; flex-direction: column; }
+.grow > li { flex: 1 0 auto; }
+.grow > li:not([data-tall]) { max-height: 62px; }
+.guides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .columns li > div { min-width: 0; overflow-wrap: anywhere; }
-.compare { flex: 1; display: flex; flex-direction: column; gap: 8px; }
+.compare { display: flex; flex-direction: column; gap: 8px; }
 .compare > * { margin: 0; }
 .h { margin: 4px 0; font: 700 15px/20px var(--font-head); }
-.limits { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 10px 12px; }
+.limits { display: grid; gap: 8px; margin-bottom: 4px; }
 .said summary { cursor: pointer; width: max-content; color: var(--action); font-size: 13px; }
 .who { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 .steps { flex: 1; display: flex; flex-direction: column; }
-.steps li { flex: 1; display: flex; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.steps li { flex: 1; display: flex; align-items: center; min-height: clamp(38px, 10.2vh - 27px, 62px); padding: 6px 0; border-bottom: 1px solid var(--rule); }
 .steps li:last-child { border-bottom: 0; }
 .body { display: flex; flex-direction: column; gap: 12px; }
 /* фокус сюда ставит само окно при смене вида */
@@ -33,4 +44,8 @@
 .guide { display: flex; flex-direction: column; gap: 10px; }
 .guide strong { display: block; }
 .form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px 16px; margin-bottom: 16px; }
-.notify { margin-top: auto; }
+/* свободная высота окна уходит в схему */
+.tall { flex: 1 0 auto; }
+.tall .hop { align-self: stretch; justify-content: center; }
+.tall .hop strong { font-size: 24px; line-height: 32px; }
+.wideHint > span { max-width: none; }

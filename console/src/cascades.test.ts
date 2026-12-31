@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { bridgeApplied, checkName, compareFound, fillFrom, linkId, toLink, type FoundLink } from './cascades.ts';
+import { bridgeApplied, byImportance, checkName, compareFound, fillFrom, linkId, toLink, type FoundLink } from './cascades.ts';
 import type { TLink, Topology } from './lib.ts';
 
 const link = (p: Partial<TLink> = {}): TLink => ({ id: 'one', kind: 'cascade', from: 'ru', to: 'de', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '203.0.113.5', service_user: 'cascade-de', ...p });
 const find = (p: Partial<FoundLink> = {}): FoundLink => ({ from: 'ru', to: 'de', address: '203.0.113.5', outbound: 'vless', bridge_port: 10443, service_user: 'cascade-de', exact: true, ...p });
 const domain = (p: Partial<FoundLink> = {}) => find({ to: null, exact: false, address: 'de.example.com', ...p });
-const empty = { fresh: [], same: [], changed: [], unsure: [], missing: [] };
+const empty = { fresh: [], same: [], noUser: [], changed: [], unsure: [], missing: [] };
 
 describe('compareFound', () => {
   it('новая находка и совпавший каскад', () => {
@@ -19,8 +19,11 @@ describe('compareFound', () => {
     expect(fields({}, { service_user: 'other' })).toEqual([['service_user']]);
     expect(fields({ service_user: undefined }, { bridge_port: 1, outbound: 'hysteria2' })).toEqual([['outbound', 'bridge_port', 'service_user']]);
   });
-  it('панель не назвала пользователя: это неизвестно, а не расхождение', () => {
-    expect(compareFound([link()], [find({ service_user: undefined })]).same).toHaveLength(1);
+  it('панель не назвала пользователя: это неизвестно, а не расхождение и не совпадение', () => {
+    const f = find({ service_user: undefined });
+    expect(compareFound([link()], [f])).toEqual({ ...empty, noUser: [{ link: link(), found: f }] });
+    expect(compareFound([link({ service_user: undefined })], [f]).same).toHaveLength(1);
+    expect(compareFound([link()], [{ ...f, bridge_port: 8443 }]).changed.map((x) => x.fields)).toEqual([['bridge_port']]);
   });
   it('каскада нет в панели', () => {
     expect(compareFound([link()], [])).toEqual({ ...empty, missing: [link()] });
@@ -40,6 +43,9 @@ describe('compareFound', () => {
     // порт другой: находка остаётся новой, но и пропавшим каскад не назван
     const other = domain({ bridge_port: 8443 });
     expect(compareFound([link()], [other])).toEqual({ ...empty, fresh: [other], unsure: [{ link: link(), found: other }] });
+    // домен уже отдан другому каскаду: о втором он ничего не говорит
+    const lost = link({ id: 'two', to: 'nl', bridge_port: 9000 });
+    expect(compareFound([link(), lost], [domain()])).toEqual({ ...empty, unsure: [{ link: link(), found: domain() }], missing: [lost] });
     // точное совпадение важнее
     expect(compareFound([link()], [domain(), find()])).toEqual({ ...empty, same: [{ link: link(), found: find() }], fresh: [domain()] });
   });
@@ -64,6 +70,12 @@ it('bridgeApplied: итоги относятся к каскаду, пока н�
   expect(bridgeApplied(link({ bridge_port: 1 }), applied)).toBe(false);
   expect(bridgeApplied(link({ id: 'new' }), applied)).toBe(false);
   expect(bridgeApplied(link(), null)).toBe(false);
+});
+
+it('byImportance: сначала связь входа с выходом, незнакомые в конце', () => {
+  const k = (check_id: string, kind: 'c1' | 'c2' | 'c3') => ({ check_id, kind, title: '', points: [] });
+  const sorted = [k('c3.one.quota', 'c3'), k('c3.one.credentials', 'c3'), k('c3.one.monitor', 'c3'), k('c3.one.service-user', 'c3'), k('cascade.one.c2', 'c2'), k('cascade.one.c1', 'c1')].toSorted(byImportance);
+  expect(sorted.map((x) => x.check_id.split('.').pop())).toEqual(['c1', 'c2', 'monitor', 'service-user', 'credentials', 'quota']);
 });
 
 it('checkName: обычные слова без кодов', () => {

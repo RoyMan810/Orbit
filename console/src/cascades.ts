@@ -10,6 +10,8 @@ export interface Compared {
   /** За ними ещё не следят. */
   fresh: FoundLink[];
   same: Pair[];
+  /** Порт и протокол те же, а пользователя панель не назвала. */
+  noUser: Pair[];
   changed: (Pair & { fields: PanelField[] })[];
   /** Адрес выхода задан доменом: сказать нечего. */
   unsure: Pair[];
@@ -42,10 +44,12 @@ export function compareFound(links: TLink[], found: FoundLink[]): Compared {
   const unsure = pair((l, f) => f.to === null && bridge(l, f) && !(l.service_user && f.service_user && l.service_user !== f.service_user));
   // домен с того же входа может вести и на этот выход: пропавшим каскад не назвать
   for (const link of left) {
-    const f = found.find((x) => x.from === link.from && x.to === null);
+    const f = [...fresh].find((x) => x.from === link.from && x.to === null);
     if (f) { left.delete(link); unsure.push({ link, found: f }); }
   }
-  return { fresh: [...fresh], same: exact.filter((p) => !p.fields.length).map(({ link, found: f }) => ({ link, found: f })), changed: exact.filter((p) => p.fields.length), unsure, missing: [...left] };
+  const equal = exact.filter((p) => !p.fields.length).map(({ link, found: f }) => ({ link, found: f }));
+  const nameless = (p: Pair) => !!p.link.service_user && !p.found.service_user;
+  return { fresh: [...fresh], same: equal.filter((p) => !nameless(p)), noUser: equal.filter(nameless), changed: exact.filter((p) => p.fields.length), unsure, missing: [...left] };
 }
 
 /** Имя нового каскада: его видно в сбоях и сообщениях. */
@@ -76,6 +80,10 @@ export function checkKey(k: Check): CheckKey | undefined {
   const key = k.kind === 'c3' ? k.check_id.slice(k.check_id.lastIndexOf('.') + 1) : k.kind;
   return Object.hasOwn(t.checks, key) ? (key as CheckKey) : undefined;
 }
+const ORDER = Object.keys(t.checks);
+const rank = (k: Check) => { const key = checkKey(k); return key ? ORDER.indexOf(key) : ORDER.length; };
+/** Сервер отдаёт проверки по алфавиту id. */
+export const byImportance = (a: Check, b: Check): number => rank(a) - rank(b);
 export function checkName(k: Check): string {
   const key = checkKey(k);
   if (key) return t.checks[key].name;
