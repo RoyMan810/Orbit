@@ -60,7 +60,7 @@ async function withLogin(page: Page, broken: () => boolean = () => false) {
     return broken() ? route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }) : route.fulfill({ json: { username: 'orbit-admin' } });
   });
 }
-const ready = (page: Page) => planWindow(page).getByRole('heading', { name: 'test-panel готова' });
+const ready = (page: Page) => planWindow(page).getByRole('heading', { name: 'Готово: test-panel' });
 
 test('вход с паролем и кодом, неверный код показывает ошибку', async ({ page }) => {
   await page.goto('/');
@@ -123,6 +123,16 @@ test('топология: правка, план с различиями, под
   dns = { status: 502, json: { message: 'DNS не ответил' } };
   await button(page, REVIEW).click();
   await expect(warning).toContainText('узнать не удалось');
+  // запись исправили: «Обновить план» проверяет заново и после сбоя, и после «другого адреса»
+  dns = { json: { state: 'ok', found: ['203.0.113.10'] } };
+  await button(page, 'Обновить план').click();
+  await expect(warning).toHaveCount(0);
+  dns = { json: { state: 'other', found: ['198.51.100.9'] } };
+  await button(page, 'Обновить план').click();
+  await expect(warning).toContainText('198.51.100.9');
+  dns = { json: { state: 'ok', found: ['203.0.113.10'] } };
+  await button(page, 'Обновить план').click();
+  await expect(warning).toHaveCount(0);
   // раскрываем первое различие, где есть новый домен
   await page.locator('details', { hasText: '+domain: p2.example.com' }).first().getByText('Что изменится', { exact: true }).click();
   await expect(page.getByText('+domain: p2.example.com', { exact: true })).toBeVisible();
@@ -137,6 +147,8 @@ test('топология: правка, план с различиями, под
   await expect(result).toBeVisible();
   // обычная правка ничего нового не поставила
   await expect(ready(page)).toHaveCount(0);
+  // «Применить» исчезла вместе с фокусом: он на итоге, а не на странице
+  await expect(planWindow(page).locator(':focus')).toContainText('Применено успешно');
   await button(page, 'Закрыть').click();
   // окно закрылось на том же экране
   await expect(page).toHaveURL(/\/topology$/);
@@ -831,6 +843,46 @@ test('неудачное применение: блока входа нет', as
   await button(page, 'Применить').click();
   await expect(planWindow(page)).toContainText('Применение не удалось');
   await expect(ready(page)).toHaveCount(0);
+});
+
+interface FakeTopology { domains: Record<string, string>; servers: { id: string; roles: string[]; adopted?: unknown[] }[] }
+/** Успешное применение поверх подмен: сервер заглушки не трогается. edit правит черновик, before это применённое до запуска (после него применён черновик). */
+async function fakeInstall(page: Page, p: { step?: string; edit?: (t: FakeTopology) => void; before: (t: FakeTopology) => FakeTopology | null }) {
+  let done = false;
+  await page.route('**/api/draft', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const body = (await (await route.fetch()).json()) as { topology: FakeTopology };
+    p.edit?.(body.topology);
+    await route.fulfill({ json: { ...body, applied: done ? body.topology : p.before(structuredClone(body.topology)) } });
+  });
+  await page.route('**/api/plan', (route) => route.fulfill({ json: { hash: 'h', steps: [{ id: '1', server: p.step ?? 'main', stack: 'main-test-panel', kind: 'stack.deploy', summary: 'Поставить панель', restarts: [], dangerous: false }] } }));
+  await page.route('**/api/apply', (route) => { done = true; return route.fulfill({ json: { procedure_id: 999 } }); });
+  await page.route('**/api/procedures/999/events', (route) => route.fulfill({ contentType: 'text/event-stream', body: 'data: {"type":"done","status":"succeeded"}\n\n' }));
+}
+
+for (const { name, blocks, ...fake } of [
+  { name: 'новый сервис: блок входа есть', blocks: 1, before: () => null },
+  { name: 'сервер без шагов (недоступен): блока входа нет', blocks: 0, step: 'other', before: () => null },
+  { name: 'принятая установка: блока входа нет', blocks: 0, before: () => null, edit: (t: FakeTopology) => { t.servers[0].adopted = [{ project: 'old-panel', roles: { 'test-panel': {} } }]; } },
+]) {
+  test(name, async ({ page }) => {
+    await withLogin(page);
+    await fakeInstall(page, fake);
+    await login(page);
+    await page.goto('/plan');
+    await button(page, 'Применить').click();
+    await expect(planWindow(page)).toContainText('Применено успешно');
+    await expect(ready(page)).toHaveCount(blocks);
+  });
+}
+
+test('сервис с прежним доменом переехал на другой сервер: домен проверяется', async ({ page }) => {
+  await page.route('**/api/domain/check', (route) => route.fulfill({ json: { state: 'other', found: ['198.51.100.9'] } }));
+  // применено: панель стояла на другом сервере, домены те же
+  await fakeInstall(page, { before: (t) => ({ ...t, servers: [{ ...t.servers[0], roles: t.servers[0].roles.filter((r) => r !== 'test-panel') }, { ...t.servers[0], id: 'old', roles: ['test-panel'] }] }) });
+  await login(page);
+  await page.goto('/plan');
+  await expect(planWindow(page).getByRole('alert').filter({ hasText: 'main: ' })).toContainText('198.51.100.9');
 });
 
 const serverList = (...names: string[]) => names.map((name) => ({ id: `id-${name}`, name, status: 'online', version: '2.4.0', err: null }));

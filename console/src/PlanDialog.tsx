@@ -116,6 +116,10 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
     else if (first) void check();
   }, [ready, phase]);
 
+  // «Применить» исчезает вместе с фокусом: итог забирает его себе
+  const outcome = useRef<HTMLDivElement>(null);
+  useEffect(() => outcome.current?.focus(), [run?.result]);
+
   const steps = plan?.steps ?? [];
   const dangerous = steps.filter((s) => s.dangerous);
   const busy = phase === 'running' || building !== null;
@@ -139,10 +143,10 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
       <div className={c.window}>
         {d.error && <Notice kind="fail" title={t.notBuilt} action={<Button onClick={() => void d.reload()}>{text.ui.retry}</Button>}>{d.error}</Notice>}
         {run?.result && (
-          <Notice kind={succeeded ? 'ok' : run.result.status === 'failed' ? 'fail' : 'unknown'} title={t[run.result.status]}
+          <div ref={outcome} tabIndex={-1}><Notice kind={succeeded ? 'ok' : run.result.status === 'failed' ? 'fail' : 'unknown'} title={t[run.result.status]}
             action={!succeeded && <LinkButton href="/journal">{text.proc.journal}</LinkButton>}>
             {[run.result.message, run.result.error].filter(Boolean).join(' ')}
-          </Notice>
+          </Notice></div>
         )}
         {run?.note && <Notice kind="unknown" action={phase === 'lost' && <LinkButton href="/journal">{text.proc.journal}</LinkButton>}>{run.note}</Notice>}
         {phase === 'lost' && !run?.note && <Notice kind="unknown" title={t.lostTitle} action={reconcile}>{t.lost}</Notice>}
@@ -159,7 +163,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
         {plan && phase !== 'running' && (
           <>
             {!!plan.warnings?.length && <Notice kind="warn" title={text.warning}><ul>{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></Notice>}
-            <DomainWarnings />
+            <DomainWarnings plan={plan} />
             {steps.length > 0 ? <PlanSteps steps={steps} actions={<>{applyButton}{refresh}</>} />
               : building === null && <Empty action={removeServer ? applyButton : refresh}>{removeServer ? t.removeOnly(removeServer) : t.empty}</Empty>}
           </>

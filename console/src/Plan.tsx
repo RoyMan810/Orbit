@@ -4,7 +4,7 @@ import { Button, PasswordInput } from '@mantine/core';
 import { api, ApiError } from './api.ts';
 import { Diff } from './Diff.tsx';
 import { useSharedDraft } from './draft.tsx';
-import { adoptedProject, domainKeysOf, groupSteps, ownerOf, roleTitles } from './lib.ts';
+import { adoptedProject, domainKeysOf, groupSteps, ownerOf, roleTitles, type Topology } from './lib.ts';
 import { LoginInfo } from './LoginInfo.tsx';
 import { progressOf, type ApplyRun, type PlanStep } from './Procedure.tsx';
 import { domainNote, isIp, type DomainReply } from './server/state.ts';
@@ -107,17 +107,23 @@ async function checkNewDomain({ domain, server, address }: NewDomain): Promise<D
   }
 }
 
-/** Новые и изменённые домены: указывают ли они на свой сервер. Только предупреждает, применить можно. */
-export function DomainWarnings() {
+/** Новые, изменённые и переехавшие домены: указывают ли они на свой сервер. Только предупреждает, применить можно. plan: перестроенный план проверяет заново. */
+export function DomainWarnings({ plan }: { plan: object }) {
   const { topology, applied, modules } = useSharedDraft();
+  const hostOf = (t: Topology, key: string) => t.servers.find((x) => x.roles.some((r) => (key === 'controller' || key === 'komodo' ? r === 'controller' : domainKeysOf(ownerOf(modules, r), r).includes(key))));
   const domains = Object.entries(topology?.domains ?? {}).flatMap(([key, domain]): NewDomain[] => {
-    const s = topology!.servers.find((x) => x.roles.some((r) => (key === 'controller' || key === 'komodo' ? r === 'controller' : domainKeysOf(ownerOf(modules, r), r).includes(key))));
-    return domain && s && applied?.domains[key] !== domain ? [{ domain, server: s.id, address: s.address }] : [];
+    const s = hostOf(topology!, key);
+    const same = applied?.domains[key] === domain && hostOf(applied, key)?.id === s?.id;
+    return domain && s && !same ? [{ domain, server: s.id, address: s.address }] : [];
   });
   const of = JSON.stringify(domains);
-  const [checked, setChecked] = useState<{ of: string; list: DomainWarning[] }>();
-  useEffect(() => void Promise.all(domains.map(checkNewDomain)).then((list) => setChecked({ of, list })), [of]);
-  if (checked?.of !== of) return domains.length > 0 && <Hint>{text.server.domain.checking}</Hint>;
+  const [checked, setChecked] = useState<{ plan: object; of: string; list: DomainWarning[] }>();
+  useEffect(() => {
+    let stale = false;
+    void Promise.all(domains.map(checkNewDomain)).then((list) => { if (!stale) setChecked({ plan, of, list }); });
+    return () => { stale = true; };
+  }, [plan, of]);
+  if (checked?.plan !== plan || checked.of !== of) return domains.length > 0 && <Hint>{text.server.domain.checking}</Hint>;
   return checked.list.filter((w) => w.kind !== 'ok').map((w) => (
     <Notice key={`${w.server}/${w.domain}`} kind={w.kind === 'warn' ? 'warn' : 'unknown'} title={`${w.server}: ${w.domain}`}>{w.text}{w.fix && <div>{w.fix}</div>}</Notice>
   ));
