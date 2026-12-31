@@ -82,7 +82,7 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   const copy = loadCopy(d, src);
   if (copy.scope !== 'service' || !FILE_PATTERN.test(copy.file)) throw new RestoreRefusal('controller_scope', 'Копия контроллера восстанавливается через мастер, а не здесь.');
   const t = appliedTopology(d.db);
-  if (!t) throw new RestoreRefusal('not_applied', 'Топология ещё не применена.');
+  if (!t) throw new RestoreRefusal('not_applied', 'План ещё ни разу не применяли.');
   if (!hasKey(d.db) || !(await readPrivateKey(d.config.secretsDir))) throw new RestoreRefusal('no_key', 'Нет приватного ключа бэкапов в секретах Orbit: восстановление невозможно.');
   const target = targetIn ?? copy.server;
   if (!target) throw new RestoreRefusal('target_required', 'Для файла, загруженного в интерфейс, нужно указать сервер.');

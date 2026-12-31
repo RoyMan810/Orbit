@@ -47,7 +47,7 @@ The installer asks for the domain and how to get a certificate. At the end it pr
 1. **Create the administrator** and turn on login with a code from an app (for example, Google Authenticator). Save the recovery codes.
 2. **Connect Telegram** or skip this step.
 3. **Save the backup key.** It is shown once. Keep it outside the server: without it the controller cannot be restored from a backup.
-4. **Add servers.** "Серверы" (Servers), button "Добавить" (Add): Orbit shows a command, run it on the new server.
+4. **Add servers.** "Серверы" (Servers), button "Добавить сервер" (Add server): Orbit shows a command, run it on the new server.
 5. **Choose what runs where.** On the server page press "Добавить сервис" (Add service), choose the panel, a node or the bot and set the domains. Backups are turned on in "Бэкапы" (Backups).
 6. **Apply.** A bar with your changes appears at the bottom: open the plan, check it and confirm.
 7. **Make the first backup** in "Бэкапы" (Backups).

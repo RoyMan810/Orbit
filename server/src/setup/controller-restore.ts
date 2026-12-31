@@ -226,7 +226,7 @@ export function checkArchive(out: string, file: string, config: Pick<Config, 'ko
       entries.push({ role: f.name.endsWith('.ingress') ? 'ingress' : 'monitoring', path: f.path, name: f.name });
     }
   }
-  if (!entries.some((e) => e.role === 'ingress')) warnings.push('В архиве нет стека ingress: ingress восстановленной топологии вернёт обычный план.');
+  if (!entries.some((e) => e.role === 'ingress')) warnings.push('В архиве нет стека ingress: ingress из восстановленных настроек вернёт обычный план.');
   const km = parseKmCounts(Array.isArray(manifest.km_backed_up) ? (manifest.km_backed_up as unknown[]).filter((x): x is string => typeof x === 'string') : []);
   const kmExpect = km.counts;
   if (km.unparsed.length) warnings.push(`В manifest.json не удалось разобрать строки счётчиков km (${km.unparsed.length}): сверка по ним не выполняется.`);

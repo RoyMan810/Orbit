@@ -78,7 +78,7 @@ export function parseTopologyFile(text: string, registry: ModuleRegistry): Topol
   }
   stripSecrets(t, registry);
   const errors = validateTopology(t, registry).filter((i) => i.severity === 'error');
-  if (errors.length) throw new ImportError('bad_topology', `Топология из файла не прошла проверку: ${errors[0].message}`, 422, errors);
+  if (errors.length) throw new ImportError('bad_topology', `Файл topology.yaml не прошёл проверку: ${errors[0].message}`, 422, errors);
   return t;
 }
 

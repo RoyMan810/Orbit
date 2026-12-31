@@ -61,6 +61,6 @@ export function ensureControllerDraft(db: Db, options: ControllerOptions | null,
   const has = (id: string) => !!db.prepare('SELECT 1 FROM drafts WHERE id = ?').get(id);
   if (has('topology') || has('applied')) return false;
   db.prepare('INSERT INTO drafts (id, body, author, updated_at) VALUES (?, ?, ?, ?)').run('topology', JSON.stringify(controllerTopology(options)), author, new Date().toISOString());
-  addRevision(db, author, 'Автоматически создан черновик топологии контроллера (ingress nginx установщика)');
+  addRevision(db, author, 'Автоматически создан черновик настроек контроллера (ingress nginx установщика)');
   return true;
 }

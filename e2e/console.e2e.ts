@@ -1426,6 +1426,12 @@ test('снять принятую установку: вопрос называ�
   await expect(q).toContainText('Orbit перестанет следить за установкой');
   await q.getByRole('button', { name: 'Отмена' }).click();
   await expect(bar(page)).toHaveCount(0);
+  // снято: сервис Orbit остался, веб-сервер стал nginx
+  const [a] = applied.servers;
+  await draftIs(page, { ...applied, servers: [{ id: a.id, roles: ['ingress', 'test-sub'], ingress: 'nginx', adopted: [] }], domains: { subscription: 'sub.example.com' } }, applied);
+  await page.reload();
+  await button(page, 'Отменить снятие').click();
+  await expect(q).toContainText('Веб-сервер nginx, который сейчас в черновике этого сервера, сменится на чужой');
 });
 
 test('снять отметку «Принять» после правки домена: сначала вопрос, отказ оставляет введённое', async ({ page }) => {

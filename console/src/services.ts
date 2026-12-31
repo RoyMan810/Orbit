@@ -109,11 +109,14 @@ export function restoreAdopted(t: Topology, applied: Topology, modules: ModuleIn
     const config = was?.role_config?.[role];
     if (config) next.servers = next.servers.map((s) => (s.id === serverId ? { ...s, role_config: { ...s.role_config, [role]: config } } : s));
   }
-  // nginx вместо чужого веб-сервера ставит removeService. shortcut: выбранный до снятия вручную от него не отличить, он тоже сменится на прежний; понадобится различать: хранить черновик до снятия
-  if (was?.ingress === EXTERNAL_INGRESS && [undefined, 'nginx'].includes(serverOf(next, serverId)!.ingress)) {
-    const { modules: had } = next;
-    next = setIngress(next, modules, serverId, EXTERNAL_INGRESS);
-    next.modules = Object.fromEntries(Object.entries(had).filter(([k]) => next.modules[k] || applied.modules[k]));
+  // removeService убирает веб-сервер с последним сайтом, а чужой меняет на nginx. shortcut: nginx, выбранный до снятия вручную, от этого не отличить, он тоже сменится; понадобится различать: хранить черновик до снятия
+  const web = serverOf(t, serverId)?.ingress;
+  if (was?.ingress && (!web || (web === 'nginx' && was.ingress === EXTERNAL_INGRESS))) {
+    const own = `ingress-${was.ingress}`;
+    const had = applied.modules[own] ? { [own]: applied.modules[own], ...next.modules } : next.modules;
+    next = setIngress({ ...next, modules: had }, modules, serverId, was.ingress);
+    // setIngress выключает прежний модуль без параметров, но применённый остаётся
+    next.modules = { ...Object.fromEntries(Object.entries(had).filter(([k]) => applied.modules[k])), ...next.modules };
   }
   return ordered(next, applied, serverId);
 }

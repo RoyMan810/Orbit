@@ -212,6 +212,18 @@ describe('снять принятую установку и вернуть', () 
     srv(two, 'n1').adopted!.push(entry('nd', 'node'));
     expect(back(remove(two, 'panel'), two)).toEqual(two);
   });
+  it.each([['nginx', {}], ['nginx', { config: { acme_email: 'a@b.c' } }], ['nginx', { auto_update: true }], ['caddy', {}], ['caddy', { config: { acme_email: 'a@b.c' } }], ['caddy', { auto_update: true }]])('веб-сервер от Orbit (%s, %o) возвращается с ролью и модулем', (type, params) => {
+    const id = `ingress-${type}`;
+    const t = topo([ctl(), { id: 'n1', roles: ['ingress', 'panel'], ingress: type, adopted: [entry('rw', 'panel')] }], { modules: { 'monitoring-gatus': {}, 'ingress-nginx': {}, [id]: params, remnawave: {}, backup: {} }, domains: { panel: 'p.x' } });
+    const off = remove(t, 'panel');
+    expect(srv(off, 'n1')).toEqual({ id: 'n1', roles: [], adopted: [] });
+    expect(back(off, t)).toEqual(t);
+    // модуль нужен другому серверу, его параметры ещё не применены
+    const edited = { config: { acme_email: 'new@b.c' } };
+    const shared = { ...off, servers: off.servers.map((s) => (s.id === 'ctl' ? { ...s, ingress: type } : s)), modules: { ...off.modules, [id]: edited } };
+    expect(back(shared, t).modules[id]).toEqual(edited);
+    expect(srv(back(shared, t), 'n1')).toEqual(srv(t, 'n1'));
+  });
   it('модуль веб-сервера, поставленный снятием, уходит; нужный другому серверу остаётся', () => {
     const t = mixed();
     t.servers = [srv(t, 'n1')];

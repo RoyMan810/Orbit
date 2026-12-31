@@ -229,6 +229,11 @@ export function AdoptedCard({ id: server, reads }: { id: string; /** Сколь�
     const next = roles.reduce((x, r) => removeService(x, modules, server, r), topology);
     return change(next, planQuestion(t.askRelease, a.project, applied ? t.askRelease.undo : t.askRelease.undoNew, <RemovalDetails modules={modules} before={topology} after={next} id={server} roles={roles} />));
   };
+  const keep = (a: AdoptedEntry) => {
+    const next = restoreAdopted(topology, d.applied!, modules, server, a);
+    const web = (x: Topology) => x.servers.find((s) => s.id === server)?.ingress;
+    return change(next, planQuestion(t.askKeep, a.project, t.askKeep.undo, web(topology) && web(topology) !== web(next) && <p>{t.askKeep.web}</p>));
+  };
   // действует то, что применено; черновик показывается рядом как ожидающее изменение
   const list = (x: Topology | null) => x?.servers.find((s) => s.id === server)?.adopted ?? [];
   const live = list(d.applied);
@@ -252,7 +257,7 @@ export function AdoptedCard({ id: server, reads }: { id: string; /** Сколь�
               [t.cols.notes, found ? <>{found.notes.length ? <ul className={c.bullets}>{found.notes.map((n) => <li key={n}>{n}</li>)}</ul> : '—'}<Hint>{t.asOf(seen!.at)}</Hint></> : <Status kind="unknown">{t.notChecked}</Status>],
             ]} />
             <Row>
-              {!draft ? <Button leftSection={<Ic name="undo" />} onClick={() => void change(restoreAdopted(topology, d.applied!, modules, server, a), planQuestion(t.askKeep, a.project, t.askKeep.undo))}>{t.undo}</Button> : <>
+              {!draft ? <Button leftSection={<Ic name="undo" />} onClick={() => void keep(a)}>{t.undo}</Button> : <>
                 {applied && a.level === 'manage' && <Button leftSection={<Ic name="settings" />} aria-expanded={env === stack} onClick={() => setEnv(env === stack ? null : stack)}>{text.env.open}</Button>}
                 {draft.level === 'observe'
                   ? <Button disabled={!!refusal} onClick={() => void change(setLevel(topology, server, a.project, 'manage'), planQuestion(t.askManage, a.project, t.askManage.undo))}>{t.manage}</Button>
