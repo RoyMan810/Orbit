@@ -619,7 +619,7 @@ export function buildPlan(input: PlanInput): Plan {
   // шаг файрвола сервера перед его первым wire/health (правила ролей к тому времени уже стоят), иначе в конец
   const warnings: string[] = [...adoption.warnings];
   for (const [server, info] of Object.entries(input.firewall ?? {})) {
-    const r = firewallStep(topology, server, info, adoption.keepRules(server));
+    const r = firewallStep(topology, server, info, adoption.keepRules(server), applied);
     if (r.refused) throw new PlanError(r.refused);
     warnings.push(...r.warnings);
     if (!r.step) continue;

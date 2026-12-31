@@ -334,13 +334,6 @@ export function setSshAllow(t: Topology, id: string, allow: string[]): Topology 
 }
 /** Связи, где сервер на одном из концов: они уходят вместе с ним. */
 export const linksOfServer = (t: Topology, id: string): string[] => t.links.filter((l) => l.from === id || l.to === id).map((l) => l.id);
-/** Следующий свободный id новой связи: link-1, link-2, ... без повторов с существующими. */
-export function nextLinkId(links: { id: string }[]): string {
-  const used = new Set(links.map((l) => l.id));
-  let n = 1;
-  while (used.has(`link-${n}`)) n++;
-  return `link-${n}`;
-}
 /** Точки наблюдения для флажков: пустой список в топологии означает «все серверы с ролью monitoring». */
 export const effectivePoints = (t: Topology, candidates: string[]): string[] => (t.monitoring?.points?.length ? t.monitoring.points : candidates);
 const TG_TOKEN = /^[0-9]{3,20}:[A-Za-z0-9_-]{20,128}$/;
@@ -885,6 +878,8 @@ export function configPlace(t: Topology, m: ModuleInfo): { server: string; role:
 
 /** Страница сервера и часть на ней: address, sites, firewall или service-<роль>. */
 export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
+/** Адрес каскада. Пока имени нет, сам экран. */
+export const cascadeHref = (id?: string): string => (id ? `/cascades/${encodeURIComponent(id)}` : '/cascades');
 
 const SERVERS = '/servers';
 /** Где правят поле из ответа проверки; адреса из таблицы FIELD_HOME. Незнакомое поле: «Серверы». */
@@ -914,6 +909,7 @@ export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): str
     const orbit = section === 'domains' && t.servers.find((x) => x.roles.includes('controller'));
     return orbit ? serverHref(orbit.id, 'sites') : SERVERS;
   }
+  if (section === 'links') return cascadeHref(t.links[Number(key)]?.id);
   const fw = /^firewall\.per_server\.([^.[]+)/.exec(path)?.[1];
   if (fw && t.servers.some((s) => s.id === fw)) return serverHref(fw, 'firewall');
   // путь может быть короче записи (backups.retention) или длиннее (элемент списка)

@@ -91,6 +91,7 @@ export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: Remove
       {how === 'plan' && (inKomodo ? list(t.stops, own) : <p>{t.noRecord}</p>)}
       {((how === 'plan' && inKomodo && !own.length) || how === 'disconnect') && <p>{t.nothing}</p>}
       {list(t.gone, links)}
+      {how === 'forget' && links.length > 0 && <p>{t.gonePorts}</p>}
       {list(t.adopted, adopted)}
       {how !== 'draft' && <p>{t.stays}</p>}
     </>;

@@ -32,9 +32,9 @@ export const unreachable = (rows: ServerRow[] | null | undefined): ServerRow[] |
 export const pickServer = (rows: (ListedServer & { attention?: boolean })[]): string | null =>
   (rows.find((r) => r.attention || r.link === 'offline') ?? rows.find((r) => !r.configured) ?? rows[0])?.name ?? null;
 
-/** Имя сервера из адреса /servers/<имя>. */
-export function serverAt(path: string): string | undefined {
-  const raw = /^\/servers\/(.+)$/.exec(path)?.[1];
+/** Имя сервера или каскада из адреса /servers/<имя>, /cascades/<имя>. */
+export function nameAt(path: string): string | undefined {
+  const raw = /^\/(?:servers|cascades)\/(.+)$/.exec(path)?.[1];
   try {
     return raw && decodeURIComponent(raw);
   } catch {

@@ -205,24 +205,29 @@ export class PanelClient {
     const r = await this.call<{ configProfiles: { uuid: string; name: string }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name }));
   }
-  /** Профили вместе с config Xray (в нём закрытые ключи Reality): только для разбора outbounds хуком checks, наружу не отдавать. */
+  /** Профили вместе с config Xray (в нём закрытые ключи Reality): только для разбора outbounds хуками checks и options, наружу не отдавать. */
   async profilesWithConfig(token: string): Promise<{ uuid: string; name: string; config: unknown }[]> {
     const r = await this.call<{ configProfiles: { uuid: string; name: string; config: unknown }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name, config: p.config }));
   }
-  /** Имена пользователей панели (для options), не больше 100 тысяч; complete: false, если в панели их больше. Форма ответа {users, total} подтверждена. */
+  /** Имена пользователей панели (для options). */
   async listUsernames(token: string): Promise<{ names: string[]; complete: boolean }> {
-    const out: string[] = [];
+    const { users, complete } = await this.listUsers(token);
+    return { names: users.map((u) => u.username), complete };
+  }
+  /** Пользователи панели, не больше 100 тысяч; complete: false, если в панели их больше. Форма ответа {users, total} подтверждена. vlessUuid это секрет: наружу не отдавать. */
+  async listUsers(token: string): Promise<{ users: Pick<PanelUser, 'username' | 'vlessUuid'>[]; complete: boolean }> {
+    const out: Pick<PanelUser, 'username' | 'vlessUuid'>[] = [];
     const size = 500;
     let total: number | undefined;
     while (out.length < 100_000) {
-      const r = await this.call<{ users: { username: string }[]; total?: number }>('GET', `/api/users?start=${out.length}&size=${size}`, { token });
-      out.push(...r.users.map((u) => u.username));
+      const r = await this.call<{ users: PanelUser[]; total?: number }>('GET', `/api/users?start=${out.length}&size=${size}`, { token });
+      out.push(...r.users.map((u) => ({ username: u.username, vlessUuid: u.vlessUuid })));
       total = r.total;
       // панель может отдать меньше size: конец списка по total, а пустая страница раньше total это неполный список
-      if (!r.users.length || (total === undefined ? r.users.length < size : out.length >= total)) return { names: out, complete: total === undefined || out.length >= total };
+      if (!r.users.length || (total === undefined ? r.users.length < size : out.length >= total)) return { users: out, complete: total === undefined || out.length >= total };
     }
-    return { names: out, complete: total !== undefined && out.length >= total };
+    return { users: out, complete: total !== undefined && out.length >= total };
   }
   /** uuid inbound профиля (ответ /api/config-profiles/inbounds); rawInbound с секретами отбрасывается сразу. */
   async profileInbounds(token: string, profileUuid: string): Promise<string[]> {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changeSummary, draftDiffers, fieldHref, roleTitles, adoptRoles, manageRefusal, roleTaken, setLevel, type ModuleInfo, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { changeSummary, draftDiffers, fieldHref, roleTitles, adoptRoles, manageRefusal, roleTaken, setLevel, type ModuleInfo, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
 import { removeService, restoreAdopted } from './services.ts';
 import { text } from './text.ts';
 
@@ -109,11 +109,6 @@ describe('firewall helpers', () => {
     expect(linksOfServer(t, 'x')).toEqual(['link-1']);
     expect(linksOfServer(t, 'y')).toEqual(['link-1']);
     expect(linksOfServer(t, 'z')).toEqual([]);
-  });
-  it('nextLinkId: следующий свободный номер, а не длина списка', () => {
-    expect(nextLinkId([])).toBe('link-1');
-    expect(nextLinkId([{ id: 'link-2' }, { id: 'a-b' }])).toBe('link-1');
-    expect(nextLinkId([{ id: 'link-1' }, { id: 'link-3' }])).toBe('link-2');
   });
   it('effectivePoints: пустой список = все кандидаты', () => {
     expect(effectivePoints({ monitoring: {} } as Topology, ['a', 'b'])).toEqual(['a', 'b']);
@@ -662,6 +657,7 @@ describe('fieldHref: поле ошибки плана ведёт на экран
   });
   it('имя каскада, имя сервера, поле без формы и неизвестное поле раздела: экран раздела', () => {
     expect(['links[0].id', 'links[1].kind', 'backups.foo', 'servers[1].id'].map(at)).toEqual(['/cascades', '/cascades', '/backups', '/servers/n%201']);
+    expect(fieldHref('links[0].bridge_port', { ...t, links: [{ id: 'ru-de' }] } as Topology, mods)).toBe('/cascades/ru-de');
   });
   it('домен без сервиса: «Сайты» сервера Orbit; незнакомое поле: «Серверы», а не убранные экраны', () => {
     expect(['domains.lost', 'modules.zz', 'servers[7].address', ''].map(at)).toEqual(['/servers/main#sites', '/servers', '/servers', '/servers']);

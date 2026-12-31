@@ -332,6 +332,66 @@ describe('GET /api/links/service-user-options', () => {
   });
 });
 
+describe('GET /api/links/found', () => {
+  const LINK = { from: 'main', to: null, address: 'exit.example.com', outbound: 'vless', bridge_port: 10444, exact: false };
+  let dir = '';
+  /** Приложение с размещённой ролью, у которой есть link_options и хук options с данным телом. */
+  const withHook = async (body: string) => {
+    dir = mkdtempSync(`${config.modulesDir}-tmp-`);
+    cpSync(config.modulesDir, dir, { recursive: true });
+    const yaml = join(dir, 'test-dummy/module.yaml');
+    writeFileSync(yaml, readFileSync(yaml, 'utf8').replace('description: Тестовая веб-роль', '$&\n    link_options: true'));
+    writeFileSync(join(dir, 'test-dummy/hooks/options.ts'), `let raw = '';\nfor await (const c of process.stdin) raw += c;\nconst input = JSON.parse(raw);\n${body}`);
+    await app.close();
+    await start({ ...config, modulesDir: dir });
+    const t = singleServer();
+    t.servers.push({ id: 'web', address: '203.0.113.12', roles: ['dummy-web', 'ingress'], ingress: 'test' });
+    t.modules['test-dummy'] = {};
+    t.domains.dummy = 'dummy.example.com';
+    await setDraft(t);
+  };
+  afterEach(() => {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = '';
+  });
+  const get = () => send('GET', '/api/links/found');
+
+  it('без сессии 401', async () => {
+    expect((await app.inject('/api/links/found')).statusCode).toBe(401);
+  });
+
+  it('панели в черновике нет: пустой список с сообщением', async () => {
+    await setDraft(singleServer());
+    const r = (await get()).json();
+    expect(r).toEqual({ links: [], message: expect.any(String) });
+    expect(textProblems([r], [])).toEqual([]);
+  });
+
+  it('запрос links доходит до хука, лишние поля и неверные типы отбрасываются', async () => {
+    const good = { ...LINK, to: 'sub', exact: true, service_user: 'cascade' };
+    const list = [
+      { ...good, privateKey: 'SECRET' }, { ...LINK, service_user: 5 }, null, 'x',
+      { ...LINK, from: 1 }, { ...LINK, to: undefined }, { ...LINK, address: null }, { ...LINK, outbound: 'trojan' }, { ...LINK, bridge_port: '10444' }, { ...LINK, bridge_port: 70000 }, { ...LINK, exact: 'yes' },
+    ];
+    await withHook(`console.log(JSON.stringify({ status: 'degraded', message: input.query, options: { links: ${JSON.stringify(list)}, extra: 'SECRET' } }));`);
+    const r = await get();
+    expect(r.statusCode, r.body).toBe(200);
+    expect(r.json()).toEqual({ links: [good, LINK], message: 'links' });
+  });
+
+  it.each([
+    ['status fail', `console.log(JSON.stringify({ status: 'fail', message: 'Панель не отвечает' }));`, 'Панель не отвечает'],
+    ['код выхода 1', `console.error('SECRET'); process.exit(1);`, 'Каскады не прочитаны'],
+    ['поля links нет', `console.log(JSON.stringify({ status: 'ok', options: {} }));`, 'Каскады не прочитаны'],
+  ])('отказ хука (%s): 502, а не пустой список', async (_n, body, message) => {
+    await withHook(body);
+    const r = await get();
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toMatchObject({ error: 'hook_failed', message: expect.stringContaining(message) });
+    expect(r.body).not.toContain('SECRET');
+  });
+});
+
 describe('сбои и повторы применения', () => {
   const sitesPath = 'conf.d/sites.conf';
   const changeDomain = () => {

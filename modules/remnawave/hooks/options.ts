@@ -1,4 +1,4 @@
-import { options } from './lib/handlers.ts';
 import { runMain } from './lib/io.ts';
+import { optionsOrLinks } from './lib/links.ts';
 
-await runMain(options);
+await runMain(optionsOrLinks);

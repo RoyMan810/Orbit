@@ -197,6 +197,8 @@ describe('remnawave: сверка адресов и примечания C3', ()
   it('compareAddr: IP нормализованно, домен против IP не сравнивается', () => {
     expect(compareAddr('2001:DB8::1', '2001:db8:0:0:0:0:0:1')).toBe('same');
     expect(compareAddr('203.0.113.1', '203.0.113.2')).toBe('differ');
+    expect(compareAddr('FE80::1%eth0', 'fe80:0::1%eth0')).toBe('same');
+    expect(compareAddr('fe80::1%eth0', 'fe80::1%eth1')).toBe('differ');
     expect(compareAddr('exit.example.com', '203.0.113.2')).toBe('unknown');
     expect(compareAddr('Exit.Example.com', 'exit.example.com')).toBe('same');
   });

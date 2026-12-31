@@ -16,7 +16,7 @@ const ITEMS: [href: string, name: Screen][] = [
   ['/', 'overview'], ['/servers', 'servers'], ['/cascades', 'cascades'], ['/monitoring', 'monitoring'], ['/journal', 'journal'], ['/updates', 'updates'], ['/backups', 'backups'], ['/settings', 'settings'],
 ];
 /** Экраны без своего пункта подсвечивают тот, откуда на них попадают. */
-const PARENT: [string, string][] = [['/incidents/', '/monitoring'], ['/rollback/', '/journal'], ['/servers/', '/servers'], ['/import', '/settings']];
+const PARENT: [string, string][] = [['/incidents/', '/monitoring'], ['/rollback/', '/journal'], ['/servers/', '/servers'], ['/cascades/', '/cascades'], ['/import', '/settings']];
 const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1] ?? path;
 
 /** Открытые инциденты для меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */
