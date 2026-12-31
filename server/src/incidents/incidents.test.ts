@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { openDb, type Db } from '../db/index.ts';
-import { pruneOrbit, reconcileGatus, reconcileKomodo, recordGatus, recordKomodo, recordOrbit, tick, monitoringState, type Ctx } from './engine.ts';
+import { komodoDedupKey, pruneOrbit, reconcileGatus, reconcileKomodo, recordGatus, recordKomodo, recordOrbit, tick, monitoringState, type Ctx } from './engine.ts';
 import { resolve } from 'node:path';
 import { loadModules } from '../modules/registry.ts';
 import { buildApp } from '../app.ts';
@@ -635,5 +635,94 @@ describe('защита пути', () => {
     expect((await a.inject('/hooks/..%2Fapi/health')).statusCode).toBe(400);
     expect((await a.inject('/api/health')).statusCode).toBe(200);
     await a.close();
+  });
+});
+
+describe('нагрузка сервера: два уровня и диски', () => {
+  const alert = (type: string, level: string, data: Record<string, unknown> = {}, resolved = false) => ({
+    _id: { $oid: `${type}${String(data.path ?? '')}` }, ts: T0, resolved, level,
+    data: { type, data: { name: 'n1', ...(type === 'ServerCpu' ? { percentage: 96.4 } : { used_gb: 81, total_gb: 100 }), ...data } },
+  });
+  const mem = (level: string, data?: Record<string, unknown>, resolved?: boolean) => alert('ServerMem', level, data, resolved);
+  const disk = (path: string, level = 'WARNING', resolved = false) => alert('ServerDisk', level, { path }, resolved);
+  const levels = () => db.prepare('SELECT state, level, message FROM incidents ORDER BY id').all().map((i) => ({ ...i }));
+  const kinds = () => queue().map((q) => q.kind);
+
+  it('ключ повтора различает уровни одной незакрытой тревоги', () => {
+    expect(komodoDedupKey(mem('WARNING'))).not.toBe(komodoDedupKey(mem('CRITICAL')));
+    expect(komodoDedupKey(mem('WARNING'))).toBe(komodoDedupKey(mem('WARNING')));
+  });
+
+  it('рост до «Срочно»: одно incident.critical в том же инциденте, повтор молчит; после закрытия уровень новый', () => {
+    recordKomodo(db, at(0), mem('WARNING'));
+    expect(kinds()).toEqual(['incident.open']);
+    expect(levels()).toEqual([{ state: 'open', level: 'warning', message: 'занято 81%' }]);
+    for (const m of [1, 2]) recordKomodo(db, at(m), mem('CRITICAL', { used_gb: 96 }));
+    expect(kinds()).toEqual(['incident.open', 'incident.critical']);
+    expect(queue()[1]).toMatchObject({ level: 'critical', message: 'занято 96%', incident_id: 1 });
+    expect(levels()).toEqual([{ state: 'open', level: 'critical', message: 'занято 96%' }]);
+    recordKomodo(db, at(3), mem('OK', {}, true));
+    recordKomodo(db, at(4), mem('WARNING')); // в пределах FLAP_MS: та же строка открывается снова
+    expect(levels()).toEqual([{ state: 'open', level: 'warning', message: 'занято 81%' }]);
+    expect(queue().at(-1)).toMatchObject({ kind: 'incident.reopen', level: 'warning' });
+  });
+
+  it('сразу «Срочно»: только incident.open с уровнем critical; нулевой объём без процента; процессор', () => {
+    recordKomodo(db, at(0), mem('CRITICAL', { total_gb: 0 }));
+    expect(queue().map((q) => [q.kind, q.level, q.message])).toEqual([['incident.open', 'critical', undefined]]);
+    recordKomodo(db, at(0), alert('ServerCpu', 'WARNING'));
+    expect(levels()[1]).toMatchObject({ message: 'занято 96%' });
+  });
+
+  it('окно обслуживания и поглощённый инцидент не дают incident.critical', () => {
+    recordKomodo(db, at(0), mem('WARNING'));
+    db.prepare("INSERT INTO maintenance_windows (starts_at, duration_minutes, scope, created_at) VALUES (?, 60, '[]', 'x')").run(new Date(T0).toISOString());
+    recordKomodo(db, at(1), mem('CRITICAL'));
+    db.prepare('DELETE FROM maintenance_windows').run();
+    down(at(2), 'n1', false);
+    recordKomodo(db, at(3), disk('/'));
+    recordKomodo(db, at(3), alert('ServerCpu', 'CRITICAL'));
+    db.prepare("UPDATE incidents SET level = 'warning' WHERE state = 'absorbed'").run();
+    recordKomodo(db, at(4), mem('CRITICAL', { used_gb: 99 }));
+    expect(levels()[0]).toMatchObject({ state: 'absorbed', level: 'critical' });
+    expect(kinds()).not.toContain('incident.critical');
+  });
+
+  it('два диска: проверка на каждый, инцидент один и закрывается, когда свободны оба', () => {
+    recordKomodo(db, at(0), disk('/'));
+    recordKomodo(db, at(1), disk('/data', 'CRITICAL'));
+    expect(db.prepare('SELECT id, object FROM checks WHERE source = ? ORDER BY id').all('komodo').map((c) => ({ ...c }))).toEqual([
+      { id: 'komodo.resource.n1.disk:/', object: 'resource:n1:disk' }, { id: 'komodo.resource.n1.disk:/data', object: 'resource:n1:disk' },
+    ]);
+    expect(kinds()).toEqual(['incident.open', 'incident.critical']);
+    recordKomodo(db, at(2), disk('/', 'OK', true));
+    expect(levels()).toMatchObject([{ state: 'open', level: 'critical' }]);
+    recordKomodo(db, at(3), disk('/data', 'OK', true));
+    expect(levels()).toMatchObject([{ state: 'closed' }]);
+  });
+
+  it('сверка: тот же итог, что и приём событий', () => {
+    reconcileKomodo(db, at(0), [disk('/'), mem('WARNING')]);
+    reconcileKomodo(db, at(1), [disk('/'), disk('/data'), mem('CRITICAL')]);
+    reconcileKomodo(db, at(2), [disk('/data'), mem('CRITICAL')]);
+    expect(levels()).toMatchObject([{ state: 'open', level: 'warning' }, { state: 'open', level: 'critical' }]);
+    expect(kinds()).toEqual(['incident.open', 'incident.open', 'incident.critical']);
+    reconcileKomodo(db, at(3), []);
+    expect(levels().map((i) => (i as { state: string }).state)).toEqual(['closed', 'closed']);
+  });
+
+  it('прежняя проверка диска без пути не держит инцидент после обновления и удаляется', () => {
+    const old = () => {
+      check('komodo.resource.n1.disk', 'komodo', 'resource:n1:disk');
+      db.prepare("INSERT INTO signals (check_id, state, changed_at) VALUES ('komodo.resource.n1.disk', 'fail', 'x')").run();
+      tick(db, at(0));
+    };
+    old();
+    reconcileKomodo(db, at(1), [disk('/')]); // диск всё ещё занят: тот же инцидент держит новая проверка
+    expect(levels()).toMatchObject([{ state: 'open' }]);
+    reconcileKomodo(db, at(2), []);
+    reconcileKomodo(db, at(3), []);
+    expect(levels()).toMatchObject([{ state: 'closed' }]);
+    expect(db.prepare("SELECT 1 FROM checks WHERE id = 'komodo.resource.n1.disk'").get()).toBeUndefined();
   });
 });

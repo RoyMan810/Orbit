@@ -35,7 +35,7 @@ export function formatDuration(totalSeconds: number): string {
 /** Названия модулей и ролей из манифестов: 'remnawave' и 'remnawave.panel'; без названия показывается идентификатор. */
 export type Names = Record<string, string>;
 
-const RESOURCES: Record<string, string> = { cpu: 'перегружен процессор', mem: 'заканчивается память', disk: 'заканчивается место на диске' };
+const RESOURCES: Record<string, string> = { cpu: 'перегружен процессор', mem: 'мало памяти', disk: 'заканчивается место на диске' };
 
 /** Объект инцидента: что написать в заголовке при сбое и после него, строки таблицы, хештеги. */
 function describe(object: string, title: string, names: Names): { fail: string; ok: string; name: string; rows: Row[]; tags: string[] } {
@@ -89,6 +89,8 @@ export interface IncidentPayload {
   title: string;
   /** Почему проверка не прошла (сигналы Orbit); у Gatus и Komodo текста причины нет. */
   message?: string;
+  /** Уровень тревоги о нагрузке; у остальных инцидентов нет. */
+  level?: 'warning' | 'critical';
   /** Точки наблюдения проверок Gatus. */
   location?: string;
   started_at: string;
@@ -123,11 +125,14 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
     const nav = links([path, 'сбой'], ['/journal', 'журнал']);
     const skipped = [...new Set((p.skipped ?? []).map((s) => s.check_title))];
     const tags = ['сбой', ...o.tags];
+    // у нагрузки процент входит в заголовок; это «внимание», а не отказ, пока не «Срочно»
+    const fail = p.level && p.message ? `${o.fail}, ${p.message}` : o.fail;
     switch (kind) {
+      case 'incident.critical':
       case 'incident.open':
       case 'incident.reopen':
-        return card(kind === 'incident.open' ? 'ОТКРЫТ' : 'ОТКРЫТ СНОВА', '🔴', o.fail, [
-          ...common, field('Причина', p.message), seen, time('Начало', p.started_at),
+        return card(p.level === 'critical' ? 'СРОЧНО' : kind === 'incident.open' ? 'ОТКРЫТ' : 'ОТКРЫТ СНОВА', p.level === 'warning' ? '⚠️' : '🔴', fail, [
+          ...common, !p.level && field('Причина', p.message), seen, time('Начало', p.started_at),
           p.count_7d !== undefined && field('Частота', p.count_7d > 1 ? `${p.count_7d}-й раз за 7 дней` : 'первый раз за 7 дней'), nav,
         ], [list('Не проверяется из-за этого сбоя', skipped)], tags);
       case 'incident.close':
