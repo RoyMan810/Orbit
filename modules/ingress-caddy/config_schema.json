@@ -12,7 +12,7 @@
       "default": "acme",
       "description": "Let's Encrypt выдаёт и продлевает сам; свой сертификат вы загружаете и продлеваете сами"
     },
-    "acme_email": { "title": "Почта для Let's Encrypt", "type": "string", "pattern": "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$", "description": "На этот адрес Let's Encrypt напишет о проблемах с сертификатом. Нужна для автоматических сертификатов" },
+    "acme_email": { "title": "Почта для Let's Encrypt", "type": "string", "pattern": "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$", "description": "На этот адрес Let's Encrypt напишет о проблемах с сертификатом. Желательна для автоматических сертификатов" },
     "acme_ca": { "title": "Какой сервер выдаёт сертификаты", "type": "string", "oneOf": [{ "const": "letsencrypt", "title": "Боевой" }, { "const": "letsencrypt_test", "title": "Тестовый" }], "default": "letsencrypt", "description": "Тестовый выдаёт недоверенные сертификаты: только для проверки установки" },
     "custom_certs": {
       "title": "Свои сертификаты",

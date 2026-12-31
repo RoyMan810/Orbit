@@ -58,6 +58,8 @@ export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: Remove
       const known = e instanceof ApiError && typeof e.body.message === 'string';
       // от прерванного применения остались сервисы: их останавливает план
       if (known && e.body.error === 'has_services' && !forget && !draftDiffers(now.current.topology!, now.current.applied)) return toPlan();
+      // ответ потерян: сервер мог уже отключиться, итог прошлого удаления в полосе звал бы убрать его ещё раз
+      if (!known) now.current.run.dismiss();
       setError(known ? e.message : t.lost);
       onStale();
       // правок в черновике нет: removalOf при них не пускает

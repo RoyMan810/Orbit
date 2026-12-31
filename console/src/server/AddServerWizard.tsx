@@ -98,7 +98,7 @@ function Connect({ rows, listError, onRead, onWaiting, onConnected, onEnd }: Con
     setBusy(true);
     try {
       const known = await check();
-      if (known !== null) {
+      if (known !== null && !gone.current) {
         const r = await api<{ command: string; expiresAt: number }>('/api/servers', 'POST', { name });
         if (gone.current) return;
         setExpired(false);
