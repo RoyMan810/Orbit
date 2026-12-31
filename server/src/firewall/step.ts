@@ -35,7 +35,7 @@ function invalid(add: FirewallAddLine[], remove: string[][], sshFrom: (string | 
 const range = (p: PortOrRange) => (typeof p === 'number' ? [p, p] : p);
 const opensRestricted = (add: RuleLine[], desired: RuleLine[], told: Set<string>) => desired.flatMap((a) => (a.from !== null ? [] : desired
   .filter((d) => d.from !== null && !told.has(`${portText(d.port)}/${d.proto}`) && (add.includes(a) || add.includes(d)) && d.proto === a.proto && range(a.port)[0] <= range(d.port)[1] && range(d.port)[0] <= range(a.port)[1])
-  .map((d) => `${portText(a.port)}/${a.proto} (${a.tag}) открывает всем порт ${portText(d.port)}, доступный только с части адресов (${d.tag})`)));
+  .map((d) => ({ a, d, text: `${portText(a.port)}/${a.proto} (${a.tag}) открывает всем порт ${portText(d.port)}, доступный только с части адресов (${d.tag})` }))));
 
 /** Правило UFW относится к соединению с адреса `from` (null: с любого адреса) на порт: для запрета это «закрывает целиком», а не часть адресов. */
 function matches(r: Pick<ObservedRule, 'port' | 'proto' | 'from'>, port: number, proto: 'tcp' | 'udp', from: string | null): boolean {
@@ -48,6 +48,8 @@ function matches(r: Pick<ObservedRule, 'port' | 'proto' | 'from'>, port: number,
 
 const RULE = /^ufw (allow|limit|deny|reject) /;
 const DENY = /^ufw (deny|reject) /;
+
+type PortProto = Pick<LostPath, 'port' | 'proto'>;
 
 /** Путь каскада из прежних настроек, которого в новых нет: правило его порта на сервере выхода уходит. */
 interface LostPath {
@@ -85,7 +87,15 @@ function lostPaths(t: Topology, applied: Topology | null, server: string): LostP
 
 /** Правила этим планом не проверить или не изменить, а прежний путь из применённых настроек уже уйдёт: предупредить можно только сейчас. */
 const laterText = (p: LostPath, server: string) =>
-  `${p.why[0].toUpperCase()}${p.why.slice(1)}: порт ${p.port} может ${p.closing ? 'закрыться или ' : ''}открыться всем\nПравила файрвола ${server} сейчас не проверить или не изменить. Порт изменит один из следующих планов: посмотрите его шаг файрвола.`;
+  `${p.why[0].toUpperCase()}${p.why.slice(1)}: порт ${p.port} может ${p.closing ? 'закрыться или ' : ''}открыться всем\nПравила файрвола ${server} сейчас не проверить или не изменить. Порт может изменить один из следующих планов: посмотрите его шаг файрвола.`;
+
+/** Порт закрыт для всех и откроется, а причину план не знает: каскада или сервера уже нет и в прежних настройках. from: кому порт открыт сейчас. */
+function widenText(port: string, server: string, from: string[]): string {
+  const head = `Порт ${port} на ${server} откроется всем: сейчас он `;
+  if (!from.length) return `${head}закрыт`;
+  const line = `${head}открыт только для ${from.join(', ')}`;
+  return line.length <= 90 ? line : `${head}открыт не всем\nДоступ есть у ${from.join(', ')}`;
+}
 
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 
@@ -174,23 +184,40 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
     ...docker.diff,
   ].join('\n');
   // что решает первое совпавшее правило; null: ни одно не подошло, действует политика
-  const verdict = (rules: ObservedRule[], p: LostPath, from: string | null): boolean | null => {
+  const verdict = (rules: ObservedRule[], p: PortProto, from: string | null): boolean | null => {
     const r = rules.find((x) => RULE.test(x.raw) && matches(x, p.port, p.proto, from));
     return r ? !DENY.test(r.raw) : null;
   };
   const inactive = !s.installed || !s.enabled;
-  const before = (p: LostPath, from: string | null) => inactive || (verdict(s.rules, p, from) ?? s.defaults?.incoming === 'allow');
+  const before = (p: PortProto, from: string | null) => inactive || (verdict(s.rules, p, from) ?? s.defaults?.incoming === 'allow');
   // запрет с ключом нужного правила ufw заменит на месте
   const replaced = kept.map((r) => (wanted.has(ruleKey(r)) ? { ...r, raw: r.raw.replace(DENY, 'ufw allow ') } : r));
-  const after = (p: LostPath, from: string | null) => verdict(replaced, p, from) ?? add.some((r) => matches(r, p.port, p.proto, from));
+  const after = (p: PortProto, from: string | null) => verdict(replaced, p, from) ?? add.some((r) => matches(r, p.port, p.proto, from));
   const exposed = lost.filter((p) => !before(p, null) && after(p, null));
-  const opened = [...new Set(opensRestricted(add, f.desired, new Set(exposed.map((p) => `${p.port}/${p.proto}`))))];
+  const pairs = opensRestricted(add, f.desired, new Set(exposed.map((p) => `${p.port}/${p.proto}`)));
+  const opened = [...new Set(pairs.map((x) => x.text))];
+  // правила Orbit «только для части адресов», чей порт откроется всем; ключ: порт, значение: кому он открыт сейчас
+  const covers = (r: { port: PortOrRange; proto: string }, p: PortProto) => (r.proto === 'any' || r.proto === p.proto) && range(r.port)[0] <= p.port && p.port <= range(r.port)[1];
+  const told = (p: PortProto) => exposed.some((x) => x.port === p.port && x.proto === p.proto) || pairs.some(({ a, d }) => covers(a, p) && covers(d, p));
+  const widened = new Map<string, Set<string>>();
+  for (const r of s.rules) {
+    if (!r.comment?.startsWith(ORBIT_PREFIX) || r.from === null) continue;
+    const [lo, hi] = range(r.port);
+    // внутри диапазона итог меняется только на границах других правил
+    const ports = [lo, ...[...s.rules, ...add].flatMap((x) => [range(x.port)[0], range(x.port)[1] + 1]).filter((n) => n > lo && n <= hi)];
+    const opening = ports.flatMap((port) => (r.proto === 'any' ? ['tcp', 'udp'] as const : [r.proto]).map((proto) => ({ port, proto }))).filter((p) => !before(p, null) && after(p, null) && !told(p));
+    if (!opening.length) continue;
+    const from = widened.get(portText(r.port)) ?? new Set();
+    widened.set(portText(r.port), from);
+    for (const p of opening) for (const x of s.rules) if (x.from !== null && covers(x, p) && before(p, x.from)) from.add(x.from);
+  }
   for (const o of opened) warnings.push(`файрвол сервера ${server}: правило ${o}`);
   for (const p of lost) {
     if (exposed.includes(p)) warnings.push(`Порт ${p.port} на ${server} откроется всем: ${p.why}`);
     else if (partial) warnings.push(laterText(p, server));
     else if (p.closing && before(p, p.was) && !after(p, p.now)) warnings.push(`Каскад ${p.route} может перестать работать: порт ${p.port} закроется`);
   }
+  for (const [port, from] of widened) warnings.push(widenText(port, server, [...from]));
   const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(incomingChange ? ['default deny incoming'] : []), ...(outgoingChange ? ['default allow outgoing'] : []), ...(docker.change ? ['порты Docker'] : [])];
   return {
     step: {
@@ -201,7 +228,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
       summary: `Файрвол ${server}: ${parts.join(', ')}`,
       diff,
       restarts: [],
-      dangerous: !!docker.change || enabling || incomingChange || foreign.length > 0 || opened.length > 0 || exposed.length > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
+      dangerous: !!docker.change || enabling || incomingChange || foreign.length > 0 || opened.length > 0 || exposed.length > 0 || widened.size > 0 || add.some((a) => a.tag === 'ssh') || remove.some((r) => tagOf(r.comment) === 'ssh'),
       data: { install: !s.installed, add: addLines, remove: removeArgv, ssh_port, ssh_from, ...(docker.change ? { docker: docker.change } : {}) },
     },
     warnings,

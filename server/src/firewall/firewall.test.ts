@@ -12,7 +12,8 @@ import { loadConfig } from '../config.ts';
 import { openDb } from '../db/index.ts';
 import type { FirewallState } from '../hooks/runner.ts';
 import { loadModules } from '../modules/registry.ts';
-import { buildPlan, type Step } from '../plan/plan.ts';
+import { appliedAfter, buildPlan, type Step } from '../plan/plan.ts';
+import { withoutServer } from '../removal.ts';
 import type { Topology, TopologyLink } from '../topology/types.ts';
 import { collectFirewall } from './observe.ts';
 import { expectations, parseCheck, readChecks, runCheck } from './check.ts';
@@ -235,7 +236,7 @@ describe('предупреждения плана: порт прежнего к�
     buildPlan({ topology: next, applied, registry: registry().registry, komodo: { stacks: {}, variables: [] }, firewall: fw ? { 'node-de': fw } : {} });
   const closing = (...a: Parameters<typeof planOf>) => (planOf(...a).warnings ?? []).filter((w) => /каскад/i.test(w));
   const OPENS = 'Порт 10443 на node-de откроется всем: каскад node-ru → node-de убран';
-  const LATER = 'Каскад node-ru → node-de убран: порт 10443 может закрыться или открыться всем\nПравила файрвола node-de сейчас не проверить или не изменить. Порт изменит один из следующих планов: посмотрите его шаг файрвола.';
+  const LATER = 'Каскад node-ru → node-de убран: порт 10443 может закрыться или открыться всем\nПравила файрвола node-de сейчас не проверить или не изменить. Порт может изменить один из следующих планов: посмотрите его шаг файрвола.';
   const gone = [withLinks(link()), withLinks()] as const;
   const without = (id: string, t = withLinks()): Topology => ({ ...t, servers: t.servers.filter((s) => s.id !== id) });
   const TEXT = 'Каскад node-ru → node-de может перестать работать: порт 10443 закроется';
@@ -348,6 +349,61 @@ describe('предупреждения плана: порт прежнего к�
       const off = node([], [rule(null)]);
       expect(about(open(withLinks(), { ...off, state: { ...off.state!, enabled: false } }))).toEqual([]);
       expect(about(open(withLinks(), { ...off, state: { ...off.state!, defaults: { ...off.state!.defaults!, incoming: 'allow' } } }))).toEqual([]);
+    });
+  });
+
+  describe('порт был только для части адресов и откроется всем, а каскада в применённых настройках уже нет', () => {
+    const NOW = `Порт 10443 на node-de откроется всем: сейчас он открыт только для ${ENTRY}`;
+    const forgotten = withoutServer(withLinks(link()), registry().registry, 'node-ru').next;
+    const quiet = (p: ReturnType<typeof planOf>) => {
+      expect(p.warnings ?? []).toEqual([]);
+      expect(fwStep(p)?.dangerous ?? false).toBe(false);
+    };
+    const warned = (p: ReturnType<typeof planOf>, ...texts: string[]) => {
+      expect((p.warnings ?? []).filter((w) => w.includes('откроется всем') || w.includes('открывает всем'))).toEqual(texts);
+      expect(fwStep(p)!.dangerous).toBe(true);
+      expect(textProblems(texts.map((message) => ({ message })), [registry().registry])).toEqual([]);
+    };
+    it('сервер входа забыт, правила известны полностью или нет', () => {
+      warned(planOf(forgotten, forgotten, node([rule(ENTRY)], [rule(null)])), NOW);
+      warned(planOf(forgotten, forgotten, node([rule(ENTRY)], [rule(null)], [], { skip: 'хук упал' })), NOW);
+      warned(planOf(null, withLinks(), node([rule(ENTRY)], [rule(null)])), NOW);
+    });
+    it('файрвол прочитан, но сервер выхода недоступен: предупреждает и следующий план', () => {
+      const [applied, next, fw] = [withLinks(link()), withLinks(), node([rule(ENTRY)], [rule(null)])];
+      const input = { topology: next, registry: registry().registry, komodo: { stacks: {}, variables: [] }, firewall: { 'node-de': fw } };
+      const first = buildPlan({ ...input, applied, unreachable: { 'node-de': 'NotOk' } });
+      expect(fwStep(first)).toBeUndefined();
+      const after = appliedAfter(next, applied, first.skipped_servers ?? [], input.registry);
+      expect(after.links).toEqual([]);
+      warned(buildPlan({ ...input, applied: after }), NOW);
+    });
+    it('порт уже открыт всем, UFW выключен или правило лишь уходит: тихо', () => {
+      quiet(planOf(forgotten, forgotten, node([rule(ENTRY), rule(null, { port: [10000, 11000] })], [rule(null)])));
+      quiet(planOf(forgotten, forgotten, node([rule(ENTRY)], [])));
+      quiet(planOf(forgotten, forgotten, node([rule(ENTRY)], [rule('203.0.113.23')])));
+      quiet(planOf(forgotten, forgotten, node([rule(ENTRY)], [rule(null, { proto: 'udp' })])));
+      const off = node([rule(ENTRY)], [rule(null)]);
+      expect((planOf(forgotten, forgotten, { ...off, state: { ...off.state!, enabled: false } }).warnings ?? []).join()).not.toContain('откроется всем');
+    });
+    it('несколько источников одного порта: одно сообщение, длинное с адресами во второй строке', () => {
+      warned(planOf(forgotten, forgotten, node([rule(ENTRY), rule('203.0.113.23')], [rule(null)])),
+        `Порт 10443 на node-de откроется всем: сейчас он открыт не всем\nДоступ есть у ${ENTRY}, 203.0.113.23`);
+    });
+    it('диапазон: открывается весь или один порт внутри', () => {
+      const wide = `Порт 10000:11000 на node-de откроется всем: сейчас он открыт только для ${ENTRY}`;
+      const had = [rule(ENTRY, { port: [10000, 11000] })];
+      warned(planOf(forgotten, forgotten, node(had, [rule(null, { port: [10000, 11000] })])), wide);
+      warned(planOf(forgotten, forgotten, node(had, [rule(null)])), wide);
+    });
+    it('чужой запрет стоял раньше: порт закрыт, а не открыт части адресов', () => {
+      const fw = info({ state: state({ rules: [raw(ssh), 'ufw deny 10443/tcp', raw(rule(ENTRY))].map(parseRule) }), desired: [ssh, rule(null)] });
+      warned(planOf(forgotten, forgotten, fw), 'Порт 10443 на node-de откроется всем: сейчас он закрыт');
+    });
+    it('о том же порте уже сказано: сообщение одно', () => {
+      warned(planOf(withLinks(link()), withLinks(), node([rule(ENTRY)], [rule(null)])), OPENS);
+      const p = planOf(forgotten, forgotten, node([rule(ENTRY)], [rule('203.0.113.23'), rule(null)]));
+      expect((p.warnings ?? []).filter((w) => w.includes('10443'))).toEqual([expect.stringContaining('открывает всем порт 10443')]);
     });
   });
 
