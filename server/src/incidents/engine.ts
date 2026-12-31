@@ -525,6 +525,9 @@ function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null,
     const k = komodoCheck(db, ctx, a);
     if (!k) continue;
     open.add(k.id);
+    // список прочитан раньше, чем пришёл вебхук о «Срочно»: уровень одной тревоги только растёт
+    const prev = row<{ state: string; level: string; alert_id: string }>(db, "SELECT state, level, alert_id FROM signals WHERE check_id = ? AND point = ''", k.id);
+    if (prev?.state === 'fail' && prev.level === 'critical' && k.level !== 'critical' && prev.alert_id === a._id?.$oid) continue;
     setSignal(db, ctx, k.id, '', 'fail', { message: k.message, level: k.level, alert: a._id?.$oid, firstFail: iso(new Date(a.ts ?? ctx.now.getTime())) });
     reevaluate(db, ctx, k.id);
   }

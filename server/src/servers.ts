@@ -36,10 +36,12 @@ export function buildSetupCommand(p: { version: string; coreAddress: string; nam
   // Агент прежнего контроллера помнит ключ его Core (keys/core.pub, с 2.4 ещё и отпечаток post-quantum ключа в keys/core.pq), а скрипт готовый файл настроек не меняет: сервер не подключился бы
   // Прежние файлы остаются рядом (.orbit-old), нумерованные копии не затирают друг друга
   const reset = 'for f in /etc/komodo/periphery.config.toml /etc/komodo/keys/core.pub /etc/komodo/keys/core.pq; do [ ! -e $f ] || mv --backup=numbered $f $f.orbit-old || exit 1; done';
+  // Предел времени: зависшее скачивание иначе ждёт молча и без конца
+  const curl = 'curl -fsSL --connect-timeout 15 --max-time 120';
   return (
-    `{ command -v docker >/dev/null || { D=$(curl -fsSL https://get.docker.com) && printf '%s\\n' "$D" | sh; }; } && ` +
+    `{ command -v docker >/dev/null || { D=$(${curl} https://get.docker.com) && printf '%s\\n' "$D" | sh; }; } && ` +
     // Не конвейер: иначе сбой curl даёт код 0. Скачивание раньше reset: без скрипта прежний агент остаётся нетронутым
-    `P=$(curl -fsSL ${raw}/scripts/setup-periphery.py) && [ -n "$P" ] && (${reset}) && ` +
+    `P=$(${curl} ${raw}/scripts/setup-periphery.py) && [ -n "$P" ] && (${reset}) && ` +
     `printf '%s\\n' "$P" | python3 - --version v${p.version}` +
     ` --config-url ${raw}/config/periphery.config.toml --core-address ${p.coreAddress}` +
     ` --connect-as ${p.name} --onboarding-key ${p.privateKey} && systemctl enable periphery`

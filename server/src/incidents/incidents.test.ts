@@ -733,6 +733,28 @@ describe('нагрузка сервера: два уровня и диски', (
     expect(kinds()).toEqual(['incident.open', 'incident.close']);
   });
 
+  it('сверка по списку, прочитанному до «Срочно»: уровень не падает, второго «Срочно» нет', () => {
+    recordKomodo(db, at(0), mem('WARNING'));
+    recordKomodo(db, at(1), mem('CRITICAL', { used_gb: 96 }));
+    reconcileKomodo(db, at(2), [mem('WARNING')]);
+    expect(levels()).toEqual([{ state: 'open', level: 'critical', message: 'занято 96%' }]);
+    reconcileKomodo(db, at(3), [mem('CRITICAL', { used_gb: 96 })]);
+    expect(kinds()).toEqual(['incident.open', 'incident.critical']);
+    // другая тревога того же ресурса начинает со своего уровня
+    reconcileKomodo(db, at(4), [{ ...mem('WARNING'), _id: { $oid: 'next' } }]);
+    expect(levels()).toMatchObject([{ state: 'open', level: 'warning' }]);
+  });
+
+  it('тревога один раз выпала из списка: следующая сверка открывает сбой снова', () => {
+    for (const level of ['WARNING', 'CRITICAL']) {
+      reconcileKomodo(db, at(0), [mem(level)]);
+      reconcileKomodo(db, at(1), []);
+      expect(levels()).toMatchObject([{ state: 'closed' }]);
+      reconcileKomodo(db, at(2), [mem(level)]);
+      expect(levels()).toMatchObject([{ state: 'open', level: level.toLowerCase() }]);
+    }
+  });
+
   it('два диска: проверка на каждый, инцидент один и закрывается, когда свободны оба', () => {
     recordKomodo(db, at(0), disk('/'));
     recordKomodo(db, at(1), disk('/data', 'CRITICAL'));

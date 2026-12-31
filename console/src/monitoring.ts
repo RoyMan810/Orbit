@@ -59,8 +59,9 @@ export function dayStrip(id: string, incidents: Incident[], spans: ObservedSpan[
   const [kind, name] = id.split(':');
   // к серверу относятся и его сервисы, нагрузка и точка наблюдения
   const mine = incidents.filter((i) => (kind === 'link' ? i.object === id : !i.object.startsWith('link:') && i.object.split(':')[1] === name));
-  // последний опрос был только что: время до следующего не пробел (сервер рвёт отрезок после трёх пропущенных)
-  const seen = spans.filter((s) => s.object === id).map((s) => ({ since: Date.parse(s.since), until: now - Date.parse(s.until) <= 3 * interval * 1000 ? now : Date.parse(s.until) }));
+  // последний опрос был только что: время до следующего не пробел (сервер рвёт отрезок после трёх пропущенных; экран читает раз в минуту, полминуты запас на сам опрос)
+  const fresh = Math.max(3 * interval, interval + 90) * 1000;
+  const seen = spans.filter((s) => s.object === id).map((s) => ({ since: Date.parse(s.since), until: now - Date.parse(s.until) <= fresh ? now : Date.parse(s.until) })).sort((a, b) => a.since - b.since);
   const today = new Date(now);
   return Array.from({ length: DAYS }, (_, n) => {
     const day = (k: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - DAYS + 1 + k);
@@ -69,7 +70,12 @@ export function dayStrip(id: string, incidents: Incident[], spans: ObservedSpan[
     const bad = mine.filter((i) => during(i.started_at, i.closed_at));
     const start = at.getTime();
     const end = Math.min(now, day(n + 1).getTime());
-    const covered = seen.reduce((sum, s) => sum + Math.max(0, Math.min(s.until, end) - Math.max(s.since, start)), 0);
+    let covered = 0;
+    let reach = start; // досюда уже посчитано: перекрытые отрезки не складываются дважды
+    for (const s of seen) {
+      covered += Math.max(0, Math.min(s.until, end) - Math.max(s.since, reach));
+      reach = Math.max(reach, s.until);
+    }
     const share = Math.floor((covered / Math.max(1, end - start)) * 100);
     return { at, seen: share, state: bad.some((i) => !isLoad(i.object)) ? 'fail' : bad.length ? 'warn' : start >= from && share >= ENOUGH ? 'ok' : 'none' };
   });

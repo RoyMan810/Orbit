@@ -93,6 +93,16 @@ describe('полоса за 14 дней', () => {
     // опросы раз в час
     expect(dayStrip('server:a', [], [seen('server:a', at(3), at(0, 10))], now, 0, 3600).at(-1)!.state).toBe('ok');
   });
+  it('частые опросы: день не мигает, пока экран ждёт следующего чтения', () => {
+    const early = new Date(2026, 11, 31, 0, 10).getTime();
+    const ago = (s: number) => dayStrip('server:a', [], [seen('server:a', at(3), new Date(early - s * 1000).toISOString())], early, 0, 30).at(-1)!.state;
+    expect([ago(95), ago(200)]).toEqual(['ok', 'none']);
+  });
+  it('перекрытые отрезки наблюдения не складываются дважды', () => {
+    const evening = new Date(2026, 11, 31, 20).getTime();
+    const spans = [seen('server:a', at(0, 6), at(0, 20)), seen('server:a', at(0, 9), at(0, 20)), seen('server:a', at(0, 10), at(0, 11))];
+    expect(dayStrip('server:a', [], spans, evening).at(-1)).toMatchObject({ state: 'none', seen: 70 });
+  });
   it('день со сбоем остаётся красным при любом покрытии', () => {
     expect(strip('server:a', [inc('server:a', at(1), at(1, 7))], []).at(-2)).toBe('fail');
   });

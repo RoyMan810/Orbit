@@ -52,6 +52,9 @@ describe('команда подключения', () => {
     const run = (curl: string) => spawnSync('bash', ['-c', `docker() { :; }; systemctl() { :; }; python3() { cat >/dev/null; }; mv() { :; }; curl() { ${curl}; }; ${cmd}`]).status;
     expect(run('return 28')).not.toBe(0);
     expect(run('echo ok')).toBe(0);
+    // зависшее скачивание тоже кончается ошибкой
+    expect(cmd.match(/curl /g)).toHaveLength(2);
+    expect(cmd.match(/curl -fsSL --connect-timeout 15 --max-time 120 https:/g)).toHaveLength(2);
   });
 });
 
@@ -77,7 +80,7 @@ describe('POST /api/servers', () => {
   it('команда с версией Core и ключом; журнал без ключа', async () => {
     const res = await send('POST', '/api/servers', { name: 'n1' });
     const { command, expiresAt } = res.json();
-    expect(command).toMatch(/^\{ command -v docker >\/dev\/null \|\| \{ D=\$\(curl -fsSL https:\/\/get\.docker\.com\) .*\(for f in .*\) && printf /);
+    expect(command).toMatch(/^\{ command -v docker >\/dev\/null \|\| \{ D=\$\(curl -fsSL --connect-timeout 15 --max-time 120 https:\/\/get\.docker\.com\) .*\(for f in .*\) && printf /);
     expect(command).toContain('--version v2.3.4');
     expect(command).toContain('komodo/v2.3.4/config/periphery.config.toml');
     expect(command).toContain('--core-address https://pub.test --connect-as n1 --onboarding-key ' + SECRET);

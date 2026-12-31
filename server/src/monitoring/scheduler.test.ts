@@ -90,6 +90,12 @@ describe('когда Orbit наблюдал за объектом', () => {
     expect(spans('server:p1')).toEqual([]);
     expect(spans('service:p1:x.y')).toEqual([]);
   });
+  it('интервал увеличен после перерыва: продлевается только последний отрезок', async () => {
+    for (const m of [0, 1, 30, 31]) await run(m);
+    db.prepare("UPDATE drafts SET body = json_set(body, '$.monitoring.interval_seconds', 3600) WHERE id = 'applied'").run();
+    await run(60);
+    expect(spans('server:p1')).toEqual([[at(0), at(1)], [at(30), at(60)]]);
+  });
   it('отрезки старше 15 дней удаляются', async () => {
     await run(0);
     await run(16 * 1440);
@@ -123,6 +129,14 @@ describe('разбор statuses', () => {
 });
 
 describe('цикл мониторинга', () => {
+  it('тревоги читаются последними: закрытая, пока читали серверы, в сверку не попадает', async () => {
+    setApplied({ monitoring: {} });
+    const alert = { _id: { $oid: 'm' }, ts: Date.parse(T), resolved: false, level: 'WARNING', data: { type: 'ServerMem', data: { name: 'p1', used_gb: 81, total_gb: 100 } } };
+    listAlerts.mockResolvedValue({ alerts: [alert], next_page: null });
+    listServers.mockImplementation(async () => { listAlerts.mockResolvedValue({ alerts: [], next_page: null }); return []; });
+    await monitorOnce(opts());
+    expect(db.prepare('SELECT state FROM incidents').all()).toEqual([]);
+  });
   it('недоступная точка даёт unknown и не останавливает другую; команда идёт в свой терминал', async () => {
     setApplied();
     addCheck('svc.a', 'g_a');

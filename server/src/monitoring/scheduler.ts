@@ -161,8 +161,8 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
       setPointStatuses(f.point, f.statuses, now().getTime());
       reconcileGatus(o.db, ctxFromDb(o.db, o.registry, now()), f.point, f.statuses);
     }
-    // (б) Komodo
-    const [alerts, stacks, watched] = [await openAlerts(client, o), await stackStates(client, o), await watchedServers(client, o)];
+    // (б) Komodo; тревоги последними: пока читали бы остальное, их успел бы изменить вебхук
+    const [stacks, watched, alerts] = [await stackStates(client, o), await watchedServers(client, o), await openAlerts(client, o)];
     reconcileKomodo(o.db, ctxFromDb(o.db, o.registry, now()), alerts, stacks);
     // (в) хуки checks
     const hooks = await hookSignals(client, o, applied);
