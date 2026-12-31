@@ -2881,3 +2881,166 @@ test('домен Orbit с ошибкой можно исправить, без �
   await expect(orbit).toContainText('Домен установки изменён.');
   await expect(bar(page)).toBeVisible();
 });
+
+const cascade = (p: object = {}) => ({ id: 'one', kind: 'cascade', from: 'main', to: 'sub', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '203.0.113.5', ...p });
+const foundLink = (p: object = {}) => ({ from: 'main', to: 'sub', address: '203.0.113.5', outbound: 'vless', bridge_port: 10443, service_user: 'cascade-sub', exact: true, ...p });
+/** Экран «Каскады»: серверы main и sub с адресами, каскады links; панель отвечает тем, что отдаёт found. */
+async function showCascades(page: Page, links: object[], found: () => { status?: number; json: object } | Promise<{ status?: number; json: object }>, path = '/cascades') {
+  await login(page);
+  const server = (id: string, address: string) => ({ id, address, roles: [] });
+  await showLoad(page, () => [], undefined, { servers: [server('main', '203.0.113.4'), server('sub', '203.0.113.5'), server('far', 'far.example.com')], links });
+  const asked = { found: 0, saved: 0 };
+  page.on('request', (r) => { if (r.url().includes('/api/draft') && r.method() === 'PUT') asked.saved++; });
+  await page.route('**/api/links/found', async (route) => { asked.found++; await route.fulfill(await found()); });
+  await page.route('**/api/links/service-user-options', (route) => route.fulfill({ json: { service_user: [{ const: 'cascade-sub' }] } }));
+  await page.goto(path);
+  return asked;
+}
+const cascadeWindow = (page: Page, name: string | RegExp = 'Добавить каскад') => page.getByRole('dialog', { name });
+
+test('каскады: поиск с видимым ходом, отказ панели с повтором, «Следить» кладёт находку в черновик', async ({ page }) => {
+  const held = gate();
+  let broken = true;
+  const asked = await showCascades(page, [], async () => {
+    await held.promise;
+    return broken ? { status: 502, json: { error: 'hook_failed', message: 'Каскады не прочитаны: панель не ответила.' } } : { json: { links: [foundLink()] } };
+  });
+  await expect(card(page, 'Что такое каскад')).toContainText('Интернет');
+  await expect(card(page, '1. Профиль сервера выхода')).toBeVisible();
+  expect(asked.found).toBe(0);
+  await button(page, 'Добавить каскад').click();
+  await expect(cascadeWindow(page)).toContainText('Читаю профили нод в панели');
+  await expect(cascadeWindow(page)).toContainText(/идёт \d+ с/);
+  held.resolve();
+  await expect(cascadeWindow(page).getByRole('alert')).toContainText('панель не ответила');
+  await expect(cascadeWindow(page)).not.toContainText('не нашлось');
+  broken = false;
+  await cascadeWindow(page).getByRole('button', { name: 'Повторить' }).click();
+  await expect(cascadeWindow(page)).toContainText('main › sub');
+  await expect(cascadeWindow(page)).toContainText('пользователь cascade-sub');
+  await expect(bar(page)).toHaveCount(0);
+  await cascadeWindow(page).getByRole('button', { name: /^Следить/ }).click();
+  await expect(cascadeWindow(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/cascades\/main-sub$/);
+  await expect(bar(page)).toContainText('Добавлен каскад: main-sub');
+  const data = card(page, 'Данные из панели');
+  await expect(data).toContainText('203.0.113.5');
+  await expect(data).toContainText('Совпадает с панелью');
+  await expect(card(page, 'Проверки')).toContainText('Начнутся после применения');
+  await expect(card(page, 'Путь трафика').getByText('проверим после применения')).toHaveCount(2);
+});
+
+test('каскады: прочитано не всё это не «каскадов нет»; полный пустой ответ показывает три шага', async ({ page }) => {
+  let message: string | undefined = 'В панели не найдены ноды: main.';
+  const asked = await showCascades(page, [], () => ({ json: { links: [], message } }));
+  await button(page, 'Добавить каскад').click();
+  await expect(cascadeWindow(page).getByRole('alert')).toContainText('В панели не найдены ноды: main.');
+  await expect(cascadeWindow(page)).not.toContainText(/не нашлось|Новых каскадов в панели нет/);
+  message = undefined;
+  await cascadeWindow(page).getByRole('button', { name: 'Повторить' }).click();
+  await expect(cascadeWindow(page)).toContainText('Каскадов в панели не нашлось');
+  await expect(cascadeWindow(page).getByRole('listitem')).toHaveCount(3);
+  await cascadeWindow(page).getByRole('button', { name: 'Готово, найти каскад' }).click();
+  await expect.poll(() => asked.found).toBe(3);
+});
+
+test('каскады: домен вместо адреса: выход выбирает человек, входа в списке нет, без IP следить нельзя', async ({ page }) => {
+  await showCascades(page, [cascade({ id: 'old', service_user: 'cascade-sub' })], () => ({ json: { links: [foundLink(), foundLink({ to: null, exact: false, address: 'exit.example.com', bridge_port: 8443, service_user: undefined })] } }));
+  await button(page, 'Добавить каскад').click();
+  await expect(cascadeWindow(page)).toContainText('Уже следите');
+  const follow = cascadeWindow(page).getByRole('button', { name: /^Следить/ });
+  await expect(follow).toHaveCount(1);
+  await expect(follow).toBeDisabled();
+  const exit = cascadeWindow(page).getByRole('combobox', { name: 'Проверьте сервер выхода' });
+  await exit.click();
+  await expect(page.getByRole('option')).toHaveText(['sub', 'far']);
+  await page.getByRole('option', { name: 'far' }).click();
+  await expect(follow).toBeDisabled();
+  await cascadeWindow(page).getByLabel('Выходной IP').fill('198.51.100.9');
+  await expect(follow).toBeEnabled();
+  await exit.click();
+  await page.getByRole('option', { name: 'sub' }).click();
+  await expect(cascadeWindow(page).getByLabel('Выходной IP')).toHaveCount(0);
+  await follow.click();
+  await expect(page).toHaveURL(/\/cascades\/main-sub$/);
+  await expect(card(page, 'Данные из панели')).toContainText('8443');
+  await expect(card(page, 'Данные из панели')).toContainText('exit.example.com');
+  await expect(card(page, 'Данные из панели')).not.toContainText('Совпадает с панелью');
+});
+
+test('каскады: «Прочитать заново» показывает расхождение и ничего не меняет без нажатия, пороги целы', async ({ page }) => {
+  let reply: object = { links: [foundLink({ bridge_port: 8443 })] };
+  const asked = await showCascades(page, [cascade({ service_user: 'cascade-sub', thresholds: { failure: 7 } })], () => ({ json: reply }));
+  const data = card(page, 'Данные из панели');
+  await data.getByRole('button', { name: 'Прочитать заново' }).click();
+  await expect(data).toContainText('Порт на выходе: здесь 10443, в панели 8443');
+  await expect(bar(page)).toHaveCount(0);
+  await data.getByRole('button', { name: 'Взять из панели' }).click();
+  await expect(data).toContainText('Совпадает с панелью');
+  await expect(bar(page)).toContainText('Изменён каскад: one');
+  await expect(page.getByLabel('О сбое, неудач подряд')).toHaveValue('7');
+  expect(asked.saved).toBe(0);
+  // неполное чтение пропажу не доказывает
+  reply = { links: [], message: 'Прочитаны не все ноды.' };
+  await data.getByRole('button', { name: 'Прочитать заново' }).click();
+  await expect(data).toContainText('Прочитаны не все ноды.');
+  await expect(data).not.toContainText('Каскад в панели не найден');
+  reply = { links: [] };
+  await data.getByRole('button', { name: 'Прочитать заново' }).click();
+  await expect(data).toContainText('Каскад в панели не найден');
+});
+
+test('каскады: ссылка открывает нужный, итоги обычными словами, вопрос перед «Не следить»', async ({ page }) => {
+  await page.route('**/api/monitoring/state', (route) => route.fulfill({ json: { checks: [], observed: [], links: [{ link: 'two', checks: [
+    { kind: 'c1', check_id: 'cascade.two.c1', title: 'C1: TCP', points: [{ point: 'main', state: 'ok', message: '', at: null }] },
+    { kind: 'c2', check_id: 'cascade.two.c2', title: 'C2: IP', points: [{ point: 'main', state: 'fail', message: 'вышел с другого адреса', at: null }] },
+  ] }] } }));
+  await page.route('**/api/incidents?state=closed**', (route) => route.fulfill({ json: [{ id: 7, object: 'link:two', state: 'closed', cause_check: '', title: 'C2: выходной IP', message: '', started_at: '2026-12-30T10:00:00Z', opened_at: '2026-12-30T10:00:00Z', closed_at: '2026-12-30T10:04:00Z', parent_id: null, reopen_count: 0 }] }));
+  await showCascades(page, [cascade(), cascade({ id: 'two', from: 'far' })], () => ({ json: { links: [] } }), '/monitoring');
+  await card(page, 'Сервисы и каскады').getByRole('link', { name: 'Каскад two' }).click();
+  await expect(page).toHaveURL(/\/cascades\/two$/);
+  await expect(menu(page, 'Каскады')).toHaveAttribute('aria-current', 'page');
+  await expect(card(page, 'Путь трафика')).toContainText('far.example.com');
+  const checks = card(page, 'Проверки');
+  await expect(checks.getByRole('listitem').filter({ hasText: 'Вход достаёт до выхода' })).toContainText('работает');
+  await expect(checks.getByRole('listitem').filter({ hasText: 'Трафик проходит' })).toContainText('сбой');
+  await expect(page.locator('main')).not.toContainText(/C[123]\b/);
+  await expect(card(page, 'Сбои').getByRole('link')).toHaveAttribute('href', '/incidents/7');
+  const drop = button(page, 'Не следить за каскадом');
+  await drop.click();
+  const question = page.getByRole('dialog', { name: 'Не следить за каскадом two?' });
+  await expect(question).toContainText('уйдёт и правило порта 10443: каскад может перестать работать');
+  await question.getByRole('button', { name: 'Отмена' }).click();
+  await expect(bar(page)).toHaveCount(0);
+  await drop.click();
+  await question.getByRole('button', { name: 'Не следить' }).click();
+  await expect(bar(page)).toContainText('Убран каскад: two');
+  await expect(page).toHaveURL(/\/cascades$/);
+});
+
+test('каскады: ввод вручную подставляет выходной IP, правка меняет только свой каскад', async ({ page }) => {
+  await showCascades(page, [cascade()], () => ({ json: { links: [] } }));
+  await button(page, 'Добавить каскад').click();
+  await cascadeWindow(page).getByRole('button', { name: 'Ввести вручную' }).click();
+  const form = cascadeWindow(page, 'Ввести вручную');
+  await form.getByRole('button', { name: 'Добавить' }).click();
+  await expect(form).toContainText('Заполните это поле');
+  await form.getByRole('combobox', { name: 'Вход' }).click();
+  await page.getByRole('option', { name: 'main' }).click();
+  await form.getByRole('combobox', { name: /^Выход/ }).click();
+  await expect(page.getByRole('option')).toHaveText(['sub', 'far']);
+  await page.getByRole('option', { name: 'sub' }).click();
+  await expect(form.getByLabel('Выходной IP')).toHaveValue('203.0.113.5');
+  await form.getByLabel('Порт на выходе').fill('8443');
+  await form.getByRole('button', { name: 'Добавить' }).click();
+  await expect(page).toHaveURL(/\/cascades\/main-sub$/);
+  await button(page, 'Изменить вручную').click();
+  const edit = cascadeWindow(page, 'Изменить каскад main-sub');
+  await edit.getByLabel('Имя').fill('one');
+  await expect(edit).toContainText('Такое имя уже есть');
+  await edit.getByLabel('Имя').fill('spare');
+  await edit.getByRole('button', { name: 'Сохранить в черновик' }).click();
+  await expect(page).toHaveURL(/\/cascades\/spare$/);
+  await expect(page.getByRole('navigation', { name: 'Каскады' }).getByRole('link')).toHaveCount(2);
+  await expect(bar(page)).toContainText('Добавлен каскад: spare');
+});

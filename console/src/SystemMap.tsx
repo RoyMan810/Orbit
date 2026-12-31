@@ -1,7 +1,7 @@
 // Схема: серверы, их сервисы и связи между ними. Узлы на HTML, линии рисуются по их местам на экране и идут только между столбцами.
 import { useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent } from 'react';
 import { Tooltip } from '@mantine/core';
-import { roleTitles, serverHref, type ModuleInfo } from './lib.ts';
+import { cascadeHref, roleTitles, serverHref, type ModuleInfo } from './lib.ts';
 import { mapView, type Change, type ViewCascade, type ViewServer } from './mapView.ts';
 import { Link } from './nav.tsx';
 import { needsAddress } from './overview.ts';
@@ -156,7 +156,7 @@ export function SystemMap({ modules, onHeight, ...source }: Omit<Parameters<type
     </article>
   );
   const pill = (l: ViewCascade) => (
-    <Link key={l.key} href="/cascades" className={c.link}>
+    <Link key={l.key} href={cascadeHref(l.id)} className={c.link}>
       <span className={c.pill} data-kind={l.status} data-change={l.change} data-node={`link:${l.key}`} data-dim={dim(`link:${l.key}`)}>
         <span className={c.name}><strong>{l.id}<span className={c.sr}> {t.route(l.from, l.to)}</span></strong><Status kind={l.status}>{l.label}</Status></span>
         {l.change !== 'new' && <span className={c.checks}>

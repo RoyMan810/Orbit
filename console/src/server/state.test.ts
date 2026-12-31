@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Incident, ModuleInfo, ModuleRole, Topology, TServer } from '../lib.ts';
 import type { MapServer } from '../overview.ts';
-import { addressNote, domainNote, emptyChoice, lateAddress, mergeServers, pickServer, removalOf, serverAt, serverEvents, serverState, sshIssue, serviceState, splitCards, unreachable, type ServerRow } from './state.ts';
+import { addressNote, domainNote, emptyChoice, lateAddress, mergeServers, pickServer, removalOf, nameAt, serverEvents, serverState, sshIssue, serviceState, splitCards, unreachable, type ServerRow } from './state.ts';
 
 const row = (name: string, status: ServerRow['status'] = 'online'): ServerRow => ({ id: `id-${name}`, name, status, version: '2.4.0', err: null });
 const topo = (...servers: TServer[]): Topology => ({ version: 1, servers, modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } });
@@ -32,10 +32,11 @@ describe('pickServer', () => {
   });
 });
 
-it('serverAt: имя из адреса, испорченный адрес не роняет консоль', () => {
-  expect(serverAt('/servers')).toBeUndefined();
-  expect(serverAt('/servers/n%201')).toBe('n 1');
-  expect(serverAt('/servers/%')).toBe('%');
+it('nameAt: имя из адреса, испорченный адрес не роняет консоль', () => {
+  expect(nameAt('/servers')).toBeUndefined();
+  expect(nameAt('/servers/n%201')).toBe('n 1');
+  expect(nameAt('/servers/%')).toBe('%');
+  expect(nameAt('/cascades/ru-de')).toBe('ru-de');
 });
 
 const seen = (services: [string, MapServer['status']][], status: MapServer['status'] = 'ok'): MapServer => ({ id: 'a', status, label: '', services: services.map(([role, s]) => ({ role, title: role, status: s, label: `(${s})` })) });

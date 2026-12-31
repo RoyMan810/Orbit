@@ -4,7 +4,7 @@ import { api, ApiError, usePollVisible } from './api.ts';
 import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { moduleHome, MONITORING_PARAMS } from './fieldHome.ts';
 import { FieldIssues } from './Issues.tsx';
-import { effectivePoints, fmtDuration, incidentDuration, normalizeWindow, numOrUndef, patchMonitoring, roleTitles, serverHref, setDeadman, when, type Incident, type LinkSummary, type MaintenanceWindow, type RoleTitle, type Topology, type WindowForm } from './lib.ts';
+import { cascadeHref, effectivePoints, fmtDuration, incidentDuration, normalizeWindow, numOrUndef, patchMonitoring, roleTitles, serverHref, setDeadman, when, type Incident, type LinkSummary, type MaintenanceWindow, type RoleTitle, type Topology, type WindowForm } from './lib.ts';
 import { LoadHistory, Loads } from './Load.tsx';
 import { capital, dayStrip, dropLimits, limitsView, loadRows, METRICS, objectOptions, setLimit, toWatch, type LoadServer, type ObservedSpan } from './monitoring.ts';
 import { Link, LinkButton } from './nav.tsx';
@@ -88,7 +88,7 @@ function Services({ s, applied, title }: { s: Source; applied: Topology | null; 
             row(x.id, <strong><Link href={serverHref(x.id)}>{x.id}</Link></strong>, x.status, x.label, why((o) => o === `server:${x.id}`)),
             ...x.services.map((r) => row(`${x.id} ${r.role}`, <span className={c.sub}>{r.title}</span>, r.status, r.label, why((o) => o.startsWith(`service:${x.id}:`) && o.endsWith(`.${r.role}`)))),
           ])}
-          {mapLinks(applied, state?.links ?? null, checks, open ?? []).map((l) => row(`link ${l.id}`, <><strong><Link href="/cascades">{capital(objectName(`link:${l.id}`))}</Link></strong><Hint>{t.link(l.from, l.to)}</Hint></>, l.status, l.label, why((o) => o === `link:${l.id}`)))}
+          {mapLinks(applied, state?.links ?? null, checks, open ?? []).map((l) => row(`link ${l.id}`, <><strong><Link href={cascadeHref(l.id)}>{capital(objectName(`link:${l.id}`))}</Link></strong><Hint>{t.link(l.from, l.to)}</Hint></>, l.status, l.label, why((o) => o === `link:${l.id}`)))}
         </ul>
       )}
     </Panel>

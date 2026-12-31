@@ -9,7 +9,7 @@ import { MantineProvider } from '@mantine/core';
 import { Journal } from './Journal.tsx';
 import { Rollback } from './Candidate.tsx';
 import { Servers } from './Servers.tsx';
-import { serverAt } from './server/state.ts';
+import { nameAt } from './server/state.ts';
 import { DraftProvider } from './draft.tsx';
 import { PlanDialog } from './PlanDialog.tsx';
 import { Monitoring } from './Monitoring.tsx';
@@ -35,10 +35,10 @@ function screenAt(path: string) {
   const incident = /^\/incidents\/(\d+)$/.exec(path)?.[1];
   if (incident || path === '/monitoring') return <Monitoring key={path} incident={incident ? Number(incident) : undefined} />;
   if (path.startsWith('/rollback/')) return <Rollback key={path} id={path.slice('/rollback/'.length)} />;
-  if (path === '/servers' || path.startsWith('/servers/')) return <Servers name={serverAt(path)} />;
+  if (path === '/servers' || path.startsWith('/servers/')) return <Servers name={nameAt(path)} />;
+  if (path === '/cascades' || path.startsWith('/cascades/')) return <Cascades name={nameAt(path)} />;
   switch (path) {
     case '/': return <Overview />;
-    case '/cascades': return <Cascades />;
     case '/settings': return <Settings />;
     case '/import': return <Import />;
     case '/journal': return <Journal />;

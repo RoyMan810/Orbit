@@ -14,7 +14,7 @@ const LIMITS = '/monitoring#limits';
 const CHECKS = '/monitoring#checks';
 export const MONITORING_PARAMS = '/monitoring#ports';
 const BACKUPS = '/backups';
-const CASCADES = '/cascades';
+const CASCADES = '/cascades/:link';
 const ADOPTED = 'servers.*.adopted.*';
 
 /** Ключ: путь поля по topology.schema.json (* вместо номера и ключа словаря). */
