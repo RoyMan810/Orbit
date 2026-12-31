@@ -37,8 +37,10 @@ export function buildSetupCommand(p: { version: string; coreAddress: string; nam
   // Прежние файлы остаются рядом (.orbit-old), нумерованные копии не затирают друг друга
   const reset = 'for f in /etc/komodo/periphery.config.toml /etc/komodo/keys/core.pub /etc/komodo/keys/core.pq; do [ ! -e $f ] || mv --backup=numbered $f $f.orbit-old || exit 1; done';
   return (
-    `{ command -v docker >/dev/null || curl -fsSL https://get.docker.com | sh; } && (${reset}) && ` +
-    `curl -fsSL ${raw}/scripts/setup-periphery.py | python3 - --version v${p.version}` +
+    `{ command -v docker >/dev/null || { D=$(curl -fsSL https://get.docker.com) && printf '%s\\n' "$D" | sh; }; } && ` +
+    // Не конвейер: иначе сбой curl даёт код 0. Скачивание раньше reset: без скрипта прежний агент остаётся нетронутым
+    `P=$(curl -fsSL ${raw}/scripts/setup-periphery.py) && [ -n "$P" ] && (${reset}) && ` +
+    `printf '%s\\n' "$P" | python3 - --version v${p.version}` +
     ` --config-url ${raw}/config/periphery.config.toml --core-address ${p.coreAddress}` +
     ` --connect-as ${p.name} --onboarding-key ${p.privateKey} && systemctl enable periphery`
   );
