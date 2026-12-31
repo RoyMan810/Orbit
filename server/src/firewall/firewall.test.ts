@@ -13,13 +13,14 @@ import { openDb } from '../db/index.ts';
 import type { FirewallState } from '../hooks/runner.ts';
 import { loadModules } from '../modules/registry.ts';
 import { buildPlan, type Step } from '../plan/plan.ts';
-import type { Topology } from '../topology/types.ts';
+import type { Topology, TopologyLink } from '../topology/types.ts';
 import { collectFirewall } from './observe.ts';
 import { expectations, parseCheck, readChecks, runCheck } from './check.ts';
 import { desiredRules, type RuleLine } from './desired.ts';
 import { firewallProvider, hostCommand, providerScript } from './host.ts';
 import type { FirewallInfo } from './observe.ts';
 import { komodoStub, loginCookie } from '../../test/auth.ts';
+import { textProblems } from '../../test/message-check.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
 const fixture = (n: string) => readFileSync(join(root, 'modules/firewall-ufw/test/fixtures', `${n}.txt`), 'utf8');
@@ -211,6 +212,65 @@ describe('шаг firewall.apply в плане', () => {
   it('хеш учитывает data шага', () => {
     const a = plan({ main: info({ desired: [{ ...ssh, from: '198.51.100.8' }] }) }).hash;
     expect(a).not.toBe(plan({ main: info() }).hash);
+  });
+});
+
+describe('предупреждение плана: порт убранного каскада закроется', () => {
+  const ENTRY = '203.0.113.21';
+  const link = (over: Partial<TopologyLink> = {}): TopologyLink => ({ id: 'ru-de', kind: 'cascade', from: 'node-ru', to: 'node-de', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '203.0.113.22', ...over });
+  const withLinks = (...links: TopologyLink[]): Topology => {
+    const t = singleServer();
+    t.servers.push({ id: 'node-ru', address: ENTRY, roles: ['test-node'] }, { id: 'node-fi', address: '203.0.113.23', roles: ['test-node'] }, { id: 'node-de', address: '203.0.113.22', roles: ['test-node'] });
+    t.modules['test-node'] = {};
+    t.firewall.per_server = { 'node-de': { manage: true } };
+    t.links = links;
+    return t;
+  };
+  const rule = (from: string | null, over: Partial<RuleLine> = {}): RuleLine => ({ port: 10443, proto: 'tcp', from, tag: 'test-node.test-node', ...over });
+  const raw = (r: RuleLine) => (r.from ? `ufw allow from ${r.from} to any port ${String(r.port)} proto ${r.proto}` : `ufw allow ${String(r.port)}/${r.proto}`) + ` comment 'orbit:${r.tag}'`;
+  /** На сервере стоят правила have (и чужие foreign), после плана нужны want. */
+  const node = (have: RuleLine[], want: RuleLine[], foreign: string[] = [], over: Partial<FirewallInfo> = {}) =>
+    info({ state: state({ rules: [...[ssh, ...have].map(raw), ...foreign].map(parseRule) }), desired: [ssh, ...want], ...over });
+  const planOf = (applied: Topology | null, next: Topology, fw?: FirewallInfo) =>
+    buildPlan({ topology: next, applied, registry: registry().registry, komodo: { stacks: {}, variables: [] }, firewall: fw ? { 'node-de': fw } : {} });
+  const closing = (...a: Parameters<typeof planOf>) => (planOf(...a).warnings ?? []).filter((w) => w.startsWith('Каскад'));
+  const TEXT = 'Каскад node-ru → node-de может перестать работать: порт 10443 закроется';
+
+  it('каскад убран, его правило уходит: предупреждение; повтор после применения пуст', () => {
+    const fw = node([rule(ENTRY)], []);
+    expect(closing(withLinks(link()), withLinks(), fw)).toEqual([TEXT]);
+    expect(textProblems([{ message: TEXT }], [registry().registry])).toEqual([]);
+    const again = planOf(withLinks(), withLinks(), node([], []));
+    expect(again.steps.filter((s) => s.kind === 'firewall.apply' || s.kind === 'topology.save')).toEqual([]);
+    expect(again.warnings ?? []).toEqual([]);
+  });
+  it('Hysteria 2 смотрит на udp', () => {
+    const hy = link({ outbound: 'hysteria2' });
+    expect(closing(withLinks(hy), withLinks(), node([rule(ENTRY, { proto: 'udp' })], [rule(null)]))).toEqual([TEXT]);
+    expect(closing(withLinks(hy), withLinks(), node([rule(ENTRY, { proto: 'udp' })], [rule(null, { proto: 'udp' })]))).toEqual([]);
+  });
+  it('управление включают этим же планом: UFW закроет порт и без прежнего правила', () => {
+    expect(closing(withLinks(link()), withLinks(), info({ state: parseObserved(fixture('ubuntu-24.04-inactive')) }))).toEqual([TEXT]);
+  });
+  it('остался каскад с другим входом на том же порту: убранный доступ теряет', () => {
+    const fi = rule('203.0.113.23');
+    expect(closing(withLinks(link(), link({ id: 'fi-de', from: 'node-fi' })), withLinks(link({ id: 'fi-de', from: 'node-fi' })), node([rule(ENTRY), fi], [fi]))).toEqual([TEXT]);
+  });
+  it('порт остаётся открытым входу: предупреждения нет', () => {
+    const gone = [withLinks(link()), withLinks()] as const;
+    expect(closing(...gone)).toEqual([]); // файрвол не под управлением
+    expect(closing(withLinks(link()), withLinks(link({ id: 'other' })), node([rule(ENTRY)], [rule(ENTRY)]))).toEqual([]); // тот же путь у другого каскада
+    expect(closing(...gone, node([rule(ENTRY)], [rule(null)]))).toEqual([]); // порт открывается всем
+    expect(closing(...gone, node([rule(ENTRY)], [rule(null, { port: [10000, 11000] })]))).toEqual([]);
+    expect(closing(...gone, node([rule(ENTRY)], [], ['ufw allow from 203.0.113.0/24 to any port 10443 proto tcp']))).toEqual([]); // чужое правило
+    expect(closing(...gone, node([rule(ENTRY)], [], [], { skip: 'хук упал' }))).toEqual([]); // этот план ничего не удаляет
+  });
+  it('порт и так был закрыт, каскад изменён, сервер убран целиком: предупреждения нет', () => {
+    expect(closing(withLinks(link()), withLinks(), node([], [rule(null, { port: 443 })]))).toEqual([]);
+    expect(closing(withLinks(link()), withLinks(link({ bridge_port: 10444 })), node([rule(ENTRY)], [rule(ENTRY, { port: 10444 })]))).toEqual([]);
+    const noEntry = withLinks();
+    noEntry.servers = noEntry.servers.filter((s) => s.id !== 'node-ru');
+    expect(closing(withLinks(link()), noEntry, node([rule(ENTRY)], []))).toEqual([]);
   });
 });
 

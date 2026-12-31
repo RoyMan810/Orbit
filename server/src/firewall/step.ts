@@ -6,7 +6,7 @@ import { EXTERNAL_INGRESS, type Topology } from '../topology/types.ts';
 import { sshPort, sshSources } from '../topology/validate.ts';
 import { coversAddr } from './check.ts';
 import { closeList, dockerPlan } from './docker.ts';
-import { diffRules, ORBIT_PREFIX, ruleKey, ruleSource, v6Off, v6OffWarning, type RuleLine } from './desired.ts';
+import { canonAddr, diffRules, ORBIT_PREFIX, ruleKey, ruleSource, v6Off, v6OffWarning, type RuleLine } from './desired.ts';
 import type { FirewallInfo } from './observe.ts';
 
 export interface FirewallAddLine { port: PortOrRange; proto: 'tcp' | 'udp'; from: string | null; comment: string }
@@ -46,10 +46,25 @@ function matches(r: ObservedRule, port: number, from: string | null): boolean {
   return coversAddr(r.from, addr) && (len === undefined || (own !== undefined && Number(own) <= Number(len)));
 }
 
+type Rule = Pick<ObservedRule, 'port' | 'proto' | 'from'>;
+
+/** Каскады, убранные из настроек, которым этот шаг закроет порт на сервере выхода. Правка каскада и каскад убранного сервера не в счёт: там путь меняют намеренно. */
+function closedLinks(t: Topology, applied: Topology | null, server: string, before: Rule[] | null, after: Rule[]): string[] {
+  const has = (id: string) => t.servers.some((x) => x.id === id);
+  const gone = (applied?.links ?? []).filter((l) => l.to === server && has(l.from) && !t.links.some((x) => x.id === l.id));
+  return gone.filter((l) => {
+    const entry = canonAddr(applied!.servers.find((x) => x.id === l.from)?.address ?? '');
+    const proto = l.outbound === 'hysteria2' ? 'udp' : 'tcp';
+    const open = (rules: Rule[]) => rules.some((r) => (r.proto === proto || r.proto === 'any') && range(r.port)[0] <= l.bridge_port && l.bridge_port <= range(r.port)[1]
+      && (r.from === null || (entry !== null && coversAddr(r.from, entry))));
+    return (!before || open(before)) && !open(after);
+  }).map((l) => `Каскад ${l.from} → ${l.to} может перестать работать: порт ${l.bridge_port} закроется`);
+}
+
 const lineText = (r: { port: PortOrRange; proto: string; from: string | null }, tag: string) => `${portText(r.port)}/${r.proto} от ${r.from ?? 'всех'} (${ORBIT_PREFIX}${tag})`;
 
-/** Шаг файрвола сервера с manage или предупреждение, почему шага нет. Состояние не прочитано: шага нет, предупреждение (остальной план строится). */
-export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep: Set<string> = new Set()): { step?: Step; warnings: string[]; refused?: string } {
+/** Шаг файрвола сервера с manage или предупреждение, почему шага нет. Состояние не прочитано: шага нет, предупреждение (остальной план строится). applied: прежние настройки, по ним видно убранные каскады. */
+export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep: Set<string> = new Set(), applied: Topology | null = null): { step?: Step; warnings: string[]; refused?: string } {
   // один недоступный сервер не должен останавливать план остальных; правила сервера при этом не меняются
   if (f.error || !f.state) return { warnings: [`файрвол сервера ${server} не прочитан, шаг пропущен: ${f.error ?? 'нет данных'}`] };
   const s = f.state;
@@ -130,6 +145,9 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
   ].join('\n');
   const opened = [...new Set(opensRestricted(add, f.desired))];
   for (const o of opened) warnings.push(`файрвол сервера ${server}: правило ${o}`);
+  const allows = (list: ObservedRule[]) => list.filter((r) => /^ufw (allow|limit) /.test(r.raw));
+  // UFW ещё не закрывал входящие: до этого шага порт был открыт и без правила
+  warnings.push(...closedLinks(t, applied, server, enabling || incomingChange ? null : allows(s.rules), [...f.desired, ...allows(kept)]));
   const parts = [`+${add.length} правил`, `−${remove.length + foreign.length}`, ...(!s.installed ? ['установка UFW'] : []), ...(enabling ? ['включение UFW'] : []), ...(incomingChange ? ['default deny incoming'] : []), ...(outgoingChange ? ['default allow outgoing'] : []), ...(docker.change ? ['порты Docker'] : [])];
   return {
     step: {
