@@ -1,10 +1,18 @@
-/* экран занимает окно целиком, прокручиваются схема и столбец справа; в низком окне прокручивается сам экран */
+/* экран занимает окно целиком, прокручиваются панели; в низком окне прокручивается сам экран */
 :global(main):has(> .page) { flex: 1 1 0px; min-height: 560px; display: flex; flex-direction: column; padding: 16px 20px; }
-.page { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(280px, 21vw, 420px); grid-template-rows: minmax(0, 1fr); gap: 14px; }
+.page { flex: 1; min-height: 0; display: grid; grid-template: "map side" minmax(0, auto) "map events" minmax(200px, 1fr) / minmax(0, 1fr) clamp(280px, 21vw, 420px); gap: 14px; }
+/* схема невысокая: под ней события во всю её ширину */
+.page[data-low] { grid-template-areas: "map side" "events side"; }
+.map { grid-area: map; }
+.side { grid-area: side; }
+.events { grid-area: events; }
 .map, .events { display: flex; flex-direction: column; min-height: 0; }
 .map > section { flex: 1; min-height: 0; position: relative; }
 .side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
 .side > * { flex: none; margin: 0; }
+/* не помещается: прокручивается последняя панель, а не обрезается столбец */
+.side > :last-child { flex: 0 1 auto; min-height: 140px; overflow-y: auto; }
+.page[data-low] .side > :last-child { flex-grow: 1; }
 .verdict { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: 6px; background: var(--unknown-soft); }
 .verdict > svg { flex: none; width: 30px; height: 30px; }
 .verdict > div { min-width: 0; }
@@ -27,6 +35,4 @@
 .age { font-size: 13px; color: var(--ink-2); }
 .drift > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
 .drift > li > ul { flex: 1 0 100%; color: var(--ink-2); font-size: 13px; line-height: 20px; }
-/* события занимают остаток столбца, но не меньше трёх строк */
-.side > .events { flex: 1 0 200px; }
 .events > section { flex: 1; min-height: 0; overflow-y: auto; }

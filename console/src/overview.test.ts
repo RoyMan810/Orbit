@@ -107,7 +107,7 @@ it('объект инцидента словами', () => {
 // роли не из настоящих модулей: консоль судит только по манифесту
 const role = (name: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title: `Сервис ${name}`, optional: false, ...p });
 const MODULES: ModuleInfo[] = [{ id: 'm', title: 'M', version: '1', config_schema: null, roles: [
-  role('panel', { provides: ['m.api'] }), role('node', { requires: ['m.api'], requires_address: true }), role('agent', { requires: ['m.api'] }),
+  role('panel', { provides: ['m.api'], expose: { domain_key: 'site' } }), role('node', { requires: ['m.api'], requires_address: true }), role('agent', { requires: ['m.api'] }),
   role('bot', { requires: ['m.api'], provides: ['m.bot'] }), role('cabinet', { requires: ['m.bot'] }),
 ] }];
 const end = (server: string, r: string) => ({ server, role: r });
@@ -169,7 +169,34 @@ describe('вид схемы', () => {
   });
   it('сбой уходящего сервиса виден', () => {
     const v = view(live, topo({ main: [] }), { checks: [check('p', 'service:main:m.panel', 'fail')] });
-    expect(v.servers.find((s) => s.id === 'main')!.services[0]).toMatchObject({ change: 'leaving', status: 'fail' });
+    expect(v.servers.find((s) => s.id === 'main')!.services[0]).toMatchObject({ change: 'leaving', status: 'fail', label: 'сбой, убирается' });
+  });
+  it('недоступный уходящий сервер: сказано и то и другое', () => {
+    const v = view(live, topo({ main: ['panel'] }), { rows: [{ id: '1', name: 'fi', status: 'offline' }] });
+    expect(v.servers.find((s) => s.id === 'fi')).toMatchObject({ change: 'leaving', status: 'fail', label: 'недоступен, убирается' });
+  });
+  it('домен сменили в черновике: виден действующий и отметка об изменении', () => {
+    const [a, b] = ['old.example.com', 'new.example.com'].map((site) => ({ ...topo({ main: ['panel', 'node'] }), domains: { site } }));
+    const [panel, node] = view(a, b, { checks: [check('p', 'service:main:m.panel', 'ok')] }).servers[0].services;
+    expect(panel).toMatchObject({ domain: 'old.example.com', change: 'edited', status: 'ok' });
+    expect(node.change).toBeUndefined();
+    expect(view(a, a).servers[0].services[0].change).toBeUndefined();
+    expect(view(topo({ main: ['panel'] }), b).servers[0].services[0]).toMatchObject({ domain: undefined, change: 'edited' });
+  });
+  it('у каскада сменили конец: прежний уходит, новый появляется, места на схеме разные', () => {
+    const to = (x: string) => ({ ...live, links: [link('one', 'ru', x)] });
+    const v = view(to('de'), to('fi'));
+    expect(v.cascades.map((l) => [l.id, l.to, l.change])).toEqual([['one', 'de', 'leaving'], ['one', 'fi', 'new']]);
+    expect(new Set(v.cascades.map((l) => l.key)).size).toBe(2);
+    expect(v.stages.find((s) => s.kind === 'links')!.ids.toSorted()).toEqual(v.cascades.map((l) => l.key).toSorted());
+  });
+  it('новому сервису старая проверка состояния не даёт', () => {
+    const v = view(topo({ main: [] }), topo({ main: ['panel'] }), { checks: [check('p', 'service:main:m.panel', 'fail')] });
+    expect(v.servers[0].services[0]).toMatchObject({ change: 'new', status: 'draft', label: 'ещё не применено' });
+  });
+  it('каскада без конца на схеме нет', () => {
+    const t = topo({ ru: ['node'] }, [link('x', 'ru', 'нет')]);
+    expect(view(t, t).cascades).toEqual([]);
   });
   it('Komodo не ответил: сервер неизвестен, а не в порядке', () => {
     expect(new Set(view(live, live, { rows: null }).servers.map((s) => s.status))).toEqual(new Set(['unknown']));

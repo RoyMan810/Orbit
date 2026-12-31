@@ -1,5 +1,5 @@
 // Что показывает схема на «Обзоре»: применённое с состоянием проверок и поверх него черновик. Новое и уходящее отмечено, а не спрятано.
-import { domainKeysOf, ownerOf, roleTitles, serverHref, type ModuleInfo, type Topology } from './lib.ts';
+import { domainKeysOf, ownerOf, roleTitles, serverHref, type ModuleInfo, type TLink, type Topology } from './lib.ts';
 import { layout, needsAddress, serviceLinks, type KServer, type MapLink, type MapServer, type MapService, type ServiceLink } from './overview.ts';
 import { mergeServers, serverState, serviceState } from './server/state.ts';
 import { text } from './text.ts';
@@ -8,16 +8,18 @@ const t = text.overview;
 
 /** new: есть только в черновике. leaving: из черновика убрано, но ещё применено. */
 export type Change = 'new' | 'leaving';
-export interface ViewService extends MapService { domain?: string; href: string; change?: Change }
+/** edited: сервис работает по-прежнему, а домен в черновике уже другой. domain: действующий, у нового из черновика. */
+export interface ViewService extends MapService { domain?: string; href: string; change?: Change | 'edited' }
 /** aux: веб-сервер и служебные роли, с которыми что-то не так. */
 export interface ViewServer extends Omit<MapServer, 'services'> { services: ViewService[]; aux: MapService[]; change?: Change }
-export interface ViewCascade extends MapLink { change?: Change }
+/** key: у каскада с прежним именем и новыми концами два места на схеме. */
+export interface ViewCascade extends MapLink { key: string; change?: Change }
 export interface ViewWire extends ServiceLink { change?: Change }
 export interface Stage { kind: 'servers' | 'links'; title: string; ids: string[] }
 
 const changeOf = (was: boolean, will: boolean): Change | undefined => (was && will ? undefined : will ? 'new' : 'leaving');
-/** Уходящее со сбоем остаётся сбоем. */
-const leaving = <T extends { status: MapService['status']; label: string }>(x: T): T => (x.status === 'fail' ? x : { ...x, status: 'draft', label: t.leaving });
+/** Уходящее со сбоем остаётся сбоем, но и об уходе сказано. */
+const leaving = <T extends { status: MapService['status']; label: string }>(x: T): T => (x.status === 'fail' ? { ...x, label: `${x.label}, ${t.leaving}` } : { ...x, status: 'draft', label: t.leaving });
 
 export function mapView({ applied, draft, rows, servers, links, modules }: { applied: Topology | null; draft: Topology; /** Ответ Komodo, null: не ответил */ rows: KServer[] | null; servers: MapServer[]; links: MapLink[]; modules: ModuleInfo[] }) {
   const title = roleTitles(modules);
@@ -30,24 +32,26 @@ export function mapView({ applied, draft, rows, servers, links, modules }: { app
     const [was, will] = [cards(applied, id), cards(draft, id)];
     const roles = [...new Set([...will, ...was])];
     const services = roles.map((role): ViewService => {
-      const change = changeOf(was.includes(role), will.includes(role));
-      const s = serviceState(role, map);
+      const keys = role === 'controller' ? [role, 'komodo'] : domainKeysOf(ownerOf(modules, role), role);
+      const change = changeOf(was.includes(role), will.includes(role)) ?? (keys.some((k) => applied!.domains[k] !== draft.domains[k]) ? 'edited' : undefined);
+      // проверка с тем же именем могла остаться от прежней установки: к новому сервису она не относится
+      const s = serviceState(role, change === 'new' ? undefined : map);
       const live = { role, title: title(role), status: s.kind, label: s.label };
-      const key = domainKeysOf(ownerOf(modules, role), role)[0] ?? role;
-      return { ...(change === 'leaving' ? leaving(live) : live), domain: (will.includes(role) ? draft : applied)!.domains[key], href: serverHref(id, will.includes(role) ? `service-${role}` : undefined), change };
+      return { ...(change === 'leaving' ? leaving(live) : live), domain: (change === 'new' ? draft : applied)!.domains[keys[0]], href: serverHref(id, will.includes(role) ? `service-${role}` : undefined), change };
     });
-    const state = map && !row.leaving ? map : { status: serverState(row, map).kind, label: serverState(row, map).label };
+    const own = serverState(row, map);
+    const state = map && !row.leaving ? map : own.kind === 'fail' && row.leaving ? leaving({ status: own.kind, label: own.label }) : { status: own.kind, label: own.label };
     return {
       id, status: state.status, label: state.label, services, change: row.configured || row.leaving ? changeOf(!!find(applied, id), row.configured) : undefined,
       aux: (map?.services ?? []).filter((s) => !roles.includes(s.role) && (s.role === 'ingress' || (s.status !== 'ok' && s.status !== 'disabled'))),
     };
   });
 
-  // shortcut: у каскада с прежним именем и новыми концами видны прежние концы, пока план не применён; понадобится, когда концы станут править чаще, чем создавать каскад заново
-  const cascades: ViewCascade[] = [
-    ...links.map((l) => (draft.links.some((x) => x.id === l.id) ? l : { ...leaving(l), change: 'leaving' as const })),
-    ...draft.links.filter((l) => !links.some((x) => x.id === l.id)).map((l): ViewCascade => ({ id: l.id, from: l.from, to: l.to, status: 'draft', label: text.server.notApplied, checks: [], change: 'new' })),
-  ];
+  const same = (a: TLink | MapLink, b: TLink | MapLink) => a.id === b.id && a.from === b.from && a.to === b.to;
+  const cascades = [
+    ...links.map((l): ViewCascade => (draft.links.some((x) => same(x, l)) ? { ...l, key: l.id } : { ...leaving(l), key: l.id, change: 'leaving' })),
+    ...draft.links.filter((l) => !links.some((x) => same(x, l))).map((l): ViewCascade => ({ key: `${l.id} new`, id: l.id, from: l.from, to: l.to, status: 'draft', label: text.server.notApplied, checks: [], change: 'new' })),
+  ].filter((l) => [l.from, l.to].every((id) => list.some((s) => s.id === id)));
 
   const key = (l: ServiceLink) => JSON.stringify([l.from, l.to]);
   const [before, after] = [applied ? serviceLinks(applied, modules) : [], serviceLinks(draft, modules)];
@@ -56,7 +60,7 @@ export function mapView({ applied, draft, rows, servers, links, modules }: { app
     ...after.filter((l) => !before.some((x) => key(x) === key(l))).map((l) => ({ ...l, change: 'new' as const })),
   ];
 
-  const plan = layout({ servers: list.map((s) => ({ id: s.id, roles: [] })), links: cascades as unknown as Topology['links'] });
+  const plan = layout({ servers: list.map((s) => ({ id: s.id, roles: [] })), links: cascades.map((l) => ({ ...l, id: l.key })) });
   const isNode = (id: string) => { const { services } = list.find((s) => s.id === id)!; return services.length > 0 && services.every((s) => needsAddress(modules, s.role)); };
   const last = plan.columns.length - 1;
   const stages: Stage[] = [

@@ -63,18 +63,19 @@ export function mapLinks(applied: Topology, links: LinkSummary[] | null, checks:
   });
 }
 
+type Edge = Pick<TLink, 'id' | 'from' | 'to'>;
 /** Столбцы схемы: loose без каскадов, columns по длине пути от входа, lanes каскады между столбцами. */
-export function layout(applied: Pick<Topology, 'servers' | 'links'>): { loose: string[]; columns: string[][]; lanes: TLink[][] } {
+export function layout(applied: { servers: { id: string }[]; links: Edge[] }): { loose: string[]; columns: string[][]; lanes: Edge[][] } {
   const ids = applied.servers.map((s) => s.id);
   const links = applied.links.filter((l) => ids.includes(l.from) && ids.includes(l.to));
-  const used: TLink[] = [];
+  const used: Edge[] = [];
   const reaches = (a: string, b: string): boolean => a === b || used.some((l) => l.from === a && reaches(l.to, b));
   for (const l of links) if (!reaches(l.to, l.from)) used.push(l); // замыкающая цикл связь на столбцы не влияет
   const depth = (id: string): number => Math.max(-1, ...used.filter((l) => l.to === id).map((l) => depth(l.from))) + 1;
   const linked = ids.filter((id) => links.some((l) => l.from === id || l.to === id));
   const columns: string[][] = [];
   for (const id of linked) (columns[depth(id)] ??= []).push(id);
-  const lanes: TLink[][] = Array.from({ length: Math.max(0, columns.length - 1) }, () => []);
+  const lanes: Edge[][] = Array.from({ length: Math.max(0, columns.length - 1) }, () => []);
   for (const l of links) lanes[Math.min(Math.max(depth(l.to) - 1, 0), lanes.length - 1)]?.push(l);
   // порядок сверху вниз по входу, затем по выходу: меньше пересечений
   const at = (id: string) => columns[depth(id)].indexOf(id);

@@ -27,6 +27,17 @@ function track(x1: number, y1: number, x2: number, y2: number): string {
   return `M${x1} ${y1}H${mid - bend}L${mid + bend} ${y2}H${x2}`;
 }
 
+/** Высота схемы, если не растягивать её до низа: по самому высокому столбцу. От нынешней высоты не зависит, поэтому перестановка экрана её не меняет. */
+function naturalHeight(root: HTMLElement): number {
+  const px = (e: Element, ...names: ('paddingTop' | 'paddingBottom' | 'rowGap')[]) => { const s = getComputedStyle(e); return names.map((n) => parseFloat(s[n]) || 0); };
+  const tall = [...root.querySelectorAll('[data-stage]')].map((stage) => {
+    const nodes = [...stage.children].filter((e) => e.tagName !== 'H3');
+    const [top, gap] = px(stage, 'paddingTop', 'rowGap');
+    return top + nodes.reduce((sum, e) => sum + e.getBoundingClientRect().height, 0) + gap * (nodes.length - 1);
+  });
+  return Math.max(0, ...tall) + px(root, 'paddingTop', 'paddingBottom').reduce((a, b) => a + b);
+}
+
 /** Линии по местам узлов: в соседний столбец через промежуток, в дальний над узлами, внутри столбца скобкой слева. */
 function route(root: HTMLElement, wires: Wire[]): Line[] {
   const o = root.getBoundingClientRect();
@@ -76,7 +87,8 @@ function route(root: HTMLElement, wires: Wire[]): Line[] {
   });
 }
 
-export function SystemMap({ modules, ...source }: Omit<Parameters<typeof mapView>[0], 'modules'> & { modules: ModuleInfo[] }) {
+/** onHeight: сколько места нужно всей панели, чтобы схема поместилась без прокрутки. */
+export function SystemMap({ modules, onHeight, ...source }: Omit<Parameters<typeof mapView>[0], 'modules'> & { modules: ModuleInfo[]; onHeight: (px: number) => void }) {
   const { applied, draft, rows, servers, links } = source;
   const view = useMemo(() => mapView({ applied, draft, rows, servers, links, modules }), [applied, draft, rows, servers, links, modules]);
   const title = roleTitles(modules);
@@ -85,7 +97,7 @@ export function SystemMap({ modules, ...source }: Omit<Parameters<typeof mapView
     return [
       ...view.wires.map((w): Wire => { const [a, b] = [chip(w.from), chip(w.to)]; return { id: `${a} ${b}`, a, b, kind: w.kind, change: w.change, ids: [a, b], trunk: `${w.kind} ${w.kind === 'manages' ? a : b} ${w.change}` }; }),
       ...view.cascades.flatMap((l): Wire[] => {
-        const node = `link:${l.id}`;
+        const node = `link:${l.key}`;
         const [a, b] = [`server:${l.from}`, `server:${l.to}`];
         const w = { kind: 'cascade' as const, status: l.status, change: l.change, ids: [node, a, b, ...ends(l.from), ...ends(l.to)], trunk: node };
         return [{ ...w, id: `${node} 1`, a, b: node }, { ...w, id: `${node} 2`, a: node, b, arrow: true }];
@@ -98,23 +110,30 @@ export function SystemMap({ modules, ...source }: Omit<Parameters<typeof mapView
   useLayoutEffect(() => {
     const root = map.current;
     if (!root) return;
-    const draw = () => setDrawn({ w: root.offsetWidth, h: root.offsetHeight, wide: root.offsetWidth > root.parentElement!.clientWidth, lines: route(root, wires) });
+    const area = root.parentElement!;
+    const draw = () => {
+      setDrawn({ w: root.offsetWidth, h: root.offsetHeight, wide: root.offsetWidth > area.clientWidth, lines: route(root, wires) });
+      onHeight(Math.ceil(naturalHeight(root) + area.parentElement!.offsetHeight - area.clientHeight));
+    };
     draw();
     const ro = new ResizeObserver(draw);
-    for (const e of [root, root.parentElement!, ...root.querySelectorAll('[data-stage], [data-node]')]) ro.observe(e);
+    for (const e of [root, area, area.parentElement!, ...root.querySelectorAll('[data-stage], [data-node]')]) ro.observe(e);
     return () => ro.disconnect();
-  }, [wires]);
+  }, [wires, onHeight]);
 
-  // мышь важнее фокуса: он мог остаться на сервисе, с которого ушли
+  // действует последнее событие: фокус снимает наведение, движение мыши перекрывает фокус
   const [hover, setHover] = useState<string>();
   const [focus, setFocus] = useState<string>();
   const hot = hover ?? focus;
   const lit = hot ? new Set([hot, ...wires.filter((w) => w.ids.includes(hot)).flatMap((w) => w.ids)]) : null;
+  // схему прокрутили под неподвижной мышью: браузер сообщает о движении, которого не было
+  const spot = useRef('');
+  const move = (e: MouseEvent) => { const now = `${e.clientX} ${e.clientY}`; if (now !== spot.current) { spot.current = now; setHover(at(e)); } };
   const at = (e: MouseEvent | FocusEvent) => (e.target as Element).closest('a')?.querySelector<HTMLElement>('[data-node]')?.dataset.node;
   const dim = (...ids: string[]) => (lit && !ids.some((id) => lit.has(id)) ? true : undefined);
 
   const plate = (s: ViewServer) => (
-    <article key={s.id} className={c.plate} data-kind={s.status} data-change={s.change} data-node={`server:${s.id}`} data-dim={dim(`server:${s.id}`, ...s.services.map((x) => chip({ server: s.id, role: x.role })))}>
+    <article key={s.id} aria-label={s.id} className={c.plate} data-kind={s.status} data-change={s.change} data-node={`server:${s.id}`} data-dim={dim(`server:${s.id}`, ...s.services.map((x) => chip({ server: s.id, role: x.role })))}>
       <Link href={serverHref(s.id)} className={c.head}><strong>{s.id}</strong><Status kind={s.status}>{s.label}</Status></Link>
       {s.services.length ? (
         <ul>{s.services.map((x) => {
@@ -123,9 +142,10 @@ export function SystemMap({ modules, ...source }: Omit<Parameters<typeof mapView
             <li key={x.role}>
               <Link href={x.href} className={c.link}>
                 <span className={c.chip} data-node={id} data-change={x.change} data-dim={dim(id)} data-lit={(lit?.has(id) ?? false) || undefined}>
-                  <span className={c.name}><span>{x.title}</span>{x.status === 'ok' && <Status kind="ok" hideLabel>{x.label}</Status>}</span>
+                  <span className={c.name}><span>{x.title}<span className={c.sr}> {t.onServer(s.id)}</span></span>{x.status === 'ok' && <Status kind="ok" hideLabel>{x.label}</Status>}</span>
                   {x.domain && <span className={c.small}>{x.domain}</span>}
                   {x.status !== 'ok' && <Status kind={x.status}>{x.label}</Status>}
+                  {x.change === 'edited' && <Status kind="draft">{t.edited}</Status>}
                 </span>
               </Link>
             </li>
@@ -136,9 +156,9 @@ export function SystemMap({ modules, ...source }: Omit<Parameters<typeof mapView
     </article>
   );
   const pill = (l: ViewCascade) => (
-    <Link key={l.id} href="/cascades" className={c.link}>
-      <span className={c.pill} data-kind={l.status} data-change={l.change} data-node={`link:${l.id}`} data-dim={dim(`link:${l.id}`)}>
-        <span className={c.name}><strong>{l.id}</strong><Status kind={l.status}>{l.label}</Status></span>
+    <Link key={l.key} href="/cascades" className={c.link}>
+      <span className={c.pill} data-kind={l.status} data-change={l.change} data-node={`link:${l.key}`} data-dim={dim(`link:${l.key}`)}>
+        <span className={c.name}><strong>{l.id}<span className={c.sr}> {t.route(l.from, l.to)}</span></strong><Status kind={l.status}>{l.label}</Status></span>
         {l.change !== 'new' && <span className={c.checks}>
           {l.checks.length ? l.checks.map((x, i) => (
             <Tooltip key={i} label={`${t.checkHint[x.kind]}: ${x.label}`}><span aria-label={`${t.checks[x.kind]}: ${x.label}`}><Status kind={x.status}>{t.checks[x.kind]}</Status></span></Tooltip>
@@ -152,12 +172,12 @@ export function SystemMap({ modules, ...source }: Omit<Parameters<typeof mapView
   const changed = view.servers.some((s) => s.change || s.services.some((x) => x.change)) || wires.some((w) => w.change);
   return (
     <Panel title={t.mapTitle}>
-      <div className={c.scroll} role="region" aria-label={t.mapTitle} tabIndex={0} onMouseOver={(e) => setHover(at(e))} onMouseLeave={() => setHover(undefined)} onFocus={(e) => setFocus(at(e))} onBlur={() => setFocus(undefined)}>
+      <div className={c.scroll} role="region" aria-label={t.mapArea} tabIndex={0} onMouseMove={move} onMouseLeave={() => setHover(undefined)} onFocus={(e) => { setFocus(at(e)); setHover(undefined); }} onBlur={() => setFocus(undefined)}>
         <div ref={map} className={c.map}>
           {view.stages.map((s) => (
             <div key={`${s.kind} ${s.ids[0]}`} className={c.stage} data-stage={s.kind}>
               {s.title && <h3>{s.title}</h3>}
-              {s.ids.map((id) => (s.kind === 'links' ? pill(view.cascades.find((l) => l.id === id)!) : plate(view.servers.find((x) => x.id === id)!)))}
+              {s.ids.map((id) => (s.kind === 'links' ? pill(view.cascades.find((l) => l.key === id)!) : plate(view.servers.find((x) => x.id === id)!)))}
             </div>
           ))}
           {view.servers.length <= 1 && <div className={c.alone}><p>{t.mapAlone} <Link href="/servers">{text.nav.servers}</Link>.</p></div>}
@@ -174,7 +194,7 @@ export function SystemMap({ modules, ...source }: Omit<Parameters<typeof mapView
           <Hint>{t.legend.hint}</Hint>
         </div>
         <ul className={c.sr} aria-label={t.relations}>
-          {view.cascades.map((l) => <li key={l.id}>{t.says.cascade(l.from, l.to, l.label)}</li>)}
+          {view.cascades.map((l) => <li key={l.key}>{t.says.cascade(l.from, l.to, l.label)}</li>)}
           {view.wires.map((w) => <li key={`${chip(w.from)} ${chip(w.to)}`}>{t.says[w.kind](named(w.from), named(w.to))}{w.change && ` (${t.says[w.change]})`}</li>)}
         </ul>
       </>}

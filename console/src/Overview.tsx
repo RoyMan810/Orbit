@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from 'react';
 import { Button } from '@mantine/core';
 import { api } from './api.ts';
 import { countUpdates, exportProblem, fieldHref, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, roleTitles, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type ModuleInfo, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
@@ -19,7 +19,7 @@ const REFRESH_MS = 60_000;
 
 interface Warning { code: string; message: string }
 interface Data {
-  incidents: Incident[]; monitoring: { checks: Check[]; links?: LinkSummary[] }; servers: KServer[]; draft: { topology: Topology; issues: Issue[]; applied: Topology | null }; mods: ModuleInfo[];
+  incidents: Incident[]; monitoring: { checks: Check[]; links?: LinkSummary[] }; servers: KServer[]; draft: { topology: Topology; issues: Issue[]; applied: Topology | null; updated_at: string | null }; mods: ModuleInfo[];
   warns: { warnings: Warning[] }; updates: { modules: UpdateModule[] }; drift: { servers: ServerDrift[] }; orbit: { orbit: OrbitState }; exp: ExportView; imp: ImportView;
 }
 const SOURCES: { [K in keyof Data]: string } = {
@@ -31,7 +31,9 @@ const KEYS = Object.keys(SOURCES) as (keyof Data)[];
 /** Все источники Обзора. Сбой источника убирает его данные: старые не выдаются за свежие. */
 function useOverview() {
   // план применён в окне поверх Обзора: сводка перечитывается сразу
-  const { applied } = useSharedDraft();
+  const { applied, topology, error } = useSharedDraft();
+  // до первого ответа черновика применённое неизвестно: чтение сразу пришлось бы повторить
+  const ready = topology !== null || error !== null;
   const [data, setData] = useState<Partial<Data>>({});
   const [failed, setFailed] = useState<Partial<Record<keyof Data, string>>>({});
   const [at, setAt] = useState<Date | null>(null);
@@ -45,20 +47,42 @@ function useOverview() {
     setBusy(false);
   }, []);
   useEffect(() => {
+    if (!ready) return;
     void load();
     const timer = setInterval(() => void load(), REFRESH_MS);
     return () => clearInterval(timer);
-  }, [load, applied]);
+  }, [load, applied, ready]);
   return { data, failed, at, busy, load };
+}
+
+const GAP = 14;
+const EVENTS_MIN = 200;
+/** Невысокая схема занимает своё, и «События» встают под ней; высокой нужна вся высота, и они справа. Сравнивается высота содержимого, а не нынешняя, поэтому перестановка сама себя не вызывает. */
+function useLowMap() {
+  const [page, setPage] = useState<HTMLElement | null>(null);
+  const [room, setRoom] = useState(0);
+  const [need, setNeed] = useState(Infinity);
+  const [low, setLow] = useState(false);
+  useLayoutEffect(() => {
+    if (!page) return;
+    const ro = new ResizeObserver(() => setRoom(page.clientHeight));
+    setRoom(page.clientHeight);
+    ro.observe(page);
+    return () => ro.disconnect();
+  }, [page]);
+  // запас у порога: строка состояния или пиксель окна не гоняют «События» туда и обратно
+  useLayoutEffect(() => setLow((was) => need + GAP + EVENTS_MIN + (was ? 0 : 24) <= room), [need, room]);
+  return { low, setPage, setNeed };
 }
 
 type Level = 'fail' | 'warn' | 'info';
 interface Todo { key: string; level: Level; icon?: IconName; text: ReactNode; sub?: ReactNode; age?: string; link?: ReactNode }
 
-/** Главная: схема серверов и сервисов во всю высоту, рядом всё ли в порядке, что сделать и события. */
+/** Главная: схема серверов и сервисов, рядом всё ли в порядке и что сделать; события там, где осталось место. */
 export function Overview() {
   const { data, failed, at, busy, load } = useOverview();
   const shared = useSharedDraft();
+  const { low, setPage, setNeed } = useLowMap();
   if (!at) return <Loading />;
 
   const incidents = data.incidents?.filter((i) => i.state === 'open') ?? null;
@@ -94,12 +118,15 @@ export function Overview() {
     ...(release && release.kind !== 'current' ? [{ key: 'orbit', level: release.kind === 'available' ? 'info' : 'warn', icon: 'updates', text: release.text, link: <Link href="/updates">{w.toUpdates}</Link> } satisfies Todo] : []),
   ];
   const lost = KEYS.filter((k) => failed[k]);
+  // черновик сменили в другой вкладке: без своих правок показывается свежий, со своими они
+  const got = data.draft;
+  const draft = got && (!shared.topology || (!shared.dirty && (got.updated_at ?? '') > (shared.updatedAt ?? '')) ? got.topology : shared.topology);
   const urgent = todo.some((x) => x.level !== 'info');
 
   return (
-    <div className={c.page}>
+    <div ref={setPage} className={c.page} data-low={low || undefined}>
       <div className={c.map}>
-        {data.draft ? <SystemMap applied={applied} draft={shared.topology ?? data.draft.topology} rows={data.servers ?? null} servers={servers} links={links} modules={data.mods ?? shared.modules} />
+        {draft ? <SystemMap onHeight={setNeed} applied={applied} draft={draft} rows={data.servers ?? null} servers={servers} links={links} modules={data.mods ?? shared.modules} />
           : <Panel title={t.mapTitle}><Notice kind="unknown">{t.notLoaded}</Notice></Panel>}
       </div>
       <div className={c.side}>
@@ -137,9 +164,9 @@ export function Overview() {
             </ul>
           </Panel>
         )}
-        {/* открытые инциденты уже стоят в «Что сделать» */}
-        <div className={c.events}><EventsCard open={[]} at={at} /></div>
       </div>
+      {/* открытые инциденты уже стоят в «Что сделать», поглощённых там нет */}
+      <div className={c.events}><EventsCard open={data.incidents?.filter((i) => i.state === 'absorbed') ?? []} at={at} /></div>
     </div>
   );
 }

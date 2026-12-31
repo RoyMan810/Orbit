@@ -1,9 +1,9 @@
 .scroll { container-type: inline-size; flex: 1; min-height: 0; overflow: auto; background: var(--panel); border-radius: 6px; }
 /* слева место для скобок между сервисами одного столбца */
 .map { position: relative; display: flex; justify-content: space-evenly; gap: clamp(26px, 8cqi - 36px, 64px); min-width: 100%; width: max-content; min-height: 100%; padding: 10px 14px 16px 26px; }
-.stage { flex: 1 1 147px; width: 147px; max-width: 440px; display: flex; flex-direction: column; justify-content: space-evenly; gap: 12px; padding-top: 40px; position: relative; }
+.stage { flex: 1 1 147px; width: 147px; display: flex; flex-direction: column; justify-content: space-evenly; gap: 12px; padding-top: 40px; position: relative; }
 .stage[data-stage='links'] { flex-basis: 136px; width: 136px; max-width: 260px; }
-.alone { flex: 3 1 0; display: grid; place-content: center; margin-top: 40px; padding: 24px; border: 1.5px dashed var(--edge); border-radius: 6px; text-align: center; }
+.alone { flex: 3 1 0; min-height: 120px; display: grid; place-content: center; margin-top: 40px; padding: 24px; border: 1.5px dashed var(--edge); border-radius: 6px; text-align: center; }
 .alone p { max-width: 46ch; text-wrap: balance; }
 /* под заголовком 20 px для линий в дальние столбцы */
 .stage h3 { position: absolute; top: 0; left: 0; margin: 0; font: 400 13px/18px var(--font-text); color: var(--ink-2); white-space: nowrap; }

@@ -790,7 +790,7 @@ test('схема на Обзоре: много проверок каскада �
 
 type Servers = Record<string, string[]>;
 /** Схема на «Обзоре» с подменой топологии: у фикстур нет ноды, которой нужен адрес. */
-async function showMap(page: Page, applied: Servers, o: { draft?: Servers; links?: [string, string][]; offline?: string[]; komodo?: false } = {}) {
+async function showMap(page: Page, applied: Servers, o: { draft?: Servers; links?: [string, string][]; komodo?: false } = {}) {
   const role = (name: string, p: object = {}) => ({ name, title: name, optional: false, config_schema: null, requires: [], provides: [], ...p });
   const topology = (servers: Servers) => ({
     version: 1, servers: Object.entries(servers).map(([id, roles]) => ({ id, roles })), modules: { test: {} }, domains: {}, firewall: { admin_allow_from: [] },
@@ -821,9 +821,16 @@ test('схема: наведение и фокус выделяют связи �
   const hovered = await dimmed();
   await page.mouse.move(0, 0);
   await expect(page.locator('[data-dim]')).toHaveCount(0);
-  await page.getByRole('link', { name: /^Бот/ }).focus();
+  await page.getByRole('link', { name: 'Бот на shop' }).focus();
   await expect(node(page, 'server:ru1')).toHaveAttribute('data-dim');
   expect(await dimmed()).toEqual(hovered);
+  // мышь осталась на другом сервисе: действует последнее событие
+  await node(page, 'pl1/Нода').hover();
+  await expect(node(page, 'server:shop')).toHaveAttribute('data-dim');
+  await page.getByRole('link', { name: 'Кабинет на shop' }).focus();
+  await expect(node(page, 'shop/Кабинет')).toHaveAttribute('data-lit');
+  await expect(node(page, 'server:pl1')).toHaveAttribute('data-dim');
+  await page.getByRole('link', { name: 'Бот на shop' }).focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/servers\/shop#/);
   await expect(card(page, 'Бот')).toBeInViewport();
@@ -875,10 +882,77 @@ test('схема: Komodo не ответил, серверы неизвестн�
   await login(page);
   await showMap(page, { ctl: ['controller'] }, { komodo: false });
   await expect(node(page, 'server:ctl')).toHaveAttribute('data-kind', 'unknown');
-  const map = page.getByRole('region', { name: 'Серверы, сервисы и связи' }).first();
+  const map = page.getByRole('region', { name: 'Серверы, сервисы и связи', exact: true });
   await expect(map.getByRole('button')).toHaveCount(0);
   await map.getByRole('link', { name: 'Серверы', exact: true }).click();
   await expect(page).toHaveURL(/\/servers$/);
+});
+
+/** Где стоят «События»: под схемой или в правом столбце. */
+const eventsPlace = (page: Page) => page.evaluate(() => {
+  const box = (name: string) => document.querySelector(`main section[aria-label="${name}"]`)!.getBoundingClientRect();
+  const [map, events] = [box('Серверы, сервисы и связи'), box('События')];
+  return events.top >= map.bottom ? 'below' : events.left >= map.right ? 'right' : 'overlap';
+});
+const FOUR: Servers = { ctl: ['controller', 'monitoring'], main: ['Панель', 'Подписка', 'Бот', 'Кабинет'], ru1: ['Нода'], de1: ['Нода'] };
+
+test('«Обзор»: два сервера, «События» под схемой; четыре и десять, справа; при опросе и изменении окна не прыгает', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await login(page);
+  const widths = () => page.evaluate(() => [...document.querySelectorAll('main section')].map((s) => Math.round(s.getBoundingClientRect().width)));
+  for (const [servers, links] of [[FOUR, [['ru1', 'de1']]], [TEN, TEN_LINKS]] as [Servers, [string, string][]][]) {
+    await showMap(page, servers, { links });
+    expect(await eventsPlace(page)).toBe('right');
+  }
+  await showMap(page, { ctl: ['controller'], main: ['Панель', 'Нода'] });
+  await expect.poll(() => eventsPlace(page)).toBe('below');
+  const [map] = await widths();
+  expect(await page.evaluate(() => Math.round(document.querySelector('main section[aria-label="События"]')!.getBoundingClientRect().width))).toBe(map);
+  // панели доходят до низа, экран не прокручивается
+  expect(await page.evaluate(() => { const b = document.querySelector('main section[aria-label="События"]')!.getBoundingClientRect().bottom; return innerHeight - b < 40 && document.documentElement.scrollHeight <= innerHeight; })).toBe(true);
+  // каждый кадр: где «События»
+  await page.evaluate(() => {
+    const seen: string[] = ((window as unknown as { seen: string[] }).seen = []);
+    const box = (name: string) => document.querySelector(`main section[aria-label="${name}"]`)!.getBoundingClientRect();
+    const tick = () => { const at = box('События').top >= box('Серверы, сервисы и связи').bottom ? 'below' : 'right'; if (seen.at(-1) !== at) seen.push(at); requestAnimationFrame(tick); };
+    tick();
+  });
+  const seen = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+  for (let i = 0; i < 3; i++) { await button(page, 'Обновить').click(); await expect(button(page, 'Обновить')).toBeEnabled(); }
+  expect(await seen()).toEqual(['below']);
+  // окно сжимают и растягивают: у порога одна перестановка в каждую сторону
+  for (let h = 768; h >= 480; h -= 8) await page.setViewportSize({ width: 1366, height: h });
+  for (let h = 480; h <= 768; h += 8) await page.setViewportSize({ width: 1366, height: h });
+  await expect.poll(() => eventsPlace(page)).toBe('below');
+  expect((await seen()).length).toBeLessThanOrEqual(3);
+});
+
+test('«Обзор»: одно изменение, один набор запросов событий; поглощённый сбой в «Событиях»; чужая правка черновика видна', async ({ page }) => {
+  await login(page);
+  await page.clock.install();
+  await page.route('**/api/incidents?state=open', (route) => route.fulfill({ json: [{ id: 77, object: 'server:main', state: 'absorbed', cause_check: '', title: 'Не отвечает', message: '', started_at: new Date().toISOString(), opened_at: new Date().toISOString(), closed_at: null, parent_id: 1, reopen_count: 0 }] }));
+  await page.waitForLoadState('networkidle');
+  let reads = 0; // этот список на «Обзоре» читают только «События»
+  await page.route('**/api/backups', (route) => { reads++; return route.continue(); });
+  await showMap(page, { main: ['Панель'], de1: ['Нода'] });
+  await expect(card(page, 'События').getByRole('link', { name: /Не отвечает/ })).toBeVisible();
+  await page.waitForLoadState('networkidle');
+  expect(reads).toBe(1);
+  // применили: опрос черновика видит новое применённое
+  await page.unroute('**/api/draft');
+  await page.route('**/api/draft', async (route) => {
+    const d = (await (await route.fetch()).json()) as { updated_at: string };
+    const at = (servers: Servers) => ({ version: 1, servers: Object.entries(servers).map(([id, roles]) => ({ id, roles })), modules: { test: {} }, domains: {}, firewall: { admin_allow_from: [] }, links: [] });
+    await route.fulfill({ json: { ...d, updated_at: '2999-01-01T00:00:00.000Z', topology: at({ main: ['Панель', 'Бот'], de1: ['Нода'] }), applied: at({ main: ['Панель'], de1: ['Нода'], fi1: ['Нода'] }), issues: [] } });
+  });
+  await page.clock.runFor(31_000);
+  await expect(node(page, 'server:fi1')).toBeVisible();
+  // чужая правка: своих нет, показана свежая
+  await expect(node(page, 'main/Бот')).toContainText('ещё не применено');
+  await page.waitForLoadState('networkidle');
+  await page.waitForTimeout(500);
+  expect(reads).toBe(2);
+  await expect(page.getByRole('article', { name: 'main', exact: true })).toBeVisible();
 });
 
 test('после конца сессии экран просит войти заново', async ({ page, context }) => {

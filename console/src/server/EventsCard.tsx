@@ -13,7 +13,7 @@ import c from './server.module.css';
 const t = text.server.events;
 const SHOWN = 10;
 
-/** Без id: события всех серверов. at: когда экран перечитал своё, события перечитываются вместе с ним. open: открытые инциденты, их страница уже опрашивает. Остальное перечитывается, когда их список или применённое сменились. */
+/** Без id: события всех серверов. at: когда экран перечитал своё: события перечитываются вместе с ним и только тогда. open: открытые инциденты, их страница уже опрашивает. Остальное перечитывается, когда их список или применённое сменились. */
 export function EventsCard({ id, open, at }: { id?: string; open: Incident[] | undefined; at?: Date }) {
   const { modules, applied } = useSharedDraft();
   const [data, setData] = useState<EventSources>();
@@ -30,8 +30,9 @@ export function EventsCard({ id, open, at }: { id?: string; open: Incident[] | u
       revisions: journal.status === 'fulfilled' ? journal.value.revisions : old?.revisions ?? [],
     }));
   }, [id]);
-  const opened = open?.map((i) => i.id).join();
-  useEffect(() => void load(), [load, opened, applied, at]);
+  const opened = at ? undefined : open?.map((i) => i.id).join();
+  const live = at ? undefined : applied;
+  useEffect(() => void load(), [load, opened, live, at]);
   const events = data && serverEvents(id, { ...data, incidents: [...(open ?? []), ...data.incidents] }, roleTitles(modules)).slice(0, SHOWN);
   return (
     <Panel title={t.title}>
