@@ -16,7 +16,7 @@ import { msg } from './util.ts';
 /** Часть клиента Komodo, нужная экрану серверов; подменяется в тестах. */
 export type ServersApi = Pick<
   KomodoClient,
-  'getVersion' | 'listServers' | 'deleteServer' | 'createOnboardingKey' | 'listOnboardingKeys' | 'deleteOnboardingKey'
+  'getVersion' | 'listServers' | 'getSystemStats' | 'getHistoricalServerStats' | 'deleteServer' | 'createOnboardingKey' | 'listOnboardingKeys' | 'deleteOnboardingKey'
 >;
 export type ClientFactory = (jwt: string) => ServersApi & StackApi;
 

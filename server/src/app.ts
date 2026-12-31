@@ -6,6 +6,7 @@ import type { Config } from './config.ts';
 import { openDb, type Db } from './db/index.ts';
 import { defaultKomodo, registerAuth, type KomodoDeps } from './auth/index.ts';
 import { KomodoClient } from './komodo/client.ts';
+import { registerLoad } from './monitoring/load.ts';
 import { registerServers, type ClientFactory } from './servers.ts';
 import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index.ts';
 import { loadModules, moduleNames } from './modules/registry.ts';
@@ -147,6 +148,7 @@ export async function buildApp(
   registerDrift(app, db, registry, makeClient);
   registerFirewall(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerIncidents(app, db, registry);
+  registerLoad(app, makeClient);
   registerBackups(app, { db, config, registry, log: app.log });
   registerTransfer(app, ops);
   registerVerify(app, ops);

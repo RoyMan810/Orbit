@@ -82,7 +82,22 @@ export interface KomodoServerItem {
   id: string;
   name: string;
   // В info есть и другие, они не нужны.
-  info: { state?: string; version?: string; err?: string | null; address?: string };
+  info: {
+    state?: string;
+    version?: string;
+    err?: string | null;
+    address?: string;
+    /** Действующие пороги тревог (свои или умолчания Komodo). */
+    alerting_thresholds?: Record<`${'cpu' | 'mem' | 'disk'}_${'warning' | 'critical'}`, number>;
+  };
+}
+
+/** Нужные поля SystemStats и SystemStatsRecord (Komodo 2.4.0). */
+export interface KomodoStats {
+  cpu_perc: number;
+  mem_used_gb: number;
+  mem_total_gb: number;
+  disks: { mount: string; used_gb: number; total_gb: number }[];
 }
 
 export interface OnboardingKey {
@@ -229,6 +244,16 @@ export class KomodoClient {
 
   listServers() {
     return this.call<KomodoServerItem[]>('read', 'ListServers');
+  }
+
+  /** Без замера (сервер не подключён) отвечает 500. */
+  getSystemStats(server: string) {
+    return this.call<KomodoStats & { refresh_ts: number }>('read', 'GetSystemStats', { server });
+  }
+
+  /** Первая страница: до 200 точек, новые первыми. */
+  getHistoricalServerStats(server: string, granularity: '30-sec' | '10-min' | '2-hr') {
+    return this.call<{ stats: (KomodoStats & { ts: number })[] }>('read', 'GetHistoricalServerStats', { server, granularity, page: 0 });
   }
 
   deleteServer(id: string) {
