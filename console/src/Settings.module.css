@@ -8,7 +8,6 @@
 .part > section, .part > div > section:first-child { margin-top: 0; }
 .module { margin-top: 12px; font: 700 15px/20px var(--font-head); }
 .part:focus { outline: none; }
-.zone { margin-top: 40px; }
 .topics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 8px; }
 .wide { flex: 1; max-width: 560px; }
 .points { margin: 12px 0 18px; }

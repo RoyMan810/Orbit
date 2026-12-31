@@ -6,7 +6,7 @@ import { useSharedDraft } from '../draft.tsx';
 import { FieldIssues } from '../Issues.tsx';
 import { checkVerdict, dockerPortRows, fmtFrom, fmtPort, fwPerServer, isPlannedAdd, roleTitles, setCloseAllow, setFwPerServer, setSshAllow, sshChoice, toggleClose, toggleForeign, when, type FirewallServer, type FirewallState, type RoleTitle, type Topology } from '../lib.ts';
 import { text } from '../text.ts';
-import { Lines } from '../Topology.tsx';
+import { Lines } from '../ui/Lines.tsx';
 import { LongTask } from '../ui/LongTask.tsx';
 import { Hint, Ic, LoadError, Notice, Row, Status, type StatusKind } from '../ui/ui.tsx';
 import { Panel } from './Panel.tsx';
@@ -171,7 +171,7 @@ export function FirewallCard({ id, online, withServer }: { id: string; online: b
   // о выборе SSH говорит только своё замечание: у проверки черновика оно то же, но опаздывает
   const issues = [...(own ? [own] : []), ...d.issues.filter((i) => i.path !== `firewall.per_server.${id}.ssh.allow_from`)];
   return (
-    <Panel id="firewall" title={text.nav.firewall} actions={<Ufw o={o} manage={manage} stale={stale} />}>
+    <Panel id="firewall" title={t.title} actions={<Ufw o={o} manage={manage} stale={stale} />}>
       {task && <LongTask key={task.at} title={task.check ? t.checking(id) : t.reading(id)} startedAt={task.at} stays="screen" />}
       {!online && <Notice kind="unknown">{t.offline}</Notice>}
       {err && online && <LoadError onRetry={() => load(false)}>{err}</LoadError>}

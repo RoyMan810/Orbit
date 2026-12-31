@@ -10,8 +10,6 @@ import { Journal } from './Journal.tsx';
 import { Rollback } from './Candidate.tsx';
 import { Servers } from './Servers.tsx';
 import { serverAt } from './server/state.ts';
-import { Topology } from './Topology.tsx';
-import { Modules } from './Modules.tsx';
 import { DraftProvider } from './draft.tsx';
 import { PlanDialog } from './PlanDialog.tsx';
 import { Incidents } from './Incidents.tsx';
@@ -22,7 +20,7 @@ import { Updates } from './Updates.tsx';
 import { Overview } from './Overview.tsx';
 import { text } from './text.ts';
 import { RestoreNotice } from './RestoreNotice.tsx';
-import { Setup, Welcome } from './Setup.tsx';
+import { Setup } from './Setup.tsx';
 import { Import } from './Import.tsx';
 import { Login } from './Login.tsx';
 import { hasUnsaved, LinkButton, mayLeave, usePath } from './nav.tsx';
@@ -35,17 +33,13 @@ import { Empty, Loading, LoadError, Notice, Page } from './ui/ui.tsx';
 function screenAt(path: string) {
   if (/^\/incidents(\/\d+)?$/.test(path)) return <Incidents key={path} />;
   if (path.startsWith('/rollback/')) return <Rollback key={path} id={path.slice('/rollback/'.length)} />;
-  // файрвол и принятие теперь на странице сервера: прежние адреса из закладок открывают её
-  if (['/servers', '/firewall', '/adopt'].includes(path) || path.startsWith('/servers/')) return <Servers name={serverAt(path)} />;
+  if (path === '/servers' || path.startsWith('/servers/')) return <Servers name={serverAt(path)} />;
   switch (path) {
     case '/': return <Overview />;
     case '/cascades': return <Cascades />;
     case '/settings': return <Settings />;
     case '/import': return <Import />;
-    case '/welcome': return <Welcome />;
     case '/journal': return <Journal />;
-    case '/topology': return <Topology />;
-    case '/modules': return <Modules />;
     case '/backups': return <Backups />;
     case '/updates': return <Updates />;
     default: return <Page title={text.shell.notFound}><Empty action={<LinkButton href="/">{text.shell.toOverview}</LinkButton>}>{text.shell.notFoundHint}</Empty></Page>;
@@ -103,6 +97,10 @@ function App() {
     </DraftProvider>
   );
 }
+
+/** Прежние адреса из закладок: этих экранов больше нет, их настройки на странице сервера и в «Настройках». */
+const MOVED: Record<string, string> = { '/topology': '/servers', '/modules': '/servers', '/firewall': '/servers', '/adopt': '/servers', '/welcome': '/' };
+if (Object.hasOwn(MOVED, location.pathname)) history.replaceState(null, '', MOVED[location.pathname]);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

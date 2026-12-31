@@ -64,7 +64,7 @@ function Restore({ kind, id, file, servers, initial, onStarted, onClose }: { kin
     <Panel title={t.restoreTitle(file)} actions={<Button onClick={onClose}>{t.close}</Button>}>
       <form onSubmit={(e) => { e.preventDefault(); void show(); }}>
         <Stack>
-          <Select label={t.target} description={t.targetHint} value={target || null} placeholder={text.topology.pickServer} allowDeselect={kind === 'transfers'} disabled={proc !== null || busy} data={servers} onChange={(v) => { setTarget(v ?? ''); setPlan(null); }} />
+          <Select label={t.target} description={t.targetHint} value={target || null} placeholder={t.pickServer} allowDeselect={kind === 'transfers'} disabled={proc !== null || busy} data={servers} onChange={(v) => { setTarget(v ?? ''); setPlan(null); }} />
           <Checkbox label={t.skipPre} checked={skip} disabled={proc !== null || busy} onChange={(e) => { setSkip(e.target.checked); setPlan(null); }} />
           {proc === null && !plan && <Button type="submit" variant="filled" leftSection={<Ic name="plan" />} loading={busy} disabled={!target}>{t.showPlan}</Button>}
         </Stack>
@@ -227,7 +227,7 @@ export function Backups() {
     window.location.assign(r.url);
   });
 
-  if (!data) return <Page title={text.nav.backups} intro={t.intro} wide>{failed.copies ? <LoadError onRetry={load}>{failed.copies}</LoadError> : <Loading />}</Page>;
+  if (!data) return <Page title={text.nav.backups} intro={t.intro}>{failed.copies ? <LoadError onRetry={load}>{failed.copies}</LoadError> : <Loading />}</Page>;
   const serverIds = data.servers.map((s) => s.server);
   const row = (b: BackupCopy, orphan: boolean, running: boolean) => {
     const missing = b.verify === 'ok' ? missingTables(b.verify_detail) : [];
@@ -257,7 +257,7 @@ export function Backups() {
     </Table>
   );
   return (
-    <Page title={text.nav.backups} intro={t.intro} wide>
+    <Page title={text.nav.backups} intro={t.intro}>
       {err && <Notice kind="fail">{err}</Notice>}
       {unsure && <Notice kind="unknown">{unsure}</Notice>}
       {failed.copies && <Notice kind="unknown" action={<Button leftSection={<Ic name="refresh" />} onClick={load}>{text.ui.retry}</Button>}>{t.refreshFailed(failed.copies)}</Notice>}

@@ -2,7 +2,7 @@
 import {
   IconAlertOctagon, IconAlertTriangle, IconArchive, IconArrowBackUp, IconArrowDown, IconArrowUp, IconCheck, IconCircleCheck, IconCircleMinus, IconClockExclamation, IconCloudDownload, IconCopy, IconDownload,
   IconExternalLink, IconFileImport, IconFileText, IconHandStop, IconHelpCircle, IconHistory, IconHourglassLow, IconInfoCircle, IconLayoutDashboard, IconListCheck, IconLogout, IconMoon, IconPencil, IconPlayerPlay, IconPlayerSkipForward,
-  IconPlus, IconPower, IconPuzzle, IconRefresh, IconRoute, IconServer2, IconSettings, IconShieldCheck, IconSitemap, IconSun, IconTrash, IconUpload, IconUrgent, IconWall, type TablerIcon,
+  IconPlus, IconPower, IconRefresh, IconRoute, IconServer2, IconSettings, IconShieldCheck, IconSun, IconTrash, IconUpload, IconUrgent, IconWall, type TablerIcon,
 } from '@tabler/icons-react';
 
 export type Icon = TablerIcon;
@@ -12,7 +12,7 @@ export const iconProps = { size: 18, stroke: 1.75, 'aria-hidden': true } as cons
 
 export const icons = {
   // разделы
-  overview: IconLayoutDashboard, incidents: IconUrgent, journal: IconHistory, servers: IconServer2, topology: IconSitemap, modules: IconPuzzle, cascades: IconRoute, firewall: IconWall, plan: IconListCheck,
+  overview: IconLayoutDashboard, incidents: IconUrgent, journal: IconHistory, servers: IconServer2, cascades: IconRoute, firewall: IconWall, plan: IconListCheck,
   updates: IconCloudDownload, backups: IconArchive, settings: IconSettings,
   // статусы
   ok: IconCircleCheck, fail: IconAlertOctagon, warn: IconAlertTriangle, unknown: IconHelpCircle, stale: IconClockExclamation, skipped: IconPlayerSkipForward, disabled: IconCircleMinus, running: IconHourglassLow, info: IconInfoCircle,

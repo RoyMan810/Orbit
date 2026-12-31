@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { changeSummary, draftDiffers, fieldHref, domainKeys, roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { changeSummary, draftDiffers, fieldHref, roleTitles, adoptRoles, manageRefusal, restoreAdopted, roleTaken, setLevel, type ModuleInfo, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { removeService } from './services.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -15,11 +16,6 @@ describe('домены и списки топологии', () => {
     const t = { domains: { panel: 'a.b', cabinet: 'c.d' } } as unknown as Topology;
     expect(setDomain(t, 'panel', ' ').domains).toEqual({ cabinet: 'c.d' });
     expect(setDomain(t, 'panel', 'x.y').domains).toEqual({ panel: 'x.y', cabinet: 'c.d' });
-  });
-  it('домен Komodo виден, только если задан: новой установке хватает домена Orbit', () => {
-    const t = (domains: Record<string, string>) => ({ servers: [{ id: 'ctl', roles: ['controller'] }], domains }) as unknown as Topology;
-    expect(domainKeys(t({}), [])).toEqual(['controller']);
-    expect(domainKeys(t({ controller: 'o.example.com', komodo: 'k.example.com' }), [])).toEqual(['controller', 'komodo']);
   });
   it('parseLines отбрасывает пустые строки и пробелы', () => expect(parseLines(' 1.1.1.1 \n\n2.2.2.2\n')).toEqual(['1.1.1.1', '2.2.2.2']));
 });
@@ -253,12 +249,6 @@ it('roleTitles: название из манифеста; одноимённые
   const m = (id: string, name: string, title: string): ModuleInfo => ({ id, title: id, version: '1', config_schema: null, roles: [{ name, title, optional: false }] });
   const title = roleTitles([m('ingress-a', 'ingress', 'Сервер A'), m('ingress-b', 'ingress', 'Сервер B'), m('p', 'panel', 'Панель')]);
   expect([title('panel'), title('ingress'), title('ingress', 'ingress-b'), title('нет')]).toEqual(['Панель', 'ingress', 'Сервер B', 'нет']);
-  expect([withName('Панель', 'panel'), withName('node', 'node')]).toEqual(['Панель (panel)', 'node']);
-});
-
-it('assignableRoles: без повторов и без ролей, которые ядро ставит само', () => {
-  const m = (...roles: [string, string?][]) => ({ id: 'm', title: 'm', version: '1', config_schema: null, roles: roles.map(([name, placement]) => ({ name, title: name, optional: false, placement })) });
-  expect(assignableRoles([m(['monitoring'], ['cascade-probe', 'link-from']), m(['ingress']), m(['ingress']), m(['backup', 'has-backup'])])).toEqual(['controller', 'monitoring', 'ingress']);
 });
 
 describe('принятие установок', () => {
@@ -287,14 +277,12 @@ describe('принятие установок', () => {
     let t = adoptRoles(empty, modules, 'main', entry('remnawave', 'panel'), {});
     t = adoptRoles(t, modules, 'main', { static: { role: 'cabinet', root: '/srv/cabinet' } }, {});
     t = adoptRoles(t, modules, 'n', entry('remnanode', 'node'), {});
-    const one = removeRole(t, modules, 'main', 'panel');
+    const one = removeService(t, modules, 'main', 'panel');
     expect(one.servers[0]).toEqual({ id: 'main', roles: ['cabinet'], ingress: 'external', adopted: [], adopted_static: [{ role: 'cabinet', root: '/srv/cabinet' }] });
     expect(Object.keys(one.modules).sort()).toEqual(['bk', 'bot', 'rw']);
-    const none = removeRole(one, modules, 'main', 'cabinet');
+    const none = removeService(one, modules, 'main', 'cabinet');
     expect(none.servers[0].ingress).toBeUndefined();
     expect(none.modules.bot).toBeUndefined();
-    // роль, развёрнутая Orbit: параметры модуля остаются, как раньше
-    expect(removeRole({ ...empty, servers: [{ id: 'a', roles: ['bot'] }], modules: { bot: {} } }, modules, 'a', 'bot').modules).toEqual({ bot: {} });
   });
   it('роль, занятая Orbit или другим проектом, для принятия недоступна', () => {
     const s = { id: 'n', roles: ['node', 'bot'], adopted: [entry('bot1', 'bot').entry] };
@@ -303,14 +291,15 @@ describe('принятие установок', () => {
     expect(roleTaken(s, 'bot1', ['bot'])).toBeUndefined();
     expect(roleTaken(undefined, 'x', ['node'])).toBeUndefined();
   });
-  it('снятие убирает домен роли, но не заполненные параметры модуля; отмена снятия возвращает всё', () => {
+  it('снятие убирает домен роли и модуль; отмена снятия возвращает всё', () => {
     const t = adoptRoles(empty, modules, 'main', { entry: { ...entry('tg', 'bot').entry, level: 'manage' } }, { bot: ['b.example.com'] });
     t.servers[0].role_config = { bot: { a: 1 } };
-    const off = removeRole(t, modules, 'main', 'bot');
+    const off = removeService(t, modules, 'main', 'bot');
     expect(off).toMatchObject({ domains: {}, servers: [{ roles: [] }] });
     expect(off.modules.bot).toBeUndefined();
     expect(restoreAdopted(off, t, modules, 'main', t.servers[0].adopted![0])).toEqual(t);
-    expect(removeRole({ ...t, modules: { bot: { config: { x: 1 } } } }, modules, 'main', 'bot').modules).toEqual({ bot: { config: { x: 1 } } });
+    // показать параметры модуля без сервисов негде, а его обязательные поля не дали бы сохранить черновик
+    expect(removeService({ ...t, modules: { bot: { config: { x: 1 } } } }, modules, 'main', 'bot').modules).toEqual({});
   });
   it('уровень меняется у одного проекта; частично распознанный и проект с несколькими ролями на «Управление» не переводятся', () => {
     const t = adoptRoles(adoptRoles(empty, modules, 'main', entry('a', 'panel'), {}), modules, 'main', entry('b', 'bot'), {});
@@ -662,8 +651,11 @@ describe('fieldHref: поле ошибки плана ведёт на экран
   it('имя каскада, имя сервера, поле без формы и неизвестное поле раздела: экран раздела', () => {
     expect(['links[0].id', 'links[1].kind', 'backups.foo', 'servers[1].id'].map(at)).toEqual(['/cascades', '/cascades', '/backups', '/servers/n%201']);
   });
-  it('файрвол на странице сервера, остального там нет: прежние экраны', () => {
-    expect(['domains.lost', 'modules.zz', 'servers[7].address', ''].map(at)).toEqual(['/topology', '/modules', '/topology', '/topology']);
+  it('домен без сервиса: «Сайты» сервера Orbit; незнакомое поле: «Серверы», а не убранные экраны', () => {
+    expect(['domains.lost', 'modules.zz', 'servers[7].address', ''].map(at)).toEqual(['/servers/main#sites', '/servers', '/servers', '/servers']);
+    expect(fieldHref('domains.lost', { ...t, servers: [] }, mods)).toBe('/servers');
+  });
+  it('файрвол на странице сервера, у остальных разделов свои экраны', () => {
     expect(['firewall.per_server.main.ssh.allow_from[0]', 'links[0].from', 'backups.schedule', 'maintenance'].map(at)).toEqual(['/servers/main#firewall', '/cascades', '/backups', '/updates']);
     expect(['monitoring.points[0]', 'notifications.deadman_url'].map(at)).toEqual(['/settings#monitoring', '/settings#deadman']);
   });

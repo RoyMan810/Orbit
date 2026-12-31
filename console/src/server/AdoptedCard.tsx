@@ -5,7 +5,9 @@ import { AdoptedEnv } from '../AdoptedEnv.tsx';
 import { api } from '../api.ts';
 import { useSharedDraft } from '../draft.tsx';
 import { Drift } from '../Drift.tsx';
-import { adoptRoles, manageRefusal, ownerOf, removeRole, restoreAdopted, roleTaken, roleTitles, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Topology } from '../lib.ts';
+import { adoptRoles, manageRefusal, ownerOf, restoreAdopted, roleTaken, roleTitles, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Topology } from '../lib.ts';
+import { Link } from '../nav.tsx';
+import { removeService } from '../services.ts';
 import { text } from '../text.ts';
 import { ask, type Question } from '../ui/dialog.tsx';
 import { LongTask } from '../ui/LongTask.tsx';
@@ -111,7 +113,7 @@ export function AdoptPanel({ id, found, withServer, onRead, onClose }: { id: str
   const draft = top.servers.find((s) => s.id === id);
   const title = roleTitles(d.modules);
   const edit = (next: Topology) => { setChecks(null); d.setTopology(next); };
-  const drop = (roles: string[]) => edit(roles.reduce((x, r) => removeRole(x, d.modules, id, r), top));
+  const drop = (roles: string[]) => edit(roles.reduce((x, r) => removeService(x, d.modules, id, r), top));
   const saveAndCheck = () => during(t.checking, t.checkFailed, async () => {
     // проверка доступа идёт по сохранённому черновику; чужую правку и сбой записи показывает полоса
     const saved = await d.save();
@@ -174,6 +176,7 @@ export function AdoptPanel({ id, found, withServer, onRead, onClose }: { id: str
       {secrets.length > 0 && <div className={c.stack}>{secrets.map((s) => <SecretForm key={s.module} s={s} onSaved={() => { setChecks(null); loadInfo(); }} />)}</div>}
       {adopting && <>
         <Hint>{t.before}</Hint>
+        <Hint>{t.beforeLinks} <Link href="/cascades">{text.nav.cascades}</Link></Hint>
         <Row><Button leftSection={<Ic name="check" />} disabled={task !== null} onClick={() => void saveAndCheck()}>{t.save}</Button></Row>
       </>}
       {checks?.length === 0 && <p>{t.noChecks}</p>}
@@ -236,7 +239,7 @@ export function AdoptedCard({ id: server, reads }: { id: string; /** Сколь�
                 {draft.level === 'observe'
                   ? <Button disabled={!!refusal} onClick={() => void change(setLevel(topology, server, a.project, 'manage'), planQuestion(t.askManage, a.project, t.askManage.undo))}>{t.manage}</Button>
                   : <Button onClick={() => void change(setLevel(topology, server, a.project, 'observe'), planQuestion(t.askObserve, a.project, t.askObserve.undo))}>{t.observe}</Button>}
-                <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void change(Object.keys(a.roles).reduce((x, r) => removeRole(x, modules, server, r), topology), planQuestion(t.askRelease, a.project, applied ? t.askRelease.undo : t.askRelease.undoNew))}>{t.release}</Button>
+                <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void change(Object.keys(a.roles).reduce((x, r) => removeService(x, modules, server, r), topology), planQuestion(t.askRelease, a.project, applied ? t.askRelease.undo : t.askRelease.undoNew))}>{t.release}</Button>
                 {draft.level === 'observe' && refusal && <Hint>{refusal}</Hint>}
               </>}
             </Row>

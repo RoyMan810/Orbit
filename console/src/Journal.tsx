@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Table, VisuallyHidden } from '@mantine/core';
+import { Button, Table, VisuallyHidden } from '@mantine/core';
 import { api } from './api.ts';
-import { revisionDiff, when } from './lib.ts';
+import { useSharedDraft } from './draft.tsx';
+import { draftDiffers, revisionDiff, when } from './lib.ts';
 import { LinkButton } from './nav.tsx';
 import { Diff } from './Diff.tsx';
 import { text } from './text.ts';
-import { Empty, Hint, Loading, LoadError, Page, Section, Status, type StatusKind } from './ui/ui.tsx';
+import { Empty, Hint, Ic, Loading, LoadError, Page, Section, Status, type StatusKind } from './ui/ui.tsx';
 import c from './Journal.module.css';
 
 interface Revision { id: number; created_at: string; author: string; summary: string; diff: string; can_rollback: boolean }
@@ -32,18 +33,21 @@ function Changes({ source }: { source: string }) {
 export function Journal() {
   const [data, setData] = useState<{ revisions: Revision[]; procedures: Procedure[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const d = useSharedDraft();
+  // план бывает и без правок (после восстановления, смены секрета, сбоя); пока видна полоса, его открывает она
+  const canCheck = d.topology && d.applied && !draftDiffers(d.topology, d.applied) && !d.changed && !d.run.state && !d.status;
 
   const load = useCallback(() => {
     setError(null);
     api<{ revisions: Revision[]; procedures: Procedure[] }>('/api/journal').then(setData, (e: Error) => setError(e.message));
   }, []);
-  useEffect(load, [load]);
+  useEffect(load, [load, d.applied]);
 
   return (
     <Page title={text.nav.journal} intro={t.intro}>
       {error ? <LoadError onRetry={load}>{t.loadFailed}: {error}</LoadError> : !data ? <Loading /> : (
         <>
-          <Section title={t.revisions} hint={t.revisionsHint}>
+          <Section title={t.revisions} hint={t.revisionsHint} actions={canCheck && <><Hint>{t.checkHint}</Hint><Button leftSection={<Ic name="plan" />} onClick={() => d.openPlan()}>{t.check}</Button></>}>
             {data.revisions.length === 0 ? <Empty>{t.noRevisions}</Empty> : (
               <Table>
                 <Table.Thead><Table.Tr><Table.Th w={56}>{t.cols.id}</Table.Th><Table.Th w={170}>{t.cols.time}</Table.Th><Table.Th w={120}>{t.cols.author}</Table.Th><Table.Th>{t.cols.summary}</Table.Th><Table.Th w={220}>{t.rollbackColumn}</Table.Th></Table.Tr></Table.Thead>

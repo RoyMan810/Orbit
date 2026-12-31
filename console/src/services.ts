@@ -48,6 +48,10 @@ function disableUnused(t: Topology, m: ModuleInfo | undefined): Topology {
   return { ...t, modules: omit(t.modules, m.id) as Record<string, TModule> };
 }
 
+const usedDomains = (t: Topology, modules: ModuleInfo[]) => new Set(t.servers.flatMap((s) => s.roles.flatMap((r) => (r === 'controller' ? ['controller', 'komodo'] : domainKeysOf(ownerOf(modules, r), r)))));
+/** Заданные домены, которых не требует ни один сервис: остались от прежней версии или пришли с импортом. */
+export const unusedDomains = (t: Topology, modules: ModuleInfo[]): string[] => { const used = usedDomains(t, modules); return Object.keys(t.domains).filter((k) => !used.has(k)); };
+
 /** Вместе с сервисом уходят те, кто требует его на этом сервере (requires_role). */
 export function removeService(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {
   if (!serverOf(t, serverId)?.roles.includes(role)) return t;
@@ -55,7 +59,7 @@ export function removeService(t: Topology, modules: ModuleInfo[], serverId: stri
   let next = setRole(dependents.reduce((acc, r) => removeService(acc, modules, serverId, r), t), serverId, role, false);
   const points = next.monitoring?.points;
   if (role === 'monitoring' && points?.includes(serverId)) next = patchMonitoring(next, { points: points.filter((p) => p !== serverId) });
-  const used = new Set(next.servers.flatMap((s) => s.roles.flatMap((r) => domainKeysOf(ownerOf(modules, r), r))));
+  const used = usedDomains(next, modules);
   const gone = domainKeysOf(ownerOf(modules, role), role).filter((k) => !used.has(k));
   next = { ...next, domains: omit(next.domains, ...gone) as Topology['domains'] };
   const server = serverOf(next, serverId)!;

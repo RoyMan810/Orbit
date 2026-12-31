@@ -1,15 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Button, Checkbox, PasswordInput, TextInput, Title } from '@mantine/core';
-import { useSharedDraft } from './draft.tsx';
-import { ExportSettings } from './Export.tsx';
-import { FieldIssues } from './Issues.tsx';
-import { LinkButton, useDirty, useUnloadWarning } from './nav.tsx';
-import { DeadmanField, DraftZone, KeyReveal, type ShownKey } from './Settings.tsx';
+import { useDirty, useUnloadWarning } from './nav.tsx';
+import { KeyReveal, type ShownKey } from './Settings.tsx';
 import { SetupRestore, Step } from './SetupRestore.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
 import { Outside } from './ui/Shell.tsx';
-import { CopyBlock, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack, Status } from './ui/ui.tsx';
+import { CopyBlock, Facts, Hint, Loading, LoadError, Notice, Page, Row, Stack, Status } from './ui/ui.tsx';
 import c from './Setup.module.css';
 
 const t = text.setup;
@@ -219,35 +216,12 @@ export function Setup() {
             {all && (
               <Stack>
                 <p>{t.afterLogin}</p>
-                <Button variant="filled" onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/welcome'; })}>{t.complete}</Button>
+                <Button variant="filled" onClick={() => void run('/api/setup/complete', {}, () => { location.href = '/'; })}>{t.complete}</Button>
               </Stack>
             )}
           </Step>
         </ol>
       </Page>
     </Outside>
-  );
-}
-
-/**
- * Последние шаги мастера (/welcome). Они идут после входа: экспорт и черновик требуют сессию администратора,
- * а сессия мастера её не даёт.
- */
-export function Welcome() {
-  const d = useSharedDraft();
-  return (
-    <Page title={t.welcome} intro={t.welcomeIntro} actions={<LinkButton href="/" leftSection={<Ic name="overview" />}>{t.finish}</LinkButton>}>
-      {/* экспорт раньше импорта: импорту из Git нужны адрес и ключи */}
-      <ExportSettings />
-      <Section title={t.importStep} hint={t.importHint}><LinkButton href="/import" leftSection={<Ic name="upload" />}>{t.importOpen}</LinkButton></Section>
-      <DraftZone d={d}>
-        {(top) => (
-          <Section title={t.deadmanStep} hint={t.deadmanHint}>
-            <DeadmanField topology={top} onChange={d.setTopology} />
-            <FieldIssues issues={d.issues} path="notifications" deep />
-          </Section>
-        )}
-      </DraftZone>
-    </Page>
   );
 }

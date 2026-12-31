@@ -188,7 +188,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry, installe
   // модули из modules: неизвестные id и параметры по config_schema
   for (const [id, m] of Object.entries(t.modules)) {
     if (!registry.get(id)) {
-      add('R1', `modules.${id}`, `Модуль ${id} не установлен.`, 'Уберите его из настроек или выберите модуль из списка.');
+      add('R1', `modules.${id}`, `Модуль ${id} не установлен.`, 'Поставьте версию Orbit, в которой он есть, или загрузите конфигурацию без него.');
       continue;
     }
     const schema = registry.configSchema(id);
@@ -234,10 +234,10 @@ export function validateTopology(t: Topology, registry: ModuleRegistry, installe
       }
       if (role?.placement === 'has-backup') return add('R1', path, `${titleOf(name)}: Orbit ставит эту роль сам.`, 'Уберите роль: она появится, когда включены бэкапы и есть что копировать.', s.id);
       if (role?.placement === 'link-from') return add('R1', path, `${titleOf(name)}: Orbit ставит эту роль сам на вход каскада.`, 'Уберите роль и добавьте каскад, который начинается на этом сервере.', s.id);
-      if (!role) return add('R1', path, `Роль ${name} неизвестна.`, 'Выберите роль из списка.', s.id);
+      if (!role) return add('R1', path, `Роль ${name} неизвестна.`, 'Уберите её на странице сервера.', s.id);
       // ingress включается полем сервера, остальные модули должны быть в modules
       if (moduleId && name !== INGRESS_ROLE && !Object.hasOwn(t.modules, moduleId)) {
-        add('R1', path, `${titleOf(name, moduleId)}: модуль ${moduleTitle(moduleId)} не включён.`, 'Включите модуль или уберите роль.', s.id);
+        add('R1', path, `${titleOf(name, moduleId)}: модуль ${moduleTitle(moduleId)} не включён.`, 'Уберите сервис на странице сервера и добавьте его снова.', s.id);
       }
       const p = { server: s.id, si, ri, name, role, moduleId };
       placed.push(p);

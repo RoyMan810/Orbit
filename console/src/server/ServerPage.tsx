@@ -4,10 +4,11 @@ import { Button, Modal, Select, TextInput, Title } from '@mantine/core';
 import { api, readAddress, type AddressReply } from '../api.ts';
 import { useSharedDraft } from '../draft.tsx';
 import { changeDraft, FieldIssues } from '../Issues.tsx';
-import { domainKeysOf, EXTERNAL_INGRESS, fwPerServer, ownerOf, roleTitles, when, type BackupsData, type Incident, type ModuleInfo, type Topology, type TServer } from '../lib.ts';
+import { domainKeysOf, EXTERNAL_INGRESS, fwPerServer, ownerOf, roleTitles, setDomain, when, type BackupsData, type Incident, type ModuleInfo, type Topology, type TServer } from '../lib.ts';
+import { CERTIFICATES } from '../fieldHome.ts';
 import { Link } from '../nav.tsx';
 import type { MapServer } from '../overview.ts';
-import { addServices, autoRoles, ownsModuleConfig, setAddress, setIngress } from '../services.ts';
+import { addServices, autoRoles, ownsModuleConfig, setAddress, setIngress, unusedDomains } from '../services.ts';
 import { text } from '../text.ts';
 import { LongTask } from '../ui/LongTask.tsx';
 import { Hint, Ic, Row, Status } from '../ui/ui.tsx';
@@ -76,7 +77,8 @@ export function ServerPage({ map, incidents, found, ...removal }: RemoveProps & 
   // файрвол под управлением высокий: события встают в другой столбец. По применённому, чтобы они не прыгали от галочки
   const eventsLeft = few && !!applied && !!fwPerServer(applied, id).manage;
   const events = <EventsCard id={id} open={incidents} />;
-  const side = services.length > 0 && <><Sites s={s!} at={at} map={map} /><Auto id={id} map={map} /></>;
+  // веб-сервер мог остаться один, например после импорта: выключают его здесь же
+  const side = (services.length > 0 || s?.ingress) && <><Sites s={s!} at={at} map={map} /><Auto id={id} map={map} /></>;
   return (
     // после правки поля прежние замечания перепроверяются при уходе с него
     <div className={c.body} onBlur={() => { if (d.issues.length && d.stale) void d.validate(topology); }}>
@@ -163,16 +165,26 @@ function Sites({ s, at, map }: { s: TServer; at: number; map?: MapServer }) {
     ...(s.adopted?.length || s.adopted_static?.length || s.ingress === EXTERNAL_INGRESS ? [{ value: EXTERNAL_INGRESS, label: x.external }] : []),
   ];
   const own = s.roles.indexOf('ingress');
+  const unused = s.roles.includes('controller') ? unusedDomains(d.topology!, d.modules) : [];
   const state = serviceState('ingress', map);
   return (
     <Panel id="sites" title={x.title}>
       {sites.length === 0 && <Hint>{x.empty}</Hint>}
       <ul className={c.list}>
         {sites.map((i) => <li key={i.k}><span>{i.title}</span>{i.domain ? <span className={c.value}>{i.domain}</span> : <Hint>{x.noDomain}</Hint>}</li>)}
+        {unused.map((k) => {
+          const domain = d.topology!.domains[k];
+          return (
+            <li key={k}>
+              <div>{x.unused(domain)}<FieldIssues issues={d.issues} path={`domains.${k}`} /></div>
+              <Button className={c.drop} variant="subtle" color="fail" leftSection={<Ic name="remove" />} aria-label={x.dropUnused(domain)} onClick={() => changeDraft(d, setDomain(d.topology!, k, ''))}>{text.form.remove}</Button>
+            </li>
+          );
+        })}
       </ul>
       <Select label={x.kind} allowDeselect={false} data={options} value={s.ingress ?? ''} onChange={(v) => changeDraft(d, setIngress(d.topology!, d.modules, s.id, v || undefined))} />
       <FieldIssues issues={d.issues} path={`servers[${at}].ingress`} />
-      {own >= 0 && <><FieldIssues issues={d.issues} path={`servers[${at}].roles[${own}]`} /><Row><Status kind={state.kind}>{state.label}</Status><Link href="/modules">{x.params}</Link></Row></>}
+      {own >= 0 && <><FieldIssues issues={d.issues} path={`servers[${at}].roles[${own}]`} /><Row><Status kind={state.kind}>{state.label}</Status><Link href={CERTIFICATES}>{x.params}</Link></Row></>}
     </Panel>
   );
 }

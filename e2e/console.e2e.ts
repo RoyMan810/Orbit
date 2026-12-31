@@ -1,8 +1,9 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-// у пункта может быть отметка: «План черновик»
-const menu = (page: Page, name: string) => page.getByRole('navigation').getByRole('link', { name: new RegExp(`^${name}( |$)`) });
+// у пункта может быть отметка: «Сбои, открытых инцидентов: 1»
+const sections = (page: Page) => page.getByRole('navigation', { name: 'Разделы' });
+const menu = (page: Page, name: string) => sections(page).getByRole('link', { name: new RegExp(`^${name}( |$)`) });
 
 /** Обещание, которое тест выполняет сам: держит ответ сервера. */
 function gate() {
@@ -31,10 +32,28 @@ const REVIEW = 'Проверить и применить';
 const bar = (page: Page) => page.getByRole('region', { name: 'Изменения' });
 const planWindow = (page: Page) => page.getByRole('dialog').filter({ hasNot: page.getByRole('button', { name: 'Подтверждаю, применить' }) });
 const confirm = (page: Page) => page.getByRole('button', { name: 'Подтверждаю, применить' });
-const panelField = (page: Page) => page.getByRole('textbox', { name: 'panel', exact: true });
+const panelField = (page: Page) => card(page, 'test-panel').getByLabel('Домен');
 const panelDomain = async (page: Page) => ((await (await page.request.get('/api/draft')).json()) as { topology: { domains: Record<string, string> } }).topology.domains.panel;
 
 const card = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
+const strip = (page: Page) => page.getByRole('navigation', { name: 'Серверы', exact: true });
+/** Страница сервера main без перезагрузки: черновик в памяти цел. */
+async function openMain(page: Page) {
+  await menu(page, 'Серверы').click();
+  await strip(page).getByRole('link', { name: /^main/ }).click();
+  await expect(page).toHaveURL(/\/servers\/main$/);
+}
+/** Черновик без правок, что бы ни сохранили тесты до этого. */
+const noEdits = (page: Page) => page.route('**/api/draft', async (route) => {
+  if (route.request().method() !== 'GET') return route.continue();
+  const d = (await (await route.fetch()).json()) as { applied: unknown };
+  await route.fulfill({ json: { ...d, topology: d.applied, issues: [] } });
+});
+/** План без правок: полосы нет, его открывает «Журнал». */
+async function checkServers(page: Page) {
+  await menu(page, 'Журнал').click();
+  await button(page, 'Проверить серверы').click();
+}
 
 /** Заглушка Komodo применяет мгновенно: процедура в журнале остаётся идущей, а её ход держит gate, как на настоящих серверах. */
 async function holdApply(page: Page) {
@@ -60,6 +79,15 @@ async function withLogin(page: Page, broken: () => boolean = () => false) {
     return broken() ? route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }) : route.fulfill({ json: { username: 'orbit-admin' } });
   });
 }
+/** Черновик перечитывают после применения: до ответа «блока нет» ничего не доказывает. */
+const reread = (page: Page) => page.waitForResponse((r) => r.url().endsWith('/api/draft') && r.request().method() === 'GET');
+/** «Обновить план» и ответ про домены: до него предупреждения нет само собой. */
+async function recheck(page: Page) {
+  const answer = page.waitForResponse('**/api/domain/check');
+  await button(page, 'Обновить план').click();
+  await answer;
+  await expect(planWindow(page).getByText('Проверяю, куда указывает')).toHaveCount(0);
+}
 const ready = (page: Page) => planWindow(page).getByRole('heading', { name: 'Готово: test-panel' });
 
 test('вход с паролем и кодом, неверный код показывает ошибку', async ({ page }) => {
@@ -72,7 +100,7 @@ test('вход с паролем и кодом, неверный код пока
   await expect(page.getByRole('button', { name: 'Выйти' })).toBeVisible();
 });
 
-test('топология: правка, план с различиями, подтверждение, применение, итог', async ({ page }) => {
+test('домен панели: правка, план с различиями, подтверждение, применение, итог', async ({ page }) => {
   await withLogin(page);
   let dns: { status?: number; json: unknown } = { json: { state: 'ok', found: ['203.0.113.10'] } };
   await page.route('**/api/domain/check', (route) => route.fulfill(dns));
@@ -108,7 +136,7 @@ test('топология: правка, план с различиями, под
   await expect(page).toHaveURL(/\/$/);
   await expect(bar(page)).toHaveCount(0);
 
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('p2.example.com');
   await expect(bar(page)).toContainText('Не применено: 1');
   dns = { json: { state: 'other', found: ['198.51.100.9'] } };
@@ -125,13 +153,13 @@ test('топология: правка, план с различиями, под
   await expect(warning).toContainText('узнать не удалось');
   // запись исправили: «Обновить план» проверяет заново и после сбоя, и после «другого адреса»
   dns = { json: { state: 'ok', found: ['203.0.113.10'] } };
-  await button(page, 'Обновить план').click();
+  await recheck(page);
   await expect(warning).toHaveCount(0);
   dns = { json: { state: 'other', found: ['198.51.100.9'] } };
   await button(page, 'Обновить план').click();
   await expect(warning).toContainText('198.51.100.9');
   dns = { json: { state: 'ok', found: ['203.0.113.10'] } };
-  await button(page, 'Обновить план').click();
+  await recheck(page);
   await expect(warning).toHaveCount(0);
   // раскрываем первое различие, где есть новый домен
   await page.locator('details', { hasText: '+domain: p2.example.com' }).first().getByText('Что изменится', { exact: true }).click();
@@ -151,13 +179,13 @@ test('топология: правка, план с различиями, под
   await expect(planWindow(page).locator(':focus')).toContainText('Применено успешно');
   await button(page, 'Закрыть').click();
   // окно закрылось на том же экране
-  await expect(page).toHaveURL(/\/topology$/);
+  await expect(page).toHaveURL(/\/servers\/main$/);
   await expect(panelField(page)).toHaveValue('p2.example.com');
 });
 
 test('ввод не принимается, пока черновик сохраняется', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('p4.example.com');
   const held = gate();
   await page.route('**/api/draft?*', async (route) => {
@@ -200,12 +228,12 @@ test('оборванный ответ на применение: исход не
 
 test('правка переживает переход между экранами, «Отменить» после вопроса возвращает прежнее', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   const before = await panelField(page).inputValue();
   await panelField(page).fill('kept.example.com');
   await menu(page, 'Обновления').click();
   await expect(bar(page)).toContainText('Не применено: 1');
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await expect(panelField(page)).toHaveValue('kept.example.com');
   await button(page, 'Отменить').click();
   await page.getByRole('dialog').getByRole('button', { name: 'Оставить' }).click();
@@ -229,7 +257,7 @@ test('правка переживает переход между экранам
 
 test('ошибка проверки: список в окне со ссылкой на экран поля', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('sub.example.com');
   await menu(page, 'Журнал').click();
   await button(page, REVIEW).click();
@@ -243,16 +271,17 @@ test('ошибка проверки: список в окне со ссылко�
 
 test('черновик сменили в другой вкладке: план не строится, чужое цело, «Перечитать» после вопроса', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await expect(panelField(page)).toBeVisible();
   const mine = await panelField(page).inputValue();
   const { topology } = (await (await page.request.get('/api/draft')).json()) as { topology: { domains: Record<string, string> } };
   const other = { ...topology, domains: { ...topology.domains, panel: 'other-tab.example.com' } };
   expect((await page.request.put('/api/draft', { data: other })).ok()).toBe(true);
   // своих правок нет: план по невиданному черновику всё равно не показывается
-  await menu(page, 'План').click();
+  await checkServers(page);
   await expect(bar(page)).toContainText('Черновик изменили в другой вкладке');
   await expect(planWindow(page)).toHaveCount(0);
+  await openMain(page);
   await panelField(page).fill('mine.example.com');
   await expect(button(page, REVIEW)).toHaveCount(0);
   await button(page, 'Перечитать').click();
@@ -273,7 +302,7 @@ test('черновик сменили в другой вкладке: план �
 
 test('применение идёт без окна: ход в полосе, после F5 тоже; новые правки не теряются', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('run.example.com');
   await button(page, REVIEW).click();
   await expect(button(page, 'Применить')).toBeVisible();
@@ -334,7 +363,7 @@ test('коды восстановления в мастере не пропад�
 
 test('связь с ходом применения потеряна: исход неизвестен, «Сверить» подключается снова', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('lost.example.com');
   await button(page, REVIEW).click();
   await expect(button(page, 'Применить')).toBeVisible();
@@ -350,7 +379,7 @@ test('связь с ходом применения потеряна: исход
 
 test('применение уже запустили в другой вкладке: второе не начинается, виден ход первого', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('second.example.com');
   await button(page, REVIEW).click();
   await expect(button(page, 'Применить')).toBeVisible();
@@ -384,7 +413,7 @@ const screenFree = (page: Page) => expect(page.locator('main')).not.toHaveAttrib
 
 test('перечитывание и отмена с долгим ответом: ввод закрыт, новая правка под ответ не попадает', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   const before = await panelField(page).inputValue();
   await panelField(page).fill('slow.example.com');
   await button(page, REVIEW).click();
@@ -400,8 +429,9 @@ test('перечитывание и отмена с долгим ответом:
 
   const { topology } = await (await page.request.get('/api/draft')).json();
   expect((await page.request.put('/api/draft', { data: { ...topology, domains: { ...topology.domains, panel: 'other-tab.example.com' } } })).ok()).toBe(true);
-  await menu(page, 'План').click();
+  await checkServers(page);
   await expect(bar(page)).toContainText('Черновик изменили в другой вкладке');
+  await openMain(page);
   // сбой перечитывания виден рядом с предупреждением
   await page.route('**/api/modules', (r) => r.fulfill({ status: 500, json: { message: 'Модули не прочитаны' } }));
   await button(page, 'Перечитать').click();
@@ -418,7 +448,7 @@ test('перечитывание и отмена с долгим ответом:
 
 test('окно закрыли, пока черновик сохраняется: «Отменить» ждёт сохранения и отменяет его', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   const before = await panelField(page).inputValue();
   await panelField(page).fill('saving.example.com');
   const saving = await holdDraft(page, 'PUT');
@@ -427,8 +457,10 @@ test('окно закрыли, пока черновик сохраняется:
   await page.keyboard.press('Escape');
   await expect(planWindow(page)).toHaveCount(0);
   await expect(button(page, 'Отменить')).toBeDisabled();
-  await menu(page, 'Модули').click();
+  await menu(page, 'Журнал').click();
   await screenLocked(page);
+  // черновик отличается от применённого: план открывает полоса, второй кнопки нет
+  await expect(button(page, 'Проверить серверы')).toHaveCount(0);
   saving.resolve();
   await screenFree(page);
   await button(page, 'Отменить').click();
@@ -444,22 +476,23 @@ test('откат сохраняется долго: на другом экран
   const saving = await holdDraft(page, 'PUT');
   await button(page, 'Поместить в черновик').click();
   await screenLocked(page);
-  await menu(page, 'Топология').click();
+  await menu(page, 'Серверы').click();
   await screenLocked(page);
   saving.resolve();
   await screenFree(page);
   await expect(planWindow(page)).toHaveCount(0);
+  await openMain(page);
   await expect(panelField(page)).toHaveValue(await panelDomain(page));
   await toApplied(page);
 });
 
 test('часть секретов не записана: вместо «ошибок нет» замечания сервера', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('partial.example.com');
   await page.route('**/api/draft?*', (route) => route.fulfill({ status: 502, json: {
     error: 'komodo_partial', message: 'Komodo не принял секреты', topology: route.request().postDataJSON(), updated_at: 'x',
-    issues: [{ rule: 'schema', severity: 'error', path: 'modules.test-secret.config', message: 'не задано «Токен бота»' }],
+    issues: [{ rule: 'schema', severity: 'error', path: 'modules.test-panel.config', message: 'не задано «Токен бота»' }],
   } }));
   await button(page, REVIEW).click();
   await expect(planWindow(page).getByText('Komodo не принял секреты')).toBeVisible();
@@ -469,7 +502,7 @@ test('часть секретов не записана: вместо «ошиб
 
 test('поздний ответ проверки не заменяет более новые замечания', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('late.example.com');
   const checking = gate();
   await page.route('**/api/draft/validate', async (route) => { await checking.promise; await route.fulfill({ json: { issues: [] } }); });
@@ -492,7 +525,7 @@ test('поздний ответ проверки не заменяет боле�
 
 test('вопрос об отмене говорит о секретах только после сохранения', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('kept.example.com');
   await button(page, REVIEW).click();
   await expect(button(page, 'Применить')).toBeVisible();
@@ -503,39 +536,24 @@ test('вопрос об отмене говорит о секретах толь
   await expect(bar(page)).toHaveCount(0);
 });
 
-test('выключенный модуль с введённым секретом после «Отменить» не возвращается галочкой', async ({ page }) => {
-  await login(page);
-  await menu(page, 'Модули').click();
-  const module = page.getByRole('group', { name: /^test-secret/ });
-  const on = module.getByRole('checkbox', { name: 'Включён' });
-  await on.check();
-  await module.locator('input[type=password]').first().fill('typed-secret');
-  await on.uncheck();
-  // полоса нужна для «Отменить»: правим другой модуль
-  await page.getByRole('group', { name: /^test-dummy/ }).getByRole('checkbox', { name: 'Включён' }).check();
-  await button(page, 'Отменить').click();
-  await button(page, 'Отменить изменения').click();
-  await expect(bar(page)).toHaveCount(0);
-  await on.check();
-  await expect(module.locator('input[type=password]').first()).toHaveValue('');
-});
-
 test('ссылка на поле того же экрана закрывает окно и прокручивает к разделу', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 300 });
   await login(page);
   await menu(page, 'Настройки').click();
   await expect(page.locator('#deadman')).not.toBeInViewport();
   await page.route('**/api/plan', (r) => r.fulfill({ status: 422, json: { issues: [{ rule: 'schema', severity: 'error', path: 'notifications.deadman_url', message: 'Адрес не подходит' }] } }));
-  await menu(page, 'План').click();
+  await page.locator('#access').getByLabel('Адреса администратора').fill('192.0.2.44');
+  await button(page, REVIEW).click();
   await planWindow(page).getByRole('link', { name: 'Перейти к полю' }).click();
   await expect(planWindow(page)).toHaveCount(0);
   await expect(page).toHaveURL(/\/settings#deadman$/);
   await expect(page.locator('#deadman')).toBeInViewport();
+  await page.request.post('/api/draft/discard');
 });
 
 test('ответ на запуск и журнал недоступны: «исход неизвестен» переживает закрытие окна и неудачную сверку', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('unknown.example.com');
   await button(page, REVIEW).click();
   await expect(button(page, 'Применить')).toBeVisible();
@@ -576,7 +594,7 @@ test('после F5 журнал сначала не прочитан: идущ�
 
 test('«назад» и «вперёд» с несохранённой формой: вопрос, отказ оставляет ввод, согласие уводит; черновик переход не теряет', async ({ page }) => {
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('back.example.com');
   await menu(page, 'Настройки').click();
   const chat = page.getByRole('textbox', { name: 'Chat ID' });
@@ -600,7 +618,7 @@ test('«назад» и «вперёд» с несохранённой форм�
 
   await page.goBack();
   await dialog.getByRole('button').last().click();
-  await expect(page).toHaveURL(/\/topology$/);
+  await expect(page).toHaveURL(/\/servers\/main$/);
   await expect(panelField(page)).toHaveValue('back.example.com');
   // без несохранённой формы вопросов нет, история цела
   await page.goForward();
@@ -631,9 +649,10 @@ test('«назад» через запись с якорем настроек т
 
 test('форма модуля строится из схемы и проверяет значение', async ({ page }) => {
   await login(page);
-  await menu(page, 'Модули').click();
-  const module = page.getByRole('group', { name: /^test-dummy/ });
-  await module.getByRole('checkbox', { name: 'Включён' }).check();
+  await page.goto('/servers/a');
+  await page.getByRole('checkbox', { name: 'dummy-agent' }).check();
+  await button(page, 'Добавить').click();
+  const module = card(page, 'dummy-agent');
   const replicas = module.getByRole('textbox', { name: 'replicas' });
   await expect(replicas).toBeVisible();
   await replicas.fill('0');
@@ -642,11 +661,12 @@ test('форма модуля строится из схемы и проверя
 
 test('варианты полей пришли после ввода: ошибка значения не пропадает', async ({ page }) => {
   await login(page);
-  await menu(page, 'Модули').click();
   const held = gate();
   await page.route('**/api/modules/*/options*', async (route) => { await held.promise; await route.continue(); });
-  const module = page.getByRole('group', { name: /^test-dummy/ });
-  await module.getByRole('checkbox', { name: 'Включён' }).check();
+  await page.goto('/servers/a');
+  await page.getByRole('checkbox', { name: 'dummy-agent' }).check();
+  await button(page, 'Добавить').click();
+  const module = card(page, 'dummy-agent');
   await module.getByRole('textbox', { name: 'replicas' }).fill('0');
   await expect(module.getByText('Не меньше 1')).toBeVisible();
   const answered = page.waitForResponse('**/api/modules/*/options*');
@@ -661,17 +681,93 @@ test('экраны меню открываются без ошибок в кон
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(`${page.url()}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${page.url()}: ${m.text()} ${m.location().url}`); });
-  const links = page.getByRole('navigation').getByRole('link');
+  const links = sections(page).getByRole('link');
+  await expect(links).toHaveText(['Обзор', 'Серверы', 'Каскады', /^Сбои/, 'Журнал', 'Обновления', 'Бэкапы', 'Настройки']);
   const count = await links.count();
-  expect(count).toBeGreaterThan(5);
   for (let i = 0; i < count; i++) {
     await links.nth(i).click();
-    // «План» открывается окном поверх экрана
-    if (page.url().endsWith('/plan')) { await expect(button(page, 'Обновить план')).toBeEnabled(); await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0); }
     await expect(page.getByRole('main').getByRole('heading').first()).toBeVisible();
     await page.waitForLoadState('networkidle');
   }
   expect(errors).toEqual([]);
+});
+
+test('прежние адреса из закладок открывают новые места', async ({ page }) => {
+  await login(page);
+  for (const [old, now] of [['topology', 'servers'], ['modules', 'servers'], ['firewall', 'servers'], ['adopt', 'servers'], ['welcome', '']]) {
+    await page.goto(`/${old}`);
+    await expect(page).toHaveURL(new RegExp(`:\\d+/${now}$`));
+    await expect(menu(page, now ? 'Серверы' : 'Обзор')).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('main').getByRole('heading', { level: 1 })).toBeVisible();
+  }
+  for (const [url, section] of [['/import', 'Настройки'], ['/rollback/1', 'Журнал'], ['/incidents/1', 'Сбои']]) {
+    await page.goto(url);
+    await expect(menu(page, section)).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByText('Такой страницы нет')).toHaveCount(0);
+  }
+});
+
+test('план без правок: кнопка в «Журнале», пока полосы нет', async ({ page }) => {
+  await noEdits(page);
+  await login(page);
+  await expect(bar(page)).toHaveCount(0);
+  await checkServers(page);
+  await expect(button(page, 'Обновить план')).toBeEnabled();
+  await expect(page).toHaveURL(/\/plan$/);
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/\/journal$/);
+  await expect(button(page, 'Проверить серверы')).toBeVisible();
+  await openMain(page);
+  await panelField(page).fill('p9.example.com');
+  await menu(page, 'Журнал').click();
+  await expect(button(page, REVIEW)).toBeVisible();
+  await expect(button(page, 'Проверить серверы')).toHaveCount(0);
+});
+
+test('меню сверху: на всех экранах доходит до низа окна и ничего не перекрывает', async ({ page }) => {
+  await noEdits(page);
+  await login(page);
+  for (const [width, height] of [[1920, 869], [1366, 768], [1280, 720]]) {
+    await page.setViewportSize({ width, height });
+    for (const name of ['Обзор', 'Серверы', 'Каскады', 'Сбои', 'Журнал', 'Обновления', 'Бэкапы', 'Настройки']) {
+      await menu(page, name).click();
+      await expect(page.getByRole('main').getByRole('heading').first()).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      const at = await page.evaluate(() => {
+        const box = (e: Element) => e.getBoundingClientRect();
+        const top = document.querySelector('header')!;
+        const items = [...top.querySelectorAll('nav a, button')].map(box);
+        const [head, main] = [box(top), box(document.querySelector('main')!)];
+        return {
+          overlap: items.some((a, i) => i > 0 && a.left < items[i - 1].right - 0.5), rows: new Set(items.slice(0, 8).map((b) => Math.round(b.top))).size, right: items.at(-1)!.right,
+          under: main.top >= head.bottom - 0.5, bottom: main.bottom + scrollY >= innerHeight - 0.5, wide: document.documentElement.scrollWidth, full: main.width,
+        };
+      });
+      expect({ name, width, ...at }).toMatchObject({ overlap: false, rows: 1, under: true, bottom: true, wide: width, full: width });
+      expect(at.right).toBeLessThanOrEqual(width);
+    }
+  }
+  // полоса изменений стоит под экраном, а не поверх него
+  await openMain(page);
+  await panelField(page).fill('p8.example.com');
+  await menu(page, 'Обзор').click();
+  await expect(bar(page)).toBeVisible();
+  const [main, below] = [await page.locator('main').boundingBox(), await bar(page).boundingBox()];
+  expect(main!.y + main!.height).toBeLessThanOrEqual(below!.y + 0.5);
+  expect(below!.y + below!.height).toBeCloseTo(720, 0);
+});
+
+test('домен без сервиса: видно и убирается в «Сайтах» сервера Orbit', async ({ page }) => {
+  await page.route('**/api/draft', async (route) => {
+    const d = (await (await route.fetch()).json()) as { topology: { domains: object } };
+    await route.fulfill({ json: { ...d, topology: { ...d.topology, domains: { ...d.topology.domains, lost: 'old.example.com' } } } });
+  });
+  await login(page);
+  await openMain(page);
+  const sites = card(page, 'Сайты');
+  await expect(sites).toContainText('Домен old.example.com не используется');
+  await button(page, 'Убрать домен old.example.com').click();
+  await expect(sites).not.toContainText('old.example.com');
 });
 
 test('схема на Обзоре: много проверок каскада не выходят за карточку', async ({ page }) => {
@@ -789,18 +885,18 @@ test('после конца сессии экран просит войти за
   const loginForm = page.getByRole('heading', { name: 'Вход' });
   // действие на открытом экране
   await login(page);
-  await menu(page, 'План').click();
+  await page.goto('/plan');
   await expect(button(page, 'Обновить план')).toBeEnabled();
   await context.clearCookies();
   await button(page, 'Обновить план').click();
   await expect(loginForm).toBeVisible();
   // несохранённая форма не пропадает: вместо входа ошибка
   await login(page);
-  await menu(page, 'Топология').click();
+  await openMain(page);
   await panelField(page).fill('p3.example.com');
   await context.clearCookies();
   await button(page, REVIEW).click();
-  await expect(page.getByText('Сессия закончилась')).toBeVisible();
+  await expect(page.getByText('Сессия закончилась').first()).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(panelField(page)).toHaveValue('p3.example.com');
   page.once('dialog', (d) => void d.accept());
@@ -856,9 +952,8 @@ test('страница сервера: сервис с доменом, «Orbit �
   await page.route('**/api/domain/check', (route) => route.fulfill({ json: { state: 'other', found: ['198.51.100.9'] } }));
   await login(page);
   await menu(page, 'Серверы').click();
-  const strip = page.getByRole('navigation', { name: 'Серверы', exact: true });
-  await expect(strip.getByRole('link', { name: /^sub/ })).toContainText('не настроен');
-  await strip.getByRole('link', { name: /^sub/ }).click();
+  await expect(strip(page).getByRole('link', { name: /^sub/ })).toContainText('не настроен');
+  await strip(page).getByRole('link', { name: /^sub/ }).click();
   await expect(page).toHaveURL(/\/servers\/sub$/);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('sub');
   await page.getByRole('checkbox', { name: 'dummy-web' }).check();
@@ -936,8 +1031,10 @@ test('неудачное применение: блока входа нет', as
   await page.route('**/api/procedures/999/events', (route) => route.fulfill({ contentType: 'text/event-stream', body: 'data: {"type":"done","status":"failed","error":"Стек не поднялся"}\n\n' }));
   await login(page);
   await page.goto('/plan');
+  const read = reread(page);
   await button(page, 'Применить').click();
   await expect(planWindow(page)).toContainText('Применение не удалось');
+  await read;
   await expect(ready(page)).toHaveCount(0);
 });
 
@@ -966,8 +1063,10 @@ for (const { name, blocks, ...fake } of [
     await fakeInstall(page, fake);
     await login(page);
     await page.goto('/plan');
+    const read = reread(page);
     await button(page, 'Применить').click();
     await expect(planWindow(page)).toContainText('Применено успешно');
+    await read;
     await expect(ready(page)).toHaveCount(blocks);
   });
 }
@@ -1530,7 +1629,7 @@ for (const again of [false, true]) test(`удаление сорвалось, с
     await page.goto('/servers/sub');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('sub');
   }
-  await menu(page, 'План').click();
+  await checkServers(page);
   await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
   await expect(planWindow(page)).not.toContainText('Убрать сервер');
   await applyPlan(page);
@@ -1558,6 +1657,26 @@ test('итог сорванного удаления висит в полосе,
   await expect(page.getByText('Сервер sub убран')).toBeVisible();
   await expect(bar(page)).toHaveCount(0);
   await restoreSub(page);
+});
+
+test('итог сорванного удаления висит в полосе, ответ на «Забыть» потерян: полоса удаление больше не предлагает', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  const held = gate();
+  await fakeApply(page, held.promise);
+  await toRemovePlan(page);
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Можно закрыть, работа продолжится')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await forgettable(page);
+  held.resolve();
+  await page.route('**/api/servers/*', (r) => (r.request().method() === 'DELETE' ? r.abort() : r.fallback()));
+  await expect(button(page, 'Показать итог')).toBeVisible();
+  await button(page, 'Забыть сервер').click({ timeout: 12_000 });
+  await typeName(page, 'sub', 'Забыть сервер');
+  await expect(page.getByRole('main').getByRole('alert')).toBeVisible();
+  await expect(button(page, 'Показать итог')).toHaveCount(0);
+  await dropRemoval(page);
 });
 
 for (const [outcome, said] of [['failed', 'Komodo не ответил'], ['lost', 'Ответ на запуск не получен']] as const) test(`удаление начато (${outcome}), окно закрыто и открыто кнопкой снова: Esc черновик не возвращает`, async ({ page }) => {
@@ -1648,8 +1767,7 @@ test('ненастроенный сервер убирается сразу, н�
   await typeName(page, 'd', 'Убрать сервер');
   await expect(page.getByText('Сервер d убран')).toBeVisible();
   await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('d');
-  const strip = page.getByRole('navigation', { name: 'Серверы', exact: true });
-  await expect(strip.getByRole('link', { name: /^d / })).toHaveCount(0);
+  await expect(strip(page).getByRole('link', { name: /^d / })).toHaveCount(0);
 
   await page.goto('/servers/sub');
   await removeButton(page).click();
@@ -1661,7 +1779,7 @@ test('ненастроенный сервер убирается сразу, н�
   await expect(done).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('sub');
-  await expect(strip.getByRole('link', { name: /^sub/ })).toHaveCount(0);
+  await expect(strip(page).getByRole('link', { name: /^sub/ })).toHaveCount(0);
 });
 
 test('общие параметры на своих экранах: каждая правка видна в полосе', async ({ page }) => {
@@ -1712,11 +1830,8 @@ test('общие параметры на своих экранах: каждая
   await expect(enable).not.toBeChecked();
   await expect(bar(page).filter({ hasText: 'Включено: Бэкапы (тест)' })).toHaveCount(0);
 
-  await menu(page, 'Модули').click();
-  await expect(page.getByRole('group', { name: /^test-backup/ })).toHaveCount(0);
+  await openMain(page);
   await expect(page.getByRole('checkbox', { name: 'Автообновление' })).toHaveCount(0);
-  await menu(page, 'Топология').click();
-  await expect(panelField(page)).toBeVisible();
   await expect(page.getByLabel('Адреса администратора')).toHaveCount(0);
 });
 
@@ -1770,7 +1885,6 @@ async function openWizard(page: Page, name: string, found: object = nothingFound
   await button(page, 'Получить команду').click();
   return { restore: async () => { expect((await page.request.put('/api/draft', { data: clean })).ok()).toBe(true); } };
 }
-const strip = (page: Page) => page.getByRole('navigation', { name: 'Серверы', exact: true });
 const preset = (page: Page, name: string) => wizard(page).getByRole('button', { name: new RegExp(`^${name}`) });
 
 test('мастер: команда, переход сам, набор, домены, файрвол выключен, план и применение', async ({ page }) => {
@@ -2135,4 +2249,23 @@ test('мастер: файрвол, уже включённый в чернов�
   await firewall.click();
   await expect(firewall).not.toBeChecked();
   await expect(wizard(page).getByRole('radiogroup')).toHaveCount(0);
+});
+
+test('домен Orbit с ошибкой можно исправить, без ошибки он только показан', async ({ page }) => {
+  let path = 'modules.zz';
+  await page.route('**/api/draft', async (route) => {
+    const d = (await (await route.fetch()).json()) as object;
+    await route.fulfill({ json: { ...d, issues: [{ severity: 'error', code: 'R6', path, message: 'Домен установки изменён.', hint: 'Верните прежний домен.' }] } });
+  });
+  await login(page);
+  await page.goto('/servers/main');
+  const orbit = card(page, 'Контроллер Orbit');
+  // чужая ошибка поле не открывает
+  await expect(orbit).toContainText('Заданы при установке, здесь не меняются.');
+  await expect(orbit.getByRole('textbox')).toHaveCount(0);
+  path = 'domains.controller';
+  await page.reload();
+  await orbit.getByRole('textbox', { name: 'Домен Orbit' }).fill('orbit2.example.com');
+  await expect(orbit).toContainText('Домен установки изменён.');
+  await expect(bar(page)).toBeVisible();
 });

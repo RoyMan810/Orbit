@@ -356,7 +356,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         // проверить сайты после смены можно только по адресу сервера: без него отказ до остановки старого ingress
         const srv = d.topology.servers.find((x) => x.id === s.server);
         const onController = !!srv?.roles.includes('controller');
-        if (!onController && !srv?.address) throw new PlanError(`У сервера ${s.server} не задан адрес: после смены ingress сайты не проверить. Укажите адрес сервера в Топологии`);
+        if (!onController && !srv?.address) throw new PlanError(`У сервера ${s.server} не задан адрес: после смены ingress сайты не проверить. Укажите адрес на странице сервера`);
         if (onController) {
           const inTopology = new Set(d.topology.servers.map((x) => x.id));
           let list: Awaited<ReturnType<StackApi['listServers']>>;

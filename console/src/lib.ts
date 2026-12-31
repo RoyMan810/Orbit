@@ -45,17 +45,12 @@ export function issuesAt(issues: Issue[], path: string, deep = false): Issue[] {
   return at.filter((i, n) => at.findIndex((x) => x.path === i.path && x.message === i.message) === n);
 }
 
-/** Роли, которые можно назначить вручную: без повторов (monitoring есть и в ядре, ingress у двух модулей) и без тех, что ядро ставит само (placement). */
-export const assignableRoles = (modules: ModuleInfo[]): string[] => [...new Set(['controller', 'monitoring', ...modules.flatMap((m) => m.roles.filter((r) => !r.placement).map((r) => r.name))])];
-
 export type RoleTitle = (role: string, module?: string) => string;
 /** Название роли из манифеста. Без модуля одноимённые роли с разными названиями (ingress) не различить: остаётся имя. */
 export const roleTitles = (modules: ModuleInfo[]): RoleTitle => (role, module) => {
   const found = new Set(modules.filter((m) => !module || m.id === module).flatMap((m) => m.roles.filter((r) => r.name === role).map((r) => r.title)));
   return found.size === 1 ? [...found][0] : role === 'controller' ? text.lib.controller : role;
 };
-/** «Панель Remnawave (panel)»: имя остаётся, оно стоит в файлах и журналах. */
-export const withName = (title: string, name: string): string => (title === name ? name : `${title} (${name})`);
 
 /** Копия объекта без ключей. */
 export function omit<T extends object>(o: T, ...keys: string[]): Record<string, unknown> {
@@ -183,17 +178,6 @@ export const ownerOf = (modules: ModuleInfo[], role: string) => modules.find((m)
 
 export const domainKeysOf = (m: ModuleInfo | undefined, role: string): string[] => [m?.roles.find((r) => r.name === role)?.expose ?? []].flat().flatMap((e) => (e as { domain_key?: string }).domain_key ?? []);
 
-/** Убирает роль; если она была принята, убирает её домены и выключает модуль без ролей и параметров: его обязательные параметры не дали бы сохранить черновик. */
-export function removeRole(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {
-  const was = adoptedProject(t.servers.find((s) => s.id === serverId), role) !== undefined;
-  const next = setRole(t, serverId, role, false);
-  const m = ownerOf(modules, role);
-  if (!was || !m) return next;
-  if (!next.servers.some((s) => s.roles.includes(role))) next.domains = domainKeysOf(m, role).reduce((d, k) => omit(d, k) as Record<string, string>, next.domains);
-  if (next.servers.some((s) => m.roles.some((r) => s.roles.includes(r.name))) || Object.keys(next.modules[m.id]?.config ?? {}).length) return next;
-  return { ...next, modules: omit(next.modules, m.id) as Record<string, TModule> };
-}
-
 /** Роль, которая уже стоит на сервере и этой установке не принадлежит: принять вторую значило бы вытеснить первую. */
 export const roleTaken = (s: TServer | undefined, owner: string, roles: string[]): string | undefined => roles.find((r) => s?.roles.includes(r) && adoptedProject(s, r) !== owner);
 
@@ -250,22 +234,6 @@ export function manageRefusal(a: AdoptedEntry, found: DiscoveredProject | undefi
   if (Object.keys(a.roles).length > 1) return text.lib.manyRoles;
   if (!found) return text.lib.discoverFirst;
   return found.status !== 'recognized' ? text.lib.partial(found.notes.join('; ')) : null;
-}
-
-/** Ключи доменов, нужные размещённым ролям (domain_key из expose), плюс уже заданные. */
-export function domainKeys(t: Topology, modules: ModuleInfo[]): string[] {
-  const keys = new Set(Object.keys(t.domains));
-  const placed = new Set(t.servers.flatMap((s) => s.roles));
-  if (placed.has('controller')) keys.add('controller'); // встроенная роль ядра; домен komodo необязателен
-  for (const m of modules)
-    for (const r of m.roles) {
-      if (!placed.has(r.name)) continue;
-      for (const e of [r.expose].flat()) {
-        const k = (e as { domain_key?: string } | undefined)?.domain_key;
-        if (k) keys.add(k);
-      }
-    }
-  return [...keys];
 }
 
 export interface StepLike { server: string; stack: string }
@@ -928,7 +896,8 @@ export function configPlace(t: Topology, m: ModuleInfo): { server: string; role:
 /** Страница сервера и часть на ней: address, sites, firewall или service-<роль>. */
 export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
 
-/** Где правят поле из ответа проверки; адреса из таблицы FIELD_HOME. shortcut: /topology и /modules для того, чего больше негде показать, до удаления этих экранов (задача 15). */
+const SERVERS = '/servers';
+/** Где правят поле из ответа проверки; адреса из таблицы FIELD_HOME. Незнакомое поле: «Серверы». */
 export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): string {
   const segs = path.split(/[.[\]]+/).filter(Boolean);
   const [section, key = ''] = segs;
@@ -936,7 +905,7 @@ export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): str
   if (section === 'servers') {
     const [, n, rest] = /^servers\[(\d+)\]\.?(.*)$/.exec(path) ?? [];
     const s = t.servers[Number(n)];
-    if (!s) return '/topology';
+    if (!s) return SERVERS;
     const role = s.roles[Number(/^roles\[(\d+)\]/.exec(rest)?.[1] ?? -1)] ?? /^role_config\.([^.[]+)/.exec(rest)?.[1];
     return role ? card(s, role) : FIELD_HOME[`servers.*.${rest}`]?.replace(':server', encodeURIComponent(s.id)) ?? serverHref(s.id);
   }
@@ -950,7 +919,10 @@ export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): str
     }
     const role = section === 'modules' ? m && configPlace(t, m)?.role : ['controller', 'komodo'].includes(key) ? 'controller' : modules.flatMap((x) => x.roles).find((r) => domainKeysOf(ownerOf(modules, r.name), r.name).includes(key))?.name;
     const s = t.servers.find((x) => role && x.roles.includes(role));
-    return s ? card(s, role!) : section === 'modules' ? '/modules' : '/topology';
+    if (s) return card(s, role!);
+    // домен, которого не требует ни один сервис, показывают «Сайты» сервера Orbit
+    const orbit = section === 'domains' && t.servers.find((x) => x.roles.includes('controller'));
+    return orbit ? serverHref(orbit.id, 'sites') : SERVERS;
   }
   const fw = /^firewall\.per_server\.([^.[]+)/.exec(path)?.[1];
   if (fw && t.servers.some((s) => s.id === fw)) return serverHref(fw, 'firewall');
@@ -958,5 +930,5 @@ export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): str
   const fits = (k: string) => k.split('.').every((p, i) => i >= segs.length || p === '*' || p === segs[i]);
   const home = section ? Object.entries(FIELD_HOME).find(([k, v]) => v.startsWith('/') && !v.includes(':') && fits(k))?.[1] : undefined;
   // поле без своей формы или незнакомое: экран раздела
-  return home ?? Object.entries(FIELD_HOME).find(([k, v]) => k.startsWith(`${section}.`) && v.startsWith('/') && !v.includes(':'))?.[1] ?? '/topology';
+  return home ?? Object.entries(FIELD_HOME).find(([k, v]) => k.startsWith(`${section}.`) && v.startsWith('/') && !v.includes(':'))?.[1] ?? SERVERS;
 }

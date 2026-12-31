@@ -10,8 +10,8 @@ import { LinkButton, setKeyShown, useDirty } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
-import { Lines } from './Topology.tsx';
 import { ask } from './ui/dialog.tsx';
+import { Lines } from './ui/Lines.tsx';
 import { CopyBlock, Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack } from './ui/ui.tsx';
 import c from './Settings.module.css';
 
@@ -158,8 +158,8 @@ function Telegram() {
   );
 }
 
-/** Адрес «мёртвого человека» в черновике; общий с шагом мастера. */
-export function DeadmanField({ topology, onChange }: { topology: Topology; onChange: (t: Topology) => void }) {
+/** Адрес «мёртвого человека» в черновике. */
+function DeadmanField({ topology, onChange }: { topology: Topology; onChange: (t: Topology) => void }) {
   return (
     <Row end>
       <TextInput className={c.wide} label={t.deadman} value={topology.notifications?.deadman_url ?? ''} onChange={(e) => onChange(setDeadman(topology, e.target.value))} />
@@ -168,17 +168,11 @@ export function DeadmanField({ topology, onChange }: { topology: Topology; onCha
   );
 }
 
-/** Разделы, которые правят черновик: последними на экране. Общие с последними шагами мастера. */
-export function DraftZone({ d, children }: { d: SharedDraft; children: (top: Topology) => ReactNode }) {
-  if (d.error) return <Section title={t.viaPlan}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section>;
-  if (!d.topology) return <Loading />;
-  return <div className={c.zone}>{children(d.topology)}</div>;
-}
-
 /** Часть экрана, на которую ведёт ссылка оглавления. */
 const Part = ({ id, children }: { id?: string; children: ReactNode }) => <div id={id} tabIndex={-1} className={c.part}>{children}</div>;
 
-function Contents() {
+/** ports: блок «Порты и проба» есть на экране. */
+function Contents({ ports }: { ports: boolean }) {
   // undefined: ещё загружается; '': получить не удалось
   const [version, setVersion] = useState<string>();
   useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version ?? ''), () => setVersion('')), []);
@@ -186,7 +180,7 @@ function Contents() {
   return (
     <nav className={c.toc} aria-label={t.toc}>
       <div><h2>{t.now}</h2>{links([['telegram', t.telegram], ['backup-key', k.title], ['secrets', text.secrets.title], ['export-git', text.export.title]])}</div>
-      <div><h2>{t.viaPlan}</h2>{links([['certificates', t.certificates], ['access', t.access], ['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep], ['ports', t.ports]])}</div>
+      <div><h2>{t.viaPlan}</h2>{links([['certificates', t.certificates], ['access', t.access], ['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep], ...(ports ? [['ports', t.ports] as [string, string]] : [])])}</div>
       <div>
         <h2>{t.about}</h2>
         {version === undefined ? text.loading : (
@@ -225,7 +219,7 @@ function Certificates({ d, top }: { d: SharedDraft; top: Topology }) {
 function Access({ d, top }: { d: SharedDraft; top: Topology }) {
   return (
     <Section title={t.access} hint={t.accessHint}>
-      <Lines label={text.topology.admin} description={text.topology.adminHint} value={top.firewall.admin_allow_from} onChange={(v) => d.setTopology({ ...top, firewall: { ...top.firewall, admin_allow_from: v } })} />
+      <Lines label={t.admin} description={t.adminHint} value={top.firewall.admin_allow_from} onChange={(v) => d.setTopology({ ...top, firewall: { ...top.firewall, admin_allow_from: v } })} />
       <FieldIssues issues={d.issues} path="firewall.admin_allow_from" deep />
     </Section>
   );
@@ -270,8 +264,8 @@ export function Settings() {
   // части черновика: пока он не прочитан, на их месте одна загрузка или ошибка
   const draft = (id: string, node: (top: Topology) => ReactNode) => top && !d.error && <Part id={id}>{node(top)}</Part>;
   return (
-    <Page title={text.nav.settings} wide>
-      <Contents />
+    <Page title={text.nav.settings}>
+      <Contents ports={probes.length > 0} />
       <div className={c.board}>
         <Part id="telegram"><Telegram /></Part>
         {(d.error || !top) && <Part>{d.error ? <Section title={t.viaPlan}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section> : <Loading />}</Part>}

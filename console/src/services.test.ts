@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModuleInfo, ModuleRole, Topology, TServer } from './lib.ts';
-import { addService, autoChanges, autoRoles, ownsModuleConfig, primaryFields, prunePicked, removalLosses, removedServer, removeServer, removeService, setAddress, setIngress, unavailable } from './services.ts';
+import { addService, autoChanges, autoRoles, ownsModuleConfig, primaryFields, prunePicked, removalLosses, removedServer, removeServer, removeService, setAddress, setIngress, unavailable, unusedDomains } from './services.ts';
 
 const r = (name: string, title: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title, optional: false, ...p });
 const m = (id: string, title: string, roles: ModuleRole[]): ModuleInfo => ({ id, title, version: '1', roles, config_schema: null });
@@ -22,6 +22,13 @@ const base = () => topo([ctl(), { id: 'n1', roles: [] }], { modules: { 'ingress-
 const srv = (t: Topology, id: string) => t.servers.find((s) => s.id === id)!;
 const add = (t: Topology, role: string, id = 'n1') => addService(t, modules, id, role);
 const remove = (t: Topology, role: string, id = 'n1') => removeService(t, modules, id, role);
+
+it('unusedDomains: домены, которых не требует ни один сервис; домены контроллера не лишние', () => {
+  const t = { ...base(), domains: { controller: 'o.example.com', komodo: 'k.example.com', panel: 'p.example.com', old: 'x.example.com' } };
+  expect(unusedDomains(t, modules)).toEqual(['panel', 'old']);
+  expect(unusedDomains(add(t, 'panel'), modules)).toEqual(['old']);
+  expect(unusedDomains({ ...t, servers: [] }, modules)).toEqual(['controller', 'komodo', 'panel', 'old']);
+});
 
 describe('addService', () => {
   it('роль с сайтом без ingress: роль ingress, тип nginx, модуль ingress-nginx', () => {

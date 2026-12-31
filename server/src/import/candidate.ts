@@ -68,7 +68,7 @@ function mergeController(t: Topology, current: Topology, registry: ModuleRegistr
   if (cur.address) srv.address = cur.address;
   else {
     delete srv.address;
-    warnings.push(`Адрес сервера контроллера не задан: адрес из файла принадлежит прежнему контроллеру и не берётся. Задайте его на экране «Топология».`);
+    warnings.push(`Адрес сервера контроллера не задан: адрес из файла принадлежит прежнему контроллеру и не берётся. Задайте его на странице сервера.`);
   }
   if (cur.ingress) srv.ingress = cur.ingress;
   for (const [role, cfg] of Object.entries(cur.role_config ?? {})) (srv.role_config ??= {})[role] = structuredClone(cfg);

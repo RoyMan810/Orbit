@@ -165,7 +165,7 @@ function useDraftState() {
     if (!applied || !draftDiffers(old, applied)) {
       now.current.topology = old;
       setShown(old);
-      setSaved({ ...old }); // новая ссылка: по ней экраны забывают отложенное (Modules)
+      setSaved({ ...old }); // новая ссылка: по ней экраны забывают отложенное (Backups)
       setStatus(null);
       void validate(old); // замечания были к отменённым правкам
       return;

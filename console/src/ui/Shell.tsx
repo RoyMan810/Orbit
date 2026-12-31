@@ -1,9 +1,8 @@
-// Каркас: боковое меню с группами, тема, выход.
+// Каркас: меню строкой сверху, тема, выход, полоса изменений внизу.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
 import { api } from '../api.ts';
-import { useSharedDraft } from '../draft.tsx';
-import { draftDiffers, type Incident } from '../lib.ts';
+import type { Incident } from '../lib.ts';
 import { Link } from '../nav.tsx';
 import { text } from '../text.ts';
 import { ChangeBar } from './ChangeBar.tsx';
@@ -12,14 +11,12 @@ import c from './Shell.module.css';
 
 const t = text.shell;
 type Screen = keyof typeof text.nav;
-export const GROUPS: { title: string; items: [href: string, name: Screen][] }[] = [
-  { title: text.navGroups.watch, items: [['/', 'overview'], ['/incidents', 'incidents'], ['/journal', 'journal']] },
-  { title: text.navGroups.config, items: [['/servers', 'servers'], ['/topology', 'topology'], ['/modules', 'modules'], ['/cascades', 'cascades'], ['/plan', 'plan']] },
-  { title: text.navGroups.care, items: [['/updates', 'updates'], ['/backups', 'backups'], ['/settings', 'settings']] },
+const ITEMS: [href: string, name: Screen][] = [
+  ['/', 'overview'], ['/servers', 'servers'], ['/cascades', 'cascades'], ['/incidents', 'incidents'], ['/journal', 'journal'], ['/updates', 'updates'], ['/backups', 'backups'], ['/settings', 'settings'],
 ];
 /** Экраны без своего пункта подсвечивают тот, откуда на них попадают. */
-const PARENT: [string, string][] = [['/incidents/', '/incidents'], ['/rollback/', '/journal'], ['/adopt', '/servers'], ['/firewall', '/servers'], ['/servers/', '/servers'], ['/import', '/settings'], ['/welcome', '/settings']];
-export const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1] ?? path;
+const PARENT: [string, string][] = [['/incidents/', '/incidents'], ['/rollback/', '/journal'], ['/servers/', '/servers'], ['/import', '/settings']];
+const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1] ?? path;
 
 /** Число открытых инцидентов для меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */
 function useOpenIncidents(path: string) {
@@ -48,13 +45,12 @@ const Brand = () => (
 
 export function Shell({ path, planOpen, user, onLogout, children }: { path: string; planOpen: boolean; user: string; onLogout: () => void; children: ReactNode }) {
   const open = useOpenIncidents(path);
-  const { topology, applied } = useSharedDraft();
   const here = sectionOf(path);
   const main = useRef<HTMLElement>(null);
   const shown = useRef(path);
   // после перехода клавиатура и диктор продолжают с нового экрана, а не с меню
   useEffect(() => {
-    const name = GROUPS.flatMap((g) => g.items).find(([href]) => href === here)?.[1];
+    const name = ITEMS.find(([href]) => href === here)?.[1];
     document.title = name ? `${text.nav[name]} | Orbit` : 'Orbit';
     if (shown.current === path) return;
     shown.current = path;
@@ -65,28 +61,20 @@ export function Shell({ path, planOpen, user, onLogout, children }: { path: stri
   }, [path, here]);
   return (
     <div className={c.app}>
-      <header className={c.side}>
+      <header className={c.top}>
         <Brand />
         <nav aria-label={t.nav}>
-          {GROUPS.map((g) => (
-            <div key={g.title} role="group" aria-label={g.title}>
-              <div className={c.group} aria-hidden>{g.title}</div>
-              {g.items.map(([href, name]) => (
-                <Link key={href} href={href} current={here === href} className={c.item}>
-                  <Ic name={name} /><span>{text.nav[name]}</span>
-                  {name === 'incidents' && open > 0 && <span className={c.mark} data-kind="fail" aria-label={t.openIncidents(open)}>{open}</span>}
-                  {name === 'plan' && topology && draftDiffers(topology, applied) && <span className={c.mark} data-kind="draft">{t.draftMark}</span>}
-                </Link>
-              ))}
-            </div>
+          {ITEMS.map(([href, name]) => (
+            <Link key={href} href={href} current={here === href} className={c.item}>
+              <Ic name={name} /><span>{text.nav[name]}</span>
+              {name === 'incidents' && open > 0 && <span className={c.mark} aria-label={t.openIncidents(open)}>{open}</span>}
+            </Link>
           ))}
         </nav>
         <div className={c.who}><span title={user}>{user}</span><ThemeButton /><IconButton icon="logout" label={t.logout} onClick={onLogout} /></div>
       </header>
-      <div className={c.col}>
-        <main ref={main} tabIndex={-1} className={c.main}>{children}</main>
-        <ChangeBar planOpen={planOpen} />
-      </div>
+      <main ref={main} tabIndex={-1} className={c.main}>{children}</main>
+      <ChangeBar planOpen={planOpen} />
     </div>
   );
 }

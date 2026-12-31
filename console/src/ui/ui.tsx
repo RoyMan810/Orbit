@@ -13,9 +13,9 @@ export function Ic({ name }: { name: IconName }) {
 }
 
 /** Заголовок экрана и всё, что под ним. actions: действия всего экрана справа от заголовка. */
-export function Page({ title, intro, actions, wide, children }: { title: ReactNode; intro?: ReactNode; actions?: ReactNode; /** Экран из столбцов занимает всю ширину */ wide?: boolean; children: ReactNode }) {
+export function Page({ title, intro, actions, children }: { title: ReactNode; intro?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
-    <div className={c.page} data-wide={wide || undefined}>
+    <div>
       <div className={c.pageHead}>
         <div><Title order={1}>{title}</Title>{intro && <p className={c.intro}>{intro}</p>}</div>
         {actions && <div className={c.row}>{actions}</div>}

@@ -48,7 +48,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
   const [building, setBuilding] = useState<number | null>(Date.now);
   // прошлое применение после сверки забывается, а кого оно убирало, ещё нужно
   const [before] = useState(d.run.state?.removeServer);
-  // окно открывают и с полосы, и по меню, и после F5: сорванное удаление должно и там отключить сервер
+  // окно открывают и с полосы, и из «Журнала», и после F5: сорванное удаление должно и там отключить сервер
   const [interrupted, setInterrupted] = useState<string>();
   // журнал помнит и удаление, которое потом завершили без плана: сервера в применённом уже нет, а под этим именем может быть новый
   const unfinished = d.applied?.servers.some((s) => s.id === interrupted) ? interrupted : undefined;
@@ -130,7 +130,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
     const fresh = d.topology!.servers.flatMap((s) => s.roles.filter((role) => !d.applied?.servers.find((x) => x.id === s.id)?.roles.includes(role)).map((role) => ({ server: s.id, role })));
     void start(plan, removeServer, fresh);
   };
-  const title = phase === 'running' ? t.running : run?.result ? t.resultTitle : removeServer ? t.removing(removeServer) : steps.length ? t.title(steps.length, new Set(steps.map((s) => s.server)).size) : text.nav.plan;
+  const title = phase === 'running' ? t.running : run?.result ? t.resultTitle : removeServer ? t.removing(removeServer) : steps.length ? t.title(steps.length, new Set(steps.map((s) => s.server)).size) : t.name;
   const refresh = <Button leftSection={<Ic name="refresh" />} onClick={() => void check()} disabled={busy}>{t.refresh}</Button>;
   const reconcile = <Button disabled={busy} onClick={() => void check()}>{t.reconcile}</Button>;
   const applyButton = <Button variant="filled" leftSection={<Ic name="apply" />} disabled={busy} onClick={() => void apply()}>{t.apply}</Button>;

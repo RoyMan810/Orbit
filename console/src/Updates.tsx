@@ -273,7 +273,7 @@ export function Updates() {
     void load();
   };
   const close = () => { setJob(null); void load(); };
-  if (!mods) return <Page title={text.nav.updates} intro={t.intro} wide>{err ? <LoadError onRetry={() => { setErr(null); void load(); }}>{err}</LoadError> : <Loading />}</Page>;
+  if (!mods) return <Page title={text.nav.updates} intro={t.intro}>{err ? <LoadError onRetry={() => { setErr(null); void load(); }}>{err}</LoadError> : <Loading />}</Page>;
   const pins = mods.flatMap((m) => m.roles.flatMap((r) => r.images.filter((i) => i.pin_id !== null).map((i) => ({ m, i }))));
   const imgRow = (m: UpdateModule, i: UpdateImage) => (
     <Table.Tr key={i.image}>
@@ -322,7 +322,7 @@ export function Updates() {
     return <Row><span>{t.result}:</span><Status kind={RESULT[key] ?? 'unknown'}>{t.res[key as keyof typeof t.res] ?? key}</Status>{!restored && lu.error && <span>{lu.error}</span>}</Row>;
   };
   return (
-    <Page title={text.nav.updates} intro={t.intro} wide actions={<Button leftSection={<Ic name="refresh" />} loading={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</Button>}>
+    <Page title={text.nav.updates} intro={t.intro} actions={<Button leftSection={<Ic name="refresh" />} loading={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</Button>}>
       {err && <Notice kind="fail">{err}</Notice>}
       {mods.flatMap((m) => m.pending.map((u) => <Decision key={u.id} m={m} u={u} onDone={() => void load()} />))}
       {job && <Flow key={`${job.kind}${job.module}${job.image}${job.kind === 'pin' ? job.stack : ''}`} job={job} onClose={close} />}

@@ -1,5 +1,5 @@
 // Сервис на странице сервера: состояние, вход, домен и параметры. Форма всегда раскрыта.
-import { useEffect, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { Button, TextInput, Title } from '@mantine/core';
 import { api, ApiError } from '../api.ts';
 import { useSharedDraft } from '../draft.tsx';
@@ -30,6 +30,8 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
   const adopted = adoptedProject(s, role);
   const keys = domainKeysOf(m, role);
   const common = m && ownsModuleConfig(topology, m, s.id, role) ? m : undefined;
+  // менять домены установки нельзя, но прежняя версия это позволяла: ошибочный можно вернуть
+  const wrong = ['controller', 'komodo'].filter((k) => d.issues.some((i) => i.severity === 'error' && i.path === `domains.${k}`));
   const issue = (path: string, deep?: boolean) => <FieldIssues issues={d.issues} path={path} deep={deep} />;
 
   // пока вопрос открыт, черновик может измениться: например, подставится прочитанный адрес
@@ -60,8 +62,13 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
       {issue(`servers[${at}].roles[${s.roles.indexOf(role)}]`)}
       {role === 'controller' && <div className={c.pair}>
         <Facts items={[[t.orbitDomain, topology.domains.controller ?? t.sites.noDomain], ...(topology.domains.komodo ? [[t.komodoDomain, topology.domains.komodo] as [string, string]] : [])]} />
-        <Hint>{t.domainsFixed}</Hint>
-        {issue('domains.controller')}{issue('domains.komodo')}
+        {!wrong.length && <Hint>{t.domainsFixed}</Hint>}
+        {(['controller', 'komodo'] as const).map((k) => (
+          <Fragment key={k}>
+            {wrong.includes(k) && <TextInput label={k === 'komodo' ? t.komodoDomain : t.orbitDomain} value={topology.domains[k] ?? ''} autoComplete="off" spellCheck={false} onChange={(e) => d.setTopology(setDomain(topology, k, e.target.value))} />}
+            {issue(`domains.${k}`)}
+          </Fragment>
+        ))}
       </div>}
       {(keys.length > 0 || live) && <div className={c.pair}>
       {keys.map((k) => (

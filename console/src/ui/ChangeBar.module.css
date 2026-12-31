@@ -1,5 +1,5 @@
 /* sticky: полоса занимает своё место в потоке и не закрывает низ содержимого */
-.bar { position: sticky; bottom: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 57px; padding: 11px 32px; background: var(--draft-soft); border-top: 2px solid var(--draft); }
+.bar { position: sticky; bottom: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 57px; padding: 11px 20px; background: var(--draft-soft); border-top: 2px solid var(--draft); }
 .bar[data-kind='running'] { background: var(--action-soft); border-color: var(--action); }
 .bar[data-kind='alert'] { background: var(--warn-soft); border-color: var(--warn); }
 .bar > :last-child { flex: none; }

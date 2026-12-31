@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@mantine/core';
 import { api } from './api.ts';
+import { Link } from './nav.tsx';
 import { text } from './text.ts';
 import { Notice } from './ui/ui.tsx';
 
@@ -20,7 +21,7 @@ export function RestoreNotice() {
       <p>{t.steps(new Date(last.at).toLocaleString('ru-RU'), last.steps.filter((s) => s.ok).length)}{last.error ? ` ${t.error}: ${last.error}` : ''}</p>
       {last.steps.filter((s) => !s.ok).map((s) => <p key={s.step}>{t.step(s.step, s.error ?? t.stepError)}</p>)}
       {last.warnings?.map((w) => <p key={w}>{t.warning}: {w}</p>)}
-      {last.state === 'ok' && <p>{t.after}</p>}
+      {last.state === 'ok' && <p>{t.after} <Link href="/plan">{t.toPlan}</Link></p>}
       {error && <p role="alert">{error}</p>}
     </Notice>
   );

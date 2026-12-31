@@ -98,12 +98,12 @@ export function SchemaForm(props: { /** Поля, видимые сразу; о�
   useEffect(() => { form.current?.validateForm(); }, [effective]);
   // секреты (writeOnly): в форме без маркеров, при изменении маркеры возвращаются, если поле осталось пустым
   const uiSchema = useMemo(
-    () => ({ ...secretUiSchema(schema, props.value, { set: text.modules.secretSet, hidden: text.modules.secretHidden }), 'ui:submitButtonOptions': { norender: true } }),
+    () => ({ ...secretUiSchema(schema, props.value, { set: text.form.secretSet, hidden: text.form.secretHidden }), 'ui:submitButtonOptions': { norender: true } }),
     [schema, props.value],
   );
   return (
     <div className={c.form} data-wide={!!primary || undefined} onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch} onChangeCapture={touch}>
-      {optError && <Notice kind="warn" title={text.modules.optionsFailed}>{optError}</Notice>}
+      {optError && <Notice kind="warn" title={text.form.optionsFailed}>{optError}</Notice>}
       <Form
         ref={form}
         onError={() => {}} // ошибки уже у полей, без обработчика RJSF пишет их в консоль браузера
