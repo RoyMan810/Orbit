@@ -1288,16 +1288,96 @@ test('«Вперёд» к отменённому плану удаления н�
   await dropRemoval(page);
 });
 
-test('«Забыть» прошло: сказано об этом, открыт другой сервер', async ({ page }) => {
-  await login(page);
-  let gone = false;
-  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList(...(gone ? ['main'] : ['main', 'sub'])).map((s) => (s.name === 'sub' ? { ...s, status: 'offline' } : s)) }));
-  await page.route('**/api/servers/id-sub', (route) => { gone = true; return route.fulfill({ json: {} }); });
+/** Сервер sub не в сети, и «Забыть» проходит: настоящий черновик цел, ответы консоли уже без сервера. */
+async function forgettable(page: Page) {
+  const now = { gone: false, listed: true, status: 'offline' };
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList(...(now.listed ? ['main', 'sub'] : ['main'])).map((s) => (s.name === 'sub' ? { ...s, status: now.status } : s)) }));
+  await page.route('**/api/servers/id-sub', (route) => { now.gone = true; now.listed = false; return route.fulfill({ json: {} }); });
   await page.route('**/api/draft', async (route) => {
-    const d = (await (await route.fetch()).json()) as Record<'topology' | 'applied', { servers: { id: string }[] }>;
-    if (gone) for (const x of [d.topology, d.applied]) x.servers = x.servers.filter((s) => s.id !== 'sub');
+    const d = (await (await route.fetch()).json()) as Record<'topology' | 'applied', { servers: { id: string }[]; modules: Record<string, unknown> }>;
+    if (now.gone) d.applied = d.topology = { ...d.topology, servers: d.topology.servers.filter((s) => s.id !== 'sub') };
     await route.fulfill({ json: d });
   });
+  return now;
+}
+const restoreSub = async (page: Page) => {
+  await page.unroute('**/api/draft');
+  await page.unroute('**/api/servers');
+  await page.goto('/servers/sub');
+  await dropRemoval(page);
+};
+
+for (const again of [false, true]) test(`удаление сорвалось, сервер потом забыли${again ? ' и подключили заново' : ''}: план обычный`, async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  const sent = await fakeApply(page, 'failed', 'refused');
+  await toRemovePlan(page);
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Komodo не ответил')).toBeVisible();
+  await page.keyboard.press('Escape');
+  const now = await forgettable(page);
+  await page.goto('/servers/sub');
+  await button(page, 'Забыть сервер').click();
+  await typeName(page, 'sub', 'Забыть сервер');
+  await expect(page.getByText('Сервер sub убран')).toBeVisible();
+  if (again) {
+    Object.assign(now, { listed: true, status: 'online' });
+    await page.goto('/servers/sub');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('sub');
+  }
+  await menu(page, 'План').click();
+  await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
+  await expect(planWindow(page)).not.toContainText('Убрать сервер');
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Идёт бэкап')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  expect(sent.map((s) => s.remove_server)).toEqual(['sub', undefined]);
+  await restoreSub(page);
+});
+
+test('итог сорванного удаления висит в полосе, а сервер забыли: полоса его больше не предлагает', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  const held = gate();
+  await fakeApply(page, held.promise);
+  await toRemovePlan(page);
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Можно закрыть, работа продолжится')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await forgettable(page);
+  held.resolve();
+  await expect(button(page, 'Показать итог')).toBeVisible();
+  await button(page, 'Забыть сервер').click({ timeout: 12_000 });
+  await typeName(page, 'sub', 'Забыть сервер');
+  await expect(page.getByText('Сервер sub убран')).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+  await restoreSub(page);
+});
+
+for (const [outcome, said] of [['failed', 'Komodo не ответил'], ['lost', 'Ответ на запуск не получен']] as const) test(`удаление начато (${outcome}), окно закрыто и открыто кнопкой снова: Esc черновик не возвращает`, async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  const sent = await fakeApply(page, outcome);
+  await toRemovePlan(page);
+  await applyPlan(page);
+  await expect(planWindow(page).getByText(said)).toBeVisible();
+  await page.keyboard.press('Escape');
+  if (outcome === 'lost') await button(page, 'Скрыть').click();
+  await toRemovePlan(page);
+  await expect(planWindow(page)).toContainText('Убрать сервер sub');
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(bar(page)).toBeVisible();
+  await expect(page.locator('main')).not.toHaveAttribute('inert');
+  expect(await draftServers(page)).not.toContain('sub');
+  expect(sent.map((s) => s.remove_server)).toEqual(['sub']);
+  await dropRemoval(page);
+});
+
+test('«Забыть» прошло: сказано об этом, открыт другой сервер', async ({ page }) => {
+  await login(page);
+  await forgettable(page);
   await page.goto('/servers/sub');
   await button(page, 'Забыть сервер').click();
   await typeName(page, 'sub', 'Забыть сервер');

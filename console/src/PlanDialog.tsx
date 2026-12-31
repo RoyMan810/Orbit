@@ -18,12 +18,12 @@ import c from './Plan.module.css';
 const t = text.plan;
 interface PlanData { steps: PlanStep[]; hash: string; warnings?: string[] }
 
-/** removeServer: окно открыла кнопка «Убрать сервер», и удаление ещё не начато. */
-export function PlanDialog({ open, removeServer }: { open: boolean; removeServer?: string }) {
+/** removeServer: окно открыла кнопка «Убрать сервер», и удаление ещё не начато. restore: она же убрала сервер из черновика. */
+export function PlanDialog({ open, removeServer, restore }: { open: boolean; removeServer?: string; restore: boolean }) {
   const { topology, applied, modules, discard, run: { seen, state, unread } } = useSharedDraft();
   const removing = useRef<string>(undefined);
   useEffect(() => {
-    if (open) { removing.current = removeServer; return; }
+    if (open) { removing.current = restore ? removeServer : undefined; return; }
     // «Убрать сервер» закрыли, ничего не запустив: черновик возвращается, если в нём только это удаление
     if (removing.current && !unread && (!state || state.phase === 'refused') && topology && removedServer(topology, applied, modules, [removing.current])) void discard();
     removing.current = undefined;
@@ -50,7 +50,9 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
   const [before] = useState(d.run.state?.removeServer);
   // окно открывают и с полосы, и по меню, и после F5: сорванное удаление должно и там отключить сервер
   const [interrupted, setInterrupted] = useState<string>();
-  const removeServer = d.topology ? removedServer(d.topology, d.applied, d.modules, [asked, run?.removeServer, before, interrupted]) : undefined;
+  // журнал помнит и удаление, которое потом завершили без плана: сервера в применённом уже нет, а под этим именем может быть новый
+  const unfinished = d.applied?.servers.some((s) => s.id === interrupted) ? interrupted : undefined;
+  const removeServer = d.topology ? removedServer(d.topology, d.applied, d.modules, [asked, run?.removeServer, before, unfinished]) : undefined;
   useFocusBack();
 
   const load = async () => {

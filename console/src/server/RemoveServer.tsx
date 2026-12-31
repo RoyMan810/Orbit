@@ -45,8 +45,10 @@ export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: Remove
   const toPlan = () => {
     const x = now.current;
     x.run.dismiss(); // итог прошлого применения не должен выглядеть итогом этого
+    // сервера в черновике уже нет: его убрала прошлая попытка, и она могла что-то остановить
+    const restore = x.topology!.servers.some((s) => s.id === id);
     x.setTopology(removeServer(x.topology!, x.modules, id));
-    x.openPlan({ removeServer: id });
+    x.openPlan({ removeServer: id, restore });
   };
   const disconnect = async (forget: boolean) => {
     setSince(Date.now());
@@ -64,6 +66,7 @@ export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: Remove
     } finally {
       setSince(null);
     }
+    now.current.run.dismiss(); // итог сорванного удаления в полосе звал бы убрать этот сервер ещё раз
     await (forget ? now.current.reload() : dropDraft());
     onGone(id);
   };
@@ -89,7 +92,7 @@ export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: Remove
       {how !== 'draft' && <p>{t.stays}</p>}
     </>;
     const ok = how === 'plan' ? t.toPlan : how === 'forget' ? t.forget : t.open;
-    const undo = how === 'plan' ? t.undoPlan : how === 'draft' ? t.undoDraft : t.undoNow;
+    const undo = how === 'plan' ? (topology.servers.some((x) => x.id === id) ? t.undoPlan : t.undoBegun) : how === 'draft' ? t.undoDraft : t.undoNow;
     if (!(await ask({ title: how === 'forget' ? t.askForget(id) : t.ask(id), what, undo, ok, danger: true, typed: { label: t.typed(id), value: id } }))) return;
     // спрашивали о другом действии: пусть прочитает новый вопрос
     if (!('how' in latest.current) || latest.current.how !== how) return;

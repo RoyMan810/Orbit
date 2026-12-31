@@ -177,8 +177,8 @@ function useDraftState() {
     }
   }), [adopt, alone, applied, validate]);
 
-  /** Проверить и применить: окно само сохраняет черновик и строит план. removeServer: после плана сервер отключается от Orbit. */
-  const openPlan = useCallback((opts?: { removeServer?: string }) => navigate(PLAN, opts), []);
+  /** Проверить и применить: окно само сохраняет черновик и строит план. removeServer: после плана сервер отключается от Orbit; restore: закрытие окна вернёт его в черновик. */
+  const openPlan = useCallback((opts?: { removeServer?: string; restore?: boolean }) => navigate(PLAN, opts), []);
   const run = useApplyRun(refresh);
 
   const stale = topology !== null && (checked === null || draftDiffers(topology, checked));

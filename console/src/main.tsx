@@ -54,7 +54,7 @@ function screenAt(path: string) {
 
 function App() {
   // undefined = проверяем сессию, null = не вошли, false = сессия кончилась посреди работы
-  const { screen: path, plan, removeServer } = usePath();
+  const { screen: path, plan, removeServer, restore } = usePath();
   const [user, setUser] = useState<string | null | false | undefined>(undefined);
   const end = () => { if (!hasUnsaved()) setUser((u) => (u || u === false ? false : null)); };
   const [checkError, setCheckError] = useState<string | null>(null);
@@ -99,7 +99,7 @@ function App() {
   return (
     <DraftProvider key={user}>
       <Shell path={path} planOpen={plan} user={user} onLogout={() => void logout()}>{logoutError && <Notice kind="fail">{text.shell.logoutFailed(logoutError)}</Notice>}<RestoreNotice />{screenAt(path)}</Shell>
-      <PlanDialog open={plan} removeServer={removeServer} />
+      <PlanDialog open={plan} removeServer={removeServer} restore={restore} />
     </DraftProvider>
   );
 }

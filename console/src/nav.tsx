@@ -9,8 +9,8 @@ const dirty = new Set<string>();
 let keyShown = false;
 /** Адрес окна плана: оно открывается поверх экрана, экран под ним остаётся. */
 export const PLAN = '/plan';
-/** Запись истории. index: её номер, по нему видно, куда и на сколько шагов ушёл браузер. under и removeServer: экран под окном плана и сервер, который убирает этот план; переживают F5. */
-interface Entry { index?: number; under?: string; removeServer?: string }
+/** Запись истории. index: её номер, по нему видно, куда и на сколько шагов ушёл браузер. under и removeServer: экран под окном плана и сервер, который убирает этот план; переживают F5. restore: сервер ушёл из черновика этим же нажатием, закрытие окна его вернёт. */
+interface Entry { index?: number; under?: string; removeServer?: string; restore?: boolean }
 const entry = () => (history.state ?? {}) as Entry;
 let index = 0;
 /** Окно плана уже закрывается: history.back() срабатывает не сразу, второй Esc увёл бы ещё на шаг назад. */
@@ -52,7 +52,7 @@ export async function mayLeave(all = false): Promise<boolean> {
 }
 
 /** Переход без перезагрузки; спрашивает подтверждение, если форма на экране не сохранена. Окно плана экран не меняет. */
-export function navigate(href: string, plan: { removeServer?: string } = {}): void {
+export function navigate(href: string, plan: Pick<Entry, 'removeServer' | 'restore'> = {}): void {
   const from = screenNow();
   const open = () => {
     history.pushState({ index: ++index, ...(href === PLAN ? { under: from, ...plan } : {}) } satisfies Entry, '', href);
@@ -80,7 +80,7 @@ export function closePlan(): void {
 }
 
 /** Удаление начато или окно закрыто: запись истории его больше не просит, ни после F5, ни по «Вперёд». */
-export const forgetRemoval = () => history.replaceState({ ...entry(), removeServer: undefined } satisfies Entry, '');
+export const forgetRemoval = () => history.replaceState({ ...entry(), removeServer: undefined, restore: undefined } satisfies Entry, '');
 
 /** Закрытие и перезагрузка страницы спрашивают подтверждение, пока есть что терять. */
 export function useUnloadWarning(): void {
@@ -96,7 +96,7 @@ export function useUnloadWarning(): void {
   }, []);
 }
 
-const whereNow = () => ({ screen: screenNow(), plan: location.pathname === PLAN, removeServer: location.pathname === PLAN ? entry().removeServer : undefined });
+const whereNow = () => ({ screen: screenNow(), plan: location.pathname === PLAN, removeServer: location.pathname === PLAN ? entry().removeServer : undefined, restore: location.pathname === PLAN && !!entry().restore });
 
 /** Открытый экран (pathname без query) и окно плана над ним. «Назад» и «вперёд» браузера при несохранённой форме возвращаются на место и спрашивают. */
 export function usePath() {
