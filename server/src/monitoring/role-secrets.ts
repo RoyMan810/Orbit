@@ -123,6 +123,12 @@ export async function syncRoleSecrets(d: { client: Pick<StackApi, 'getVariable'>
   return hidden;
 }
 
+/** Файлы ролей забытого сервера: секреты не должны лежать до следующего применения. */
+export async function dropRoleSecrets(secretsDir: string, topology: Topology | null, registry: ModuleRegistry, server: string): Promise<void> {
+  if (!topology) return;
+  for (const r of wanted(registry, topology)) if (r.server === server) await rm(join(dirOf(secretsDir), r.file), { force: true });
+}
+
 /**
  * Файлы, которые нужно (пере)записать: нет файла или набор ключей не равен ожидаемому (объявленные секреты, чьи Variables уже есть).
  * variables: имена Variables Komodo; values: их значения, где видны (секрет сменили в Komodo вручную: фон не должен жить со старым).

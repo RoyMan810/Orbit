@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, NumberInput, Select, Table, TextInput } from '@mantine/core';
-import { api, ApiError, lostRun, useDraft, usePoll } from './api.ts';
-import { FieldIssues, IssueList } from './Issues.tsx';
-import { fmtBytes, missingTables, numOrUndef, patchBackups, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
-import { Link, LinkButton } from './nav.tsx';
-import { Danger, Panel, Upload, useBarRoom } from './Operation.tsx';
+import { api, ApiError, lostRun, usePoll } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
+import { FieldIssues } from './Issues.tsx';
+import { fmtBytes, missingTables, numOrUndef, omit, patchBackups, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TModule, type Topology, type TransferItem } from './lib.ts';
+import { Link } from './nav.tsx';
+import { Danger, Panel, Upload } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
-import { DraftBar } from './ui/Process.tsx';
 import { Empty, Facts, Hint, Ic, IconButton, Loading, LoadError, Notice, Page, Row, Section, Stack, Status, type StatusKind } from './ui/ui.tsx';
 import c from './Operation.module.css';
 
@@ -64,7 +64,7 @@ function Restore({ kind, id, file, servers, initial, onStarted, onClose }: { kin
     <Panel title={t.restoreTitle(file)} actions={<Button onClick={onClose}>{t.close}</Button>}>
       <form onSubmit={(e) => { e.preventDefault(); void show(); }}>
         <Stack>
-          <Select label={t.target} description={t.targetHint} value={target || null} placeholder={text.topology.pickServer} allowDeselect={kind === 'transfers'} disabled={proc !== null || busy} data={servers} onChange={(v) => { setTarget(v ?? ''); setPlan(null); }} />
+          <Select label={t.target} description={t.targetHint} value={target || null} placeholder={t.pickServer} allowDeselect={kind === 'transfers'} disabled={proc !== null || busy} data={servers} onChange={(v) => { setTarget(v ?? ''); setPlan(null); }} />
           <Checkbox label={t.skipPre} checked={skip} disabled={proc !== null || busy} onChange={(e) => { setSkip(e.target.checked); setPlan(null); }} />
           {proc === null && !plan && <Button type="submit" variant="filled" leftSection={<Ic name="plan" />} loading={busy} disabled={!target}>{t.showPlan}</Button>}
         </Stack>
@@ -99,18 +99,15 @@ const AFTER: ('label' | 'input' | 'description' | 'error')[] = ['label', 'input'
 
 /** Редактор topology.backups в черновике; пустое поле = умолчание сервера (ключ удаляется). */
 function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
-  const d = useDraft();
+  const d = useSharedDraft();
   const top = d.topology;
-  const bar = d.dirty || d.status !== null;
-  useBarRoom(bar);
-  if (d.error) return <Section title={t.editor}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
+  if (d.error) return <Section title={t.editor}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section>;
   if (!top) return <Section title={t.editor}><Loading /></Section>;
   const b = top.backups ?? {};
   const edit = d.setTopology;
   return (
     <>
       <Section title={t.editor} hint={t.editorHint}>
-        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} stale={d.stale} />}
         <div className={c.fields}>
           <div>
             <TextInput label={t.schedule} inputWrapperOrder={AFTER} description={t.scheduleHint(defaults.schedule)} value={b.schedule ?? ''} onChange={(e) => edit(patchBackups(top, { schedule: e.target.value }))} />
@@ -137,8 +134,34 @@ function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
           <FieldIssues issues={d.issues} path="backups.retention" deep />
         </div>
       </Section>
-      {bar && <DraftBar d={d} />}
     </>
+  );
+}
+
+/** «Делать бэкапы»: модуль, чью роль Orbit ставит на серверы с данными (placement has-backup). */
+function Enable() {
+  const d = useSharedDraft();
+  // пока вопрос открыт, черновик может измениться
+  const now = useRef(d);
+  useEffect(() => { now.current = d; });
+  const off = useRef<TModule>(undefined); // выключенный до сохранения: возврат галочки возвращает его правки
+  useEffect(() => { off.current = undefined; }, [d.saved]);
+  const m = d.modules.find((x) => x.roles.some((r) => r.placement === 'has-backup'));
+  if (!d.topology || !m) return null;
+  const on = !!d.topology.modules[m.id];
+  const set = async (next: boolean) => {
+    if (!next && !(await ask({ ...t.offAsk, danger: true }))) return;
+    const { topology, applied, saved, setTopology } = now.current;
+    if (!topology) return;
+    if (!next) off.current = topology.modules[m.id];
+    const modules = next ? { ...topology.modules, [m.id]: off.current ?? applied?.modules[m.id] ?? saved?.modules[m.id] ?? {} } : omit(topology.modules, m.id) as Record<string, TModule>;
+    setTopology({ ...topology, modules } as Topology);
+  };
+  return (
+    <div className={c.enable}>
+      <Checkbox label={t.enable} description={t.enableHint} checked={on} onChange={(e) => void set(e.target.checked)} />
+      <FieldIssues issues={d.issues} path={`modules.${m.id}`} deep />
+    </div>
   );
 }
 
@@ -241,55 +264,61 @@ export function Backups() {
       {failed.warns && <Notice kind="unknown">{t.warnsUnknown(failed.warns)}</Notice>}
       {warns.length > 0 && (
         <Notice kind="warn" title={t.warnings}>
-          <ul className={c.warnings}>{warns.map((w, i) => <li key={i}><span>{w.message}</span>{(w.code === 'no_key' || w.code === 'no_telegram') && <Link href="/settings">{t.toSettings}</Link>}</li>)}</ul>
+          <ul className={c.warnings}>{warns.map((w, i) => <li key={i}><span>{w.message}</span>{w.code === 'no_key' && <Link href="/settings#backup-key">{t.toSettings}</Link>}{w.code === 'no_telegram' && <Link href="/settings#telegram">{t.toTelegram}</Link>}</li>)}</ul>
         </Notice>
       )}
       {proc !== null && <Procedure id={proc} onDone={load} />}
       {restore && <Restore key={`${restore.kind}${restore.id}`} {...restore} servers={serverIds} initial={restore.server} onStarted={load} onClose={() => { setRestore(null); load(); }} />}
-      {data.servers.length === 0 && <Empty action={<LinkButton href="/modules">{t.toModules}</LinkButton>}>{t.noServers}</Empty>}
-      {data.servers.map((s) => (
-        <Section key={s.server} title={s.server} actions={<>
-          {s.running && <Status kind="running">{t.running}</Status>}
-          <Button leftSection={<Ic name="check" />} disabled={s.running || s.backups.length === 0} onClick={() => void start('verify', '/api/backups/verify', { server: s.server })}>{t.verifyNow}</Button>
-          {s.controller && <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('run', '/api/backups/run', { server: s.server, scope: 'ctl' })}>{t.runCtl}</Button>}
-          <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('run', '/api/backups/run', { server: s.server, scope: 'svc' })}>{t.runSvc}</Button>
-        </>}>
-          {s.backups.length === 0 ? <Empty>{t.noCopies}</Empty> : table(s.backups.map((b) => row(b, false, s.running)))}
-        </Section>
-      ))}
-      {data.orphans.length > 0 && <Section title={t.orphans} hint={t.orphansHint}>{table(data.orphans.map((b) => row(b, true, false)))}</Section>}
+      <div className={c.split}>
+        <div className={c.rules}>
+          <Enable />
+          <Section title={t.policy} hint={t.policyHint}>
+            <Facts items={[
+              [t.schedule, <code>{data.schedule}</code>], [t.nextRun, data.next_run ? when(data.next_run) : <><Status kind="unknown">{t.unknownNext}</Status><div><Hint>{t.unknownNextHint}</Hint></div></>], [t.dir, <code>{data.local_dir}</code>],
+              ['Telegram', data.telegram ? t.telegramOn : t.telegramOff], [t.key, <Row><Status kind={data.key_set ? 'ok' : 'warn'}>{data.key_set ? t.keySet : t.keyNone}</Status><Link href="/settings#backup-key">{t.toSettings}</Link></Row>],
+            ]} />
+          </Section>
+          <PolicyEditor defaults={data.defaults} />
+        </div>
+        <div className={c.main}>
+          {data.servers.length === 0 && <Empty>{t.noServers}</Empty>}
+          {data.servers.map((s) => (
+            <Section key={s.server} title={s.server} actions={<>
+              {s.running && <Status kind="running">{t.running}</Status>}
+              <Button leftSection={<Ic name="check" />} disabled={s.running || s.backups.length === 0} onClick={() => void start('verify', '/api/backups/verify', { server: s.server })}>{t.verifyNow}</Button>
+              {s.controller && <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('run', '/api/backups/run', { server: s.server, scope: 'ctl' })}>{t.runCtl}</Button>}
+              <Button leftSection={<Ic name="backups" />} disabled={s.running} onClick={() => void start('run', '/api/backups/run', { server: s.server, scope: 'svc' })}>{t.runSvc}</Button>
+            </>}>
+              {s.backups.length === 0 ? <Empty>{t.noCopies}</Empty> : table(s.backups.map((b) => row(b, false, s.running)))}
+            </Section>
+          ))}
+          {data.orphans.length > 0 && <Section title={t.orphans} hint={t.orphansHint}>{table(data.orphans.map((b) => row(b, true, false)))}</Section>}
 
-      <Section title={t.transfers} hint={t.transfersHint}>
-        <Upload label={t.uploadLabel} hint={t.uploadHint} method="PUT" url={(f) => `/api/transfers/upload?name=${encodeURIComponent(f.name)}`} texts={{ progress: t.uploading, processing: t.processing, done: t.uploadDone, unknown: t.uploadUnknown }} onDone={load} />
-        {failed.transfers && <LoadError onRetry={load}>{failed.transfers}</LoadError>}
-        {!transfers ? !failed.transfers && <Loading /> : transfers.length === 0 ? <Empty>{t.noTransfers}</Empty> : (
-          <Table>
-            <Table.Thead><Table.Tr>{Object.values(t.tcols).map((h) => <Table.Th key={h}>{h}</Table.Th>)}<Table.Th ta="right">{t.cols.actions}</Table.Th></Table.Tr></Table.Thead>
-            <Table.Tbody>
-              {transfers.map((x) => (
-                <Table.Tr key={x.id}>
-                  <Table.Td>{x.id}</Table.Td><Table.Td>{x.file}</Table.Td><Table.Td>{x.source === 'upload' ? t.upload : x.source}</Table.Td><Table.Td>{when(x.created_at)}</Table.Td><Table.Td>{fmtBytes(x.bytes)}</Table.Td>
-                  <Table.Td>
-                    <div className={c.actions}>
-                      {!x.file.includes('-ctl-') && <Button size="xs" aria-label={`${t.restore}: ${x.file}`} onClick={() => setRestore({ kind: 'transfers', id: x.id, file: x.file, server: serverIds.includes(x.source) ? x.source : '' })}>{t.restore}</Button>}
-                      <IconButton icon="download" label={`${t.download}: ${x.file}`} onClick={() => void download(x.id)} />
-                      <IconButton icon="remove" color="fail" label={`${t.remove}: ${x.file}`} onClick={() => void removeTransfer(x)} />
-                    </div>
-                  </Table.Td>
-                </Table.Tr>
-              ))}
-            </Table.Tbody>
-          </Table>
-        )}
-      </Section>
-
-      <Section title={t.policy} hint={t.policyHint}>
-        <Facts items={[
-          [t.schedule, <code>{data.schedule}</code>], [t.nextRun, data.next_run ? when(data.next_run) : <><Status kind="unknown">{t.unknownNext}</Status><div><Hint>{t.unknownNextHint}</Hint></div></>], [t.dir, <code>{data.local_dir}</code>],
-          ['Telegram', data.telegram ? t.telegramOn : t.telegramOff], [t.key, <Row><Status kind={data.key_set ? 'ok' : 'warn'}>{data.key_set ? t.keySet : t.keyNone}</Status><Link href="/settings">{t.toSettings}</Link></Row>],
-        ]} />
-      </Section>
-      <PolicyEditor defaults={data.defaults} />
+          <Section title={t.transfers} hint={t.transfersHint}>
+            <Upload label={t.uploadLabel} hint={t.uploadHint} method="PUT" url={(f) => `/api/transfers/upload?name=${encodeURIComponent(f.name)}`} texts={{ progress: t.uploading, processing: t.processing, done: t.uploadDone, unknown: t.uploadUnknown }} onDone={load} />
+            {failed.transfers && <LoadError onRetry={load}>{failed.transfers}</LoadError>}
+            {!transfers ? !failed.transfers && <Loading /> : transfers.length === 0 ? <Empty>{t.noTransfers}</Empty> : (
+              <Table>
+                <Table.Thead><Table.Tr>{Object.values(t.tcols).map((h) => <Table.Th key={h}>{h}</Table.Th>)}<Table.Th ta="right">{t.cols.actions}</Table.Th></Table.Tr></Table.Thead>
+                <Table.Tbody>
+                  {transfers.map((x) => (
+                    <Table.Tr key={x.id}>
+                      <Table.Td>{x.id}</Table.Td><Table.Td>{x.file}</Table.Td><Table.Td>{x.source === 'upload' ? t.upload : x.source}</Table.Td><Table.Td>{when(x.created_at)}</Table.Td><Table.Td>{fmtBytes(x.bytes)}</Table.Td>
+                      <Table.Td>
+                        <div className={c.actions}>
+                          {!x.file.includes('-ctl-') && <Button size="xs" aria-label={`${t.restore}: ${x.file}`} onClick={() => setRestore({ kind: 'transfers', id: x.id, file: x.file, server: serverIds.includes(x.source) ? x.source : '' })}>{t.restore}</Button>}
+                          <IconButton icon="download" label={`${t.download}: ${x.file}`} onClick={() => void download(x.id)} />
+                          <IconButton icon="remove" color="fail" label={`${t.remove}: ${x.file}`} onClick={() => void removeTransfer(x)} />
+                        </div>
+                      </Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            )}
+          </Section>
+        </div>
+      </div>
     </Page>
   );
 }

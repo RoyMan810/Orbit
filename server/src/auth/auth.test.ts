@@ -82,7 +82,11 @@ describe('вход', () => {
     expect(raw).toMatch(/orbit_session=[0-9a-f]{64}/);
     for (const f of ['HttpOnly', 'Secure', 'SameSite=Strict', 'Path=/']) expect(raw).toContain(f);
     const cookies = { orbit_session: cookieOf(res, 'orbit_session')! };
-    expect((await app.inject({ url: '/api/auth/me', cookies })).json()).toEqual({ username: 'admin' });
+    expect((await app.inject({ url: '/api/auth/me', cookies })).json()).toEqual({ username: 'admin', address: null });
+    // адрес клиента за nginx; петлевой и частный не отдаются: разрешить SSH только с них значит запереть себя
+    for (const [ip, address] of [['198.51.100.7', '198.51.100.7'], ['::ffff:198.51.100.7', '198.51.100.7'], ['2001:db8::1', '2001:db8::1'], ['10.0.0.5', null], ['192.168.1.2', null], ['::ffff:127.0.0.1', null]] as const) {
+      expect((await app.inject({ url: '/api/auth/me', cookies, headers: { 'x-forwarded-for': ip } })).json()).toEqual({ username: 'admin', address });
+    }
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(200);
     await post('/api/auth/logout', {}, cookies);
     expect((await app.inject({ url: '/api/journal', cookies })).statusCode).toBe(401);

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Fieldset, PasswordInput, Table, Textarea } from '@mantine/core';
-import { api, ApiError, saveDraft } from './api.ts';
+import { api, ApiError } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
 import { IssueList } from './Issues.tsx';
 import { dropLostEdits, markMultiline, shortDigest, withSecrets, type Candidate, type Issue, type ModuleInfo, type Topology } from './lib.ts';
-import { Link, LinkButton, navigate } from './nav.tsx';
+import { Link, LinkButton } from './nav.tsx';
 import { text } from './text.ts';
-import { Process } from './ui/Process.tsx';
+import { ask } from './ui/dialog.tsx';
 import { Empty, Hint, Ic, Loading, LoadError, Notice, Page, Section } from './ui/ui.tsx';
 import c from './Candidate.module.css';
 
@@ -18,6 +19,7 @@ export function CandidateView({ data, onSave, disabled }: { disabled?: boolean; 
   const [issues, setIssues] = useState<Issue[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { dirty } = useSharedDraft();
   // новый расчёт: прежние ошибки сохранения к нему не относятся (поля с секретами не трогаются)
   useEffect(() => {
     setIssues([]);
@@ -26,6 +28,8 @@ export function CandidateView({ data, onSave, disabled }: { disabled?: boolean; 
 
   // поля неуправляемые: значения читаются из формы и стираются до отправки при любом её исходе
   const save = async (form: HTMLFormElement) => {
+    // запись заменит черновик целиком вместе с тем, что начато на других экранах
+    if (dirty && !(await ask({ ...text.bar.replaceAsk, danger: true }))) return;
     const entered = new FormData(form);
     const topology = withSecrets(data.topology, data.secrets, data.secrets.map((_, i) => String(entered.get(String(i)))));
     form.reset();
@@ -92,6 +96,7 @@ export function Rollback({ id }: { id: string }) {
 }
 
 function RollbackTo({ id }: { id: string }) {
+  const d = useSharedDraft();
   const [data, setData] = useState<{ candidate: Candidate; n: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -114,9 +119,9 @@ function RollbackTo({ id }: { id: string }) {
   const save = async (topology: Topology) => {
     setNotice(null);
     try {
-      await saveDraft(topology);
+      await d.replace(topology);
       // пока шёл ответ, пользователь мог уйти: его не уводим, иначе пропадут правки другого экрана
-      if (location.pathname === `/rollback/${id}`) navigate('/plan', true);
+      if (location.pathname === `/rollback/${id}`) d.openPlan();
     } catch (e) {
       // часть секретов не записана, но черновик сохранён: пересчитываем, чтобы спросить только недостающие
       if (!(e instanceof ApiError && e.body.topology)) throw e;
@@ -127,7 +132,6 @@ function RollbackTo({ id }: { id: string }) {
 
   return (
     <Page title={t.title(id)} intro={t.intro} actions={<LinkButton href="/journal" leftSection={<Ic name="journal" />}>{t.back}</LinkButton>}>
-      <Process stage="draft" note={{ draft: t.draftNote }} />
       <Notice kind="info" quiet>{t.keeps}</Notice>
       {notice && <Notice kind="warn">{notice}</Notice>}
       {error && <LoadError onRetry={() => void load()}>{error}</LoadError>}

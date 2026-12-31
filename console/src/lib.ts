@@ -1,5 +1,6 @@
 // Чистые функции Console без DOM: сопоставление ошибок по path, разбор diff, подстановка options в схему.
 // Console не знает ничего про конкретные модули: всё приходит из /api/modules и черновика.
+import { FIELD_HOME, moduleHome, SERVICE } from './fieldHome.ts';
 import { text } from './text.ts';
 
 export interface Issue {
@@ -8,6 +9,7 @@ export interface Issue {
   path: string;
   message: string;
   hint: string;
+  server?: string;
 }
 
 /** Чужой ingress на сервере принятой установки; то же значение, что в server/src/topology/types.ts (Docker-сборка консоли сервер не видит). */
@@ -33,16 +35,15 @@ export interface Topology {
   [k: string]: unknown;
 }
 
-export interface ModuleRole { name: string; title: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null }
-export interface ModuleInfo { id: string; title: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null }
+export interface ModuleRole { name: string; title: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null; requires?: string[]; requires_role?: string; requires_address?: boolean; provides?: string[]; has_backup?: boolean; has_login?: boolean }
+export interface ModuleInfo { /** Есть источники новых версий. */ updatable?: boolean; id: string; title: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null; presets?: { title: string; roles: string[] }[] }
 
 /** Ошибки поля: точное совпадение path; deep = и вложенные (servers[0] включает servers[0].roles[1]). */
 export function issuesAt(issues: Issue[], path: string, deep = false): Issue[] {
-  return issues.filter((i) => i.path === path || (deep && (i.path.startsWith(`${path}.`) || i.path.startsWith(`${path}[`))));
+  const at = issues.filter((i) => i.path === path || (deep && (i.path.startsWith(`${path}.`) || i.path.startsWith(`${path}[`))));
+  // «Нужен IP-адрес сервера» приходит от каждого сервера, которому он нужен
+  return at.filter((i, n) => at.findIndex((x) => x.path === i.path && x.message === i.message) === n);
 }
-
-/** Роли, которые можно назначить вручную: без повторов (monitoring есть и в ядре, ingress у двух модулей) и без тех, что ядро ставит само (placement). */
-export const assignableRoles = (modules: ModuleInfo[]): string[] => [...new Set(['controller', 'monitoring', ...modules.flatMap((m) => m.roles.filter((r) => !r.placement).map((r) => r.name))])];
 
 export type RoleTitle = (role: string, module?: string) => string;
 /** Название роли из манифеста. Без модуля одноимённые роли с разными названиями (ingress) не различить: остаётся имя. */
@@ -50,8 +51,6 @@ export const roleTitles = (modules: ModuleInfo[]): RoleTitle => (role, module) =
   const found = new Set(modules.filter((m) => !module || m.id === module).flatMap((m) => m.roles.filter((r) => r.name === role).map((r) => r.title)));
   return found.size === 1 ? [...found][0] : role === 'controller' ? text.lib.controller : role;
 };
-/** «Панель Remnawave (panel)»: имя остаётся, оно стоит в файлах и журналах. */
-export const withName = (title: string, name: string): string => (title === name ? name : `${title} (${name})`);
 
 /** Копия объекта без ключей. */
 export function omit<T extends object>(o: T, ...keys: string[]): Record<string, unknown> {
@@ -175,20 +174,9 @@ export function setRole(t: Topology, serverId: string, role: string, on: boolean
 
 // Принятие существующих установок
 export const adoptedProject = (s: TServer | undefined, role: string): string | undefined => s?.adopted?.find((a) => Object.hasOwn(a.roles, role))?.project ?? s?.adopted_static?.find((a) => a.role === role)?.root;
-const ownerOf = (modules: ModuleInfo[], role: string) => modules.find((m) => m.roles.some((r) => r.name === role));
+export const ownerOf = (modules: ModuleInfo[], role: string) => modules.find((m) => m.roles.some((r) => r.name === role));
 
-const domainKeysOf = (m: ModuleInfo | undefined, role: string): string[] => [m?.roles.find((r) => r.name === role)?.expose ?? []].flat().flatMap((e) => (e as { domain_key?: string }).domain_key ?? []);
-
-/** Убирает роль; если она была принята, убирает её домены и выключает модуль без ролей и параметров: его обязательные параметры не дали бы сохранить черновик. */
-export function removeRole(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {
-  const was = adoptedProject(t.servers.find((s) => s.id === serverId), role) !== undefined;
-  const next = setRole(t, serverId, role, false);
-  const m = ownerOf(modules, role);
-  if (!was || !m) return next;
-  if (!next.servers.some((s) => s.roles.includes(role))) next.domains = domainKeysOf(m, role).reduce((d, k) => omit(d, k) as Record<string, string>, next.domains);
-  if (next.servers.some((s) => m.roles.some((r) => s.roles.includes(r.name))) || Object.keys(next.modules[m.id]?.config ?? {}).length) return next;
-  return { ...next, modules: omit(next.modules, m.id) as Record<string, TModule> };
-}
+export const domainKeysOf = (m: ModuleInfo | undefined, role: string): string[] => [m?.roles.find((r) => r.name === role)?.expose ?? []].flat().flatMap((e) => (e as { domain_key?: string }).domain_key ?? []);
 
 /** Роль, которая уже стоит на сервере и этой установке не принадлежит: принять вторую значило бы вытеснить первую. */
 export const roleTaken = (s: TServer | undefined, owner: string, roles: string[]): string | undefined => roles.find((r) => s?.roles.includes(r) && adoptedProject(s, r) !== owner);
@@ -227,41 +215,12 @@ export const replaceAdopted = (t: Topology, serverId: string, entry: AdoptedEntr
 export const setLevel = (t: Topology, serverId: string, project: string, level: AdoptedEntry['level']): Topology => ({
   ...t, servers: t.servers.map((s) => (s.id === serverId ? { ...s, adopted: s.adopted?.map((a) => (a.project === project ? { ...a, level } : a)) } : s)),
 });
-/** Возвращает в черновик принятый проект, снятие которого ещё не применено: запись, параметры ролей и модулей, домены. */
-export function restoreAdopted(t: Topology, applied: Topology, modules: ModuleInfo[], serverId: string, entry: AdoptedEntry): Topology {
-  const next = adoptRoles(t, modules, serverId, { entry }, {});
-  const was = applied.servers.find((s) => s.id === serverId);
-  for (const role of Object.keys(entry.roles)) {
-    const m = ownerOf(modules, role);
-    if (m && !t.modules[m.id] && applied.modules[m.id]) next.modules[m.id] = applied.modules[m.id];
-    for (const k of domainKeysOf(m, role)) if (!next.domains[k] && applied.domains[k]) next.domains = { ...next.domains, [k]: applied.domains[k] };
-    const config = was?.role_config?.[role];
-    if (config) next.servers = next.servers.map((s) => (s.id === serverId ? { ...s, role_config: { ...s.role_config, [role]: config } } : s));
-  }
-  return next;
-}
 export interface DiscoveredProject { name: string; status: 'recognized' | 'partial' | 'unrecognized'; notes: string[] }
 /** Почему «Управление» недоступно; null: доступно. */
 export function manageRefusal(a: AdoptedEntry, found: DiscoveredProject | undefined): string | null {
   if (Object.keys(a.roles).length > 1) return text.lib.manyRoles;
   if (!found) return text.lib.discoverFirst;
   return found.status !== 'recognized' ? text.lib.partial(found.notes.join('; ')) : null;
-}
-
-/** Ключи доменов, нужные размещённым ролям (domain_key из expose), плюс уже заданные. */
-export function domainKeys(t: Topology, modules: ModuleInfo[]): string[] {
-  const keys = new Set(Object.keys(t.domains));
-  const placed = new Set(t.servers.flatMap((s) => s.roles));
-  if (placed.has('controller')) keys.add('controller'); // встроенная роль ядра; домен komodo необязателен
-  for (const m of modules)
-    for (const r of m.roles) {
-      if (!placed.has(r.name)) continue;
-      for (const e of [r.expose].flat()) {
-        const k = (e as { domain_key?: string } | undefined)?.domain_key;
-        if (k) keys.add(k);
-      }
-    }
-  return [...keys];
 }
 
 export interface StepLike { server: string; stack: string }
@@ -278,7 +237,7 @@ export function groupSteps<T extends StepLike>(steps: T[]): { server: string; st
   return out;
 }
 
-// Экран Файрвол: типы ответа GET /api/firewall и чистые функции показа.
+// Файрвол сервера: типы ответа GET /api/firewall и чистые функции показа.
 export type FwPort = number | [number, number];
 export interface FirewallRuleLine { port: FwPort; proto: 'tcp' | 'udp'; from: string | null; tag: string }
 export interface ObservedRule { port: FwPort; proto: 'tcp' | 'udp' | 'any'; from: string | null; comment: string | null; v6: boolean | null; raw: string }
@@ -371,14 +330,7 @@ export function sshChoice(t: Topology, id: string): { mode: 'list' | 'any' | nul
 export function setSshAllow(t: Topology, id: string, allow: string[]): Topology {
   return setFwPerServer(t, id, { ssh: { ...(fwPerServer(t, id).ssh as object | undefined), allow_from: allow } });
 }
-/** Копия топологии без сервера: уходит и его firewall.per_server (иначе R6 «несуществующий сервер» не даёт сохранить черновик) и точка из monitoring.points. Связи не трогаются: их правят на экране Каскады. */
-export function removeServer(t: Topology, id: string): Topology {
-  const per = { ...((t.firewall.per_server as Record<string, FwPerServer> | undefined) ?? {}) };
-  delete per[id];
-  const next = { ...t, servers: t.servers.filter((s) => s.id !== id), firewall: { ...t.firewall, ...(t.firewall.per_server ? { per_server: per } : {}) } };
-  return t.monitoring?.points?.includes(id) ? patchMonitoring(next, { points: t.monitoring.points.filter((x) => x !== id) }) : next;
-}
-/** Связи, где сервер на одном из концов: после его удаления их нужно поправить. */
+/** Связи, где сервер на одном из концов: они уходят вместе с ним. */
 export const linksOfServer = (t: Topology, id: string): string[] => t.links.filter((l) => l.from === id || l.to === id).map((l) => l.id);
 /** Следующий свободный id новой связи: link-1, link-2, ... без повторов с существующими. */
 export function nextLinkId(links: { id: string }[]): string {
@@ -856,4 +808,116 @@ export function watchStep(watch: UpdateWatch, res: { state: WatchState } | { sta
   // >=: итог мог записать уже следующую процедуру; меньший номер значит, что наша ещё не записана
   if (!running && last && (id !== null ? last.procedure_id >= id : last.procedure_id > watch.after)) return { next: 'done' };
   return { next: 'wait', watch: { ...watch, procedureId: id }, lost: false };
+}
+
+/** Равенство без оглядки на порядок ключей; порядок в списках важен. */
+export const sameJson = (a: unknown, b: unknown): boolean => {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => sameJson(x[k], y[k]));
+};
+const NOTHING: Topology = { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
+const byRole = (t: Topology): Topology => ({ ...t, servers: t.servers.map((s) => ({ ...s, roles: s.roles.toSorted() })) });
+/** Черновик отличается от другой топологии: порядок ключей и сервисов на сервере не важен (как comparable в server/src/removal.ts), в остальных списках важен. null: ничего ещё не применялось. */
+export const draftDiffers = (draft: Topology, applied: Topology | null): boolean => !sameJson(byRole(draft), byRole(applied ?? NOTHING));
+
+/** Что изменено относительно применённого, по строке на изменение: названия из манифестов, без ключей и ролей из кода. */
+export function changeSummary(applied: Topology | null, t: Topology, modules: ModuleInfo[]): string[] {
+  if (!draftDiffers(t, applied)) return [];
+  const was = applied ?? NOTHING;
+  const c = text.changes;
+  const title = roleTitles(modules);
+  const named = (s: TServer, role: string) => title(role, role === 'ingress' && s.ingress ? `ingress-${s.ingress}` : undefined);
+  const out: string[] = [];
+  // модули и домены, о которых уже сказала строка о сервисе или сервере
+  const told = new Set<string>();
+  const tell = (s: TServer, roles: string[]) => roles.forEach((r) => {
+    const m = r === 'ingress' ? modules.find((x) => x.id === `ingress-${s.ingress}`) : ownerOf(modules, r);
+    if (m) told.add(`module:${m.id}`);
+    domainKeysOf(m, r).forEach((k) => told.add(`domain:${k}`));
+    if (r === 'controller') told.add('domain:controller').add('domain:komodo');
+  });
+  for (const s of was.servers) if (!t.servers.some((x) => x.id === s.id)) { out.push(c.serverGone(s.id)); tell(s, s.roles); }
+  for (const s of t.servers) {
+    const old = was.servers.find((x) => x.id === s.id);
+    if (!old) out.push(c.serverNew(s.id));
+    const added = s.roles.filter((r) => !old?.roles.includes(r));
+    const gone = old?.roles.filter((r) => !s.roles.includes(r)) ?? [];
+    out.push(...added.map((r) => c.serviceNew(named(s, r), s.id)), ...gone.map((r) => c.serviceGone(named(old!, r), s.id)));
+    tell(s, added);
+    if (!old) continue;
+    tell(old, gone);
+    if (s.address !== old.address) out.push(c.address(s.id));
+    if (s.ingress !== old.ingress && ![...added, ...gone].includes('ingress')) { out.push(c.ingress(s.id)); tell(s, ['ingress']); tell(old, ['ingress']); }
+    out.push(...s.roles.filter((r) => old.roles.includes(r) && !sameJson(s.role_config?.[r], old.role_config?.[r])).map((r) => c.service(named(s, r), s.id)));
+    out.push(...(s.adopted ?? []).filter((a) => { const b = old.adopted?.find((x) => x.project === a.project); return b && !sameJson(a, b); }).map((a) => c.adopted(a.project, s.id)));
+  }
+  const keys = (a: object, b: object) => [...new Set([...Object.keys(a), ...Object.keys(b)])];
+  for (const id of keys(was.modules, t.modules)) {
+    const [a, b] = [was.modules[id], t.modules[id]];
+    if (sameJson(a, b) || ((!a || !b) && told.has(`module:${id}`))) continue;
+    const name = modules.find((m) => m.id === id)?.title ?? id;
+    out.push(!a ? c.moduleNew(name) : !b ? c.moduleGone(name) : c.module(name));
+  }
+  for (const k of keys(was.domains, t.domains)) {
+    if (was.domains[k] === t.domains[k] || told.has(`domain:${k}`)) continue;
+    const role = modules.flatMap((m) => m.roles.filter((r) => domainKeysOf(m, r.name).includes(k)))[0];
+    out.push(c.domain(role?.title ?? (k === 'controller' ? text.lib.controller : k === 'komodo' ? 'Komodo' : k)));
+  }
+  for (const l of was.links) if (!t.links.some((x) => x.id === l.id)) out.push(c.linkGone(l.id));
+  for (const l of t.links) {
+    const old = was.links.find((x) => x.id === l.id);
+    if (!sameJson(l, old)) out.push(old ? c.link(l.id) : c.linkNew(l.id));
+  }
+  if (!sameJson(t.firewall.admin_allow_from, was.firewall.admin_allow_from)) out.push(c.admin);
+  out.push(...t.servers.filter((s) => !sameJson(fwPerServer(t, s.id), fwPerServer(was, s.id))).map((s) => c.firewall(s.id)));
+  for (const k of ['monitoring', 'backups', 'maintenance', 'notifications'] as const) if (!sameJson(t[k], was[k])) out.push(c[k]);
+  return out.length ? out : [c.other];
+}
+
+/** Сервер и роль, в карточке которых показаны общие параметры модуля: первая размещённая по порядку манифеста на первом её сервере. У веб-сервера и мониторинга они на своих экранах. */
+export function configPlace(t: Topology, m: ModuleInfo): { server: string; role: string } | undefined {
+  if (m.roles.some((r) => r.name === 'ingress' || r.name === 'monitoring')) return undefined;
+  return m.roles.flatMap((r) => t.servers.filter((s) => s.roles.includes(r.name)).map((s) => ({ server: s.id, role: r.name })))[0];
+}
+
+/** Страница сервера и часть на ней: address, sites, firewall или service-<роль>. */
+export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
+
+const SERVERS = '/servers';
+/** Где правят поле из ответа проверки; адреса из таблицы FIELD_HOME. Незнакомое поле: «Серверы». */
+export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): string {
+  const segs = path.split(/[.[\]]+/).filter(Boolean);
+  const [section, key = ''] = segs;
+  const card = (s: TServer, role: string) => serverHref(s.id, role === 'ingress' ? 'sites' : `service-${role}`);
+  if (section === 'servers') {
+    const [, n, rest] = /^servers\[(\d+)\]\.?(.*)$/.exec(path) ?? [];
+    const s = t.servers[Number(n)];
+    if (!s) return SERVERS;
+    const role = s.roles[Number(/^roles\[(\d+)\]/.exec(rest)?.[1] ?? -1)] ?? /^role_config\.([^.[]+)/.exec(rest)?.[1];
+    return role ? card(s, role) : FIELD_HOME[`servers.*.${rest}`]?.replace(':server', encodeURIComponent(s.id)) ?? serverHref(s.id);
+  }
+  if (section === 'domains' || section === 'modules') {
+    const m = modules.find((x) => x.id === key);
+    if (section === 'modules') {
+      // свой экран: автообновление и latest, «Делать бэкапы», сертификаты и мониторинг
+      const home = segs[2] === 'auto_update' || segs[2] === 'allow_latest' ? FIELD_HOME[`modules.*.${segs[2]}`]
+        : m?.roles.some((r) => r.placement === 'has-backup') ? FIELD_HOME['backups.schedule'] : m && moduleHome(m);
+      if (home && home !== SERVICE) return home;
+    }
+    const role = section === 'modules' ? m && configPlace(t, m)?.role : ['controller', 'komodo'].includes(key) ? 'controller' : modules.flatMap((x) => x.roles).find((r) => domainKeysOf(ownerOf(modules, r.name), r.name).includes(key))?.name;
+    const s = t.servers.find((x) => role && x.roles.includes(role));
+    if (s) return card(s, role!);
+    // домен, которого не требует ни один сервис, показывают «Сайты» сервера Orbit
+    const orbit = section === 'domains' && t.servers.find((x) => x.roles.includes('controller'));
+    return orbit ? serverHref(orbit.id, 'sites') : SERVERS;
+  }
+  const fw = /^firewall\.per_server\.([^.[]+)/.exec(path)?.[1];
+  if (fw && t.servers.some((s) => s.id === fw)) return serverHref(fw, 'firewall');
+  // путь может быть короче записи (backups.retention) или длиннее (элемент списка)
+  const fits = (k: string) => k.split('.').every((p, i) => i >= segs.length || p === '*' || p === segs[i]);
+  const home = section ? Object.entries(FIELD_HOME).find(([k, v]) => v.startsWith('/') && !v.includes(':') && fits(k))?.[1] : undefined;
+  // поле без своей формы или незнакомое: экран раздела
+  return home ?? Object.entries(FIELD_HOME).find(([k, v]) => k.startsWith(`${section}.`) && v.startsWith('/') && !v.includes(':'))?.[1] ?? SERVERS;
 }

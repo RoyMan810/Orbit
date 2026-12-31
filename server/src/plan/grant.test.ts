@@ -39,7 +39,7 @@ describe('R6: поставщик без хука grant', () => {
     delete registry.get('test-panel')!.hooks!.grant;
     const r6 = validateTopology(topo(), registry).filter((i) => i.rule === 'R6');
     expect(r6).toHaveLength(1);
-    expect(r6[0].message).toContain('нет хука grant');
+    expect(r6[0].message).toContain('не может выдать нужный токен');
   });
 });
 
@@ -80,7 +80,7 @@ describe('scopes и поставщик', () => {
     const registry = fixtureRegistry();
     delete registry.get('test-panel')!.roles['test-panel'].expose;
     delete registry.get('test-panel')!.hooks!.grant;
-    expect(validateTopology(topo(), registry).find((i) => i.rule === 'R6')!.message).toContain('нет хука grant');
+    expect(validateTopology(topo(), registry).find((i) => i.rule === 'R6')!.message).toContain('не может выдать нужный токен');
     expect(() => planNoSub(registry)).toThrow('нет хука grant');
   });
   it('прерванный grant сверяется: Variable потребителя уже есть, шаг выполнен', async () => {

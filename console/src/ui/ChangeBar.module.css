@@ -1,0 +1,10 @@
+/* sticky: полоса занимает своё место в потоке и не закрывает низ содержимого */
+.bar { position: sticky; bottom: 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 57px; padding: 11px 20px; background: var(--draft-soft); border-top: 2px solid var(--draft); }
+.bar[data-kind='running'] { background: var(--action-soft); border-color: var(--action); }
+.bar[data-kind='alert'] { background: var(--warn-soft); border-color: var(--warn); }
+.bar > :last-child { flex: none; }
+.body { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.body strong { white-space: nowrap; color: var(--draft); }
+.body [role] > span { white-space: normal; }
+.cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.list { list-style: disc; padding-left: 18px; max-height: 40vh; overflow-y: auto; }

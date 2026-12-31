@@ -1,12 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import { applyLock, loadRoleSecrets, readHealth, readOrbitStacks, readUnfinished, runApply, type ApplyEvent } from '../apply/apply.ts';
 import { changing } from '../busy.ts';
-import type { ClientFactory } from '../servers.ts';
+import { deleteServer, finishRemoval, identityRefusal, interruptedRemoval, removalRefusal, removedText } from '../removal.ts';
+import { mapState, type ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
 import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import { collectVolumes, type LostSecret } from './checks.ts';
-import { KomodoError } from '../komodo/client.ts';
+import { KomodoError, type KomodoServerItem } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { RenderError } from '../render/render.ts';
@@ -34,6 +35,8 @@ export interface PlanOptions {
   secretsDir?: string;
   /** Домены, заданные при установке (см. validateTopology). */
   installed?: InstalledDomains;
+  /** Имя сервера Orbit в Komodo, заданное при установке: его нельзя убрать. */
+  controllerServer?: string;
   hook?: RunOptions;
   poll?: { intervalMs?: number; timeoutMs?: number };
 }
@@ -65,6 +68,7 @@ export async function runOptionsHook(d: { db: Db; registry: ModuleRegistry; make
 
 export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: PlanOptions = {}) {
   const runs = new Map<number, Run>();
+  const removal = { db, registry, controllerServer: opts.controllerServer };
 
   const readTopology = (id: 'applied' | 'topology') => storedTopology(db, id);
 
@@ -77,20 +81,21 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     const client = makeClient(jwt);
     try {
       let monitoring: MonitoringInfo | null | undefined = null;
+      let servers: KomodoServerItem[] = [];
       const plan = async (): Promise<Plan> => {
         const orbitStacks = readOrbitStacks(db); // читается заново: к сверке состав мог измениться
         const adoptedStacks = readAdoptedStacks(db);
         const firewall = await collectFirewall({ client, registry, topology, hookOptions: opts.hook, fresh: opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined });
         monitoring = await collectMonitoring({ db, client, registry, topology, firewall, hookOptions: opts.hook, secretsDir: opts.secretsDir });
         const roleSecrets = await collectRoleSecrets({ db, client, registry, topology, secretsDir: opts.secretsDir });
-        const servers = await client.listServers();
+        servers = await client.listServers();
         const unreachable = Object.fromEntries(servers.filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
         const komodo = await fetchKomodoState(client, orbitStackNames(topology, applied, registry, [...orbitStacks, ...adoptedStacks.map((s) => s.stack)]));
         const volumes = await collectVolumes({ topology, registry, komodo, unreachable, client });
         return buildPlan({ topology, applied, registry, unreachable, volumes, komodo, servers: servers.flatMap((x) => [x.name, x.id]), orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), unfinished: readUnfinished(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db) });
       };
       const current = await plan();
-      return { fail: undefined, topology, applied, client, plan, current, monitoring: monitoring as MonitoringInfo | null | undefined };
+      return { fail: undefined, topology, applied, client, plan, current, servers, monitoring: monitoring as MonitoringInfo | null | undefined };
     } catch (e) {
       if (e instanceof RenderError || e instanceof PlanError) {
         const secrets: LostSecret[] | undefined = e instanceof PlanError ? e.secrets : undefined;
@@ -131,7 +136,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     },
   );
 
-  app.post<{ Body: { hash: string; confirm_dangerous?: boolean } }>(
+  app.post<{ Body: { hash: string; confirm_dangerous?: boolean; remove_server?: string } }>(
     '/api/apply',
     {
       schema: {
@@ -139,7 +144,8 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
           type: 'object',
           required: ['hash'],
           additionalProperties: false,
-          properties: { hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' } },
+          // remove_server: черновик уже без этого сервера; после полного успеха плана он отключается от Komodo
+          properties: { hash: { type: 'string' }, confirm_dangerous: { type: 'boolean' }, remove_server: { type: 'string', minLength: 1 } },
         },
       },
     },
@@ -149,6 +155,13 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
       if (why) return reply.code(409).send({ error: 'busy', message: `Идёт ${why}: применение возможно после.` });
       applyLock.running = true; // выставляем до первого await: два запроса подряд не пройдут оба
       try {
+        const name = request.body.remove_server;
+        // computePlan читает черновик и applied сразу, до первого await: проверено то же, что попадёт в план
+        const refusal = name === undefined ? null : removalRefusal(removal, name);
+        if (refusal) {
+          applyLock.running = false;
+          return reply.code(409).send(refusal);
+        }
         const r = await computePlan(request.session!.jwt);
         if (r.fail) {
           applyLock.running = false;
@@ -158,7 +171,32 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
           applyLock.running = false;
           return reply.code(409).send({ error: 'plan_stale', message: 'План устарел, обновите' });
         }
-        if (r.current.steps.length === 0) {
+        let remove: { id: string | null; name: string } | undefined;
+        if (name !== undefined) {
+          const found = r.servers.find((s) => s.name === name);
+          const placed = !!r.applied?.servers.some((s) => s.id === name);
+          const stacks = await r.client.listStacks().catch(() => null);
+          if (!stacks) {
+            applyLock.running = false;
+            return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не ответил, сервер не тронут' });
+          }
+          const identity = identityRefusal(removal, { id: found?.id ?? null, name }, stacks);
+          if (identity) {
+            applyLock.running = false;
+            return reply.code(409).send(identity);
+          }
+          if (!found && !placed && !interruptedRemoval(db, name)) {
+            applyLock.running = false;
+            return reply.code(404).send({ error: 'not_found', message: 'Такого сервера нет' });
+          }
+          // шаги недоступного сервера в план не входят: «успех» значил бы, что его сервисы никто не остановил
+          if (found && mapState(found.info?.state) !== 'online' && (placed || r.current.skipped_servers?.some((s) => s === name || s === found.id))) {
+            applyLock.running = false;
+            return reply.code(409).send({ error: 'server_unreachable', message: `Сервер ${name} не в сети: остановить на нём сервисы нельзя. Повторите, когда он ответит, или забудьте сервер.` });
+          }
+          remove = { id: found?.id ?? null, name };
+        }
+        if (r.current.steps.length === 0 && !remove) {
           applyLock.running = false;
           return { procedure_id: null, nothing_to_apply: true, message: 'Нечего применять: план пуст' };
         }
@@ -173,7 +211,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         }
         checked.warnings.forEach((w) => request.log.warn({}, w));
         const author = request.session!.username;
-        const procedure = startProcedure(db, 'apply', author, { plan: r.current });
+        const procedure = startProcedure(db, 'apply', author, { plan: r.current, ...(remove ? { remove_server: remove } : {}) });
         const run: Run = { events: [], done: false, listeners: new Set() };
         runs.set(procedure, run);
         const emit = (e: ApplyEvent) => {
@@ -196,6 +234,13 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
           poll: opts.poll,
           monitoring: r.monitoring,
           secretsDir: opts.secretsDir,
+          ...(remove ? {
+            recordApplied: r.current.steps.length > 0, // повтор с пустым планом: применять нечего, осталось отключить сервер
+            removeServer: { name: remove.name, done: removedText(remove.name), run: async () => {
+              if (remove.id) await deleteServer(r.client, remove.id);
+              finishRemoval(db, registry, remove, author);
+            } },
+          } : {}),
         })
           .catch((e) => {
             finishProcedure(db, procedure, 'unknown', msg(e));

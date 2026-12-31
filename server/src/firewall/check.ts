@@ -115,7 +115,7 @@ export async function runCheck(d: CheckDeps, infos: Record<string, FirewallInfo>
   const targets = new Map<string, Omit<CheckResult, 'result'>[]>();
   for (const [id, f] of Object.entries(infos)) {
     const address = d.topology.servers.find((s) => s.id === id)?.address;
-    if (!address || !isIP(address)) skip(id, 'у сервера нет IP-адреса в топологии');
+    if (!address || !isIP(address)) skip(id, 'у сервера не задан IP-адрес');
     else if (!f.state) skip(id, 'состояние файрвола не прочитано');
     else targets.set(id, expectations(f, address, monitor?.address ?? null));
   }
@@ -130,7 +130,7 @@ export async function runCheck(d: CheckDeps, infos: Record<string, FirewallInfo>
     }
   }
   const scriptTargets = new Map<string, Omit<CheckResult, 'result'>[]>();
-  const noScript = (id: string) => (!monitor ? 'в топологии нет роли monitoring' : id === monitor.id ? 'мониторинг на этом же сервере' : null);
+  const noScript = (id: string) => (!monitor ? 'ни на одном сервере нет мониторинга' : id === monitor.id ? 'мониторинг на этом же сервере' : null);
   for (const [id, list] of rest) if (!noScript(id)) scriptTargets.set(id, list);
   const all = [...scriptTargets.values()].flat();
   let script: { lines: string[] } | { error: string } | null = null;

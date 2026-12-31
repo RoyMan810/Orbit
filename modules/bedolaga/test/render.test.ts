@@ -105,7 +105,7 @@ describe('bedolaga: требования официальной документ
     t.modules.bedolaga = { config: { ...t.modules.bedolaga.config, web_api_port: 8080 } };
     const issues = validateTopology(t, registry);
     expect(issues).toHaveLength(1);
-    expect(issues[0]).toMatchObject({ rule: 'R5', hint: expect.stringContaining('bedolaga.config.web_api_port') });
+    expect(issues[0]).toMatchObject({ rule: 'R5', hint: expect.stringContaining('в настройках модуля Bedolaga') });
   });
 
   it('кабинет без бота на том же сервере отклоняется (R4)', () => {

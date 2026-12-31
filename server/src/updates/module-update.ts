@@ -116,7 +116,7 @@ function pinsWith(pins: PinRow[], module: string, image: string, target: ImagePi
 /** План обновления: проверки, затронутые стеки и шаги из обычного плана (то, что покажет интерфейс). Бросает UpdateRefusal. */
 export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<UpdatePlan & { _pins: { before: PinRow | null; target: ImagePin | null }; _adopted: Record<string, AdoptedChange> }> {
   const t = appliedTopology(d.db);
-  if (!t) throw new UpdateRefusal('not_applied', 'Топология ещё не применена.');
+  if (!t) throw new UpdateRefusal('not_applied', 'План ещё ни разу не применяли.');
   const mod = t.modules[req.module];
   if (!mod) throw new UpdateRefusal('module_off', `Модуль ${req.module} не включён.`);
   const lock = readLock(d.registry, req.module).find((i) => i.image === req.image);
@@ -164,7 +164,7 @@ export async function planUpdate(d: UpdateDeps, req: UpdateRequest): Promise<Upd
   const left = adopted.filter((i) => !change.includes(i)).map((i) => `${i.role} на сервере ${i.server} (проект ${i.project}): ${why(i)}`);
   if (!stacks.length && !change.length && left.length) throw new UpdateRefusal('adopted', `Обновлять нечего. ${left.join('. ')}.`);
   if (!stacks.length && !change.length && placedRoles(t, d.registry).some((p) => p.moduleId === req.module && isAdopted(p.server, p.name))) throw new UpdateRefusal('adopted', `Роли модуля ${req.module} приняты, и этот образ Orbit у них не обновляет: обновите его на сервере сами.`);
-  if (!stacks.length && !change.length) throw new UpdateRefusal('no_stacks', `Образ ${req.image} не используется ни одной ролью модуля ${req.module} в применённой топологии.`);
+  if (!stacks.length && !change.length) throw new UpdateRefusal('no_stacks', `Образ ${req.image} не используется ни одной ролью модуля ${req.module} в применённых настройках.`);
   // фон: хукам обновления нужны сохранённые секреты ролей; проверка до любых изменений (копия, окно, выкатка)
   if (req.auto) {
     for (const s of stacks) {
@@ -238,7 +238,7 @@ function returnedByHand(db: Db, module: string, image: string, digest: string): 
 
 /** Версия, которую закрепит запрос stack: та же, что работает; у собранного на сервере образа опубликованный образ этой версии. */
 async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | undefined): Promise<{ tag: string; digest: string }> {
-  if (!i) throw new UpdateRefusal('no_stacks', `Принятого стека ${req.stack} с образом ${req.image} в применённой топологии нет.`);
+  if (!i) throw new UpdateRefusal('no_stacks', `Принятого стека ${req.stack} с образом ${req.image} в применённых настройках нет.`);
   if (i.refusal) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${i.refusal}.`);
   if (i.pin) throw new UpdateRefusal('already_pinned', `Версия ${i.pin.tag} уже закреплена.`);
   const v = versionToPin(d.registry, req.module, req.image, i);

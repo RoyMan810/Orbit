@@ -6,31 +6,32 @@ import { replaceAdopted, when, type DriftItem, type ServerDrift, type Topology }
 import { Link } from './nav.tsx';
 import { text } from './text.ts';
 import type { Question } from './ui/dialog.tsx';
-import { Hint, Ic, Loading, LoadError, Notice, Row, Section, Status } from './ui/ui.tsx';
+import { LongTask } from './ui/LongTask.tsx';
+import { ErrorText, Hint, Ic, Loading, LoadError, Notice, Row, Section, Status } from './ui/ui.tsx';
 import { Flow } from './Updates.tsx';
 import c from './Adopt.module.css';
 
 const t = text.drift;
 type Data = { servers: ServerDrift[] };
 
-/** Расхождения принятых установок: «Принять» меняет запись Orbit, «Вернуть» идёт через план и подтверждение. */
-export function Drift({ draft, change }: { draft: Topology; change: (next: Topology, question: Question) => Promise<void> }) {
+/** Расхождения принятых установок сервера: «Принять» меняет запись Orbit, «Вернуть» идёт через план и подтверждение. */
+export function Drift({ server, draft, change }: { server: string; draft: Topology; change: (next: Topology, question: Question) => Promise<void> }) {
   const [servers, setServers] = useState<ServerDrift[] | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [job, setJob] = useState<{ item: DriftItem; restore: boolean } | null>(null);
   const load = () => api<Data>('/api/adoption/drift').then((r) => setServers(r.servers), (e: Error) => setErr(e.message));
   useEffect(() => void load(), []);
   const post = async (path: string, body?: object) => {
     setErr(null);
-    setBusy(true);
+    setBusy(Date.now());
     try {
       setServers((await api<Data>(path, 'POST', body)).servers);
     } catch (e) {
       setErr((e as Error).message);
       void load();
     }
-    setBusy(false);
+    setBusy(null);
   };
   const accept = (s: ServerDrift, i: DriftItem) => {
     if (i.accept === 'record') return void post('/api/adoption/drift/accept', { server: s.server, project: i.project, id: i.id, at: s.at });
@@ -42,20 +43,20 @@ export function Drift({ draft, change }: { draft: Topology; change: (next: Topol
   const flow = (item: DriftItem, restore: boolean) => (item.id.startsWith('env:')
     ? <AdoptedEnv stack={item.stack!} restore={[item.id.slice(4)]} onClose={close} />
     : <Flow job={{ kind: 'pin', ...item.pin!, stack: item.stack!, restore }} onClose={close} />);
-  const blocked = busy || job !== null;
+  const blocked = busy !== null || job !== null;
+  const s = servers?.find((x) => x.server === server);
   return (
-    <Section title={t.title} hint={t.intro} actions={<Button leftSection={<Ic name="refresh" />} disabled={blocked} onClick={() => void post('/api/adoption/drift/check')}>{t.check}</Button>}>
-      {busy && <Loading>{t.checking}</Loading>}
+    <Section order={3} title={t.title} hint={t.intro} actions={<Button leftSection={<Ic name="refresh" />} disabled={blocked} onClick={() => void post('/api/adoption/drift/check')}>{t.check}</Button>}>
+      {busy !== null && <LongTask title={t.checking} startedAt={busy} stays="screen" />}
       {err && (servers ? <Notice kind="fail" title={t.actionFailed}>{err}</Notice> : <LoadError onRetry={() => { setErr(null); void load(); }}>{err}</LoadError>)}
-      {!servers && !err && !busy && <Loading />}
-      {servers?.map((s) => (
-        <div key={s.server} className={c.drift}>
+      {!servers && !err && busy === null && <Loading />}
+      {s && (
+        <div className={c.drift}>
           <div className={c.driftHead}>
-            <h3>{s.server}</h3>
             <Status kind={!s.at ? 'unknown' : s.error ? 'stale' : s.items.length ? 'warn' : 'ok'}>{!s.at ? t.never : s.error ? t.stale : s.items.length ? t.count(s.items.length) : t.none}</Status>
             {s.at && <Hint>{t.asOf(when(s.at))}</Hint>}
           </div>
-          {s.error && <Notice kind="unknown">{t.failed(when(s.error.at), s.error.message)}</Notice>}
+          {s.error && <Notice kind="unknown"><ErrorText>{t.failed(when(s.error.at), s.error.message)}</ErrorText></Notice>}
           {s.items.length > 0 && (
             <ul className={c.items}>
               {s.items.map((i) => (
@@ -75,7 +76,7 @@ export function Drift({ draft, change }: { draft: Topology; change: (next: Topol
           )}
           {s.risks.length > 0 && <Notice kind="warn" quiet title={t.risks}><ul className={c.bullets}>{s.risks.map((r) => <li key={r}>{r}</li>)}</ul></Notice>}
         </div>
-      ))}
+      )}
     </Section>
   );
 }

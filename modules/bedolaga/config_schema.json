@@ -9,32 +9,35 @@
       "title": "Токен бота Telegram",
       "writeOnly": true,
       "pattern": "^[0-9]{5,}:[A-Za-z0-9_-]{20,}$",
-      "description": "BOT_TOKEN от @BotFather (формат 123456:ABC...). Хранится как секрет Komodo, после сохранения не показывается"
+      "description": "Выдаёт @BotFather, вид 123456:ABC... Хранится как секрет Komodo, после сохранения не показывается"
     },
     "admin_ids": {
       "type": "string",
       "title": "Telegram ID администраторов",
       "pattern": "^[0-9]+(,[0-9]+)*$",
-      "description": "ADMIN_IDS: числовые Telegram ID через запятую, без пробелов. Опечатка в самом боте означает «нет администраторов», поэтому формат проверяется здесь"
+      "description": "Числа через запятую, без пробелов. С опечаткой бот считает, что администраторов нет, поэтому формат проверяется здесь"
     },
     "run_mode": {
       "enum": ["polling", "webhook"],
       "default": "polling",
-      "description": "BOT_RUN_MODE. polling работает без публичного адреса. webhook требует на домене bot сертификат публичного УЦ (Bedolaga не передаёт свой сертификат в setWebhook)"
+      "title": "Как бот получает сообщения",
+      "description": "polling работает без публичного адреса. webhook требует на домене бота сертификат публичного центра (Bedolaga не передаёт в Telegram свой сертификат)"
     },
     "web_api_port": {
       "type": "integer",
       "minimum": 1024,
       "maximum": 65535,
       "default": 8080,
-      "description": "WEB_API_PORT: порт веб-сервера бота на 127.0.0.1. На сервере контроллера 8080 занят Orbit: задайте другой (например 8088). Значение по умолчанию совпадает с expose.port.default в module.yaml"
+      "title": "Порт веб-сервера бота",
+      "description": "Открыт только на самом сервере (127.0.0.1). На сервере контроллера 8080 занят Orbit: задайте другой, например 8088"
     },
     "cabinet_port": {
       "type": "integer",
       "minimum": 1024,
       "maximum": 65535,
       "default": 3020,
-      "description": "Порт кабинета на 127.0.0.1 (3020, как CABINET_PORT в официальном compose кабинета). Значение по умолчанию совпадает с expose.port.default в module.yaml"
+      "title": "Порт кабинета",
+      "description": "Открыт только на самом сервере (127.0.0.1)"
     }
   }
 }

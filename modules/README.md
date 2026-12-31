@@ -11,7 +11,7 @@
 | remnawave | panel, node, subscription-page | [remnawave](remnawave/README.md) |
 | bedolaga | bot, cabinet | [bedolaga](bedolaga/README.md) |
 | ingress-nginx | ingress (по умолчанию, ставится установщиком на контроллер) | [ingress-nginx](ingress-nginx/README.md) |
-| ingress-caddy | ingress (смена из Топологии на любом сервере) | [ingress-caddy](ingress-caddy/README.md) |
+| ingress-caddy | ingress (выбор в «Сайтах» на странице любого сервера) | [ingress-caddy](ingress-caddy/README.md) |
 | firewall-ufw | ролей нет: шаги файрвола по серверам | [firewall-ufw](firewall-ufw/README.md) |
 | monitoring-gatus | monitoring, cascade-probe | [monitoring-gatus](monitoring-gatus/README.md) |
 | backup | backup (ставит ядро) | [backup](backup/README.md) |

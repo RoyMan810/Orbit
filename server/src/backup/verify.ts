@@ -113,7 +113,7 @@ export function backupWarnings(d: { db: Db; registry: OpsDeps['registry']; now?:
   const w: BackupWarning[] = [];
   // без ключа бэкапы не запускаются: «предупреждений нет» было бы нечестным статусом даже до включения модуля backup
   if (!hasKey(d.db)) w.push({ code: 'no_key', message: 'Ключ не создан: бэкапы не запускаются.' });
-  if (!getSetting(d.db, 'telegram.chat_id')) w.push({ code: 'no_telegram', message: 'Telegram не настроен: сообщений об инцидентах нет, внешней копии бэкапов тоже.' });
+  if (!getSetting(d.db, 'telegram.chat_id')) w.push({ code: 'no_telegram', message: 'Telegram не настроен: сообщений о сбоях нет, внешней копии бэкапов тоже.' });
   const applied = appliedTopology(d.db);
   for (const p of applied ? adoptedWithoutBackup(applied, d.registry) : []) w.push({ code: 'adopted_no_data', server: p.server.id, message: noBackupMessage(p) });
   if (!servers.length) return w;

@@ -50,6 +50,7 @@ export interface DiscoveredServer {
 const DISCOVERED = 'adoption.discovered';
 export const readDiscovered = (db: Db): Record<string, DiscoveredServer> => JSON.parse(getSetting(db, DISCOVERED) ?? '{}') as Record<string, DiscoveredServer>;
 export const writeDiscovered = (db: Db, found: Record<string, DiscoveredServer>) => setSetting(db, DISCOVERED, JSON.stringify({ ...readDiscovered(db), ...found }));
+export const dropDiscovered = (db: Db, server: string) => setSetting(db, DISCOVERED, JSON.stringify(Object.fromEntries(Object.entries(readDiscovered(db)).filter(([s]) => s !== server))));
 
 /** Соль хешей обнаружения. Постоянная: по ним видны изменения между проверками. */
 export function discoverySalt(db: Db): string {

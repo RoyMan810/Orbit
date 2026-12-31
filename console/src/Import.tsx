@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, FileInput, Radio, Select, Table, Timeline, Title } from '@mantine/core';
-import { steps } from './Adopt.tsx';
-import { api, ApiError, saveDraft, useAction } from './api.ts';
+import { api, ApiError, useAction } from './api.ts';
 import { CandidateView } from './Candidate.tsx';
 import { IssueList } from './Issues.tsx';
 import { candidateLock, certFileBlocked, choiceTargets, dropLostEdits, importBody, markMultiline, optionItems, roleValues, settingsNothing, shortDigest, when, withHint, type Choices, type ImportCandidate, type ImportSource, type ImportView, type Issue, type ModuleInfo, type SettingsDiff, type Topology } from './lib.ts';
+import { useSharedDraft } from './draft.tsx';
 import { Link, LinkButton, navigate } from './nav.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
-import { Process } from './ui/Process.tsx';
 import { Facts, Hint, Ic, Loading, LoadError, Notice, Page, Section, Stack, Status } from './ui/ui.tsx';
+import wizard from './Adopt.module.css';
 import css from './Candidate.module.css';
 
 const t = text.import;
+/** Шаги мастера: вид Timeline из темы Orbit. */
+const steps = { bulletSize: 30, lineWidth: 2, classNames: { root: wizard.steps, item: wizard.item, itemBullet: wizard.bullet, itemTitle: wizard.title, itemContent: wizard.content } } as const;
 const code = (e: Error) => (e instanceof ApiError ? e.body.error : undefined);
 const explain = (e: Error) => withHint(e.message, code(e));
 /** Предел сервера на файл YAML; JSON экспорта содержит четыре файла. */
@@ -66,7 +68,6 @@ export function Import() {
   return (
     <Page title={t.title} intro={<>{t.intro} <Link href="/backups">{t.toBackups}</Link></>}
       actions={view?.active && <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} disabled={busy} onClick={() => void finish(true)}>{t.cancel}</Button>}>
-      <Process stage="draft" note={{ draft: t.draftNote }} />
       {message && (view || !message.error
         ? <Notice kind={message.error ? 'fail' : 'ok'} title={message.error ? t.actionFailed : undefined} action={gitFailed && <LinkButton href="/settings">{text.overviewWarn.toSettings}</LinkButton>}>{message.text}</Notice>
         : <LoadError onRetry={() => act(load)}>{message.text}</LoadError>)}
@@ -133,6 +134,7 @@ interface Computed { candidate: ImportCandidate; modules: ModuleInfo[]; users: U
 
 /** Что получится из импорта: тот же CandidateView, что у отката, плюс отложенное и выбор. */
 function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) => Promise<void> }) {
+  const d = useSharedDraft();
   const [data, setData] = useState<Computed | null>(null);
   const [choices, setChoices] = useState(saved);
   const [stale, setStale] = useState(false);
@@ -167,9 +169,9 @@ function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) =>
     setNotice(null);
     setSaving(true);
     try {
-      await saveDraft(topology);
+      await d.replace(topology);
       // пока шёл ответ, пользователь мог уйти: его не уводим
-      if (location.pathname === '/import') navigate('/plan', true);
+      if (location.pathname === '/import') d.openPlan();
     } catch (e) {
       if (!(e instanceof ApiError && e.body.topology)) throw e;
       setNotice(text.rollback.partial);
@@ -218,7 +220,7 @@ function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) =>
             )}
           </div>
           {c.adopted.length > 0 && (
-            <Section order={3} title={t.adopted} actions={<Link href="/adopt">{t.toAdopt}</Link>}>
+            <Section order={3} title={t.adopted} actions={<Link href="/servers">{t.toAdopt}</Link>}>
               <ul className={css.list}>{c.adopted.map((a, i) => <li key={i}>{t.adoptedItem(a.server, a.roles.join(', '), a.project)}</li>)}</ul>
             </Section>
           )}

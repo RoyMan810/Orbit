@@ -82,7 +82,7 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   const copy = loadCopy(d, src);
   if (copy.scope !== 'service' || !FILE_PATTERN.test(copy.file)) throw new RestoreRefusal('controller_scope', 'Копия контроллера восстанавливается через мастер, а не здесь.');
   const t = appliedTopology(d.db);
-  if (!t) throw new RestoreRefusal('not_applied', 'Топология ещё не применена.');
+  if (!t) throw new RestoreRefusal('not_applied', 'План ещё ни разу не применяли.');
   if (!hasKey(d.db) || !(await readPrivateKey(d.config.secretsDir))) throw new RestoreRefusal('no_key', 'Нет приватного ключа бэкапов в секретах Orbit: восстановление невозможно.');
   const target = targetIn ?? copy.server;
   if (!target) throw new RestoreRefusal('target_required', 'Для файла, загруженного в интерфейс, нужно указать сервер.');
@@ -102,7 +102,7 @@ export async function planRestore(d: OpsDeps, src: RestoreSource, targetIn?: str
   // перенос принятой роли между серверами не поддерживается
   const adopted = placedRoles(t, d.registry).filter((p) => (p.server.id === target || p.server.id === copy.server) && p.moduleId && roles.includes(`${p.moduleId}.${p.name}`) && isAdopted(p.server, p.name));
   if (adopted.length && copy.server && copy.server !== target) throw new RestoreRefusal('adopted', `Роль ${adopted[0].name} принята на сервере "${adopted[0].server.id}": перенос принятой роли между серверами не поддерживается.`);
-  if (missing.length) throw new RestoreRefusal('roles_missing', `На сервере "${target}" не стоят роли из копии: ${missing.join(', ')}. Перенесите роли в Топологии и примените план, затем повторите.`);
+  if (missing.length) throw new RestoreRefusal('roles_missing', `На сервере "${target}" не стоят роли из копии: ${missing.join(', ')}. Добавьте сервисы на странице сервера и примените изменения, затем повторите.`);
   const built = buildOp(d, { server: target, mode: 'restore', file: copy.file, roles }, { key: 'https://x/api/backup/key/' + 'A'.repeat(43) });
   // файл уже лежит на цели, если это копия самой цели: запись backups живая (для файла из каталога передачи проверяем, что копию не удалила ротация)
   const onTarget = copy.server === target && (src.kind === 'backup' || !!d.db.prepare('SELECT 1 FROM backups WHERE server = ? AND file = ? AND deleted_at IS NULL').get(target, copy.file));

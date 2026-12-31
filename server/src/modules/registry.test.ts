@@ -302,3 +302,21 @@ describe('loadModules: секреты формы и data', () => {
     expect(errorsOf(load(withSecrets('secrets: [PAGE_PASSWORD]', '    data: {volumes: ["a b"], secrets: [PAGE_PASSWORD]}\n'), form)).length).toBeGreaterThan(0);
   });
 });
+
+describe('login и presets', () => {
+  const role = (extra: string) => base().replace('    stack:', `${extra}    stack:`).replace('      files:', '      hook_secrets: [PASS]\n      files:');
+  const load = (yaml: string) => fixture({ foo: { 'module.yaml': yaml, 't.hbs': '' } });
+  const login = (s: string) => `    login: {username_key: user, password_secret: ${s}}\n`;
+
+  it('объявленные секрет и роли принимаются', () => {
+    const m = loadModules(load(`${role(login('PASS'))}presets:\n  - {title: Набор, roles: [bar]}\n`)).get('foo')!;
+    expect(m.roles.bar.login).toEqual({ username_key: 'user', password_secret: 'PASS' });
+    expect(m.presets).toEqual([{ title: 'Набор', roles: ['bar'] }]);
+  });
+  it('login.password_secret не объявлен у роли', () => {
+    expect(errorsOf(load(role(login('NOPE'))))).toEqual(['modules/foo/module.yaml: roles.bar.login.password_secret: секрет "NOPE" не объявлен в stack.secrets или stack.hook_secrets роли']);
+  });
+  it('presets называет чужую роль', () => {
+    expect(errorsOf(load(`${role('')}presets:\n  - {title: Набор, roles: [bar, ghost]}\n`))).toEqual(['modules/foo/module.yaml: presets[0].roles: роль "ghost" не объявлена в модуле "foo"']);
+  });
+});

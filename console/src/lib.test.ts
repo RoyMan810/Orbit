@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { domainKeys, roleTitles, withName, adoptRoles, manageRefusal, removeRole, restoreAdopted, roleTaken, setLevel, type ModuleInfo, assignableRoles, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, removeServer, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { changeSummary, draftDiffers, fieldHref, roleTitles, adoptRoles, manageRefusal, roleTaken, setLevel, type ModuleInfo, parseLines, setDomain, fmtDuration, incidentDuration, normalizeWindow, removeLink, patchLink, patchMonitoring, patchBackups, patchMaintenance, setDeadman, r8Issues, checkVerdict, fmtPort, nextLinkId, linksOfServer, effectivePoints, telegramFormError, setFwPerServer, setSshAllow, sshChoice, toggleForeign, applyOptions, dropSecretErrors, groupSteps, hideMarkers, restoreMarkers, secretUiSchema, issuesAt, parseDiff, setRole, fmtBytes, missingTables, shortDigest, pct, needsDecision, countUpdates, updateResultKey, dockerPortRows, toggleClose, type FirewallState, type UpdateImage, type UpdateModule, type Issue, type Topology, markMultiline, revisionDiff, withSecrets, certFileBlocked, exportProblem, importBody, optionItems, roleChoices, withHint, type ExportView, candidateLock, choiceTargets, pollDelay, extraWarnings, reloadOnError, roleValues, settingsNothing, type SettingsDiff, rotateFailure, rotateSuccess, labelled, orbitReleaseView, needsUnsignedOk, canPlanController, updateOutcome, isImageFile, sourceRef, watchStep, type OrbitState } from './lib.ts';
+import { removeService, restoreAdopted } from './services.ts';
 import { text } from './text.ts';
 
 const issue = (path: string): Issue => ({ rule: 'R1', severity: 'error', path, message: 'm', hint: 'h' });
@@ -15,11 +16,6 @@ describe('домены и списки топологии', () => {
     const t = { domains: { panel: 'a.b', cabinet: 'c.d' } } as unknown as Topology;
     expect(setDomain(t, 'panel', ' ').domains).toEqual({ cabinet: 'c.d' });
     expect(setDomain(t, 'panel', 'x.y').domains).toEqual({ panel: 'x.y', cabinet: 'c.d' });
-  });
-  it('домен Komodo виден, только если задан: новой установке хватает домена Orbit', () => {
-    const t = (domains: Record<string, string>) => ({ servers: [{ id: 'ctl', roles: ['controller'] }], domains }) as unknown as Topology;
-    expect(domainKeys(t({}), [])).toEqual(['controller']);
-    expect(domainKeys(t({ controller: 'o.example.com', komodo: 'k.example.com' }), [])).toEqual(['controller', 'komodo']);
   });
   it('parseLines отбрасывает пустые строки и пробелы', () => expect(parseLines(' 1.1.1.1 \n\n2.2.2.2\n')).toEqual(['1.1.1.1', '2.2.2.2']));
 });
@@ -108,19 +104,10 @@ describe('firewall helpers', () => {
     const n = setFwPerServer(t, 'x', { delete_foreign: ['r'] });
     expect(n.firewall.per_server).toEqual({ x: { manage: true, delete_foreign: ['r'] } });
   });
-  it('removeServer убирает сервер и его per_server, соседей не трогает', () => {
-    const t = { version: 1, servers: [{ id: 'x', roles: [] }, { id: 'y', roles: [] }], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [], per_server: { x: { manage: true }, y: { manage: false } } } } as unknown as Topology;
-    const n = removeServer(t, 'x');
-    expect(n.servers.map((s) => s.id)).toEqual(['y']);
-    expect(n.firewall.per_server).toEqual({ y: { manage: false } });
-    expect(removeServer({ ...t, firewall: { admin_allow_from: [] } } as Topology, 'x').firewall).toEqual({ admin_allow_from: [] });
-  });
-  it('removeServer убирает сервер из monitoring.points, связи остаются; linksOfServer их находит', () => {
-    const t = { version: 1, servers: [{ id: 'x', roles: [] }, { id: 'y', roles: [] }], modules: {}, domains: {}, links: [{ id: 'link-1', from: 'x', to: 'y' }], firewall: { admin_allow_from: [] }, monitoring: { points: ['x', 'y'], interval_seconds: 30 } } as unknown as Topology;
-    const n = removeServer(t, 'x');
-    expect(n.monitoring).toEqual({ points: ['y'], interval_seconds: 30 });
-    expect(n.links).toHaveLength(1);
+  it('linksOfServer находит связи с любого конца', () => {
+    const t = { version: 1, servers: [], modules: {}, domains: {}, links: [{ id: 'link-1', from: 'x', to: 'y' }], firewall: { admin_allow_from: [] } } as unknown as Topology;
     expect(linksOfServer(t, 'x')).toEqual(['link-1']);
+    expect(linksOfServer(t, 'y')).toEqual(['link-1']);
     expect(linksOfServer(t, 'z')).toEqual([]);
   });
   it('nextLinkId: следующий свободный номер, а не длина списка', () => {
@@ -262,12 +249,6 @@ it('roleTitles: название из манифеста; одноимённые
   const m = (id: string, name: string, title: string): ModuleInfo => ({ id, title: id, version: '1', config_schema: null, roles: [{ name, title, optional: false }] });
   const title = roleTitles([m('ingress-a', 'ingress', 'Сервер A'), m('ingress-b', 'ingress', 'Сервер B'), m('p', 'panel', 'Панель')]);
   expect([title('panel'), title('ingress'), title('ingress', 'ingress-b'), title('нет')]).toEqual(['Панель', 'ingress', 'Сервер B', 'нет']);
-  expect([withName('Панель', 'panel'), withName('node', 'node')]).toEqual(['Панель (panel)', 'node']);
-});
-
-it('assignableRoles: без повторов и без ролей, которые ядро ставит само', () => {
-  const m = (...roles: [string, string?][]) => ({ id: 'm', title: 'm', version: '1', config_schema: null, roles: roles.map(([name, placement]) => ({ name, title: name, optional: false, placement })) });
-  expect(assignableRoles([m(['monitoring'], ['cascade-probe', 'link-from']), m(['ingress']), m(['ingress']), m(['backup', 'has-backup'])])).toEqual(['controller', 'monitoring', 'ingress']);
 });
 
 describe('принятие установок', () => {
@@ -296,14 +277,12 @@ describe('принятие установок', () => {
     let t = adoptRoles(empty, modules, 'main', entry('remnawave', 'panel'), {});
     t = adoptRoles(t, modules, 'main', { static: { role: 'cabinet', root: '/srv/cabinet' } }, {});
     t = adoptRoles(t, modules, 'n', entry('remnanode', 'node'), {});
-    const one = removeRole(t, modules, 'main', 'panel');
+    const one = removeService(t, modules, 'main', 'panel');
     expect(one.servers[0]).toEqual({ id: 'main', roles: ['cabinet'], ingress: 'external', adopted: [], adopted_static: [{ role: 'cabinet', root: '/srv/cabinet' }] });
     expect(Object.keys(one.modules).sort()).toEqual(['bk', 'bot', 'rw']);
-    const none = removeRole(one, modules, 'main', 'cabinet');
+    const none = removeService(one, modules, 'main', 'cabinet');
     expect(none.servers[0].ingress).toBeUndefined();
     expect(none.modules.bot).toBeUndefined();
-    // роль, развёрнутая Orbit: параметры модуля остаются, как раньше
-    expect(removeRole({ ...empty, servers: [{ id: 'a', roles: ['bot'] }], modules: { bot: {} } }, modules, 'a', 'bot').modules).toEqual({ bot: {} });
   });
   it('роль, занятая Orbit или другим проектом, для принятия недоступна', () => {
     const s = { id: 'n', roles: ['node', 'bot'], adopted: [entry('bot1', 'bot').entry] };
@@ -312,20 +291,21 @@ describe('принятие установок', () => {
     expect(roleTaken(s, 'bot1', ['bot'])).toBeUndefined();
     expect(roleTaken(undefined, 'x', ['node'])).toBeUndefined();
   });
-  it('снятие убирает домен роли, но не заполненные параметры модуля; отмена снятия возвращает всё', () => {
+  it('снятие убирает домен роли и модуль; отмена снятия возвращает всё', () => {
     const t = adoptRoles(empty, modules, 'main', { entry: { ...entry('tg', 'bot').entry, level: 'manage' } }, { bot: ['b.example.com'] });
     t.servers[0].role_config = { bot: { a: 1 } };
-    const off = removeRole(t, modules, 'main', 'bot');
+    const off = removeService(t, modules, 'main', 'bot');
     expect(off).toMatchObject({ domains: {}, servers: [{ roles: [] }] });
     expect(off.modules.bot).toBeUndefined();
     expect(restoreAdopted(off, t, modules, 'main', t.servers[0].adopted![0])).toEqual(t);
-    expect(removeRole({ ...t, modules: { bot: { config: { x: 1 } } } }, modules, 'main', 'bot').modules).toEqual({ bot: { config: { x: 1 } } });
+    // показать параметры модуля без сервисов негде, а его обязательные поля не дали бы сохранить черновик
+    expect(removeService({ ...t, modules: { bot: { config: { x: 1 } } } }, modules, 'main', 'bot').modules).toEqual({});
   });
   it('уровень меняется у одного проекта; частично распознанный и проект с несколькими ролями на «Управление» не переводятся', () => {
     const t = adoptRoles(adoptRoles(empty, modules, 'main', entry('a', 'panel'), {}), modules, 'main', entry('b', 'bot'), {});
     expect(setLevel(t, 'main', 'b', 'manage').servers[0].adopted!.map((a) => a.level)).toEqual(['observe', 'manage']);
     const ok = entry('a', 'panel').entry;
-    expect(manageRefusal(ok, undefined)).toContain('выполните обнаружение');
+    expect(manageRefusal(ok, undefined)).toContain('Принять существующую установку');
     expect(manageRefusal(ok, { name: 'a', status: 'recognized', notes: [] })).toBeNull();
     expect(manageRefusal(ok, { name: 'a', status: 'partial', notes: ['нет БД'] })).toContain('нет БД');
     expect(manageRefusal(entry('a', 'panel', 'node').entry, undefined)).toContain('несколько ролей');
@@ -593,4 +573,108 @@ describe('выбор источника SSH', () => {
     expect(any.firewall.per_server).toEqual({ x: { ssh: { port: 2200, allow_from: ['0.0.0.0/0'] } } });
     expect(sshChoice(setSshAllow(base, 'x', []), 'x').mode).toBe('list');
   });
+});
+
+describe('changeSummary', () => {
+  const role = (name: string, title: string, domain_key?: string) => ({ name, title, optional: false, ...(domain_key ? { expose: { domain_key } } : {}) });
+  const module = (id: string, title: string, roles: ModuleInfo['roles']): ModuleInfo => ({ id, title, version: '1', roles, config_schema: null });
+  const modules = [
+    module('ingress-nginx', 'nginx', [role('ingress', 'Веб-сервер nginx')]),
+    module('ingress-caddy', 'Caddy', [role('ingress', 'Веб-сервер Caddy')]),
+    module('remnawave', 'Remnawave', [role('panel', 'Панель Remnawave', 'panel'), role('node', 'Нода Remnawave')]),
+  ];
+  const topo = (servers: Topology['servers'], p: Partial<Topology> = {}): Topology => ({ version: 1, servers, modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] }, ...p });
+  const applied = topo([{ id: 'node-main', roles: ['controller'] }, { id: 'node-de', roles: ['node'] }], { modules: { remnawave: {} } });
+  const diff = (t: Topology) => changeSummary(applied, t, modules);
+
+  it('порядок сервисов отличием не считается, лишний и недостающий считаются', () => {
+    const [a, b, less] = [['panel', 'node', 'ingress'], ['ingress', 'panel', 'node'], ['panel', 'node']].map((roles) => topo([{ id: 'main', roles }]));
+    expect(draftDiffers(a, b)).toBe(false);
+    expect(changeSummary(a, b, modules)).toEqual([]);
+    expect(draftDiffers(less, a)).toBe(true);
+    expect(a.servers[0].roles).toEqual(['panel', 'node', 'ingress']);
+    // остальные списки, как и прежде, с порядком
+    expect(draftDiffers({ ...a, firewall: { admin_allow_from: ['1.1.1.1', '2.2.2.2'] } }, { ...a, firewall: { admin_allow_from: ['2.2.2.2', '1.1.1.1'] } })).toBe(true);
+  });
+  it('без отличий пусто, порядок ключей не важен', () => {
+    expect(diff(structuredClone(applied))).toEqual([]);
+    expect(diff(Object.fromEntries(Object.entries(applied).reverse()) as Topology)).toEqual([]);
+  });
+  it('сервис с доменом: одна строка, домен отдельно не назван', () => {
+    const t = { ...applied, servers: [{ id: 'node-main', roles: ['controller', 'panel'] }, applied.servers[1]], domains: { panel: 'p.example.com' } };
+    expect(diff(t)).toEqual(['Добавлен сервис: Панель Remnawave (node-main)']);
+  });
+  it('убранный сервер: его сервисы и их модули отдельно не названы', () => {
+    expect(diff({ ...applied, servers: [applied.servers[0]], modules: {} })).toEqual(['Убран сервер: node-de']);
+  });
+  it('ничего не применялось: всё новое', () => {
+    expect(changeSummary(null, applied, modules)).toEqual(['Добавлен сервер: node-main', 'Добавлен сервис: Контроллер Orbit (node-main)', 'Добавлен сервер: node-de', 'Добавлен сервис: Нода Remnawave (node-de)']);
+    expect(changeSummary(null, topo([]), modules)).toEqual([]);
+  });
+  it('правки полей названы без ключей из кода; любое отличие даёт хотя бы одну строку', () => {
+    const [main, de] = applied.servers;
+    expect(diff({ ...applied, servers: [{ ...main, address: '203.0.113.1' }, { ...de, role_config: { node: { port: 1 } } }] })).toEqual(['Изменён адрес сервера: node-main', 'Изменён сервис: Нода Remnawave (node-de)']);
+    expect(diff({ ...applied, domains: { panel: 'x.example.com', controller: 'o.example.com' } })).toEqual(['Изменён домен: Панель Remnawave', 'Изменён домен: Контроллер Orbit']);
+    expect(diff({ ...applied, modules: { remnawave: { auto_update: true } }, firewall: { admin_allow_from: ['198.51.100.7'], per_server: { 'node-de': { manage: true } } } }))
+      .toEqual(['Изменены общие параметры: Remnawave', 'Изменены адреса администратора', 'Изменён файрвол: node-de']);
+    expect(diff({ ...applied, servers: [de, main] })).toEqual(['Другие изменения']);
+    expect(diff({ ...applied, backups: { telegram: true }, monitoring: { interval_seconds: 60 }, maintenance: { update_window_minutes: 5 }, notifications: { deadman_url: 'https://x' } })).toHaveLength(4);
+  });
+  it('каскады: убран, изменён, добавлен', () => {
+    const l = (id: string, bridge_port = 1) => ({ id, kind: 'cascade' as const, from: 'a', to: 'b', outbound: 'vless' as const, bridge_port, expected_exit_ip: '' });
+    expect(changeSummary(topo([], { links: [l('one'), l('two')] }), topo([], { links: [l('two', 2), l('three')] }), [])).toEqual(['Убран каскад: one', 'Изменён каскад: two', 'Добавлен каскад: three']);
+  });
+});
+
+describe('draftDiffers', () => {
+  const a: Topology = { version: 1, servers: [{ id: 'm', roles: ['x', 'y'] }], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
+  it('порядок ключей и сервисов не важен, порядок в других списках важен', () => {
+    expect(draftDiffers(Object.fromEntries(Object.entries(a).reverse()) as Topology, a)).toBe(false);
+    expect(draftDiffers({ ...a, servers: [{ id: 'm', roles: ['y', 'x'] }] }, a)).toBe(false);
+    expect(draftDiffers({ ...a, servers: [{ id: 'm', roles: ['y'] }] }, a)).toBe(true);
+    const two = [{ id: 'm', roles: ['x', 'y'] }, { id: 'n', roles: [] }];
+    expect(draftDiffers({ ...a, servers: two }, { ...a, servers: two.toReversed() })).toBe(true);
+  });
+  it('ничего не применялось: пустой черновик не изменение', () => {
+    expect(draftDiffers(a, null)).toBe(true);
+    expect(draftDiffers({ ...a, servers: [] }, null)).toBe(false);
+  });
+});
+
+describe('fieldHref: поле ошибки плана ведёт на экран, где его правят', () => {
+  const role = (name: string, p: object = {}) => ({ name, title: name, optional: false, ...p });
+  const mods: ModuleInfo[] = [{ id: 'ingress-nginx', title: 'nginx', version: '1', config_schema: null, roles: [role('ingress')] },
+    { id: 'm', title: 'M', version: '1', config_schema: null, roles: [role('web', { expose: { domain_key: 'panel' } }), role('agent')] }];
+  const t = { version: 1, servers: [{ id: 'main', roles: ['controller', 'ingress'], ingress: 'nginx' }, { id: 'n 1', roles: ['ingress', 'agent', 'web'], ingress: 'nginx' }], modules: { m: {} }, domains: {}, links: [], firewall: { admin_allow_from: [] } } as Topology;
+  const at = (p: string) => fieldHref(p, t, mods);
+  it('поля сервера: его страница и карточка', () => {
+    expect(['servers[1].address', 'servers[1].ingress', 'servers[1].roles[0]', 'servers[1].roles[2]', 'servers[1].role_config.agent.port', 'servers[1].roles', 'servers[1]'].map(at))
+      .toEqual(['/servers/n%201#address', '/servers/n%201#sites', '/servers/n%201#sites', '/servers/n%201#service-web', '/servers/n%201#service-agent', '/servers/n%201', '/servers/n%201']);
+  });
+  it('домен и общие параметры: карточка сервиса, который их показывает', () => {
+    expect(['domains.panel', 'domains.controller', 'domains.komodo', 'modules.m.config.token'].map(at)).toEqual(['/servers/n%201#service-web', '/servers/main#service-controller', '/servers/main#service-controller', '/servers/n%201#service-web']);
+  });
+  it('параметры модулей со своим экраном: сертификаты, мониторинг, копии, обновления', () => {
+    const own: ModuleInfo[] = [...mods, { id: 'b', title: 'b', version: '1', config_schema: null, roles: [role('backup', { placement: 'has-backup' })] },
+      { id: 'w', title: 'w', version: '1', config_schema: null, roles: [role('monitoring')] }];
+    expect(['modules.ingress-nginx.config.x', 'modules.ingress-nginx', 'modules.w.config.port', 'modules.b', 'modules.m.auto_update', 'modules.ingress-nginx.allow_latest', 'firewall.admin_allow_from[0]'].map((p) => fieldHref(p, t, own)))
+      .toEqual(['/settings#certificates', '/settings#certificates', '/settings#ports', '/backups', '/updates', '/updates', '/settings#access']);
+  });
+  it('имя каскада, имя сервера, поле без формы и неизвестное поле раздела: экран раздела', () => {
+    expect(['links[0].id', 'links[1].kind', 'backups.foo', 'servers[1].id'].map(at)).toEqual(['/cascades', '/cascades', '/backups', '/servers/n%201']);
+  });
+  it('домен без сервиса: «Сайты» сервера Orbit; незнакомое поле: «Серверы», а не убранные экраны', () => {
+    expect(['domains.lost', 'modules.zz', 'servers[7].address', ''].map(at)).toEqual(['/servers/main#sites', '/servers', '/servers', '/servers']);
+    expect(fieldHref('domains.lost', { ...t, servers: [] }, mods)).toBe('/servers');
+  });
+  it('файрвол на странице сервера, у остальных разделов свои экраны', () => {
+    expect(['firewall.per_server.main.ssh.allow_from[0]', 'links[0].from', 'backups.schedule', 'maintenance'].map(at)).toEqual(['/servers/main#firewall', '/cascades', '/backups', '/updates']);
+    expect(['monitoring.points[0]', 'notifications.deadman_url'].map(at)).toEqual(['/settings#monitoring', '/settings#deadman']);
+  });
+});
+
+it('issuesAt: одно замечание поля от нескольких серверов показано один раз', () => {
+  const i = (path: string, message: string, hint: string): Issue => ({ rule: 'R6', severity: 'error', path, message, hint });
+  const list = [i('servers[0].address', 'Нужен IP-адрес сервера.', 'для a'), i('servers[0].address', 'Нужен IP-адрес сервера.', 'для b'), i('servers[0].address', 'Другое', '')];
+  expect(issuesAt(list, 'servers[0].address').map((x) => x.hint)).toEqual(['для a', '']);
 });

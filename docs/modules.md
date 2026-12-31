@@ -39,6 +39,7 @@ demo-page/
 | `title` | Название для сообщений («Remnawave»). Необязательно |
 | `version` | Версия модуля, SemVer (обязательно). Это версия модуля, а не топологии |
 | `roles` | Роли модуля. Без ролей нужен `provides` |
+| `presets` | Готовые наборы для мастера нового сервера: `[{title, roles}]`, роли этого же модуля |
 | `requires`, `provides` | Возможности: `capability` (например `remnawave.api`), у `requires` ещё `min`, `secret`, `scopes` |
 | `config_schema` | Файл JSON Schema параметров модуля |
 | `detect` | Признаки для принятия существующей установки. Нужно только для принятия |
@@ -75,6 +76,7 @@ demo-page/
 | `avoid_monitoring_point` | Сервер с этой ролью не стоит делать точкой наблюдения (предупреждение R8) |
 | `link_options` | Хук `options` отдаёт `service_user` для экрана «Каскады» |
 | `checks` | Шаблон проверок Gatus для роли |
+| `login` | Как войти в сайт роли: `{username_key, password_secret}` — ключ параметра модуля с именем и имя пароля из `stack.secrets` или `hook_secrets` |
 | `checks_secrets`, `update_secrets` | Секреты, которые фоновым хукам `checks`, `wire`, `health`, `upgrade_*` выдаёт файл роли (подмножество `stack.secrets` и `hook_secrets`) |
 | `tokens` | Названия токенов для экрана «Секреты» (раздел 8) |
 

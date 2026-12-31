@@ -3,12 +3,12 @@ import type CoreForm from '@rjsf/core';
 import { Form, Templates } from '@rjsf/mantine';
 import { Button } from '@mantine/core';
 import validator from './validator.ts';
-import { englishStringTranslator, TranslatableString, type BaseInputTemplateProps, type FieldErrorProps, type IconButtonProps, type RJSFSchema } from '@rjsf/utils';
+import { englishStringTranslator, TranslatableString, type BaseInputTemplateProps, type FieldErrorProps, type IconButtonProps, type ObjectFieldTemplateProps, type RJSFSchema } from '@rjsf/utils';
 import { api } from './api.ts';
 import { applyOptions, dropSecretErrors, hideMarkers, restoreMarkers, ruFormError, secretUiSchema } from './lib.ts';
 import { text } from './text.ts';
 import type { IconName } from './ui/icons.ts';
-import { Ic, IconButton, Notice } from './ui/ui.tsx';
+import { Hint, Ic, IconButton, Notice } from './ui/ui.tsx';
 import c from './SchemaForm.module.css';
 
 const t = text.form;
@@ -28,7 +28,31 @@ function FieldErrors({ errors, schema }: FieldErrorProps) {
   const container = schema.type === 'object' || (schema.type === 'array' && !(schema.uniqueItems && items?.enum));
   return errors?.length && container ? <ul role="alert" className={c.errors}>{errors.map((e, i) => <li key={i}>{e}</li>)}</ul> : null;
 }
+/** Поля схемы в колонках; всё, кроме обязательного без значения по умолчанию, под «Редкие параметры». */
+function Fields(p: ObjectFieldTemplateProps) {
+  const primary = (p.registry.formContext as { primary?: string[] }).primary;
+  const [open, setOpen] = useState(true);
+  const id = useId();
+  if (!primary || p.fieldPathId.path.length) return <ThemeObject {...p} />;
+  const shown = p.properties.filter((x) => !x.hidden);
+  const rare = shown.filter((x) => !primary.includes(x.name));
+  // в скрытом блоке ошибка не была бы видна
+  const wrong = rare.some((x) => Object.keys((p.errorSchema as Record<string, object> | undefined)?.[x.name] ?? {}).length > 0);
+  if (wrong && !open) setOpen(true); // и после исправления блок не закроется под руками
+  const grid = (list: typeof shown) => <div className={c.grid}>{list.map((x) => <div key={x.name}>{x.content}</div>)}</div>;
+  return (
+    <>
+      {rare.length < shown.length && grid(shown.filter((x) => primary.includes(x.name)))}
+      {rare.length > 0 && <>
+        <Button type="button" variant="subtle" className={c.toggle} leftSection={<Ic name={open ? 'up' : 'down'} />} disabled={wrong} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>{text.server.rare}</Button>{wrong && <Hint>{text.server.rareLocked}</Hint>}
+        <div id={id} className={c.rare} data-open={open || undefined} inert={!open}><div>{grid(rare)}</div></div>
+      </>}
+    </>
+  );
+}
+const ThemeObject = Templates.ObjectFieldTemplate!;
 const templates = {
+  ObjectFieldTemplate: Fields,
   BaseInputTemplate: BaseInput, FieldErrorTemplate: FieldErrors,
   ButtonTemplates: { AddButton, RemoveButton: icon('remove', t.remove), MoveUpButton: icon('up', t.up), MoveDownButton: icon('down', t.down), CopyButton: icon('copy', t.copy), ClearButton: icon('remove', t.clear) },
 };
@@ -46,8 +70,8 @@ const translate = (s: TranslatableString, params?: string[]) => {
  * Форма параметров по JSON Schema (RJSF). Перед показом запрашивает хук options и подставляет значения как enum/oneOf.
  * Ошибка хука показывается текстом, форма остаётся доступной.
  */
-export function SchemaForm(props: { schema: Record<string, unknown>; module: string; role?: string; server?: string; value: Record<string, unknown> | undefined; onChange: (v: Record<string, unknown>) => void }) {
-  const { schema, module, role = '', server = '' } = props;
+export function SchemaForm(props: { /** Поля, видимые сразу; остальные под «Редкие параметры». Не задано: обычный вид в один столбец */ primary?: string[]; schema: Record<string, unknown>; module: string; role?: string; server?: string; value: Record<string, unknown> | undefined; onChange: (v: Record<string, unknown>) => void }) {
+  const { schema, module, role = '', server = '', primary } = props;
   const id = useId(); // форм на экране несколько: без своего id подписи ведут в поля первой
   const [options, setOptions] = useState<Record<string, unknown>>({});
   const [optError, setOptError] = useState<string | null>(null);
@@ -74,17 +98,18 @@ export function SchemaForm(props: { schema: Record<string, unknown>; module: str
   useEffect(() => { form.current?.validateForm(); }, [effective]);
   // секреты (writeOnly): в форме без маркеров, при изменении маркеры возвращаются, если поле осталось пустым
   const uiSchema = useMemo(
-    () => ({ ...secretUiSchema(schema, props.value, { set: text.modules.secretSet, hidden: text.modules.secretHidden }), 'ui:submitButtonOptions': { norender: true } }),
+    () => ({ ...secretUiSchema(schema, props.value, { set: text.form.secretSet, hidden: text.form.secretHidden }), 'ui:submitButtonOptions': { norender: true } }),
     [schema, props.value],
   );
   return (
-    <div className={c.form} onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch} onChangeCapture={touch}>
-      {optError && <Notice kind="warn" title={text.modules.optionsFailed}>{optError}</Notice>}
+    <div className={c.form} data-wide={!!primary || undefined} onPointerDownCapture={touch} onKeyDownCapture={touch} onInputCapture={touch} onChangeCapture={touch}>
+      {optError && <Notice kind="warn" title={text.form.optionsFailed}>{optError}</Notice>}
       <Form
         ref={form}
         onError={() => {}} // ошибки уже у полей, без обработчика RJSF пишет их в консоль браузера
         idPrefix={id}
         schema={effective}
+        formContext={{ primary }}
         validator={validator}
         formData={(hideMarkers(props.value ?? {}) as Record<string, unknown>)}
         onChange={(e) => touched.current && props.onChange(restoreMarkers(e.formData ?? {}, props.value) as Record<string, unknown>)}

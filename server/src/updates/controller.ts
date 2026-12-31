@@ -567,12 +567,12 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
   if (!d.config.controller) throw new ControllerRefusal('no_controller', 'Orbit не знает имя сервера контроллера (ORBIT_CONTROLLER_SERVER).');
   const t = appliedTopology(d.db);
   const ctl = t?.servers.find((s) => s.roles.includes('controller'));
-  if (!t || !ctl) throw new ControllerRefusal('not_applied', 'Топология ещё не применена: копия контроллера перед обновлением невозможна.');
+  if (!t || !ctl) throw new ControllerRefusal('not_applied', 'План ещё ни разу не применяли: копия контроллера перед обновлением невозможна.');
   if (!req.komodo_tag && !req.orbit_image && !req.orbit_release) throw new ControllerRefusal('nothing', 'Не выбрано, что обновлять.');
   if (req.orbit_image && req.orbit_release) throw new ControllerRefusal('nothing', 'Выберите что-то одно: релиз или загруженный образ Orbit.');
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Обновление контроллера уже идёт.');
   // без роли или ключа копия точно не сделается: отказ до скачивания образа и подтверждения, а не после
-  if (!backupServers(d).includes(ctl.id)) throw new ControllerRefusal('no_backup_role', 'Перед обновлением нужна копия контроллера, а бэкапы не настроены. Включите модуль «Бэкапы» на экране «Модули», примените план и повторите обновление.');
+  if (!backupServers(d).includes(ctl.id)) throw new ControllerRefusal('no_backup_role', 'Перед обновлением нужна копия контроллера, а бэкапы не настроены. Включите «Делать бэкапы» на экране «Бэкапы», примените план и повторите обновление.');
   if (!hasKey(d.db)) throw new ControllerRefusal('no_backup_key', 'Перед обновлением нужна копия контроллера, а ключа шифрования бэкапов нет. Создайте его на экране «Настройки» и повторите обновление.');
   const steps: ControllerPlan['steps'] = [{ id: 'backup', summary: `Копия контроллера (pre_update) сервера ${ctl.id}; без успешной копии обновление не начинается`, dangerous: false }];
   let komodo: ControllerPlan['komodo'] = null;
@@ -827,7 +827,7 @@ export async function updateServers(d: ControllerDeps, author: string): Promise<
   if (serversRunning) throw new ControllerRefusal('busy', 'Обновление серверов уже идёт.');
   refuseChanging(d.db);
   const t = appliedTopology(d.db);
-  if (!t) throw new ControllerRefusal('not_applied', 'Топология ещё не применена.');
+  if (!t) throw new ControllerRefusal('not_applied', 'План ещё ни разу не применяли.');
   serversRunning = true; // до первого await: два запроса подряд не пройдут оба
   const target = stripV((await d.client.getVersion().catch((e: unknown) => { serversRunning = false; throw new ControllerRefusal('komodo_unavailable', `Komodo не ответил: ${msg(e)}`); })).version);
   const names = t.servers.filter((s) => !s.roles.includes('controller')).map((s) => s.id);

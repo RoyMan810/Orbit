@@ -11,6 +11,7 @@ import { fakeKomodo } from '../../test/fake-komodo.ts';
 import { singleServer } from '../../test/topology-fixtures.ts';
 import type { Topology } from '../topology/types.ts';
 import { komodoStub, loginCookie } from '../../test/auth.ts';
+import { textProblems } from '../../test/message-check.ts';
 
 // копия фикстур: у панели есть том данных и images.lock, подписке нужна панель не ниже min
 const modules = mkdtempSync(join(tmpdir(), 'orbit-checks-'));
@@ -21,7 +22,13 @@ patch('test-panel/module.yaml', 'restart_dangerous: true', 'restart_dangerous: t
 appendFileSync(join(modules, 'test-panel/module.yaml'), '\nimages: images.lock\n');
 writeFileSync(join(modules, 'test-panel/images.lock'), 'images:\n  - {image: example/panel, tag: "2.1.0", digest: "sha256:aa", role: test-panel}\n');
 patch('test-sub/module.yaml', '{capability: test.api}', '{capability: test.api, min: 2.0.0}');
-afterAll(() => rmSync(modules, { recursive: true, force: true }));
+// все отказы и предупреждения тестов файла: в конце проверяются требования к текстам
+const seen: { message: string }[] = [];
+afterAll(() => {
+  expect(seen.length).toBeGreaterThan(5);
+  expect(textProblems(seen, [loadModules(modules), loadModules(resolve(import.meta.dirname, '../../../modules'))])).toEqual([]);
+  rmSync(modules, { recursive: true, force: true });
+});
 
 const config = { ...loadConfig({ KOMODO_URL: 'https://komodo.test', KOMODO_PUBLIC_URL: 'https://pub.test/' }), dataDir: ':memory:', consoleDir: process.cwd(), modulesDir: modules };
 
@@ -34,7 +41,10 @@ const send = (method: 'GET' | 'POST' | 'PUT', url: string, payload?: object) => 
 const draft = async (t: Topology) => { const r = await send('PUT', '/api/draft', t); expect(r.statusCode, r.body).toBe(200); };
 const plan = async () => {
   const r = await send('GET', '/api/plan');
-  return { code: r.statusCode, ...(r.json() as { message?: string; secrets?: { name: string }[]; warnings?: string[]; hash: string; steps: { id: string; kind: string; dangerous: boolean; summary: string }[] }) };
+  const body = r.json() as { message?: string; secrets?: { name: string }[]; warnings?: string[]; hash: string; steps: { id: string; kind: string; dangerous: boolean; summary: string }[] };
+  // из предупреждений берём только те, что пишет checks.ts
+  seen.push(...[...(body.message ? [body.message] : []), ...(body.warnings ?? []).filter((w) => w.includes('сравнима'))].map((message) => ({ message })));
+  return { code: r.statusCode, ...body };
 };
 const apply = async () => {
   const res = await send('POST', '/api/apply', { hash: (await plan()).hash, confirm_dangerous: true });
@@ -75,7 +85,7 @@ describe('Variable, которой нет', () => {
     k.variables.delete('TEST_SECRET_BOT_TOKEN');
     const p = await plan();
     expect(p.code).toBe(422);
-    expect(p.message).toContain('modules.test-secret.config.bot_token');
+    expect(p.message).toContain('test-secret: «Токен бота»');
   });
 
   it('ссылка без маркера: отказ', async () => {
@@ -83,7 +93,7 @@ describe('Variable, которой нет', () => {
     t.servers[0].roles.push('test-secret');
     t.modules['test-secret'] = {};
     await draft(t);
-    expect((await plan()).message).toContain('modules.test-secret.config.bot_token');
+    expect((await plan()).message).toContain('test-secret: «Токен бота»');
   });
 
   it('введённый в черновике секрет (после кандидата) проходит до плана', async () => {
@@ -99,7 +109,7 @@ describe('сервера нет в Komodo', () => {
   it('создание отклоняется, удаление идёт', async () => {
     await draft(singleServer());
     k.api.listServers.mockImplementation(async () => []);
-    expect((await plan()).message).toContain('Серверов нет в Komodo: main');
+    expect((await plan()).message).toContain('main: подключите');
   });
 });
 
@@ -138,7 +148,7 @@ describe('данные без секретов', () => {
   it('тома не прочитаны: отказ; сервер недоступен: шаги пропущены', async () => {
     await draft(singleServer());
     volumes = null;
-    expect((await plan()).message).toContain('Неизвестно');
+    expect((await plan()).message).toContain('Неизвестно, остались ли');
     k.api.listServers.mockImplementation(async () => [{ id: '1', name: 'main', info: { state: 'NotOk' } }]);
     expect((await plan()).code).toBe(200);
   });
@@ -193,7 +203,7 @@ describe('общий секрет и недоступные серверы', () 
     t.servers = [{ id: 'main', address: '203.0.113.11', roles: ['controller', 'ingress', 'monitoring'], ingress: 'nginx' }];
     t.modules = { 'monitoring-gatus': {} };
     const update = (stacks = ['main-monitoring', 'main-backup']) => buildPlan({ topology: t, applied: t, registry: real, viaUpdate: stacks, komodo: { stacks: {}, variables: [] } });
-    expect(update).toThrow('MONITORING_GATUS_HOOK_GATUS');
+    expect(update).toThrow('Секреты пропали из Komodo');
     // стек другого модуля в обновлении не участвует
     expect(() => update(['main-ingress'])).not.toThrow();
     t.servers[0].roles = ['controller'];

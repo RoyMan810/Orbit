@@ -16,7 +16,7 @@ export function splitSections(text: string): Record<string, string[]> {
       cur = out[m[1]] = [];
     } else cur?.push(line);
   }
-  if (!ended) throw new Error('вывод чтения состояния оборван: нет «### orbit:end»');
+  if (!ended) throw new Error('Ответ сервера пришёл не полностью, прочитайте ещё раз\nнет «### orbit:end»');
   return out;
 }
 

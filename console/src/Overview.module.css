@@ -1,20 +1,39 @@
-.page { max-width: 1240px; position: relative; }
-.verdict { display: flex; align-items: flex-start; gap: 16px; padding-right: 230px; }
-.verdict > svg { flex: none; }
-.verdict h1 { font: 700 34px/40px var(--font-head); margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
-.verdict p { color: var(--ink-2); margin-top: 4px; }
+/* экран занимает окно целиком, прокручиваются панели; в низком окне прокручивается сам экран */
+:global(main):has(> .page) { flex: 1 1 0px; min-height: 560px; display: flex; flex-direction: column; padding: 16px 20px; }
+.page { flex: 1; min-height: 0; display: grid; grid-template: "map side" minmax(0, auto) "map events" minmax(200px, 1fr) / minmax(0, 1fr) clamp(280px, 21vw, 420px); gap: 14px; }
+/* схема невысокая: под ней события во всю её ширину */
+.page[data-low] { grid-template-areas: "map side" "events side"; }
+.map { grid-area: map; }
+.side { grid-area: side; }
+.events { grid-area: events; }
+.map, .events { display: flex; flex-direction: column; min-height: 0; }
+.map > section { flex: 1; min-height: 0; position: relative; }
+.side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
+.side > * { flex: none; margin: 0; }
+/* прокручивается столбец целиком; тень внизу видна, пока ниже что-то есть, места не занимает (12px: gap) */
+.side::after { content: ""; flex: none; position: sticky; bottom: 0; z-index: 1; height: 36px; margin-top: -48px; pointer-events: none; opacity: 0; background: linear-gradient(transparent, var(--sheet)); animation: fade linear both; animation-timeline: scroll(nearest); animation-range: calc(100% - 36px) 100%; }
+@keyframes fade { from { opacity: 1; } to { opacity: 0; } }
+.page[data-low] .side > :last-child { flex-grow: 1; }
+.verdict { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: 6px; background: var(--unknown-soft); }
+.verdict > svg { flex: none; width: 30px; height: 30px; }
+.verdict > div { min-width: 0; }
+.verdict h1 { font: 700 23px/27px var(--font-head); margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
+.verdict p { margin-top: 2px; overflow-wrap: anywhere; }
+.verdict[data-kind='ok'] { background: var(--ok-soft); }
 .verdict[data-kind='ok'] > svg { color: var(--ok); }
+.verdict[data-kind='fail'] { background: var(--fail-soft); }
 .verdict[data-kind='fail'] > svg { color: var(--fail); }
 .verdict[data-kind='unknown'] > svg { color: var(--unknown); }
 .verdict[data-kind='none'] > svg { color: var(--action); }
-.when { position: absolute; top: 4px; right: 0; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); }
-.todo { border-top: 1px solid var(--rule); }
-.todo li { display: grid; grid-template-columns: 18px 1fr auto minmax(150px, auto); gap: 12px; align-items: center; min-height: 48px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
-.todo li > div { min-width: 0; overflow-wrap: anywhere; }
+.when { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--ink-2); }
+.todo li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
+.todo li:last-child { border-bottom: 0; padding-bottom: 0; }
+.todo li > div { overflow-wrap: anywhere; }
 .todo small { display: block; font-size: 13px; line-height: 18px; color: var(--ink-2); }
-.todo li > a { justify-self: end; }
+.more { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 12px; }
 .mark { color: var(--action); }
 [data-level='fail'] > .mark { color: var(--fail); } [data-level='warn'] > .mark { color: var(--warn); }
 .age { font-size: 13px; color: var(--ink-2); }
 .drift > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 8px 0; border-bottom: 1px solid var(--rule); }
 .drift > li > ul { flex: 1 0 100%; color: var(--ink-2); font-size: 13px; line-height: 20px; }
+.events > section { flex: 1; min-height: 0; overflow-y: auto; }

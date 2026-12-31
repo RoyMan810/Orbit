@@ -15,7 +15,7 @@ export function Ic({ name }: { name: IconName }) {
 /** Заголовок экрана и всё, что под ним. actions: действия всего экрана справа от заголовка. */
 export function Page({ title, intro, actions, children }: { title: ReactNode; intro?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
-    <div className={c.page}>
+    <div>
       <div className={c.pageHead}>
         <div><Title order={1}>{title}</Title>{intro && <p className={c.intro}>{intro}</p>}</div>
         {actions && <div className={c.row}>{actions}</div>}
@@ -58,6 +58,12 @@ export function Notice({ kind, title, children, action, quiet }: { kind: 'ok' | 
       {action && <div className={c.row}>{action}</div>}
     </div>
   );
+}
+
+/** Ошибка словами; строки после первой технические и свёрнуты. */
+export function ErrorText({ children }: { children: string }) {
+  const [head, ...raw] = children.split('\n');
+  return <>{head}{raw.length > 0 && <details><summary>{t.details}</summary><code>{raw.join('\n')}</code></details>}</>;
 }
 
 export const Loading = ({ children = text.loading }: { children?: ReactNode }) => <p className={c.loading} role="status"><Loader size={18} color="action" />{children}</p>;

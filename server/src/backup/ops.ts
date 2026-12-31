@@ -37,7 +37,7 @@ export interface OpSpec {
 /** Задание операции: данные ролей из манифестов, но под операцию: verify и restore с ключом по ссылке, put и get без данных. */
 export function buildOp(d: OpsDeps, spec: OpSpec, urls: { key?: string; transfer?: string }): BuiltBackup {
   const t = appliedTopology(d.db);
-  if (!t) throw new BackupError('топология ещё не применена');
+  if (!t) throw new BackupError('план ещё ни разу не применяли');
   const base = buildJob(d.db, t, d.registry, spec.server, 'manual', { noData: spec.mode === 'put' || spec.mode === 'get' });
   const archiveMount = `${(spec.dir ?? base.localDir).replace(/\/+$/, '')}:/archive`;
   const inRoles = (name: string) => !spec.roles || spec.roles.some((r) => name.startsWith(`${r}.`));
@@ -78,7 +78,7 @@ export function buildOp(d: OpsDeps, spec: OpSpec, urls: { key?: string; transfer
  */
 export async function runOp(d: OpsDeps, spec: OpSpec): Promise<Outcome> {
   const t = appliedTopology(d.db);
-  if (!t) throw new BackupError('топология ещё не применена');
+  if (!t) throw new BackupError('план ещё ни разу не применяли');
   const domain = d.config.orbitDomain;
   if (!domain) throw new BackupError('ORBIT_DOMAIN не задан: у контроллера нет адреса для одноразовых ссылок');
   const unlock = spec.locked ? () => undefined : tryLock(spec.server, BUSY_REASON[spec.mode]);

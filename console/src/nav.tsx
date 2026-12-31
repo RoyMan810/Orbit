@@ -7,11 +7,22 @@ import c from './nav.module.css';
 // SPA-навигация без роутера: путь берётся из location, смена идёт через pushState.
 const dirty = new Set<string>();
 let keyShown = false;
-/** Номер открытой записи истории (лежит в history.state): по нему видно, куда и на сколько шагов ушёл браузер. */
+/** Адрес окна плана: оно открывается поверх экрана, экран под ним остаётся. */
+export const PLAN = '/plan';
+/** Запись истории. index: её номер, по нему видно, куда и на сколько шагов ушёл браузер. under и removeServer: экран под окном плана и сервер, который убирает этот план; переживают F5. restore: сервер ушёл из черновика этим же нажатием, закрытие окна его вернёт. */
+interface Entry { index?: number; under?: string; removeServer?: string; restore?: boolean }
+const entry = () => (history.state ?? {}) as Entry;
 let index = 0;
+/** Окно плана уже закрывается: history.back() срабатывает не сразу, второй Esc увёл бы ещё на шаг назад. */
+let closing = false;
 /** Идёт вопрос об уходе «назад» или «вперёд»: повторное нажатие второго окна не открывает. */
 let asking = false;
-const indexNow = (): number | undefined => (history.state as { index?: number } | null)?.index;
+const indexNow = (): number | undefined => entry().index;
+const screenNow = (): string => (location.pathname === PLAN ? entry().under ?? '/' : location.pathname);
+/** Черновик общий для всех экранов и переход его не теряет: спрашивают только формы со своим сохранением. */
+const forms = () => [...dirty].some((f) => f !== 'draft');
+/** Человек согласился уйти: формы экрана больше не спрашивают. */
+export const dropForms = () => { for (const f of dirty) if (f !== 'draft') dirty.delete(f); };
 
 /** Формы сообщают о несохранённых изменениях; их видит и navigate, и beforeunload. */
 export function setDirty(v: boolean, form = 'draft'): void {
@@ -35,21 +46,42 @@ export function setKeyShown(v: boolean): void {
 /** Есть что терять: несохранённый черновик или показанный один раз ключ. */
 export const hasUnsaved = () => dirty.size > 0 || keyShown;
 
-/** Можно ли уйти с экрана: спрашивает подтверждение, если что-то потеряется (force: черновик уже сохранён, остальные формы нет). */
-export async function mayLeave(force = false): Promise<boolean> {
+/** Можно ли уйти с экрана: спрашивает подтверждение, если что-то потеряется. all: выход из консоли, пропадёт и черновик. */
+export async function mayLeave(all = false): Promise<boolean> {
   if (keyShown && !(await ask({ ...text.backupKey.leave, danger: true }))) return false;
-  return ![...dirty].some((f) => !force || f !== 'draft') || ask({ ...text.unsaved, danger: true });
+  return !(all ? dirty.size > 0 : forms()) || ask({ ...text.unsaved, danger: true });
 }
 
-/** Переход без перезагрузки; при несохранённом черновике спрашивает подтверждение (force пропускает). */
-export function navigate(href: string, force = false): void {
-  void mayLeave(force).then((ok) => {
-    if (!ok) return;
-    dirty.clear();
-    history.pushState({ index: ++index }, '', href);
+/** Переход без перезагрузки; спрашивает подтверждение, если форма на экране не сохранена. Окно плана экран не меняет. */
+export function navigate(href: string, plan: Pick<Entry, 'removeServer' | 'restore'> = {}): void {
+  const from = screenNow();
+  const open = () => {
+    history.pushState({ index: ++index, ...(href === PLAN ? { under: from, ...plan } : {}) } satisfies Entry, '', href);
     dispatchEvent(new PopStateEvent('popstate'));
-  });
+  };
+  if (href === PLAN ? location.pathname !== PLAN : new URL(href, location.href).pathname === from) {
+    open();
+    // экран тот же и сам к разделу не прокрутит: /settings#monitoring поверх /settings
+    if (href !== PLAN) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    return;
+  }
+  if (href !== PLAN) void mayLeave().then((ok) => { if (ok) { dropForms(); open(); } });
 }
+
+/** Закрывает окно плана: возвращает на экран, с которого его открыли; открытое по прямому адресу стоит поверх Обзора. */
+export function closePlan(): void {
+  if (location.pathname !== PLAN || closing) return;
+  if (entry().under) {
+    closing = true;
+    forgetRemoval();
+    return history.back();
+  }
+  history.replaceState({ index }, '', '/');
+  dispatchEvent(new PopStateEvent('popstate'));
+}
+
+/** Удаление начато или окно закрыто: запись истории его больше не просит, ни после F5, ни по «Вперёд». */
+export const forgetRemoval = () => history.replaceState({ ...entry(), removeServer: undefined, restore: undefined } satisfies Entry, '');
 
 /** Закрытие и перезагрузка страницы спрашивают подтверждение, пока есть что терять. */
 export function useUnloadWarning(): void {
@@ -65,17 +97,19 @@ export function useUnloadWarning(): void {
   }, []);
 }
 
-/** Только pathname без query. «Назад» и «вперёд» браузера при несохранённом вводе возвращаются на место и спрашивают. */
-export function usePath(): string {
-  const [path, setPath] = useState(location.pathname);
+const whereNow = () => ({ screen: screenNow(), plan: location.pathname === PLAN, removeServer: location.pathname === PLAN ? entry().removeServer : undefined, restore: location.pathname === PLAN && !!entry().restore });
+
+/** Открытый экран (pathname без query) и окно плана над ним. «Назад» и «вперёд» браузера при несохранённой форме возвращаются на место и спрашивают. */
+export function usePath() {
+  const [where, setWhere] = useState(whereNow);
   useUnloadWarning();
   useEffect(() => {
     index = indexNow() ?? 0;
-    history.replaceState({ index }, '');
+    history.replaceState({ ...entry(), index }, '');
     // переходы, которые сделали мы сами: undo возвращает на место, leave уводит после согласия
     let own: 'undo' | 'leave' | null = null;
-    let shown = location.pathname;
-    const show = () => { shown = location.pathname; setPath(shown); };
+    let shown = screenNow();
+    const show = () => { closing = false; shown = screenNow(); setWhere(whereNow()); };
     const on = () => {
       // новая запись от ссылки на якорь (#telegram): номер ей даём сами, экран тот же
       if (indexNow() === undefined) {
@@ -86,7 +120,7 @@ export function usePath(): string {
       const to = indexNow()!;
       const by = to - index;
       if (own === 'undo') { own = null; return; }
-      if (own === null && by !== 0 && location.pathname !== shown && hasUnsaved()) {
+      if (own === null && by !== 0 && screenNow() !== shown && (forms() || keyShown)) {
         own = 'undo';
         history.go(-by); // popstate отменить нельзя: переход уже случился
         if (asking) return;
@@ -94,7 +128,7 @@ export function usePath(): string {
         void mayLeave().then((ok) => {
           asking = false;
           if (!ok) return;
-          dirty.clear();
+          dropForms();
           own = 'leave';
           history.go(by);
         });
@@ -107,7 +141,7 @@ export function usePath(): string {
     addEventListener('popstate', on);
     return () => removeEventListener('popstate', on);
   }, []);
-  return path;
+  return where;
 }
 
 const go = (href: string) => (e: React.MouseEvent) => {

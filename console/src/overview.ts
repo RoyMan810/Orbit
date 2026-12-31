@@ -1,18 +1,9 @@
-// Чистая логика Обзора: сводка состояния и раскладка схемы. Источник только применённая топология и ответы проверок, черновик сюда не попадает.
-import type { Incident, LinkState, LinkSummary, RoleTitle, TLink, Topology } from './lib.ts';
+// Чистая логика Обзора: сводка состояния и раскладка схемы. Источник только применённая топология и ответы проверок; черновик добавляет mapView.ts.
+import { ownerOf, type Incident, type LinkState, type LinkSummary, type ModuleInfo, type RoleTitle, type TLink, type Topology } from './lib.ts';
 import { text } from './text.ts';
 import type { StatusKind } from './ui/ui.tsx';
 
 const t = text.overview;
-
-const sameJson = (a: unknown, b: unknown): boolean => {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
-  const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
-  return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => sameJson(x[k], y[k]));
-};
-/** Черновик отличается от применённого (порядок ключей не важен). */
-export const draftDiffers = (draft: Topology, applied: Topology | null): boolean => !applied || !sameJson(draft, applied);
 
 export interface KServer { id: string; name: string; status: 'online' | 'offline' | 'disabled' | 'unknown' }
 export interface Check { id: string; object: string; title: string; state: 'ok' | 'fail' | 'unknown'; observation_warning: boolean; signals: { point: string; state: string }[] }
@@ -72,23 +63,48 @@ export function mapLinks(applied: Topology, links: LinkSummary[] | null, checks:
   });
 }
 
+type Edge = Pick<TLink, 'id' | 'from' | 'to'>;
 /** Столбцы схемы: loose без каскадов, columns по длине пути от входа, lanes каскады между столбцами. */
-export function layout(applied: Pick<Topology, 'servers' | 'links'>): { loose: string[]; columns: string[][]; lanes: TLink[][] } {
+export function layout(applied: { servers: { id: string }[]; links: Edge[] }): { loose: string[]; columns: string[][]; lanes: Edge[][] } {
   const ids = applied.servers.map((s) => s.id);
   const links = applied.links.filter((l) => ids.includes(l.from) && ids.includes(l.to));
-  const used: TLink[] = [];
+  const used: Edge[] = [];
   const reaches = (a: string, b: string): boolean => a === b || used.some((l) => l.from === a && reaches(l.to, b));
   for (const l of links) if (!reaches(l.to, l.from)) used.push(l); // замыкающая цикл связь на столбцы не влияет
   const depth = (id: string): number => Math.max(-1, ...used.filter((l) => l.to === id).map((l) => depth(l.from))) + 1;
   const linked = ids.filter((id) => links.some((l) => l.from === id || l.to === id));
   const columns: string[][] = [];
   for (const id of linked) (columns[depth(id)] ??= []).push(id);
-  const lanes: TLink[][] = Array.from({ length: Math.max(0, columns.length - 1) }, () => []);
+  const lanes: Edge[][] = Array.from({ length: Math.max(0, columns.length - 1) }, () => []);
   for (const l of links) lanes[Math.min(Math.max(depth(l.to) - 1, 0), lanes.length - 1)]?.push(l);
   // порядок сверху вниз по входу, затем по выходу: меньше пересечений
   const at = (id: string) => columns[depth(id)].indexOf(id);
   lanes.forEach((lane) => lane.sort((a, b) => at(a.from) - at(b.from) || at(a.to) - at(b.to)));
   return { loose: ids.filter((id) => !linked.includes(id)), columns, lanes };
+}
+
+const roleOf = (modules: ModuleInfo[], role: string) => ownerOf(modules, role)?.roles.find((r) => r.name === role);
+/** Роль, которой по манифесту нужен адрес сервера: к ней подключаются снаружи, как к ноде. */
+export const needsAddress = (modules: ModuleInfo[], role: string): boolean => !!roleOf(modules, role)?.requires_address;
+
+/** manages: from управляет to. uses: from работает через to. */
+export interface ServiceLink { from: { server: string; role: string }; to: { server: string; role: string }; kind: 'manages' | 'uses' }
+/** Связи сервисов по requires и provides манифестов. Поставщик на том же сервере важнее, как при применении. */
+export function serviceLinks(t: Topology, modules: ModuleInfo[]): ServiceLink[] {
+  const all = t.servers.flatMap((s) => s.roles.map((role) => ({ server: s.id, role, info: roleOf(modules, role) })));
+  return t.servers.flatMap((s) => {
+    // сервер каскада без ролей с requires_address: манифест о ноде молчит, но это она
+    const cascade = t.links.some((l) => l.from === s.id || l.to === s.id) && !s.roles.some((r) => needsAddress(modules, r));
+    return s.roles.flatMap((role) => {
+      const me = { server: s.id, role };
+      const found = (roleOf(modules, role)?.requires ?? []).flatMap((need) => {
+        const able = all.filter((p) => p.info?.provides?.includes(need));
+        return able.find((p) => p.server === s.id) ?? able[0] ?? [];
+      });
+      return [...new Set(found)].map(({ server, role: by }): ServiceLink =>
+        (cascade || needsAddress(modules, role) ? { from: { server, role: by }, to: me, kind: 'manages' } : { from: me, to: { server, role: by }, kind: 'uses' }));
+    });
+  });
 }
 
 /** Объект инцидента словами. */

@@ -11,6 +11,7 @@ import { defaultWizardDeps, registerSetup, type WizardDeps } from './setup/index
 import { loadModules, moduleNames } from './modules/registry.ts';
 import { installedDomains } from './topology/controller.ts';
 import { registerTopology } from './topology/routes.ts';
+import { resolveAll, type Resolve } from './topology/domain.ts';
 import { registerPlan } from './plan/routes.ts';
 import { registerFirewall } from './firewall/routes.ts';
 import { registerAdoption } from './adoption/routes.ts';
@@ -41,6 +42,7 @@ import { serviceClient } from './backup/run.ts';
 import { createExport } from './export/service.ts';
 import { registerExport } from './export/routes.ts';
 import { registerSecrets } from './secrets/routes.ts';
+import { registerLogin } from './secrets/login.ts';
 import { registerImport } from './import/routes.ts';
 import { applyLock } from './apply/apply.ts';
 import { listJournal, markInterruptedProcedures } from './journal.ts';
@@ -62,6 +64,7 @@ export async function buildApp(
   komodo: KomodoDeps = defaultKomodo,
   makeClient: ClientFactory = (jwt) => new KomodoClient({ baseUrl: config.komodoUrl, auth: { type: 'jwt', jwt } }),
   wizard: WizardDeps = defaultWizardDeps,
+  resolveDomain: Resolve = resolveAll,
 ) {
   // nginx в host-сети: доверяем X-Forwarded-For только от 127.0.0.1.
   const app = Fastify({
@@ -135,10 +138,11 @@ export async function buildApp(
   registerBackupSettings(app, config, db);
   registerExport(app, db, exporter);
   registerSecrets(app, { db, config, registry, log: app.log });
+  registerLogin(app, db, registry, makeClient);
   registerImport(app, { config, db, registry, makeClient, exporter });
-  registerServers(app, config, db, makeClient, auth);
-  registerTopology(app, config, db, registry, makeClient);
-  registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir, installed: installedDomains(config) });
+  registerServers(app, config, db, registry, makeClient, auth);
+  registerTopology(app, config, db, registry, makeClient, resolveDomain);
+  registerPlan(app, db, registry, makeClient, { secretsDir: config.secretsDir, installed: installedDomains(config), controllerServer });
   registerAdoption(app, db, registry, makeClient, { secretsDir: config.secretsDir });
   registerDrift(app, db, registry, makeClient);
   registerFirewall(app, db, registry, makeClient, { secretsDir: config.secretsDir });

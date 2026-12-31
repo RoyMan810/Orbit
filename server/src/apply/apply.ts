@@ -17,7 +17,7 @@ import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
 import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
-import { isUnknownOutcome, UpdateFailedError, whenConnected, missingVariable, type StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, needsRelogin, RELOGIN, UpdateFailedError, whenConnected, missingVariable, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
 import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
@@ -29,7 +29,7 @@ import { msg, pullLines, shellQuote as q } from '../util.ts';
 
 export type ApplyEvent =
   | { type: 'step'; id: string; summary: string; state: 'start' | 'done' | 'error'; message?: string }
-  | { type: 'done'; status: 'succeeded' | 'failed' | 'unknown'; error?: string };
+  | { type: 'done'; status: 'succeeded' | 'failed' | 'unknown'; error?: string; /** Итог для человека, если он нужен сверх статуса. */ message?: string };
 
 export interface ApplyDeps {
   db: Db;
@@ -58,6 +58,8 @@ export interface ApplyDeps {
   roleSecretsDir?: string;
   /** false: applied не пишется и config.applied не отправляется (служебный прогон хуков, например после восстановления). По умолчанию true. */
   recordApplied?: boolean;
+  /** «Убрать сервер»: отключение от Komodo после полного успеха плана. Раньше нельзя: без записи Komodo сервисы уже не остановить. */
+  removeServer?: { name: string; done: string; run: () => Promise<void> };
 }
 
 /**
@@ -354,7 +356,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         // проверить сайты после смены можно только по адресу сервера: без него отказ до остановки старого ingress
         const srv = d.topology.servers.find((x) => x.id === s.server);
         const onController = !!srv?.roles.includes('controller');
-        if (!onController && !srv?.address) throw new PlanError(`У сервера ${s.server} не задан адрес: после смены ingress сайты не проверить. Укажите адрес сервера в Топологии`);
+        if (!onController && !srv?.address) throw new PlanError(`У сервера ${s.server} не задан адрес: после смены ingress сайты не проверить. Укажите адрес на странице сервера`);
         if (onController) {
           const inTopology = new Set(d.topology.servers.map((x) => x.id));
           let list: Awaited<ReturnType<StackApi['listServers']>>;
@@ -706,11 +708,26 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
     }
   }
   if (softFail && status === 'succeeded') status = 'failed';
+  let message: string | undefined;
+  if (d.removeServer && status === 'succeeded') {
+    const step = { type: 'step' as const, id: `${d.removeServer.name}:server.remove`, summary: `Отключить сервер ${d.removeServer.name} от Orbit` };
+    emit({ ...step, state: 'start' });
+    try {
+      await d.removeServer.run();
+      message = d.removeServer.done;
+      emit({ ...step, state: 'done', message });
+    } catch (e) {
+      status = isUnknownOutcome(e) ? 'unknown' : 'failed';
+      const why = needsRelogin(e) ? RELOGIN : scrub(msg(e));
+      error = `План выполнен, но сервер ${d.removeServer.name} не отключён. ${needsRelogin(e) ? why : `Повторите «Убрать сервер». Причина: ${why}`}`;
+      emit({ ...step, state: 'error', message: why });
+    }
+  }
   // unknown: повторное применение пересчитает план, это и есть сверка
   finishProcedure(db, d.procedure, status, error);
   if (status === 'succeeded' && record && plan.steps.length) {
     enqueue(db, 'config.applied', { steps: plan.steps.map((s) => ({ server: s.server, stack: s.stack, summary: s.summary.replace(` (стек ${s.stack})`, ''), ...(s.kind === 'file.write' ? { file: s.id.slice(`${s.stack}:file.write:`.length) } : {}) })) });
   }
-  emit({ type: 'done', status, ...(error ? { error } : {}) });
+  emit({ type: 'done', status, ...(error ? { error } : {}), ...(message ? { message } : {}) });
   return status;
 }

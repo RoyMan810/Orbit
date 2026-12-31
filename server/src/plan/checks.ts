@@ -44,10 +44,13 @@ export async function collectVolumes(d: { topology: Topology; registry: ModuleRe
   })));
 }
 
+/** Название роли из манифеста; имя из кода, только если манифест названия не даёт. */
+const roleTitle = (registry: ModuleRegistry, module: string, role: string) => registry.get(module)?.roles[role]?.title ?? role;
+
 function checkServers(input: PlanInput, steps: Step[]): void {
   if (!input.servers) return;
   const missing = input.topology.servers.map((s) => s.id).filter((id) => !input.servers!.includes(id) && steps.some((x) => x.server === id && ON_SERVER.has(x.kind) && x.data?.hook !== 'remove'));
-  if (missing.length) throw new PlanError(`Серверов нет в Komodo: ${missing.join(', ')}. Подключите их на экране «Серверы» или уберите из топологии.`);
+  if (missing.length) throw new PlanError('Есть серверы, не подключённые к Komodo.', undefined, `${missing.join(', ')}: подключите их к Komodo или уберите из настроек.`);
 }
 
 function checkData(input: PlanInput, want: RenderedStack[], steps: Step[]): void {
@@ -59,13 +62,13 @@ function checkData(input: PlanInput, want: RenderedStack[], steps: Step[]): void
     if (Object.hasOwn(input.unreachable ?? {}, server)) continue;
     const have = input.volumes?.[server];
     if (!have) {
-      unread.push(`${role} на сервере ${server}`);
+      unread.push(`${roleTitle(input.registry, module, role)} (${server})`);
       continue;
     }
     const volumes = n.volumes.filter((v) => have.has(v));
     if (!volumes.length) continue;
     if (n.lost.length) {
-      found.push(`${role} на сервере ${server}: том ${volumes.join(', ')}, нет секретов ${n.lost.map((s) => variableName(module, s)).join(', ')}`);
+      found.push(`${roleTitle(input.registry, module, role)} (${server}): том ${volumes.join(', ')}`);
       lost.push(...n.lost.map((secret) => ({ name: variableName(module, secret), module, role, server, secret })));
     } else if (n.fresh) {
       for (const s of steps.filter((x) => x.stack === stack && x.kind === 'stack.deploy')) {
@@ -74,9 +77,9 @@ function checkData(input: PlanInput, want: RenderedStack[], steps: Step[]): void
       }
     }
   }
-  if (unread.length) throw new PlanError(`Неизвестно, остались ли данные ролей (тома Docker не прочитаны): ${unread.join(', ')}. Проверьте связь с сервером и повторите.`);
+  if (unread.length) throw new PlanError('Неизвестно, остались ли на серверах прежние данные.', undefined, `Не прочитаны тома Docker: ${unread.join(', ')}. Проверьте связь с сервером и повторите.`);
   if (lost.length) {
-    throw new PlanError(`Данные без секретов, новые пароли к ним не подойдут. ${found.join('; ')}. Восстановите контроллер из бэкапа или введите прежние значения секретов.`, lost);
+    throw new PlanError('Остались данные без прежних паролей, новые пароли к ним не подойдут.', lost, `${found.join('; ')}. Восстановите контроллер из бэкапа или введите прежние значения секретов.`);
   }
 }
 
@@ -86,7 +89,8 @@ function checkVariables(input: PlanInput, want: RenderedStack[], scheduled: Set<
   const problems = new Map<string, string>();
   const fields = (module: string) => {
     const schema = registry.configSchema(module);
-    return schema ? secretFields(schema, topology.modules[module]?.config).map((f) => ({ ...f, name: variableName(module, secretName(f.path)), field: `поле modules.${module}.config.${f.path.join('.')}` })) : [];
+    const title = registry.get(module)?.title ?? module;
+    return schema ? secretFields(schema, topology.modules[module]?.config).map((f) => ({ ...f, name: variableName(module, secretName(f.path)), field: `${title}: «${typeof f.schema.title === 'string' ? f.schema.title : 'секретное значение'}»` })) : [];
   };
   // недоступный сервер и модуль без ролей план остальных не закрывают
   const up = (server: string) => !Object.hasOwn(input.unreachable ?? {}, server);
@@ -102,11 +106,12 @@ function checkVariables(input: PlanInput, want: RenderedStack[], scheduled: Set<
     const text = [st.environment, st.pre_deploy, st.post_deploy, ...st.files.map((f) => f.contents)].join('\n');
     for (const [, name] of text.matchAll(/\[\[([A-Za-z0-9_]+)\]\]/g)) {
       if (created.has(name) || core.has(name) || problems.has(name)) continue;
-      problems.set(name, fields(st.module).find((f) => f.name === name)?.field ?? `секрет роли ${st.role} на сервере ${st.server}`);
+      const token = Object.entries(registry.get(st.module)!.roles[st.role].tokens ?? {}).find(([s]) => variableName(st.module, s) === name)?.[1].title;
+      problems.set(name, fields(st.module).find((f) => f.name === name)?.field ?? `${token ?? 'секрет'} для ${roleTitle(registry, st.module, st.role)} (${st.server})`);
     }
   }
   if (problems.size) {
-    throw new PlanError(`Секретов нет в Komodo, контейнер получил бы вместо значения [[ИМЯ]]: ${[...problems].map(([n, where]) => `${where} (Variable ${n})`).join('; ')}. Введите значения заново и сохраните черновик.`);
+    throw new PlanError('Секреты пропали из Komodo: сервисы получили бы пустышки вместо паролей.', undefined, `Введите значения заново. Не хватает: ${[...new Set(problems.values())].join('; ')}.`);
   }
 }
 
@@ -125,7 +130,7 @@ function providerVersion(input: PlanInput, p: PlacedRole): string | undefined {
 function checkRequired(input: PlanInput): string[] {
   const { registry } = input;
   const placed = placedRoles(input.topology, registry);
-  const low = new Set<string>();
+  const low = new Map<string, string>();
   const unknown = new Set<string>();
   for (const p of placed) {
     if (!p.moduleId || isAdopted(p.server, p.name)) continue;
@@ -136,12 +141,12 @@ function checkRequired(input: PlanInput): string[] {
       const version = providerVersion(input, provider);
       const have = version === undefined ? undefined : numbers(version);
       const need = numbers(r.min);
-      const who = `Роли ${p.name} нужна ${r.capability} не ниже ${r.min}`;
-      if (!have || !need) unknown.add(`${who}, версия роли ${provider.name} на сервере ${provider.server.id} неизвестна или не сравнима${version ? ` (${version})` : ''}`);
-      else if (([0, 1, 2].map((i) => (have[i] ?? 0) - (need[i] ?? 0)).find((x) => x !== 0) ?? 0) < 0) low.add(`${who}, а на сервере ${provider.server.id} у роли ${provider.name} версия ${version}`);
+      const [who, what] = [p.role.title ?? p.name, provider.role.title ?? provider.name];
+      if (!have || !need) unknown.add(`${who}: версия ${version ?? 'неизвестна'} у ${what} (${provider.server.id}) не сравнима с нужной ${r.min}`);
+      else if (([0, 1, 2].map((i) => (have[i] ?? 0) - (need[i] ?? 0)).find((x) => x !== 0) ?? 0) < 0) low.set(`Версия на сервере ${provider.server.id} ниже нужной.`, `Нужна версия не ниже ${r.min} (${what} для ${who}), стоит ${version}. Обновите её.`);
     }
   }
-  if (low.size) throw new PlanError([...low].join('; '));
+  if (low.size) throw new PlanError([...low.keys()][0], undefined, [...low.values()].join(' '));
   return [...unknown];
 }
 

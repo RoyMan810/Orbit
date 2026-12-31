@@ -1,14 +1,17 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Button, Checkbox, Input, NumberInput, PasswordInput, TextInput } from '@mantine/core';
-import { api, ApiError, saveFile, useDraft } from './api.ts';
+import { api, ApiError, saveFile } from './api.ts';
+import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { ExportSettings } from './Export.tsx';
-import { FieldIssues, IssueList } from './Issues.tsx';
-import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, when, type Topology, sourceRef } from './lib.ts';
+import { CERTIFICATES, moduleHome, MONITORING_PARAMS } from './fieldHome.ts';
+import { FieldIssues } from './Issues.tsx';
+import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, when, type ModuleInfo, type Topology, sourceRef } from './lib.ts';
 import { LinkButton, setKeyShown, useDirty } from './nav.tsx';
+import { SchemaForm } from './SchemaForm.tsx';
 import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
-import { DraftBar } from './ui/Process.tsx';
+import { Lines } from './ui/Lines.tsx';
 import { CopyBlock, Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack } from './ui/ui.tsx';
 import c from './Settings.module.css';
 
@@ -155,8 +158,8 @@ function Telegram() {
   );
 }
 
-/** Адрес «мёртвого человека» в черновике; общий с шагом мастера. */
-export function DeadmanField({ topology, onChange }: { topology: Topology; onChange: (t: Topology) => void }) {
+/** Адрес «мёртвого человека» в черновике. */
+function DeadmanField({ topology, onChange }: { topology: Topology; onChange: (t: Topology) => void }) {
   return (
     <Row end>
       <TextInput className={c.wide} label={t.deadman} value={topology.notifications?.deadman_url ?? ''} onChange={(e) => onChange(setDeadman(topology, e.target.value))} />
@@ -165,17 +168,11 @@ export function DeadmanField({ topology, onChange }: { topology: Topology; onCha
   );
 }
 
-/** Разделы, которые правят черновик, вместе с его панелью: последними на экране. Общие с последними шагами мастера. */
-export function DraftZone({ d, children }: { d: ReturnType<typeof useDraft>; children: (top: Topology) => ReactNode }) {
-  if (d.error) return <Section title={text.ui.process.stops.draft}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
-  if (!d.topology) return <Loading />;
-  return <div className={c.zone} data-active={d.dirty || d.status !== null || undefined}>{children(d.topology)}<DraftBar d={d} /></div>;
-}
-
 /** Часть экрана, на которую ведёт ссылка оглавления. */
-const Part = ({ id, children }: { id: string; children: ReactNode }) => <div id={id} tabIndex={-1} className={c.part}>{children}</div>;
+const Part = ({ id, children }: { id?: string; children: ReactNode }) => <div id={id} tabIndex={-1} className={c.part}>{children}</div>;
 
-function Contents() {
+/** ports: блок «Порты и проба» есть на экране. */
+function Contents({ ports }: { ports: boolean }) {
   // undefined: ещё загружается; '': получить не удалось
   const [version, setVersion] = useState<string>();
   useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version ?? ''), () => setVersion('')), []);
@@ -183,7 +180,7 @@ function Contents() {
   return (
     <nav className={c.toc} aria-label={t.toc}>
       <div><h2>{t.now}</h2>{links([['telegram', t.telegram], ['backup-key', k.title], ['secrets', text.secrets.title], ['export-git', text.export.title]])}</div>
-      <div><h2>{t.viaPlan}</h2>{links([['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep]])}</div>
+      <div><h2>{t.viaPlan}</h2>{links([['certificates', t.certificates], ['access', t.access], ['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep], ...(ports ? [['ports', t.ports] as [string, string]] : [])])}</div>
       <div>
         <h2>{t.about}</h2>
         {version === undefined ? text.loading : (
@@ -198,7 +195,37 @@ function Contents() {
   );
 }
 
-function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology }) {
+/** Общие параметры модуля, у которого нет карточки на странице сервера. */
+function ModuleParams({ d, top, m }: { d: SharedDraft; top: Topology; m: ModuleInfo }) {
+  return (
+    <>
+      <h3 className={c.module}>{m.title}</h3>
+      <SchemaForm schema={m.config_schema!} module={m.id} value={top.modules[m.id]?.config} onChange={(v) => d.setTopology({ ...top, modules: { ...top.modules, [m.id]: { ...top.modules[m.id], config: v } } })} />
+      <FieldIssues issues={d.issues} path={`modules.${m.id}`} deep />
+    </>
+  );
+}
+
+function Certificates({ d, top }: { d: SharedDraft; top: Topology }) {
+  // веб-сервер, выбранный хотя бы одним сервером, или с уже заданными параметрами
+  const list = d.modules.filter((m) => m.config_schema && moduleHome(m) === CERTIFICATES && (top.modules[m.id]?.config || top.servers.some((s) => `ingress-${s.ingress}` === m.id)));
+  return (
+    <Section title={t.certificates} hint={t.certificatesHint}>
+      {list.length === 0 ? <Empty action={<LinkButton href="/servers">{text.nav.servers}</LinkButton>}>{t.certificatesNone}</Empty> : list.map((m) => <ModuleParams key={m.id} d={d} top={top} m={m} />)}
+    </Section>
+  );
+}
+
+function Access({ d, top }: { d: SharedDraft; top: Topology }) {
+  return (
+    <Section title={t.access} hint={t.accessHint}>
+      <Lines label={t.admin} description={t.adminHint} value={top.firewall.admin_allow_from} onChange={(v) => d.setTopology({ ...top, firewall: { ...top.firewall, admin_allow_from: v } })} />
+      <FieldIssues issues={d.issues} path="firewall.admin_allow_from" deep />
+    </Section>
+  );
+}
+
+function Monitoring({ d, top }: { d: SharedDraft; top: Topology }) {
   const m = top.monitoring ?? {};
   const own = m.points ?? [];
   // кандидаты: серверы с ролью monitoring плюс уже выбранные (чтобы любую точку можно было убрать)
@@ -209,14 +236,13 @@ function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology 
   const num = (v: string | number) => numOrUndef(String(v));
   return (
     <Section title={t.monitoring} hint={t.monitoringHint}>
-      <IssueList issues={d.issues} stale={d.stale} />
       <div className={c.points}>
-        {candidates.length === 0 ? <Input.Wrapper label={t.points} labelElement="div"><Empty action={<LinkButton href="/topology">{t.toTopology}</LinkButton>}>{t.pointsEmpty}</Empty></Input.Wrapper> : (
+        {candidates.length === 0 ? <Input.Wrapper label={t.points} labelElement="div"><Empty action={<LinkButton href="/servers">{text.nav.servers}</LinkButton>}>{t.pointsEmpty}</Empty></Input.Wrapper> : (
           <Checkbox.Group label={t.points} description={own.length === 0 && t.pointsDefault} value={chosen} onChange={(points) => edit(patchMonitoring(top, { points }))}>
             <div className={c.note}><Row>{candidates.map((id) => <Checkbox key={id} value={id} label={id} disabled={chosen.length === 1 && chosen[0] === id} />)}</Row></div>
           </Checkbox.Group>
         )}
-        <FieldIssues issues={d.issues} path="monitoring.points" deep />
+        <FieldIssues issues={d.issues} path="monitoring.points" deep d={d} />
       </div>
       <Row end>
         <NumberInput allowNegative={false} allowDecimal={false} label={t.interval} value={m.interval_seconds ?? ''} onChange={(v) => edit(patchMonitoring(top, { interval_seconds: num(v) }))} />
@@ -230,29 +256,37 @@ function Monitoring({ d, top }: { d: ReturnType<typeof useDraft>; top: Topology 
 }
 
 export function Settings() {
-  const d = useDraft();
+  const d = useSharedDraft();
   const [keyRevision, setKeyRevision] = useState(0);
+  const top = d.topology;
+  // параметры мониторинга отдельным блоком: одним он вытягивает свой столбец вдвое
+  const probes = d.modules.filter((x) => x.config_schema && top?.modules[x.id] && moduleHome(x) === MONITORING_PARAMS);
+  // части черновика: пока он не прочитан, на их месте одна загрузка или ошибка
+  const draft = (id: string, node: (top: Topology) => ReactNode) => top && !d.error && <Part id={id}>{node(top)}</Part>;
   return (
     <Page title={text.nav.settings}>
-      <Contents />
-      <Part id="telegram"><Telegram /></Part>
-      <Part id="backup-key"><BackupKey /></Part>
+      <Contents ports={probes.length > 0} />
+      <div className={c.board}>
+        <Part id="telegram"><Telegram /></Part>
+        {(d.error || !top) && <Part>{d.error ? <Section title={t.viaPlan}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section> : <Loading />}</Part>}
+        {draft('certificates', (top) => <Certificates d={d} top={top} />)}
+        {draft('monitoring', (top) => <Monitoring d={d} top={top} />)}
+        {draft('deadman', (top) => (
+          <Section title={text.setup.deadmanStep} hint={text.setup.deadmanHint}>
+            <DeadmanField topology={top} onChange={d.setTopology} />
+            <FieldIssues issues={d.issues} path="notifications" deep />
+          </Section>
+        ))}
+        {probes.length > 0 && draft('ports', (top) => (
+          <Section title={t.ports} hint={t.portsHint}>
+            {probes.map((x) => <ModuleParams key={x.id} d={d} top={top} m={x} />)}
+          </Section>
+        ))}
+        {draft('access', (top) => <Access d={d} top={top} />)}
+        <Part id="backup-key"><BackupKey /></Part>
+        <Part><ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} /></Part>
+      </div>
       <Part id="secrets"><Secrets revision={keyRevision} /></Part>
-      <ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} />
-      <DraftZone d={d}>
-        {(top) => (
-          <>
-            <Notice kind="draft" quiet title={t.draftZone}>{t.draftZoneHint}</Notice>
-            <Part id="monitoring"><Monitoring d={d} top={top} /></Part>
-            <Part id="deadman">
-              <Section title={text.setup.deadmanStep} hint={text.setup.deadmanHint}>
-                <DeadmanField topology={top} onChange={d.setTopology} />
-                <FieldIssues issues={d.issues} path="notifications" deep />
-              </Section>
-            </Part>
-          </>
-        )}
-      </DraftZone>
     </Page>
   );
 }

@@ -12,7 +12,7 @@ monitoring:
 roles:
   monitoring:
     title: Мониторинг Gatus
-    description: "Точка наблюдения: Gatus и проба в режиме точки (C2, сервис IP)"
+    description: Проверяет с этого сервера, работают ли серверы, сервисы и каскады
     network_mode: host
     # Порты, которые роль держит на хосте (R5): статус пробы на 127.0.0.1, сервис IP открыт нодам-выходам.
     # Порт веба Gatus (gatus_port, 127.0.0.1) здесь не объявлен: его занимает роль monitoring-ui (expose), и R5 считал бы двойное занятие
@@ -38,7 +38,7 @@ roles:
         - {template: templates/00-core.yaml.hbs, path: config/00-core.yaml, on_change: restart, services: [gatus]}
   monitoring-ui:
     title: Веб-страница Gatus
-    description: "Публикует веб Gatus этого сервера через ingress (нужны роль monitoring, ingress и domains.monitoring); сайт открыт только администратору"
+    description: Сайт с итогами проверок на своём домене, открыт только администратору
     optional: true
     requires_role: monitoring
     expose: {port: {config_key: gatus_port, default: 8081}, kind: http, domain_key: monitoring, admin_only: true}

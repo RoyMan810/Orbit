@@ -47,7 +47,7 @@ describe('валидация role_config', () => {
     const i = validateTopology(topo({ role_config: { cfg: { node_port: 443 } } }), reg);
     expect(i).toHaveLength(1);
     expect(i[0]).toMatchObject({ rule: 'R5' });
-    expect(i[0].hint).toContain('servers[0].role_config.cfg.node_port');
+    expect(i[0].hint).toContain('в параметрах роли cfg');
   });
 });
 

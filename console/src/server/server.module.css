@@ -1,0 +1,58 @@
+/* страница сервера занимает всю ширину и высоту экрана: сервисы слева, сайты и служебное справа */
+:global(main):has(> .screen) { display: flex; flex-direction: column; padding-bottom: 32px; }
+.screen, .body { display: flex; flex-direction: column; gap: 14px; }
+.screen { flex: 1; }
+.strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; }
+.tile { display: flex; flex-direction: column; justify-content: center; gap: 2px; height: 58px; padding: 0 12px; border: 1px solid var(--rule); border-radius: 6px; background: var(--raised); color: var(--ink); text-decoration: none; min-width: 0; }
+.tile:hover { border-color: var(--ink); }
+.tile[aria-current] { border-color: var(--action); box-shadow: inset 0 0 0 1px var(--action); }
+.tileHead { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tile strong { font: 700 16px/22px var(--font-head); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tileText { color: var(--ink-2); font-size: 13px; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tileAdd { align-self: center; justify-self: start; }
+.head, .panel { border: 1px solid var(--rule); border-radius: 6px; background: var(--raised); padding: 12px 16px 14px; min-width: 0; }
+.head { display: flex; align-items: flex-start; gap: 12px 32px; }
+.name { min-width: 180px; max-width: 360px; overflow-wrap: anywhere; }
+.address { flex: 1; min-width: 0; display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 0 14px; align-items: end; }
+.address > ul { grid-column: 1 / -1; }
+.note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 34px; }
+.note > div { margin: 0; }
+.actions { display: flex; flex: none; gap: 8px; margin-left: auto; }
+.columns { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 14px; align-items: start; }
+.even, .columns.even { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* столбцы независимы: рядом с высокой карточкой не остаётся дыры */
+.services { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 14px; align-items: start; min-width: 0; }
+.cards { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr)); gap: 8px 20px; align-items: start; }
+.pair:empty { display: none; }
+.pair dl { margin: 0; grid-template-columns: auto minmax(0, 1fr); }
+.panel { display: flex; flex-direction: column; gap: 8px; scroll-margin-top: 16px; }
+.cardHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+/* подпись кнопки без рамки стоит вровень с краем полей */
+.right { margin-left: auto; }
+.port { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.drop { padding-inline: 8px; margin: 0 -9px 0 auto; }
+.domain { display: flex; flex-direction: column; gap: 4px; }
+.check [data-kind] { white-space: normal; align-items: flex-start; font-size: 13px; line-height: 18px; }
+.list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--rule); }
+.list li:last-child { border-bottom: 0; }
+.value { text-align: right; overflow-wrap: anywhere; flex-shrink: 0; max-width: 62%; }
+.lines { margin: 4px 0 8px; padding-left: 18px; list-style: disc; }
+.add { display: flex; flex-direction: column; gap: 12px; }
+.sets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.sets li { display: flex; }
+.set { flex: 1; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--raised); }
+.set strong { display: block; font-weight: 600; }
+.set span { display: block; color: var(--ink-2); font-size: 13px; line-height: 18px; }
+.set:hover:not(:disabled, [aria-pressed='true']) { border-color: var(--ink); }
+.set[aria-pressed='true'] { border-color: var(--action); background: var(--action-soft); box-shadow: inset 0 0 0 1px var(--action); }
+.set:disabled { background: var(--unknown-soft); border-color: var(--rule); color: var(--ink-2); cursor: default; }
+.picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px 24px; }
+.picker li { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+@media (max-width: 1500px) {
+  .columns { grid-template-columns: minmax(0, 1fr) 400px; }
+  .services { grid-auto-flow: row; }
+  .address { grid-template-columns: 180px minmax(0, 1fr); }
+  .actions { display: grid; grid-template-columns: auto auto; }
+  .adopt { grid-column: 1 / -1; order: 1; }
+}

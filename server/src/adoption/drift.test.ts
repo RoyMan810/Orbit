@@ -111,7 +111,7 @@ describe('сверка', () => {
     const first = await check();
     host = 'обрыв';
     const d = await check();
-    expect(d.error?.message).toBe('вывод обрезан: нет ### orbit:end');
+    expect(d.error?.message).toBe('Ответ сервера пришёл не полностью, прочитайте ещё раз\nнет «### orbit:end»');
     expect(d.at).toBe(first.at);
     host = FIXTURE;
     expect((await check()).error).toBeNull();

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Autocomplete, Button, Fieldset, NumberInput, Select, Table, TextInput } from '@mantine/core';
-import { api, useDraft } from './api.ts';
+import { api } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { nextLinkId, numOrUndef, patchLink, removeLink, type LinkSummary, type TLink } from './lib.ts';
 import { text } from './text.ts';
-import { DraftBar, Process } from './ui/Process.tsx';
 import { Empty, Hint, Ic, Loading, LoadError, Page, Row, Status } from './ui/ui.tsx';
 import c from './Config.module.css';
 
@@ -38,7 +38,7 @@ function Results({ summary }: { summary?: LinkSummary }) {
 }
 
 export function Cascades() {
-  const d = useDraft();
+  const d = useSharedDraft();
   const [options, setOptions] = useState<{ const: string; title?: string }[]>([]);
   const [optionsErr, setOptionsErr] = useState<string | null>(null);
   const [state, setState] = useState<LinkSummary[] | null>(null);
@@ -53,13 +53,12 @@ export function Cascades() {
   }, [loadState]);
 
   const top = d.topology;
-  if (d.error) return <Page title={text.nav.cascades}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Page>;
+  if (d.error) return <Page title={text.nav.cascades}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
   if (!top) return <Page title={text.nav.cascades}><Loading /></Page>;
   const edit = d.setTopology;
   const add = <Button leftSection={<Ic name="add" />} onClick={() => edit({ ...top, links: [...top.links, emptyLink(nextLinkId(top.links))] })}>{t.add}</Button>;
   return (
     <Page title={text.nav.cascades} intro={t.intro}>
-      <Process stage="draft" />
       <IssueList issues={d.issues} stale={d.stale} />
       {stateErr && <LoadError onRetry={() => void loadState()}>{t.results}: {stateErr}</LoadError>}
       {top.links.length === 0 && <Empty action={add}>{t.none}</Empty>}
@@ -99,7 +98,6 @@ export function Cascades() {
         );
       })}
       {top.links.length > 0 && <Row>{add}</Row>}
-      <DraftBar d={d} />
     </Page>
   );
 }

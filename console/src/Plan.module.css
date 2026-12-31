@@ -1,3 +1,5 @@
+.window { min-height: 64px; }
+.window ol { max-width: none; }
 .cols { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 32px; align-items: start; }
 .server + .server { margin-top: 28px; }
 .server h2, .sum h2 { display: flex; align-items: center; gap: 8px; margin: 0; font: 700 21px/28px var(--font-head); }
@@ -14,7 +16,7 @@
 .step summary { cursor: pointer; width: max-content; font-size: 13px; font-weight: 500; color: var(--action); }
 .meta { display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 18px; color: var(--ink-2); }
 .meta svg { width: 15px; height: 15px; }
-.sum { position: sticky; top: 24px; display: flex; flex-direction: column; gap: 8px; padding: 18px; background: var(--panel); border-radius: 8px; }
+.sum { position: sticky; top: 84px; display: flex; flex-direction: column; gap: 8px; padding: 18px; background: var(--panel); border-radius: 8px; }
 .sum dl { margin: 0 0 8px; }
 .sum dt { margin-top: 8px; font-size: 13px; color: var(--ink-2); }
 .sum dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
@@ -23,3 +25,4 @@
 .secret { display: flex; align-items: flex-end; gap: 10px; margin: 12px 0; max-width: 760px; }
 .secret > :first-child { flex: 1; }
 .what li { display: flex; gap: 10px; padding: 3px 0; } .what svg { color: var(--fail); margin-top: 1px; } .what span { overflow-wrap: anywhere; min-width: 0; }
+.lines { display: block; white-space: pre-line; }

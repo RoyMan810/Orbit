@@ -6,6 +6,7 @@ import * as komodoAuth from '../komodo/auth.ts';
 import { getUser } from '../komodo/client.ts';
 import type { Db } from '../db/index.ts';
 import { canonAddr } from '../firewall/desired.ts';
+import { parseRouteAddress } from '../topology/address.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 
 /** Вызовы Komodo, подменяемые в тестах. */
@@ -41,6 +42,13 @@ declare module 'fastify' {
     /** Сессия вошедшего пользователя; задана на всех защищённых /api/* маршрутах. */
     session?: Session;
   }
+}
+
+/** Адрес клиента, если с него можно ходить по интернету: для «разрешить SSH только мой адрес». Петлевой и частный дают null. */
+function publicAddress(ip: string): string | null {
+  // та же проверка частных сетей, что у адреса сервера: она принимает строку таблицы маршрутов
+  const found = parseRouteAddress(`src ${ip.replace(/^::ffff:(?=\d+\.)/i, '')}`);
+  return found?.public ? found.address : null;
 }
 
 /** Открытые без сессии маршруты (шаблоны Fastify, не сырой URL: путь раскодируется роутером). */
@@ -298,7 +306,7 @@ export async function registerAuth(app: FastifyInstance, komodoUrl: string, komo
   app.get('/api/auth/me', async (request, reply) => {
     try {
       const s = await authenticate(request);
-      return s ? { username: s.username } : reply.code(401).send({ error: 'unauthorized' });
+      return s ? { username: s.username, address: publicAddress(request.ip) } : reply.code(401).send({ error: 'unauthorized' });
     } catch (e) {
       return komodoFailure(request, reply, e);
     }

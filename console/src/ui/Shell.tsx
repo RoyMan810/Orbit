@@ -1,42 +1,35 @@
-// Каркас: боковое меню с группами, тема, выход.
+// Каркас: меню строкой сверху, тема, выход, полоса изменений внизу.
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useComputedColorScheme, useMantineColorScheme } from '@mantine/core';
-import { api, DRAFT_CHANGED } from '../api.ts';
-import type { Incident, Topology } from '../lib.ts';
+import { api } from '../api.ts';
+import type { Incident } from '../lib.ts';
 import { Link } from '../nav.tsx';
-import { draftDiffers } from '../overview.ts';
 import { text } from '../text.ts';
+import { ChangeBar } from './ChangeBar.tsx';
 import { Ic, IconButton } from './ui.tsx';
 import c from './Shell.module.css';
 
 const t = text.shell;
 type Screen = keyof typeof text.nav;
-export const GROUPS: { title: string; items: [href: string, name: Screen][] }[] = [
-  { title: text.navGroups.watch, items: [['/', 'overview'], ['/incidents', 'incidents'], ['/journal', 'journal']] },
-  { title: text.navGroups.config, items: [['/servers', 'servers'], ['/topology', 'topology'], ['/modules', 'modules'], ['/cascades', 'cascades'], ['/firewall', 'firewall'], ['/plan', 'plan']] },
-  { title: text.navGroups.care, items: [['/updates', 'updates'], ['/backups', 'backups'], ['/settings', 'settings']] },
+const ITEMS: [href: string, name: Screen][] = [
+  ['/', 'overview'], ['/servers', 'servers'], ['/cascades', 'cascades'], ['/incidents', 'incidents'], ['/journal', 'journal'], ['/updates', 'updates'], ['/backups', 'backups'], ['/settings', 'settings'],
 ];
 /** Экраны без своего пункта подсвечивают тот, откуда на них попадают. */
-const PARENT: [string, string][] = [['/incidents/', '/incidents'], ['/rollback/', '/journal'], ['/adopt', '/servers'], ['/import', '/settings'], ['/welcome', '/settings']];
-export const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1] ?? path;
+const PARENT: [string, string][] = [['/incidents/', '/incidents'], ['/rollback/', '/journal'], ['/servers/', '/servers'], ['/import', '/settings']];
+const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1] ?? path;
 
-/** Отметки в меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */
-function useMarks(path: string) {
-  const [marks, setMarks] = useState({ open: 0, draft: false });
+/** Число открытых инцидентов для меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */
+function useOpenIncidents(path: string) {
+  const [open, setOpen] = useState(0);
   useEffect(() => {
     let alive = true;
-    const load = () => {
-      void api<Incident[]>('/api/incidents?state=open').then((l) => alive && setMarks((m) => ({ ...m, open: l.filter((i) => i.state === 'open').length })), () => undefined);
-      void api<{ topology: Topology; applied: Topology | null }>('/api/draft')
-        .then((d) => alive && setMarks((m) => ({ ...m, draft: draftDiffers(d.topology, d.applied) })), () => undefined);
-    };
+    const load = () => void api<Incident[]>('/api/incidents?state=open').then((l) => alive && setOpen(l.filter((i) => i.state === 'open').length), () => undefined);
     load();
     // инциденты открываются и без действий пользователя
     const timer = setInterval(load, 30_000);
-    addEventListener(DRAFT_CHANGED, load);
-    return () => { alive = false; clearInterval(timer); removeEventListener(DRAFT_CHANGED, load); };
+    return () => { alive = false; clearInterval(timer); };
   }, [path]);
-  return marks;
+  return open;
 }
 
 /** Знак и название. Тот же рисунок в console/public/favicon.svg. */
@@ -50,41 +43,38 @@ const Brand = () => (
   </div>
 );
 
-export function Shell({ path, user, onLogout, children }: { path: string; user: string; onLogout: () => void; children: ReactNode }) {
-  const marks = useMarks(path);
+export function Shell({ path, planOpen, user, onLogout, children }: { path: string; planOpen: boolean; user: string; onLogout: () => void; children: ReactNode }) {
+  const open = useOpenIncidents(path);
   const here = sectionOf(path);
   const main = useRef<HTMLElement>(null);
   const shown = useRef(path);
   // после перехода клавиатура и диктор продолжают с нового экрана, а не с меню
   useEffect(() => {
-    const name = GROUPS.flatMap((g) => g.items).find(([href]) => href === here)?.[1];
+    const name = ITEMS.find(([href]) => href === here)?.[1];
     document.title = name ? `${text.nav[name]} | Orbit` : 'Orbit';
     if (shown.current === path) return;
     shown.current = path;
-    scrollTo(0, 0);
     main.current?.focus({ preventScroll: true });
+    // ссылка из окна плана ведёт к разделу экрана: /settings#monitoring
+    const part = document.getElementById(location.hash.slice(1));
+    if (part) part.scrollIntoView(); else scrollTo(0, 0);
   }, [path, here]);
   return (
     <div className={c.app}>
-      <header className={c.side}>
+      <header className={c.top}>
         <Brand />
         <nav aria-label={t.nav}>
-          {GROUPS.map((g) => (
-            <div key={g.title} role="group" aria-label={g.title}>
-              <div className={c.group} aria-hidden>{g.title}</div>
-              {g.items.map(([href, name]) => (
-                <Link key={href} href={href} current={here === href} className={c.item}>
-                  <Ic name={name} /><span>{text.nav[name]}</span>
-                  {name === 'incidents' && marks.open > 0 && <span className={c.mark} data-kind="fail" aria-label={t.openIncidents(marks.open)}>{marks.open}</span>}
-                  {name === 'plan' && marks.draft && <span className={c.mark} data-kind="draft">{t.draftMark}</span>}
-                </Link>
-              ))}
-            </div>
+          {ITEMS.map(([href, name]) => (
+            <Link key={href} href={href} current={here === href} className={c.item}>
+              <Ic name={name} /><span>{text.nav[name]}</span>
+              {name === 'incidents' && open > 0 && <span className={c.mark} aria-label={t.openIncidents(open)}>{open}</span>}
+            </Link>
           ))}
         </nav>
         <div className={c.who}><span title={user}>{user}</span><ThemeButton /><IconButton icon="logout" label={t.logout} onClick={onLogout} /></div>
       </header>
       <main ref={main} tabIndex={-1} className={c.main}>{children}</main>
+      <ChangeBar planOpen={planOpen} />
     </div>
   );
 }

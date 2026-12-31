@@ -1,5 +1,4 @@
 .icon { flex: none; display: block; }
-.page { max-width: 1240px; }
 .pageHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
 .intro { color: var(--ink-2); max-width: 78ch; margin-top: 4px; }
 .section { margin-top: 32px; }
@@ -35,3 +34,10 @@
 .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 24px; margin: 8px 0 12px; }
 .facts dt { color: var(--ink-2); font-size: 13px; line-height: 18px; }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
+.longTask { margin: 12px 0; }
+.taskHead { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.spin { display: flex; }
+.taskSteps { margin-top: 8px; max-width: 560px; }
+.taskSteps li { display: flex; justify-content: space-between; gap: 16px; padding: 4px 0; border-bottom: 1px solid var(--rule); }
+.taskSteps li[data-state='running'] { font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .spin { display: none; } }

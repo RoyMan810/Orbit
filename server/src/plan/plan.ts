@@ -103,8 +103,9 @@ export interface PlanInput {
 export class PlanError extends Error {
   /** Секреты, значения которых можно ввести через POST /api/plan/secrets. */
   secrets?: LostSecret[];
-  constructor(message: string, secrets?: LostSecret[]) {
-    super(message);
+  /** hint: что сделать; уходит второй строкой сообщения. */
+  constructor(message: string, secrets?: LostSecret[], hint?: string) {
+    super(hint ? `${message}\n${hint}` : message);
     this.name = 'PlanError';
     this.secrets = secrets;
   }
@@ -479,7 +480,7 @@ function removeSteps(st: RenderedStack, registry: ModuleRegistry): Step[] {
     ...base,
     id: `${st.name}:stack.remove`,
     kind: 'stack.remove',
-    summary: `Удалить стек ${st.name} (роль ${st.role} убрана из топологии): контейнеры будут остановлены и удалены`,
+    summary: `Удалить стек ${st.name} (роль ${st.role} убрана из настроек): контейнеры будут остановлены и удалены`,
     dangerous: true,
   });
   return steps;
@@ -605,7 +606,7 @@ export function buildPlan(input: PlanInput): Plan {
       server: serverIds.find((id) => name.startsWith(`${id}-`)) ?? serverFromName(name) ?? String(komodo.stacks[name].config.server_id ?? ''),
       stack: name,
       kind: 'stack.remove',
-      summary: `Удалить стек ${name}: стек Orbit, которого нет ни в топологии, ни в применённой (неполное применение или сервер был недоступен)`,
+      summary: `Удалить стек ${name}: стек Orbit, которого нет ни в новых, ни в применённых настройках (неполное применение или сервер был недоступен)`,
       restarts: [],
       dangerous: true,
     });

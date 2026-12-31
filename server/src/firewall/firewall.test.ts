@@ -137,7 +137,7 @@ describe('шаг firewall.apply в плане', () => {
   it('порт sshd не совпал или не прочитан, пустой ssh_from: предупреждение без шага, остальной план строится', () => {
     const inactive = parseObserved(fixture('ubuntu-24.04-inactive'));
     const why = (p: ReturnType<typeof plan>) => { expect(fwStep(p)).toBeUndefined(); expect(p.steps.length).toBeGreaterThan(0); return p.warnings!.join(); };
-    expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [2222] } }) }))).toMatch(/в топологии 22, а sshd слушает 2222; исправьте топологию/);
+    expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [2222] } }) }))).toMatch(/в Orbit 22, а sshd слушает 2222\. UFW не изменён\. Другой порт задаётся только импортом файла конфигурации/);
     expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [] } }) }))).toMatch(/не прочитан/);
     expect(why(plan({ main: info({ state: inactive, desired: [{ ...ssh, from: 'x;y' }] }) }))).toMatch(/недопустимое значение \(источник x;y\)/);
     expect(fwStep(plan({ main: info({ state: { ...inactive, sshd_ports: [2222, 22] } }) }))).toBeDefined();
@@ -266,7 +266,7 @@ describe('применение firewall.apply', () => {
     expect(r.log.map((x) => x.kind).slice(0, 2)).toEqual(['apply', 'confirm']);
     expect(r.log[0].command).toContain('nsenter'); // main = контроллер
     expect(r.events).toContainEqual(expect.objectContaining({ state: 'start', message: 'UFW включён, подтверждаю связь…' }));
-    expect(readChecks(r.db).main).toMatchObject({ status: 'not-checked', reason: 'в топологии нет роли monitoring' });
+    expect(readChecks(r.db).main).toMatchObject({ status: 'not-checked', reason: 'ни на одном сервере нет мониторинга' });
   });
   it('начало действия правил для проверки снаружи пишется после применения с запасом 30 с', async () => {
     const before = Date.now();
@@ -441,6 +441,16 @@ describe('GET /api/firewall', () => {
     expect(servers.map((s) => s.id)).toEqual(['main', 'sub']);
     expect(servers[1]).toMatchObject({ observed: null, observed_error: 'agent down' });
     expect(servers[0]).toMatchObject({ observed_error: null });
+  });
+  it('server: читается и проверяется только он, в том числе ещё не настроенный', async () => {
+    const read = () => new Set(k.api.executeTerminal.mock.calls.map((c) => (c as unknown[])[0]));
+    const get = async (server: string) => ((await app.inject({ method: 'GET', url: `/api/firewall?server=${server}`, headers: { cookie } })).json() as { servers: Record<string, unknown>[] }).servers;
+    expect(await get('sub')).toMatchObject([{ id: 'sub', manage: true, diff: { add: [expect.objectContaining({ tag: 'ssh' })] } }]);
+    expect(read()).toEqual(new Set(['sub']));
+    expect(await get('fresh')).toMatchObject([{ id: 'fresh', address: null, manage: false, desired: [], observed: { installed: true } }]);
+    const r = await app.inject({ method: 'POST', url: '/api/firewall/check', payload: { server: 'main' }, headers: { cookie } });
+    expect((r.json() as { servers: Record<string, unknown>[] }).servers).toMatchObject([{ id: 'main', check: null }]);
+    expect((await get('sub'))[0].check).toBeNull();
   });
   it('POST /api/firewall/check: результат в ответе', async () => {
     const r = await app.inject({ method: 'POST', url: '/api/firewall/check', payload: {}, headers: { cookie } });

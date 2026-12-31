@@ -47,9 +47,9 @@ The installer asks for the domain and how to get a certificate. At the end it pr
 1. **Create the administrator** and turn on login with a code from an app (for example, Google Authenticator). Save the recovery codes.
 2. **Connect Telegram** or skip this step.
 3. **Save the backup key.** It is shown once. Keep it outside the server: without it the controller cannot be restored from a backup.
-4. **Add servers.** "Серверы" (Servers), button "Добавить" (Add): Orbit shows a command, run it on the new server.
-5. **Choose what runs where.** In "Топология" (Topology) give servers roles and domains, in "Модули" (Modules) turn on Remnawave, Bedolaga and backups.
-6. **Apply.** Open "План" (Plan), check the changes and confirm.
+4. **Add servers.** "Серверы" (Servers), button "Добавить сервер" (Add server): Orbit shows a command, run it on the new server.
+5. **Choose what runs where.** On the server page press "Добавить сервис" (Add service), choose the panel, a node or the bot and set the domains. Backups are turned on in "Бэкапы" (Backups).
+6. **Apply.** A bar with your changes appears at the bottom: open the plan, check it and confirm.
 7. **Make the first backup** in "Бэкапы" (Backups).
 
 After that, change settings only in Orbit, not in files on the servers.
@@ -60,7 +60,7 @@ After that, change settings only in Orbit, not in files on the servers.
 
 **The Orbit server broke. Will the VPN stop?** No, the panel and nodes on other servers work without it. Install Orbit on a new server with the same domain, choose to restore from a backup in the wizard, and give it the backup file and the key. [More](installer/README.md#восстановление-контроллера).
 
-**Is it safe?** Login needs a password and a code from the app. But Orbit controls all your servers, so protect its server and password. If your internet address does not change, allow login only from it in "Топология" (Topology). [More](SECURITY.md).
+**Is it safe?** Login needs a password and a code from the app. But Orbit controls all your servers, so protect its server and password. If your internet address does not change, allow login only from it in "Настройки" (Settings), section "Доступ" (Access). [More](SECURITY.md).
 
 **What can Orbit not do yet?** Keep backups in SFTP and S3, work with several administrators, or work well on a phone. [All limitations](docs/limitations.md).
 

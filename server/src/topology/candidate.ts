@@ -42,14 +42,14 @@ const adoptedRoles = (s: TopologyServer | undefined) => (s ? s.roles.filter((r) 
 const external = (s: TopologyServer | undefined) => s?.ingress === EXTERNAL_INGRESS;
 
 /** Принятые установки и чужой ingress берутся из черновика. */
-function mergeServers(target: Topology, draft: Topology): { servers: TopologyServer[]; errors: Issue[] } {
+function mergeServers(target: Topology, draft: Topology, registry: ModuleRegistry): { servers: TopologyServer[]; errors: Issue[] } {
   const errors: Issue[] = [];
   const merge = (want: TopologyServer, cur: TopologyServer | undefined, si: number): TopologyServer => {
     const out = structuredClone(want);
     const mine = adoptedRoles(cur);
     for (const r of mine) {
       if (out.roles.includes(r) && !isAdopted(want, r)) {
-        errors.push({ rule: 'R1', severity: 'error', path: `servers[${si}].roles`, message: `Роль ${r} на сервере ${want.id} сейчас принята, а в ревизии её ставил Orbit`, hint: 'Принятые установки откат не меняет: снимите роль с управления или выберите другую ревизию.' });
+        errors.push({ rule: 'R1', severity: 'error', path: `servers[${si}].roles`, message: `${registry.roleOwner(r)?.role.title ?? r}: сейчас принята, а в ревизии её ставил Orbit.`, hint: 'Принятые установки откат не меняет: снимите роль с управления или выберите другую ревизию.', server: want.id });
       }
     }
     // принятая в ревизии, но уже не принятая и не поставленная Orbit: заново не принимаем
@@ -112,7 +112,7 @@ function mergeFirewall(target: Topology, draft: Topology, servers: TopologyServe
 
 export function buildCandidate(input: CandidateInput): Candidate {
   const { target, draft, registry } = input;
-  const { servers, errors } = mergeServers(target, draft);
+  const { servers, errors } = mergeServers(target, draft, registry);
   const out: Topology = { ...structuredClone(target), servers, firewall: mergeFirewall(target, draft, servers) };
 
   // модули и домены принятых ролей
@@ -121,7 +121,7 @@ export function buildCandidate(input: CandidateInput): Candidate {
   for (const [id, fw] of Object.entries(out.firewall.per_server ?? {})) {
     if (!fw.manage || sshSources(out, id).length) continue;
     delete fw.manage;
-    warnings.push(`Управление файрволом сервера "${id}" не включено: выберите на экране «Файрвол», откуда разрешён SSH.`);
+    warnings.push(`Управление файрволом сервера "${id}" не включено: на странице сервера выберите, откуда разрешён SSH.`);
   }
   /** Модули, чей раздел остаётся нынешним, и почему. */
   const keep = new Map<string, string>();
@@ -209,6 +209,6 @@ export function buildCandidate(input: CandidateInput): Candidate {
     diff({ stack }, (b ?? a).image, a, b);
   }
 
-  if (input.applied && !isDeepStrictEqual(draft, input.applied)) warnings.push('Черновик отличается от применённой топологии, эти правки будут потеряны');
+  if (input.applied && !isDeepStrictEqual(draft, input.applied)) warnings.push('Черновик отличается от применённых настроек, эти правки будут потеряны');
   return { topology: out, errors, secrets, versions, warnings };
 }

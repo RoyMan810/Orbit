@@ -82,8 +82,3 @@ export function Upload({ label, hint, accept, method, url, check, texts, onDone 
     </div>
   );
 }
-
-/** Панель черновика появляется от первой же правки: поле с фокусом не должно под ней спрятаться. */
-export function useBarRoom(bar: boolean): void {
-  useEffect(() => { if (bar) document.activeElement?.scrollIntoView({ block: 'nearest' }); }, [bar]);
-}

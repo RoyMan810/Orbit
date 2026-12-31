@@ -1,3 +1,4 @@
 .h { font: 700 16px/22px var(--font-head); margin: 16px 0 4px; }
 .h:first-child { margin-top: 0; }
+.what p + p { margin-top: 8px; }
 .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }

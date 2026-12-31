@@ -68,7 +68,7 @@ function mergeController(t: Topology, current: Topology, registry: ModuleRegistr
   if (cur.address) srv.address = cur.address;
   else {
     delete srv.address;
-    warnings.push(`Адрес сервера контроллера не задан: адрес из файла принадлежит прежнему контроллеру и не берётся. Задайте его на экране «Топология».`);
+    warnings.push(`Адрес сервера контроллера не задан: адрес из файла принадлежит прежнему контроллеру и не берётся. Задайте его на странице сервера.`);
   }
   if (cur.ingress) srv.ingress = cur.ingress;
   for (const [role, cfg] of Object.entries(cur.role_config ?? {})) (srv.role_config ??= {})[role] = structuredClone(cfg);
@@ -327,7 +327,7 @@ function holdFirewall(t: Topology, draft: Topology, partial: Map<string, string[
     delete fw.close_published;
     delete fw.delete_foreign;
     const what = links.length ? `отложен каскад ${links.join(', ')} или часть ролей` : 'часть его ролей отложена или ещё не принята';
-    warnings.push(`Файрвол сервера ${id} пока не берётся под управление: ${what}, UFW закрыл бы их порты. Управление вернётся после «Продолжить импорт»; если завершить импорт раньше, включите его на экране «Файрвол».`);
+    warnings.push(`Файрвол сервера ${id} пока не берётся под управление: ${what}, UFW закрыл бы их порты. Управление вернётся после «Продолжить импорт»; если завершить импорт раньше, включите его на странице сервера.`);
   }
 }
 
@@ -368,7 +368,7 @@ export async function buildImportCandidate(input: { file: Topology; draft: Topol
   const choose = mergeController(t, draft, registry, choices, warnings);
   const { deferred, adopted, partial } = await defer(t, draft, applied, registry, choices, options, warnings);
   holdFirewall(t, draft, partial, warnings);
-  if (!draft.notifications?.deadman_url) warnings.push('Адрес внешнего сервиса «мёртвого человека» не переносится: если он был, задайте его в «Настройках».');
+  if (!draft.notifications?.deadman_url) warnings.push('Адрес внешнего контроля Orbit не переносится: если он был, задайте его в «Настройках».');
   const versions = { modules: {}, adopted: {} };
   const { topology, errors, secrets, warnings: rollback } = buildCandidate({ target: t, draft, applied, versions, current: versions, registry, variables: input.variables, askNested: true });
   if (choose.cert_mode) errors.push({ rule: 'schema', severity: 'error', path: 'choose.cert_mode', message: 'Способ выпуска сертификатов в файле и на этом контроллере разный.', hint: 'Выберите, какой оставить.' });
@@ -377,10 +377,10 @@ export async function buildImportCandidate(input: { file: Topology; draft: Topol
   const lacking = choices.cert_mode === 'file' && !wasCustom ? uncertified(topology, registry) : [];
   if (lacking.length) {
     const id = `ingress-${controllerOf(topology)!.ingress}`;
-    errors.push({ rule: 'schema', severity: 'error', path: `modules.${id}.config.custom_certs`, message: `При своих сертификатах у доменов ${lacking.join(', ')} их нет: вход в Orbit и Komodo пропадёт.`, hint: `Выберите нынешний способ (cert_mode: current). Свои сертификаты этих доменов вводятся в форме модуля ${id} (custom_certs) после импорта, вместе со сменой способа.` });
+    errors.push({ rule: 'schema', severity: 'error', path: `modules.${id}.config.custom_certs`, message: `При своих сертификатах у доменов ${lacking.join(', ')} их нет: вход в Orbit и Komodo пропадёт.`, hint: `Выберите нынешний способ (cert_mode: current). Свои сертификаты этих доменов вводятся в «Настройках», раздел «Сертификаты», после импорта, вместе со сменой способа.` });
   }
   const gone = applied ? replacedByImport(applied, topology) : [];
-  if (gone.length) warnings.push(`Относительно применённой топологии будет удалено или заменено: ${gone.join(', ')}.`);
+  if (gone.length) warnings.push(`Относительно применённых настроек будет удалено или заменено: ${gone.join(', ')}.`);
   // при заданном списке адресов ingress откроет Orbit и всем серверам топологии: незнакомые адреса называются до применения
   const known = new Set((applied ?? draft).servers.map((s) => s.address));
   const fresh = [...new Set(topology.servers.flatMap((s) => (s.address && !known.has(s.address) ? [s.address] : [])))];

@@ -1,0 +1,25 @@
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+.steps li { padding-top: 6px; border-top: 4px solid var(--rule); color: var(--ink-2); }
+.steps li[data-state] { border-color: var(--action); }
+.steps li[data-state='now'] { color: var(--ink); font-weight: 600; }
+.body { display: flex; flex-direction: column; gap: 12px; }
+/* фокус сюда ставит сам мастер при смене шага, это не элемент управления */
+.body:focus { outline: none; }
+.body > :global([data-kind]) { margin: 0; }
+.name { display: flex; align-items: flex-end; gap: 10px; }
+.name > :first-child { flex: 1; max-width: 340px; }
+.wait > div { margin: 0; }
+.service, .firewall { padding: 10px 14px 12px; border: 1px solid var(--rule); border-radius: 6px; }
+.services { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; align-items: start; }
+.services:empty { display: none; }
+.service { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.address { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 0 14px; align-items: end; }
+.note { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 34px; }
+.auto { padding: 8px 14px; border-radius: 6px; background: var(--action-soft); }
+.auto ul { padding-left: 18px; list-style: disc; }
+/* запас на закреплённые заголовок и низ окна */
+.firewall { display: flex; flex-direction: column; gap: 10px; scroll-margin: 80px 0; }
+/* кнопки видны и у длинной формы: содержимое окна прокручивается под ними */
+.foot { position: sticky; bottom: 0; display: flex; align-items: center; gap: 14px; margin: 0 -24px -24px; padding: 12px 24px; border-top: 1px solid var(--rule); background: var(--raised); z-index: 1; }
+.foot > span { flex: 1; text-align: right; }
+.firewall :global(.mantine-Switch-input:not(:checked) + .mantine-Switch-track) { background: var(--unknown-soft); border: 1px solid var(--edge); }

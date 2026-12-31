@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, NumberInput, Table } from '@mantine/core';
-import { api, ApiError, lostRun, useDraft, usePoll } from './api.ts';
-import { FieldIssues, IssueList } from './Issues.tsx';
+import { api, ApiError, lostRun, usePoll } from './api.ts';
+import { useSharedDraft } from './draft.tsx';
+import { FieldIssues } from './Issues.tsx';
 import { Diff } from './Diff.tsx';
-import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, when, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
+import { numOrUndef, patchMaintenance, roleTitles, shortDigest, updateResultKey, when, type TModule, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
-import { Link, LinkButton } from './nav.tsx';
-import { Danger, Panel, useBarRoom } from './Operation.tsx';
+import { Link } from './nav.tsx';
+import { Danger, Panel } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
-import { DraftBar } from './ui/Process.tsx';
 import { Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack, Status, type StatusKind } from './ui/ui.tsx';
 import c from './Operation.module.css';
 import p from './Plan.module.css';
@@ -187,21 +187,57 @@ function Decision({ m, u, onDone }: { m: UpdateModule; u: UpdateRow; onDone: () 
 
 /** Окно обновления (maintenance.update_window_minutes) в черновике; пусто = умолчание сервера. */
 function WindowEditor({ def }: { def: number }) {
-  const d = useDraft();
+  const d = useSharedDraft();
   const top = d.topology;
-  const bar = d.dirty || d.status !== null;
-  useBarRoom(bar);
-  if (d.error) return <Section title={t.windowTitle}><LoadError onRetry={() => location.reload()}>{d.error}</LoadError></Section>;
+  if (d.error) return <Section title={t.windowTitle}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section>;
   if (!top) return <Section title={t.windowTitle}><Loading /></Section>;
   return (
     <>
       <Section title={t.windowTitle}>
-        {(bar || d.issues.length > 0) && <IssueList issues={d.issues} stale={d.stale} />}
         <NumberInput className={c.field} maw={420} min={0} label={t.windowLabel} description={t.windowHint(def)} value={top.maintenance?.update_window_minutes ?? ''} onChange={(v) => d.setTopology(patchMaintenance(top, numOrUndef(String(v))))} />
         <FieldIssues issues={d.issues} path="maintenance" deep />
       </Section>
-      {bar && <DraftBar d={d} />}
     </>
+  );
+}
+
+/** Название модуля из манифеста. */
+function useModuleTitle() {
+  const { modules } = useSharedDraft();
+  return (id: string) => modules.find((m) => m.id === id)?.title ?? id;
+}
+
+/** Автообновление и latest модуля в черновике. */
+function Policy({ id }: { id: string }) {
+  const d = useSharedDraft();
+  const top = d.topology;
+  const cur = top?.modules[id];
+  if (!top || !cur) return null;
+  const set = (patch: TModule) => d.setTopology({ ...top, modules: { ...top.modules, [id]: { ...cur, ...patch } } });
+  return (
+    <div className={c.policy}>
+      <Checkbox label={t.auto} description={t.autoHint} checked={!!cur.auto_update} onChange={(e) => set({ auto_update: e.target.checked })} />
+      <Checkbox label={t.latest} description={t.latestHint} checked={!!cur.allow_latest} onChange={(e) => set({ allow_latest: e.target.checked })} />
+    </div>
+  );
+}
+
+/** Модули черновика, версий которых здесь нет: ещё не применены или не обновляются. */
+function OtherModules({ shown }: { shown: string[] }) {
+  const { topology, modules } = useSharedDraft();
+  const title = useModuleTitle();
+  // модулю без источников версий автообновлять нечего
+  const ids = Object.keys(topology?.modules ?? {}).filter((id) => !shown.includes(id) && modules.find((m) => m.id === id)?.updatable);
+  if (!ids.length) return null;
+  return (
+    <Section title={t.others} hint={t.othersHint}>
+      {ids.map((id) => (
+        <div key={id} className={c.other} role="group" aria-label={title(id)}>
+          <h3>{title(id)}</h3>
+          <Policy id={id} />
+        </div>
+      ))}
+    </Section>
   );
 }
 
@@ -216,6 +252,9 @@ export function Updates() {
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [checks, setChecks] = useState(0);
+  const { modules } = useSharedDraft();
+  const title = useModuleTitle();
+  const roleTitle = roleTitles(modules);
   const load = useCallback(() => api<{ modules: UpdateModule[]; window_default: number }>('/api/updates').then((r) => { setMods(r.modules); setWinDef(r.window_default); }, (e: Error) => setErr(e.message)), []);
   useEffect(() => void load(), [load]);
   // сбой фонового опроса не оставляет на экране ошибку: следующий повторит
@@ -287,42 +326,49 @@ export function Updates() {
       {err && <Notice kind="fail">{err}</Notice>}
       {mods.flatMap((m) => m.pending.map((u) => <Decision key={u.id} m={m} u={u} onDone={() => void load()} />))}
       {job && <Flow key={`${job.kind}${job.module}${job.image}${job.kind === 'pin' ? job.stack : ''}`} job={job} onClose={close} />}
-      {mods.length === 0 && <Empty action={<LinkButton href="/modules">{text.nav.modules}</LinkButton>}>{t.none}</Empty>}
-      {mods.map((m) => (
-        <Section key={m.module} title={t.module(m.module)} actions={m.updating && <Status kind="running">{text.backups.running}</Status>}>
-          <Row><span>{t.auto}:</span><Status kind={m.auto_update ? 'ok' : 'disabled'}>{m.auto_update ? t.autoOn : t.autoOff}</Status><Hint>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></Hint></Row>
-          <Row><span>{t.latest}:</span><Status kind={m.allow_latest ? 'ok' : 'disabled'}>{m.allow_latest ? t.latestOn : t.latestOff}</Status><Hint>{t.latestHint} <Link href="/modules">{text.nav.modules}</Link></Hint></Row>
-          {m.last_update && lastUpdate(m.last_update)}
-          {m.auto_refusal && <Notice kind="warn">{t.autoRefused(when(m.auto_refusal.at), m.auto_refusal.tag, m.auto_refusal.message)}</Notice>}
-          {m.roles.map((r) => (
-            <div key={r.role} className={c.sub}>
-              <h3>{r.role}{r.migrates_on_start && <Hint> ({t.migrates})</Hint>}</h3>
-              {r.auto_update_risk && <Notice kind="warn">{t.autoRisk}</Notice>}
-              <Table>
-                <Table.Thead><Table.Tr>{Object.entries(t.cols).map(([k, h]) => <Table.Th key={k} ta={k === 'actions' ? 'right' : undefined}>{h}</Table.Th>)}</Table.Tr></Table.Thead>
-                <Table.Tbody>{r.images.map((i) => imgRow(m, i))}</Table.Tbody>
-              </Table>
-              {r.images.map((i) => adoptedList(m, i))}
-            </div>
-          ))}
-        </Section>
-      ))}
-      <Section title={t.pins}>
-        {pins.length === 0 ? <Hint>{t.noPins}</Hint> : (
-          <Table>
-            <Table.Tbody>
-              {pins.map(({ m, i }) => (
-                <Table.Tr key={`${m.module}${i.image}`}>
-                  <Table.Td>{m.module} / {i.image}</Table.Td><Table.Td>{i.current_tag}</Table.Td>
-                  <Table.Td><div className={c.actions}><Button size="xs" leftSection={<Ic name="undo" />} disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'unpin', module: m.module, image: i.image, pinId: i.pin_id! })}>{t.unpin}</Button></div></Table.Td>
-                </Table.Tr>
+      <div className={c.columns}>
+        <div className={c.main}>
+          {mods.length === 0 && <Empty>{t.none}</Empty>}
+          {mods.map((m) => (
+            <Section key={m.module} title={title(m.module)} actions={m.updating && <Status kind="running">{text.backups.running}</Status>}>
+              <Policy id={m.module} />
+              {m.last_update && lastUpdate(m.last_update)}
+              {m.auto_refusal && <Notice kind="warn">{t.autoRefused(when(m.auto_refusal.at), m.auto_refusal.tag, m.auto_refusal.message)}</Notice>}
+              {m.roles.map((r) => (
+                <div key={r.role} className={c.sub}>
+                  <h3>{roleTitle(r.role, m.module)}{r.migrates_on_start && <Hint> ({t.migrates})</Hint>}</h3>
+                  {r.auto_update_risk && <Notice kind="warn">{t.autoRisk}</Notice>}
+                  <Table>
+                    <Table.Thead><Table.Tr>{Object.entries(t.cols).map(([k, h]) => <Table.Th key={k} ta={k === 'actions' ? 'right' : undefined}>{h}</Table.Th>)}</Table.Tr></Table.Thead>
+                    <Table.Tbody>{r.images.map((i) => imgRow(m, i))}</Table.Tbody>
+                  </Table>
+                  {r.images.map((i) => adoptedList(m, i))}
+                </div>
               ))}
-            </Table.Tbody>
-          </Table>
-        )}
-      </Section>
+            </Section>
+          ))}
+        </div>
+        <div className={c.side}>
+          <WindowEditor def={winDef} />
+          <OtherModules shown={mods.map((m) => m.module)} />
+          <Section title={t.pins}>
+            {pins.length === 0 ? <Hint>{t.noPins}</Hint> : (
+              <Table>
+                <Table.Tbody>
+                  {pins.map(({ m, i }) => (
+                    <Table.Tr key={`${m.module}${i.image}`}>
+                      <Table.Td>{title(m.module)} / {i.image}</Table.Td><Table.Td>{i.current_tag}</Table.Td>
+                      <Table.Td><div className={c.actions}><Button size="xs" leftSection={<Ic name="undo" />} disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'unpin', module: m.module, image: i.image, pinId: i.pin_id! })}>{t.unpin}</Button></div></Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            )}
+          </Section>
+        </div>
+      </div>
+      {/* длинный блок под сеткой: в столбце он оставлял соседний пустым */}
       <ControllerUpdates revision={checks} />
-      <WindowEditor def={winDef} />
     </Page>
   );
 }

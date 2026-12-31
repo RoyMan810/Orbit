@@ -9,7 +9,7 @@ export interface Config {
   modulesDir: string;
   /** Адрес Komodo для Orbit: https://KOMODO_HOST или http:// только на loopback (контроллер ходит в Komodo мимо ingress). */
   komodoUrl: string;
-  /** Адрес Komodo для агентов и UI (https://<домен Komodo>); по умолчанию равен komodoUrl, при loopback komodoUrl обязателен. */
+  /** Адрес Komodo для агентов и UI (https://<домен Komodo>, обычно это домен Orbit, отдельный бывает у прежних установок); по умолчанию равен komodoUrl, при loopback komodoUrl обязателен. */
   komodoPublicUrl: string;
   /** Каталог секретов установщика (wizard-code, bootstrap-admin, komodo-service.json). */
   secretsDir: string;

@@ -21,12 +21,12 @@ describe('тексты', () => {
   it('открытие: что, где, причина, время в поясе читателя, ссылка; значения экранированы', () => {
     expect(formatMessage('incident.open', { ...open, skipped: [{ check_title: 'C1' }, { check_title: 'C1' }, { check_title: 'C2' }], count_7d: 2 }, 'orbit.test', { 'remnawave.node': 'Нода Remnawave' })).toBe([
       '<b>[ОТКРЫТ] 🔴 Нода Remnawave не работает</b>', '',
-      '<code>Инцидент:</code> <a href="https://orbit.test/incidents/5">#5</a>', '<code>Сервер:  </code> <b>ru-1</b>', '<code>Сервис:  </code> Нода Remnawave',
+      '<code>Сбой:    </code> <a href="https://orbit.test/incidents/5">#5</a>', '<code>Сервер:  </code> <b>ru-1</b>', '<code>Сервис:  </code> Нода Remnawave',
       '<code>Проверка:</code> Нода ru1 &lt;в панели&gt;', '<code>Причина: </code> Нода не подключена', '<code>Видно с: </code> ctl',
       '<code>Начало:  </code> <tg-time unix="1772600760" format="dt">04.03.2026 05:06 UTC</tg-time>', '<code>Частота: </code> 2-й раз за 7 дней',
-      '<code>Ссылки:  </code> <a href="https://orbit.test/incidents/5">инцидент</a> · <a href="https://orbit.test/journal">журнал</a>', '',
-      '<b>Не проверяется из-за этого инцидента</b>', '<blockquote>• C1', '• C2</blockquote>',
-      '#инцидент #ru_1 #remnawave',
+      '<code>Ссылки:  </code> <a href="https://orbit.test/incidents/5">сбой</a> · <a href="https://orbit.test/journal">журнал</a>', '',
+      '<b>Не проверяется из-за этого сбоя</b>', '<blockquote>• C1', '• C2</blockquote>',
+      '#сбой #ru_1 #remnawave',
     ].join('\n'));
     expect(formatMessage('incident.open', open)).not.toMatch(/href|Ссылки/);
     expect(formatMessage('incident.open', open)).toContain('remnawave.node не работает'); // без названия виден идентификатор
@@ -35,7 +35,7 @@ describe('тексты', () => {
   it('закрытие: длительность; снятая проверка не выдаётся за восстановление', () => {
     const closed = { ...open, closed_at: '2026-03-04T06:11:00Z', duration_s: 3900 };
     expect(formatMessage('incident.close', closed)).toMatch(/^<b>\[ЗАКРЫТ\] ✅ remnawave\.node снова работает[^]*Начало[^]*Конец[^]*Длилось: *<\/code> <b>1 ч 5 мин/);
-    expect(formatMessage('incident.close', { ...closed, reason: 'проверка снята' })).toMatch(/^<b>\[ЗАКРЫТ\] ⚪ remnawave\.node: инцидент закрыт[^]*Почему: *<\/code> проверка снята/);
+    expect(formatMessage('incident.close', { ...closed, reason: 'проверка снята' })).toMatch(/^<b>\[ЗАКРЫТ\] ⚪ remnawave\.node: сбой закрыт[^]*Почему: *<\/code> проверка снята/);
     expect([45, 180, 3900, 7200].map(formatDuration)).toEqual(['45 с', '3 мин', '1 ч 5 мин', '2 ч']);
   });
   it('применение: по стеку одна строка, файлы вместе', () => {

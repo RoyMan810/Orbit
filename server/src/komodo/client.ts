@@ -286,7 +286,7 @@ export class KomodoClient {
   // ListStacks без параметров: [{id, name, info:{server_id, state, project_missing, ...}}].
   // TODO: значение info.state === 'running' у работающего проекта не подтверждено.
   listStacks() {
-    return this.call<{ id: string; name: string; info?: { state?: string; project_missing?: boolean; server_name?: string } }[]>('read', 'ListStacks');
+    return this.call<{ id: string; name: string; info?: { state?: string; project_missing?: boolean; server_id?: string; server_name?: string } }[]>('read', 'ListStacks');
   }
 
   /** Постранично по 100 без limit; `query: {resolved: false}` фильтрует (форма ответа `{alerts, next_page}`). */

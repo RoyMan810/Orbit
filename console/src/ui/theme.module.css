@@ -1,4 +1,5 @@
 .button { font-weight: 500; }
+.button[data-size='sm'] { height: 32px; }
 .button:hover:where(:not([data-disabled], :disabled)) { border-color: var(--ink); }
 .tooltip { background: var(--ink); color: var(--sheet); font-size: 13px; line-height: 18px; max-width: 320px; white-space: normal; }
 .modal { background: var(--raised); box-shadow: 0 0 0 1px var(--edge), 0 24px 60px rgb(6 18 22 / 0.35); }
@@ -15,6 +16,7 @@
 .description { color: var(--ink-2); font-size: 13px; line-height: 18px; max-width: 70ch; }
 .error { font-size: 13px; line-height: 18px; }
 .input { background: var(--raised); }
+.input:not(textarea, [data-multiline]) { height: 34px; min-height: 34px; }
 .input:not([data-error]) { border-color: var(--edge); }
 .input:not([data-error]):focus, .input:focus { border-color: var(--action); outline: 1px solid var(--action); outline-offset: 0; }
 .check:not(:checked, :disabled, [data-indeterminate]) { background: var(--raised); border-color: var(--edge); }

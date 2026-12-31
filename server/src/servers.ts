@@ -1,9 +1,16 @@
 import type { FastifyInstance } from 'fastify';
+import { applyLock } from './apply/apply.ts';
 import type { AuthHandle } from './auth/index.ts';
+import { changing } from './busy.ts';
 import type { Config } from './config.ts';
 import type { Db } from './db/index.ts';
 import { addRevision, finishProcedure, startProcedure } from './journal.ts';
-import { KomodoClient, KomodoError, needsRelogin, RELOGIN, type StackApi } from './komodo/client.ts';
+import { isUnknownOutcome, needsRelogin, RELOGIN, type KomodoClient, type StackApi } from './komodo/client.ts';
+import type { ModuleRegistry } from './modules/registry.ts';
+import { dropRoleSecrets } from './monitoring/role-secrets.ts';
+import { deleteDetachedStacks, deleteServer, finishRemoval, forgetRefusal, hasServices, identityRefusal, interruptedForget, knownStacks } from './removal.ts';
+import { installedDomains } from './topology/controller.ts';
+import { appliedTopology } from './topology/types.ts';
 import { msg } from './util.ts';
 
 /** Часть клиента Komodo, нужная экрану серверов; подменяется в тестах. */
@@ -37,10 +44,8 @@ export function buildSetupCommand(p: { version: string; coreAddress: string; nam
   );
 }
 
-/** Сетевая ошибка/таймаут (не ответ Komodo): запрос мог дойти, исход неизвестен. */
-const isUnknownOutcome = (e: unknown) => !(e instanceof KomodoError);
 
-export function registerServers(app: FastifyInstance, config: Config, db: Db, makeClient: ClientFactory, auth: AuthHandle) {
+export function registerServers(app: FastifyInstance, config: Config, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, auth: AuthHandle) {
   let cleaning = false; // защита от одновременных запусков уборки
 
   /** Удаляет использованные и истёкшие ключи Orbit и закрывает их процедуры. */
@@ -156,42 +161,83 @@ export function registerServers(app: FastifyInstance, config: Config, db: Db, ma
     },
   );
 
-  app.delete<{ Params: { id: string }; Body: { confirm: string } }>(
+  // forget: сервер не отвечает, остановить на нём ничего нельзя; он уходит и из черновика, и из применённого
+  app.delete<{ Params: { id: string }; Body: { confirm: string; forget?: boolean } }>(
     '/api/servers/:id',
     {
       schema: {
         body: {
           type: 'object',
           required: ['confirm'],
-          properties: { confirm: { type: 'string' } },
+          properties: { confirm: { type: 'string' }, forget: { type: 'boolean' } },
         },
       },
     },
     async (request, reply) => {
       const { id } = request.params;
-      const client = clientOf(request);
-      const author = request.session!.username;
-      let name: string | undefined;
+      const { confirm, forget = false } = request.body;
+      const why = changing(db);
+      if (why) return reply.code(409).send({ error: 'busy', message: `Идёт ${why}: убрать сервер можно после.` });
+      applyLock.running = true; // до первого await: применение не должно начаться посреди удаления
       try {
-        name = (await client.listServers()).find((s) => s.id === id)?.name;
-      } catch {
-        return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не ответил' });
+        const client = clientOf(request);
+        const author = request.session!.username;
+        let servers: Awaited<ReturnType<ServersApi['listServers']>>;
+        try {
+          servers = await client.listServers();
+        } catch {
+          return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не ответил' });
+        }
+        const found = servers.find((s) => s.id === id);
+        // запись уже удалена, а данные Orbit остались: повтор прерванного «Забыть сервер»
+        const left = forget && !found ? interruptedForget(db, id) : undefined;
+        const name = found?.name ?? (servers.some((s) => s.name === left) ? undefined : left);
+        if (!name) return reply.code(404).send({ error: 'not_found', message: 'Такого сервера нет' });
+        if (confirm !== name) {
+          return reply.code(400).send({ error: 'confirm_mismatch', message: 'Для удаления введите имя сервера' });
+        }
+        const stacks = await client.listStacks().catch(() => null);
+        const identity = identityRefusal({ db, registry, controllerServer: config.controller?.serverName }, { id, name }, stacks ?? []);
+        if (identity) return reply.code(409).send(identity);
+        const state = found ? mapState(found.info?.state) : 'offline';
+        if ((state === 'online' || state === 'unknown') && hasServices(db, registry, { id, name }, stacks)) {
+          return reply.code(409).send(state === 'online'
+            ? { error: 'has_services', message: `Сервер ${name} в сети, и на нём есть сервисы. Уберите его из черновика и примените план: Orbit остановит сервисы, после этого сервер можно отключить.` }
+            : { error: 'state_unknown', message: `Komodo не сообщил, в сети ли сервер ${name}, а на нём есть сервисы. Повторите, когда состояние станет известно.` });
+        }
+        // без списка стеков не узнать, не переименован ли это работающий сервер
+        if (!stacks) return reply.code(502).send({ error: 'komodo_unavailable', message: 'Komodo не ответил' });
+        const refusal = forget ? forgetRefusal(db, registry, name, installedDomains(config)) : null;
+        if (refusal) return reply.code(409).send({ error: 'still_needed', message: refusal });
+        const proc = startProcedure(db, 'server.delete', author, { id, name, ...(forget ? { forget } : {}) });
+        try {
+          if (found) await deleteServer(client, id);
+        } catch (e) {
+          if (isUnknownOutcome(e)) finishProcedure(db, proc, 'unknown');
+          else finishProcedure(db, proc, 'failed', needsRelogin(e) ? RELOGIN : msg(e));
+          if (needsRelogin(e)) return reply.code(403).send({ error: 'relogin_required', message: RELOGIN });
+          return reply.code(502).send({ error: 'komodo_unavailable', message: 'Не удалось удалить сервер в Komodo' });
+        }
+        if (forget) {
+          try {
+            await dropRoleSecrets(config.secretsDir, appliedTopology(db), registry, name);
+            await deleteDetachedStacks(client, knownStacks(db, registry, name));
+          } catch (e) {
+            // сервер уже отключён, остатки забыть его не мешают
+            request.log.warn({ err: msg(e) }, 'файлы секретов или записи стеков забытого сервера не удалены');
+          }
+          try {
+            finishRemoval(db, registry, { id, name }, author, true);
+          } catch (e) {
+            finishProcedure(db, proc, 'unknown', msg(e)); // повтор найдёт процедуру по id сервера
+            throw e;
+          }
+        } else addRevision(db, author, `Сервер ${name} удалён`, { id, name });
+        finishProcedure(db, proc, 'succeeded');
+        return { ok: true };
+      } finally {
+        applyLock.running = false;
       }
-      if (!name) return reply.code(404).send({ error: 'not_found' });
-      if (request.body.confirm !== name) {
-        return reply.code(400).send({ error: 'confirm_mismatch', message: 'Для удаления введите имя сервера' });
-      }
-      const proc = startProcedure(db, 'server.delete', author, { id, name });
-      try {
-        await client.deleteServer(id);
-      } catch (e) {
-        if (isUnknownOutcome(e)) finishProcedure(db, proc, 'unknown');
-        else finishProcedure(db, proc, 'failed', needsRelogin(e) ? RELOGIN : msg(e));
-        return reply.code(502).send({ error: 'komodo_unavailable', message: 'Не удалось удалить сервер в Komodo' });
-      }
-      finishProcedure(db, proc, 'succeeded');
-      addRevision(db, author, `Сервер ${name} удалён`, { id, name });
-      return { ok: true };
     },
   );
 }

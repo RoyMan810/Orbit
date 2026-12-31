@@ -117,29 +117,29 @@ export function formatMessage(kind: string, payload: unknown, controllerDomain?:
     const p = payload as IncidentPayload;
     const o = describe(String(p.object ?? ''), p.title, names);
     const path = `/incidents/${p.incident_id}`;
-    const number: Row = ['Инцидент', controllerDomain ? `<a href="${esc(`https://${controllerDomain}${path}`)}">#${p.incident_id}</a>` : `#${p.incident_id}`];
+    const number: Row = ['Сбой', controllerDomain ? `<a href="${esc(`https://${controllerDomain}${path}`)}">#${p.incident_id}</a>` : `#${p.incident_id}`];
     const common: Row[] = [number, ...o.rows, field('Проверка', p.title)];
     const seen = field('Видно с', p.location);
-    const nav = links([path, 'инцидент'], ['/journal', 'журнал']);
+    const nav = links([path, 'сбой'], ['/journal', 'журнал']);
     const skipped = [...new Set((p.skipped ?? []).map((s) => s.check_title))];
-    const tags = ['инцидент', ...o.tags];
+    const tags = ['сбой', ...o.tags];
     switch (kind) {
       case 'incident.open':
       case 'incident.reopen':
         return card(kind === 'incident.open' ? 'ОТКРЫТ' : 'ОТКРЫТ СНОВА', '🔴', o.fail, [
           ...common, field('Причина', p.message), seen, time('Начало', p.started_at),
           p.count_7d !== undefined && field('Частота', p.count_7d > 1 ? `${p.count_7d}-й раз за 7 дней` : 'первый раз за 7 дней'), nav,
-        ], [list('Не проверяется из-за этого инцидента', skipped)], tags);
+        ], [list('Не проверяется из-за этого сбоя', skipped)], tags);
       case 'incident.close':
         // закрытие без восстановления (например, проверка снята) не выдаётся за «снова работает»
-        return card('ЗАКРЫТ', p.reason ? '⚪' : '✅', p.reason ? `${o.name}: инцидент закрыт` : o.ok, [
+        return card('ЗАКРЫТ', p.reason ? '⚪' : '✅', p.reason ? `${o.name}: сбой закрыт` : o.ok, [
           ...common, field('Почему', p.reason), seen, time('Начало', p.started_at), time('Конец', p.closed_at),
           p.duration_s !== undefined && ['Длилось', `<b>${formatDuration(p.duration_s)}</b>`], nav,
-        ], [list('Не проверялось из-за этого инцидента', skipped)], tags);
+        ], [list('Не проверялось из-за этого сбоя', skipped)], tags);
       case 'incident.absorbed':
         return card('ОБЪЕДИНЁН', '🔗', `${o.name}: найдена причина`, [
-          ...common, field('Причина', p.cause && `инцидент #${p.cause.incident_id}, ${describe(p.cause.object ?? '', p.cause.title, names).fail}`), nav,
-        ], [!!p.cause && `Отдельного сообщения о закрытии не будет: инцидент закроется вместе с #${p.cause.incident_id}.`], tags);
+          ...common, field('Причина', p.cause && `сбой #${p.cause.incident_id}, ${describe(p.cause.object ?? '', p.cause.title, names).fail}`), nav,
+        ], [!!p.cause && `Отдельного сообщения о закрытии не будет: сбой закроется вместе с #${p.cause.incident_id}.`], tags);
     }
   }
   const level = (l: string) => field('Тип', LEVELS[l] ?? l);
