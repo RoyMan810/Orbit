@@ -662,7 +662,7 @@ describe('нагрузка сервера: два уровня и диски', (
     expect(queue()[1]).toMatchObject({ level: 'critical', message: 'занято 96%', incident_id: 1 });
     expect(levels()).toEqual([{ state: 'open', level: 'critical', message: 'занято 96%' }]);
     recordKomodo(db, at(3), mem('OK', {}, true));
-    recordKomodo(db, at(4), mem('WARNING')); // в пределах FLAP_MS: та же строка открывается снова
+    recordKomodo(db, at(4), { ...mem('WARNING'), _id: { $oid: 'next' } }); // новая тревога в пределах FLAP_MS: та же строка открывается снова
     expect(levels()).toEqual([{ state: 'open', level: 'warning', message: 'занято 81%' }]);
     expect(queue().at(-1)).toMatchObject({ kind: 'incident.reopen', level: 'warning' });
   });
@@ -674,18 +674,58 @@ describe('нагрузка сервера: два уровня и диски', (
     expect(levels()[1]).toMatchObject({ message: 'занято 96%' });
   });
 
-  it('окно обслуживания и поглощённый инцидент не дают incident.critical', () => {
+  const windowOn = () => db.prepare("INSERT INTO maintenance_windows (starts_at, duration_minutes, scope, created_at) VALUES (?, 60, '[]', 'x')").run(new Date(T0).toISOString());
+
+  it('«Срочно» под окном обслуживания: уровень прежний, после окна ровно одно incident.critical', () => {
     recordKomodo(db, at(0), mem('WARNING'));
-    db.prepare("INSERT INTO maintenance_windows (starts_at, duration_minutes, scope, created_at) VALUES (?, 60, '[]', 'x')").run(new Date(T0).toISOString());
+    windowOn();
     recordKomodo(db, at(1), mem('CRITICAL'));
-    db.prepare('DELETE FROM maintenance_windows').run();
-    down(at(2), 'n1', false);
-    recordKomodo(db, at(3), disk('/'));
-    recordKomodo(db, at(3), alert('ServerCpu', 'CRITICAL'));
-    db.prepare("UPDATE incidents SET level = 'warning' WHERE state = 'absorbed'").run();
-    recordKomodo(db, at(4), mem('CRITICAL', { used_gb: 99 }));
+    tick(db, at(2));
+    expect(levels()).toMatchObject([{ level: 'warning' }]);
+    expect(kinds()).toEqual(['incident.open']);
+    for (const m of [61, 62]) tick(db, at(m));
+    expect(kinds()).toEqual(['incident.open', 'incident.critical']);
+    expect(levels()).toMatchObject([{ level: 'critical' }]);
+  });
+
+  it('поглощённый инцидент: рост молчит, после закрытия родителя одно сообщение о «Срочно»', () => {
+    recordKomodo(db, at(0), mem('WARNING'));
+    down(at(1), 'n1', false);
+    recordKomodo(db, at(2), mem('CRITICAL'));
     expect(levels()[0]).toMatchObject({ state: 'absorbed', level: 'critical' });
-    expect(kinds()).not.toContain('incident.critical');
+    down(at(3), 'n1', true);
+    const before = queue().length;
+    reconcileKomodo(db, at(4), [mem('CRITICAL')]);
+    tick(db, at(5));
+    expect(queue().slice(before).map((q) => [q.kind, q.level])).toEqual([['incident.reopen', 'critical']]);
+  });
+
+  it('критичный диск освободился: уровень по оставшимся, их рост снова уведомляет', () => {
+    recordKomodo(db, at(0), disk('/'));
+    recordKomodo(db, at(1), disk('/data', 'CRITICAL'));
+    recordKomodo(db, at(2), disk('/data', 'OK', true));
+    expect(levels()).toMatchObject([{ state: 'open', level: 'warning', message: 'занято 81% на /' }]);
+    recordKomodo(db, at(3), disk('/', 'CRITICAL'));
+    expect(kinds()).toEqual(['incident.open', 'incident.critical', 'incident.critical']);
+    expect(db.prepare("SELECT title FROM checks WHERE source = 'komodo' ORDER BY id").all().map((c) => c.title)).toEqual(['Ресурс диск /: n1', 'Ресурс диск /data: n1']);
+  });
+
+  it('Komodo недоступен и вернулся: уровень не падает и второго incident.critical нет', () => {
+    const open = [disk('/'), disk('/data', 'CRITICAL')];
+    reconcileKomodo(db, at(0), open);
+    reconcileKomodo(db, at(1), null);
+    reconcileKomodo(db, at(2), open);
+    expect(kinds()).toEqual(['incident.open', 'incident.critical']);
+  });
+
+  it('опоздавшее WARNING не откатывает уровень и текст; повтор закрытой тревоги не открывает инцидент снова', () => {
+    reconcileKomodo(db, at(0), [mem('CRITICAL', { used_gb: 96 })]);
+    recordKomodo(db, at(1), mem('WARNING'));
+    expect(levels()).toEqual([{ state: 'open', level: 'critical', message: 'занято 96%' }]);
+    recordKomodo(db, at(2), mem('OK', {}, true));
+    recordKomodo(db, at(3), mem('CRITICAL'));
+    expect(levels()).toMatchObject([{ state: 'closed' }]);
+    expect(kinds()).toEqual(['incident.open', 'incident.close']);
   });
 
   it('два диска: проверка на каждый, инцидент один и закрывается, когда свободны оба', () => {

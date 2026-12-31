@@ -69,7 +69,7 @@ describe('migrate: защита версий', () => {
   it('0018: удалённая настройка бота убирается из сохранённых топологий, остальное не меняется', () => {
     const db = openDb(':memory:');
     // откат схемы 0019, чтобы она применилась заново: заодно проверяется база с уже открытыми инцидентами
-    db.exec('ALTER TABLE signals DROP COLUMN level; ALTER TABLE incidents DROP COLUMN level');
+    db.exec('ALTER TABLE signals DROP COLUMN level; ALTER TABLE signals DROP COLUMN alert_id; ALTER TABLE incidents DROP COLUMN level');
     const inc = db.prepare("INSERT INTO incidents (object, state, cause_check, title, started_at, opened_at) VALUES (?, ?, 'c', 't', 'x', 'x')");
     inc.run('resource:n1:mem', 'open');
     inc.run('resource:n1:cpu', 'closed');

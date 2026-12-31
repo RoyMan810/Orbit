@@ -164,22 +164,26 @@ function ancestors(db: Db, depends: string[]): string[] {
   return seen;
 }
 
-/** Уровень и текст инцидента ресурса по самой тяжёлой из его тревог. Уровень только растёт, рост до «Срочно» уведомляет. */
+/** Уровень и текст инцидента ресурса по самой тяжёлой из его живых тревог; рост до «Срочно» уведомляет. */
 function refreshResource(db: Db, ctx: Ctx, id: number) {
   const inc = row<Incident>(db, 'SELECT * FROM incidents WHERE id = ?', id)!;
   if (!inc.object.startsWith('resource:')) return;
-  const s = row<{ message: string; level: string }>(
+  const sigs = rows<{ state: string; message: string; level: string }>(
     db,
-    `SELECT s.message, s.level FROM incident_signals i JOIN signals s ON s.check_id = i.check_id
-     WHERE i.incident_id = ? AND i.role IN ('cause', 'member') AND s.state = 'fail' ORDER BY s.level = 'critical' DESC LIMIT 1`,
+    `SELECT s.state, s.message, s.level FROM incident_signals i JOIN signals s ON s.check_id = i.check_id
+     WHERE i.incident_id = ? AND i.role IN ('cause', 'member') ORDER BY s.level = 'critical' DESC`,
     id,
   );
+  const s = sigs.find((x) => x.state === 'fail');
   if (!s) return;
-  const level = inc.level === 'critical' || s.level === 'critical' ? 'critical' : 'warning';
+  let level: 'warning' | 'critical' = s.level === 'critical' ? 'critical' : 'warning';
+  // пока часть тревог «неизвестна» (Komodo недоступен), уровень не падает: иначе их возврат уведомил бы повторно
+  if (inc.level === 'critical' && sigs.some((x) => x.state === 'unknown')) level = 'critical';
+  const raised = inc.level === 'warning' && level === 'critical' && inc.state === 'open';
+  // под окном обслуживания уровень не растёт: первый tick после окна поднимет его и уведомит
+  if (raised && suppressed(db, ctx.now, inc.object, ancestors(db, dependsOf(getCheck(db, inc.cause_check)!)))) return;
   db.prepare('UPDATE incidents SET level = ?, message = ? WHERE id = ?').run(level, s.message, id);
-  if (inc.level === 'warning' && level === 'critical' && inc.state === 'open' && !suppressed(db, ctx.now, inc.object, ancestors(db, dependsOf(getCheck(db, inc.cause_check)!)))) {
-    notify(db, ctx, 'incident.critical', { ...inc, level, message: s.message });
-  }
+  if (raised) notify(db, ctx, 'incident.critical', { ...inc, level, message: s.message });
 }
 
 /** Приводит инциденты в соответствие с текущим состоянием проверки. */
@@ -251,15 +255,16 @@ function absorbDependents(db: Db, ctx: Ctx, inc: Incident) {
   }
 }
 
-function setSignal(db: Db, ctx: Ctx, checkId: string, point: string, state: Eff, o: { message?: string; level?: string; fails?: number; oks?: number; firstFail?: string } = {}) {
+function setSignal(db: Db, ctx: Ctx, checkId: string, point: string, state: Eff, o: { message?: string; level?: string; alert?: string; fails?: number; oks?: number; firstFail?: string } = {}) {
   const prev = row<Sig>(db, 'SELECT * FROM signals WHERE check_id = ? AND point = ?', checkId, point);
   const changed = !prev || prev.state !== state;
   const ff = state === 'fail' ? (prev?.state === 'fail' && prev.first_fail_at ? prev.first_fail_at : o.firstFail ?? iso(ctx.now)) : null;
   db.prepare(
-    `INSERT INTO signals (check_id, point, state, message, level, fails, oks, first_fail_at, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (check_id, point) DO UPDATE SET state = excluded.state, message = excluded.message, level = excluded.level, fails = excluded.fails,
+    `INSERT INTO signals (check_id, point, state, message, level, alert_id, fails, oks, first_fail_at, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (check_id, point) DO UPDATE SET state = excluded.state, message = excluded.message, level = excluded.level,
+       alert_id = CASE WHEN excluded.alert_id = '' THEN alert_id ELSE excluded.alert_id END, fails = excluded.fails,
        oks = excluded.oks, first_fail_at = excluded.first_fail_at, changed_at = CASE WHEN ? THEN excluded.changed_at ELSE changed_at END`,
-  ).run(checkId, point, state, o.message ?? '', o.level ?? '', o.fails ?? prev?.fails ?? 0, o.oks ?? prev?.oks ?? 0, ff, iso(ctx.now), changed ? 1 : 0);
+  ).run(checkId, point, state, o.message ?? '', o.level ?? '', o.alert ?? '', o.fails ?? prev?.fails ?? 0, o.oks ?? prev?.oks ?? 0, ff, iso(ctx.now), changed ? 1 : 0);
 }
 
 // ---------- входы ----------
@@ -338,7 +343,8 @@ function stackState(to: string): Eff | null {
 /** «занято 81%»; пусто, если объём неизвестен. */
 function usage(d: Record<string, unknown>): string {
   const p = d.percentage ?? (Number(d.total_gb) ? (Number(d.used_gb) / Number(d.total_gb)) * 100 : undefined);
-  return p === undefined ? '' : `занято ${Math.round(Number(p))}%`;
+  // диск называется по точке монтирования: при двух дисках иначе непонятно, какой занят
+  return p === undefined ? '' : `занято ${Math.round(Number(p))}%${d.path ? ` на ${String(d.path)}` : ''}`;
 }
 
 const KIND: Record<string, [string, string]> = { ServerCpu: ['cpu', 'CPU'], ServerMem: ['mem', 'память'], ServerDisk: ['disk', 'диск'] };
@@ -389,7 +395,7 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
     const [kind, label] = KIND[type];
     // у дисков проверка на каждый путь: закрытие тревоги одного не закрывает сбой другого
     id = `komodo.resource.${name}.${kind}${kind === 'disk' ? `:${String(d.path ?? '')}` : ''}`; object = `resource:${name}:${kind}`; depends = [`server:${name}`];
-    title = `Ресурс ${label}: ${name}`; state = a.resolved ? 'ok' : 'fail';
+    title = `Ресурс ${label}${kind === 'disk' && d.path ? ` ${String(d.path)}` : ''}: ${name}`; state = a.resolved ? 'ok' : 'fail';
     load = { message: usage(d), level: a.level === 'CRITICAL' ? 'critical' : 'warning' };
   } else return null;
   if (object) {
@@ -404,7 +410,13 @@ function komodoCheck(db: Db, ctx: Ctx, a: KomodoAlert): { id: string; state: Eff
 function recordKomodoImpl(db: Db, ctx: Ctx, a: KomodoAlert): boolean {
   const k = komodoCheck(db, ctx, a);
   if (!k) return false;
-  setSignal(db, ctx, k.id, '', k.state, { message: k.message, level: k.level, firstFail: iso(new Date(a.ts ?? ctx.now.getTime())) });
+  const alert = a._id?.$oid;
+  if (k.level && alert && !a.resolved) {
+    // опоздавший вебхук той же тревоги: она уже закрыта или уже «Срочно» (уровень одной тревоги только растёт)
+    const prev = row<{ state: string; level: string; alert_id: string }>(db, "SELECT state, level, alert_id FROM signals WHERE check_id = ? AND point = ''", k.id);
+    if (prev?.alert_id === alert && (prev.state === 'ok' || (prev.level === 'critical' && k.level !== 'critical'))) return true;
+  }
+  setSignal(db, ctx, k.id, '', k.state, { message: k.message, level: k.level, alert, firstFail: iso(new Date(a.ts ?? ctx.now.getTime())) });
   reevaluate(db, ctx, k.id);
   return true;
 }
@@ -513,7 +525,7 @@ function reconcileKomodoImpl(db: Db, ctx: Ctx, openAlerts: KomodoAlert[] | null,
     const k = komodoCheck(db, ctx, a);
     if (!k) continue;
     open.add(k.id);
-    setSignal(db, ctx, k.id, '', 'fail', { message: k.message, level: k.level, firstFail: iso(new Date(a.ts ?? ctx.now.getTime())) });
+    setSignal(db, ctx, k.id, '', 'fail', { message: k.message, level: k.level, alert: a._id?.$oid, firstFail: iso(new Date(a.ts ?? ctx.now.getTime())) });
     reevaluate(db, ctx, k.id);
   }
   for (const c of serverChecks) {
