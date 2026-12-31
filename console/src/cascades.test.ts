@@ -1,11 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { bridgeApplied, byImportance, checkName, compareFound, fillFrom, linkId, toLink, type FoundLink } from './cascades.ts';
+import { appliedAs, bridgeApplied, byImportance, checkName, compareFound, fillFrom, linkId, toLink, type FoundLink } from './cascades.ts';
 import type { TLink, Topology } from './lib.ts';
 
 const link = (p: Partial<TLink> = {}): TLink => ({ id: 'one', kind: 'cascade', from: 'ru', to: 'de', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '203.0.113.5', service_user: 'cascade-de', ...p });
 const find = (p: Partial<FoundLink> = {}): FoundLink => ({ from: 'ru', to: 'de', address: '203.0.113.5', outbound: 'vless', bridge_port: 10443, service_user: 'cascade-de', exact: true, ...p });
 const domain = (p: Partial<FoundLink> = {}) => find({ to: null, exact: false, address: 'de.example.com', ...p });
 const empty = { fresh: [], same: [], noUser: [], changed: [], unsure: [], missing: [] };
+
+describe('appliedAs', () => {
+  const applied = (...links: TLink[]) => ({ links }) as Topology;
+  it('переименованный находится по входу, выходу и порту', () => {
+    const l = link({ id: 'new' });
+    expect(appliedAs(l, [l], applied(link()))).toEqual(link());
+    expect(appliedAs(l, [l], applied(link({ bridge_port: 8443 }), link({ from: 'fi' }), link({ to: 'nl' })))).toBeUndefined();
+    expect(appliedAs(l, [l], null)).toBeUndefined();
+  });
+  it('своё имя важнее порта, а правило каскада, который остаётся, не чужое', () => {
+    const l = link({ id: 'new' });
+    const own = link({ id: 'new', bridge_port: 8443 });
+    expect(appliedAs(l, [l], applied(link(), own))).toEqual(own);
+    expect(appliedAs(l, [link(), l], applied(link()))).toBeUndefined();
+  });
+});
 
 describe('compareFound', () => {
   it('новая находка и совпавший каскад', () => {

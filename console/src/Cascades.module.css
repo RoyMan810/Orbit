@@ -26,6 +26,8 @@
 .compare > * { margin: 0; }
 .h { margin: 4px 0; font: 700 15px/20px var(--font-head); }
 .limits { display: grid; gap: 8px; margin-bottom: 4px; }
+/* под двумя сбоями поля рядом: колонка не выше соседних */
+.grow:has(> li + li) + div .limits { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px 12px; }
 .said summary { cursor: pointer; width: max-content; color: var(--action); font-size: 13px; }
 .who { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
 .steps { flex: 1; display: flex; flex-direction: column; }

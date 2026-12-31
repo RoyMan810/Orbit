@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Autocomplete, Button, Modal, NumberInput, Select, TextInput, VisuallyHidden } from '@mantine/core';
 import { api, apiOnce, usePollVisible } from './api.ts';
-import { bridgeApplied, byImportance, checkKey, checkName, compareFound, fillFrom, linkId, toLink, type FoundLink, type PanelField } from './cascades.ts';
+import { appliedAs, bridgeApplied, byImportance, checkKey, checkName, compareFound, fillFrom, linkId, toLink, twinOf, type FoundLink, type PanelField } from './cascades.ts';
 import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { changeDraft, FieldIssues } from './Issues.tsx';
 import { cascadeHref, fmtDuration, incidentDuration, issuesAt, numOrUndef, patchLink, removeLink, sameJson, when, type Incident, type LinkSummary, type TLink, type Topology } from './lib.ts';
@@ -20,7 +20,7 @@ import c from './Cascades.module.css';
 const t = text.cascades;
 const DOCS = 'https://docs.rw/docs/learn-en/server-routing';
 const REFRESH_MS = 60_000;
-const INCIDENTS_SHOWN = 4;
+const INCIDENTS_SHOWN = 2;
 
 const addressOf = (top: Topology, id: string) => top.servers.find((x) => x.id === id)?.address ?? '';
 /** Выходной IP по адресу сервера. Домен вместо адреса его не говорит. */
@@ -122,7 +122,7 @@ function Checks({ l, applied, live, error, map }: { l: TLink; applied: Topology 
   const current = bridgeApplied(l, applied);
   const own = (map && live ? live.links.find((x) => x.link === l.id)?.checks ?? [] : []).map((k, n) => ({ k, st: map!.checks[n] })).toSorted((a, b) => byImportance(a.k, b.k));
   // то, что Orbit проверит: до применения и пока мониторинг молчит
-  const expected = (kind: 'draft' | 'unknown', label: string) => <ul className={`${s.list} ${c.grow}`}>{(['c1', 'c2', ...(l.service_user ? ['service-user', 'credentials'] as const : [])] as const).map((k) => <li key={k}>{t.checks[k].name}<Status kind={kind}>{label}</Status></li>)}</ul>;
+  const expected = (kind: 'draft' | 'unknown', label: string) => <ul className={`${s.list} ${c.grow}`}>{(['c1', 'c2', 'monitor', ...(l.service_user ? ['service-user', 'credentials'] as const : [])] as const).map((k) => <li key={k}>{t.checks[k].name}<Status kind={kind}>{label}</Status></li>)}</ul>;
   return (
     <Panel title={t.checksTitle}>
       {!current ? <><Hint>{t.checksLater}</Hint>{expected('draft', t.waits)}</>
@@ -212,7 +212,7 @@ function FoundRow({ f, top, note, onFollow }: { f: FoundLink; top: Topology; not
   const to = f.to ?? picked;
   const known = exitIpOf(top, to);
   const ip = known || typed.trim();
-  const twin = top.links.find((l) => l.from === f.from && l.to === to && l.outbound === f.outbound && l.bridge_port === f.bridge_port);
+  const twin = twinOf(top.links, f, to);
   return (
     <li className={c.found}>
       <div className={c.foundBody}>
@@ -245,19 +245,22 @@ function Find({ top, scan, onFollow, onOpen, onManual, onHow }: FindProps) {
   if (!reply.links.length && !reply.message) return <Guide intro={x.nothing} scan={scan} onManual={onManual} />;
   const r = compareFound(top.links, reply.links);
   const maybe = r.unsure.filter((p) => !r.fresh.includes(p.found));
-  const left = r.fresh.length + maybe.length;
+  const free = r.fresh.filter((f) => !twinOf(top.links, f, f.to));
+  const taken = r.fresh.filter((f) => !free.includes(f));
   // один список с ключом по самой находке: введённое не сбрасывается, когда соседняя ушла или сменила место
-  const rows = [...r.fresh.map((f) => ({ f, note: undefined })), ...maybe.map((p) => ({ f: p.found, note: x.maybe(p.link.id) }))].map(({ f, note }) => <FoundRow key={JSON.stringify(f)} f={f} top={top} note={note} onFollow={(l) => onFollow(l, left === 1)} />);
+  // «похоже на каскад» окно не держит: за ним, скорее всего, уже следят
+  const row = (f: FoundLink, note?: string) => <FoundRow key={JSON.stringify(f)} f={f} top={top} note={note} onFollow={(l) => onFollow(l, free.every((o) => o === f))} />;
   const followed = (l: TLink, status: ReactNode) => <li key={l.id} className={c.found}><div className={c.foundBody}><strong>{t.route(l.from, l.to)}</strong><Hint>{t.via(t.protocol[l.outbound], l.bridge_port)}, {l.id}</Hint>{status}</div><Button onClick={() => onOpen(l.id)}>{x.open}</Button></li>;
   return (
     <>
       {reply.message && <Notice kind="unknown" title={t.data.partial} action={<Button leftSection={<Ic name="refresh" />} onClick={scan.run}>{text.ui.retry}</Button>}>{reply.message}</Notice>}
-      {r.fresh.length > 0 ? <p>{x.fresh}</p> : !reply.message && <p>{x.none}</p>}
+      {free.length > 0 ? <p>{x.fresh}</p> : !reply.message && <p>{x.none}</p>}
       <ul className={c.foundList}>
-        {rows}
+        {[...free.map((f) => row(f)), ...maybe.map((p) => row(p.found, x.maybe(p.link.id)))]}
         {r.changed.map((p) => followed(p.link, <Status kind="draft">{x.differs}</Status>))}
         {r.same.map((p) => followed(p.link, <Status kind="ok">{x.followed}</Status>))}
         {r.noUser.map((p) => followed(p.link, <Status kind="unknown">{x.followedNoUser}</Status>))}
+        {taken.map((f) => row(f))}
       </ul>
       <div className={c.foot}><strong>{x.need}</strong><Button onClick={onHow}>{x.how}</Button><Button onClick={onManual}>{x.manual}</Button></div>
     </>
@@ -369,7 +372,7 @@ export function Cascades({ name }: { name?: string }) {
   };
   const remove = async () => {
     // правило на сервере стоит по применённому, а не по черновику
-    const was = d.applied?.links.find((x) => x.id === l.id);
+    const was = appliedAs(l, top.links, d.applied);
     if (!(await ask({ ...t.removeAsk(l.id, was && { exit: was.to, port: was.bridge_port }), danger: true }))) return;
     changeDraft(d, removeLink(top, i));
     navigate(cascadeHref());

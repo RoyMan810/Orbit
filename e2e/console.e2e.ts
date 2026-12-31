@@ -3087,6 +3087,33 @@ test('каскады: пользователь не определён это н
   await expect(cascadeWindow(page)).toContainText('Уже следите, пользователь не определён');
 });
 
+test('каскады: окно закрывается, когда следить больше не за чем; занятый порт стоит не среди новых', async ({ page }) => {
+  await showCascades(page, [cascade({ service_user: 'cascade-sub' })], () => ({ json: { links: [foundLink(), foundLink({ service_user: 'other' }), foundLink({ bridge_port: 8443 })] } }));
+  await button(page, 'Добавить каскад').click();
+  await expect(cascadeWindow(page)).toContainText('Orbit ещё не следит за ними');
+  const rows = cascadeWindow(page).getByRole('listitem');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText('порт 8443');
+  await expect(rows.last()).toContainText('За этим портом уже следит каскад one');
+  await rows.first().getByRole('button', { name: /^Следить/ }).click();
+  await expect(cascadeWindow(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/cascades\/main-sub$/);
+  await button(page, 'Добавить каскад').click();
+  await expect(cascadeWindow(page)).toContainText('За этим портом уже следит каскад one');
+  await expect(cascadeWindow(page)).not.toContainText('Orbit ещё не следит за ними');
+});
+
+test('каскады: переименованный в черновике помнит о правиле файрвола', async ({ page }) => {
+  await showCascades(page, [cascade()], () => ({ json: { links: [] } }));
+  await button(page, 'Изменить вручную').click();
+  const form = page.getByRole('dialog');
+  await form.getByLabel('Имя').fill('renamed');
+  await form.getByRole('button', { name: 'Сохранить' }).click();
+  await expect(page).toHaveURL(/\/cascades\/renamed$/);
+  await button(page, 'Не следить за каскадом').click();
+  await expect(page.getByRole('dialog')).toContainText('порт 10443 только для входа');
+});
+
 test('каскады: порядок проверок, нейтральная причина отказа ключа, предел порогов', async ({ page }) => {
   await page.route('**/api/monitoring/state', (route) => route.fulfill({ json: { checks: [], observed: [], links: [{ link: 'one', checks: [
     { kind: 'c3', check_id: 'c3.one.credentials', title: '', points: [{ point: '', state: 'fail', message: 'профиль не найден', at: null }] },
@@ -3154,7 +3181,21 @@ test('каскады: на рабочих размерах нет крупных
   const route = page.getByRole('navigation', { name: 'Каскады' }).getByText('main › sub');
   expect(await route.evaluate((x) => x.scrollWidth <= x.clientWidth)).toBe(true);
   // мониторинг ещё молчит: видно, что именно Orbit проверит
-  await expect(card(page, 'Проверки').getByRole('listitem').filter({ hasText: 'неизвестно' })).toHaveCount(4);
+  await expect(card(page, 'Проверки').getByRole('listitem').filter({ hasText: 'неизвестно' })).toHaveCount(5);
+  expect(await emptyBelow(page)).toBeLessThanOrEqual(70);
+  // много сбоев: соседние панели не растянуты
+  const checks = [['c1', 'cascade.main-sub.c1'], ['c2', 'cascade.main-sub.c2'], ...['monitor', 'service-user', 'credentials'].map((k) => ['c3', `c3.main-sub.${k}`])];
+  await page.route('**/api/monitoring/state', (route) => route.fulfill({ json: { checks: [], observed: [], links: [{ link: 'main-sub', checks: checks.map(([kind, check_id]) => ({ kind, check_id, title: '', points: [{ point: 'main', state: 'ok', message: '', at: null }] })) }] } }));
+  await page.route('**/api/incidents?state=closed**', (route) => route.fulfill({ json: [4, 3, 2, 1].map((id) => ({ id, object: 'link:main-sub', state: 'closed', cause_check: '', title: 'C2: выходной IP', message: '', started_at: `2026-12-0${id}T10:00:00Z`, opened_at: '', closed_at: `2026-12-0${id}T10:04:00Z`, parent_id: null, reopen_count: 0 })) }));
+  await at(1920, 869, '/cascades');
+  await expect(card(page, 'Сбои').getByRole('listitem').first()).toBeVisible();
+  expect(await emptyBelow(page)).toBeLessThanOrEqual(70);
+  // без пользователя каскада и до первых данных
+  await page.unroute('**/api/monitoring/state');
+  await page.route('**/api/incidents?state=closed**', (route) => route.fulfill({ json: [] }));
+  await showLoad(page, () => [], undefined, { servers: ['main', 'sub'].map((id) => ({ id, address: '203.0.113.5', roles: [] })), links: [cascade({ id: 'main-sub' })] });
+  await at(1920, 869, '/cascades');
+  await expect(card(page, 'Проверки').getByRole('listitem').filter({ hasText: 'неизвестно' })).toHaveCount(3);
   expect(await emptyBelow(page)).toBeLessThanOrEqual(70);
 });
 /** Наибольшее свободное место внизу панелей и под последней из них. */

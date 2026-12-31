@@ -72,6 +72,15 @@ export function bridgeApplied(l: TLink, applied: Topology | null): boolean {
   return !!was && sameJson({ ...was, thresholds: undefined }, { ...l, thresholds: undefined });
 }
 
+/** Каким каскад применён. Переименованный в черновике узнаётся по входу, выходу и порту, если это не другой каскад черновика. */
+export const appliedAs = (l: TLink, links: TLink[], applied: Topology | null): TLink | undefined =>
+  applied?.links.find((x) => x.id === l.id)
+  ?? applied?.links.find((x) => x.from === l.from && x.to === l.to && x.bridge_port === l.bridge_port && !links.some((y) => y.id === x.id));
+
+/** Каскад, который уже занял этот порт на выходе. */
+export const twinOf = (links: TLink[], f: FoundLink, to: string | null): TLink | undefined =>
+  links.find((l) => l.from === f.from && l.to === to && l.outbound === f.outbound && l.bridge_port === f.bridge_port);
+
 const t = text.cascades;
 export type CheckKey = keyof typeof t.checks;
 type Check = LinkSummary['checks'][number];
