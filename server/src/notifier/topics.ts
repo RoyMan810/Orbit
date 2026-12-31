@@ -3,7 +3,7 @@ import type { Db } from '../db/index.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
 import type { TelegramError } from './telegram.ts';
 
-export const TOPICS = { incidents: 'Инциденты', backups: 'Бэкапы', updates: 'Обновления' } as const;
+export const TOPICS = { incidents: 'Сбои', backups: 'Бэкапы', updates: 'Обновления' } as const;
 export type Topic = keyof typeof TOPICS;
 export const TOPIC_KEYS = Object.keys(TOPICS) as Topic[];
 

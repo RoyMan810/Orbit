@@ -56,7 +56,7 @@ const FIELDS: Record<string, string> = {
   kind: 'вид связи', from: 'откуда', to: 'куда', outbound: 'протокол', bridge_port: 'порт каскада', expected_exit_ip: 'ожидаемый адрес выхода', thresholds: 'пороги', failure: 'сбоев до тревоги', success: 'успехов до восстановления', service_user: 'пользователь проверки',
   ssh: 'SSH', port: 'порт', proto: 'протокол', allow_from: 'разрешённые адреса', admin_allow_from: 'адреса администратора', per_server: 'правила серверов', manage: 'управление файрволом', delete_foreign: 'удаляемые правила', close_published: 'закрытые порты',
   schedule: 'расписание', retention: 'сколько копий хранить', daily: 'ежедневные копии', weekly: 'еженедельные копии', monthly: 'ежемесячные копии', pre_update: 'копии перед обновлением', local_dir: 'каталог копий', telegram: 'копии в Telegram',
-  update_window_minutes: 'окно обновления', points: 'точки наблюдения', interval_seconds: 'интервал проверок', deadman_url: 'адрес «мёртвого человека»',
+  update_window_minutes: 'окно обновления', points: 'точки наблюдения', interval_seconds: 'интервал проверок', deadman_url: 'адрес внешнего контроля Orbit',
 };
 
 /** Ошибка схемы словами интерфейса: без имён полей и шаблонов из кода. */
@@ -603,7 +603,7 @@ export function validateTopology(t: Topology, registry: ModuleRegistry, installe
     const si = t.servers.findIndex((s) => s.id === id);
     const bad = si >= 0 && bySi[si].find((p) => p.role.avoid_monitoring_point);
     if (si >= 0 && t.links.length && !t.servers[si].address) warn('R8', `servers[${si}].address`, 'Без адреса сервера не идут проверки каскадов с этой точки.', 'Укажите адрес сервера.', id);
-    if (bad) warn('R8', `monitoring.points[${i}]`, 'Сбой этого сервера отключит и наблюдение.', `Здесь же ${titleOf(bad.name, bad.moduleId)}. Вынесите точку на отдельный сервер, а на случай отказа всех точек задайте адрес «мёртвого человека».`, id);
+    if (bad) warn('R8', `monitoring.points[${i}]`, 'Сбой этого сервера отключит и наблюдение.', `Здесь же ${titleOf(bad.name, bad.moduleId)}. Вынесите точку на отдельный сервер, а на случай отказа всех точек задайте адрес внешнего контроля Orbit.`, id);
   });
 
   // ---- R7: каскады

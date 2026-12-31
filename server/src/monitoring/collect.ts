@@ -140,7 +140,7 @@ export async function collectMonitoring(d: CollectDeps): Promise<MonitoringInfo 
   const previousOutside = Object.values(d.firewall ?? {}).some(partialFirewall) ? await currentOutside(client, points) : undefined;
   const catalog = buildCatalog({ topology: t, registry, checks: rendered.checks, firewall: d.firewall, previousOutside, applied, open, linkDepends });
   if (catalog.errors.length) throw new PlanError(`Конфигурация Gatus не прошла проверку, файлы не записываются: ${catalog.errors.join('; ')}`);
-  warnings.push(...catalog.deferred.map((id) => `Порог проверки ${id} отложен: по ней открыт инцидент, смена порога при открытом алерте потеряла бы закрытие. Применится после закрытия`));
+  warnings.push(...catalog.deferred.map((id) => `Порог проверки ${id} отложен: по ней открыт сбой, смена порога при открытом алерте потеряла бы закрытие. Применится после закрытия`));
 
   // 3. секреты приёмников
   const valueOf = async (name: string): Promise<string | null> => {
