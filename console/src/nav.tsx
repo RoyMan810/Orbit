@@ -70,13 +70,17 @@ export function navigate(href: string, plan: { removeServer?: string } = {}): vo
 /** Закрывает окно плана: возвращает на экран, с которого его открыли; открытое по прямому адресу стоит поверх Обзора. */
 export function closePlan(): void {
   if (location.pathname !== PLAN || closing) return;
-  if (entry().under) { closing = true; return history.back(); }
+  if (entry().under) {
+    closing = true;
+    forgetRemoval();
+    return history.back();
+  }
   history.replaceState({ index }, '', '/');
   dispatchEvent(new PopStateEvent('popstate'));
 }
 
-/** Удаление начато: запись истории его больше не обещает, и закрытие окна после F5 или «Вперёд» черновик не вернёт. */
-export const removalStarted = () => history.replaceState({ ...entry(), removeServer: undefined } satisfies Entry, '');
+/** Удаление начато или окно закрыто: запись истории его больше не просит, ни после F5, ни по «Вперёд». */
+export const forgetRemoval = () => history.replaceState({ ...entry(), removeServer: undefined } satisfies Entry, '');
 
 /** Закрытие и перезагрузка страницы спрашивают подтверждение, пока есть что терять. */
 export function useUnloadWarning(): void {

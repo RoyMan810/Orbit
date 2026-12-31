@@ -1,11 +1,11 @@
 // Окно плана поверх экрана (адрес /plan): сохраняет черновик, строит план, спрашивает про опасные шаги и показывает ход применения.
 import { useEffect, useRef, useState } from 'react';
 import { Button, Modal } from '@mantine/core';
-import { api, ApiError } from './api.ts';
+import { api, ApiError, interruptedRemoval } from './api.ts';
 import { useSharedDraft, type SaveResult } from './draft.tsx';
 import { IssueList } from './Issues.tsx';
 import type { Issue } from './lib.ts';
-import { closePlan, LinkButton, removalStarted } from './nav.tsx';
+import { closePlan, forgetRemoval, LinkButton } from './nav.tsx';
 import { DangerList, LostSecretForm, PlanSteps, Progress, type LostSecret } from './Plan.tsx';
 import type { PlanStep } from './Procedure.tsx';
 import { removedServer } from './services.ts';
@@ -25,10 +25,13 @@ export function PlanDialog({ open, removeServer }: { open: boolean; removeServer
   useEffect(() => {
     if (open) { removing.current = removeServer; return; }
     // «Убрать сервер» закрыли, ничего не запустив: черновик возвращается, если в нём только это удаление
-    if (removing.current && !unread && (!state || state.phase === 'refused') && topology && removedServer(topology, applied, modules) === removing.current) void discard();
+    if (removing.current && !unread && (!state || state.phase === 'refused') && topology && removedServer(topology, applied, modules, [removing.current])) void discard();
     removing.current = undefined;
     seen();
   }, [open]);
+  // применение началось: что-то могло уже остановиться, и закрытие окна черновик не вернёт, даже если повтор получит отказ
+  const begun = !!state && (state.id !== undefined || state.phase === 'lost');
+  useEffect(() => { if (begun) removing.current = undefined; }, [begun]);
   return open && <PlanWindow removeServer={removeServer} />;
 }
 
@@ -45,8 +48,9 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
   const [building, setBuilding] = useState<number | null>(Date.now);
   // прошлое применение после сверки забывается, а кого оно убирало, ещё нужно
   const [before] = useState(d.run.state?.removeServer);
-  // окно открывают и с полосы, и по меню: недоделанное удаление должно и там отключить сервер
-  const removeServer = d.topology ? removedServer(d.topology, d.applied, d.modules, [asked, run?.removeServer, before]) : undefined;
+  // окно открывают и с полосы, и по меню, и после F5: сорванное удаление должно и там отключить сервер
+  const [interrupted, setInterrupted] = useState<string>();
+  const removeServer = d.topology ? removedServer(d.topology, d.applied, d.modules, [asked, run?.removeServer, before, interrupted]) : undefined;
   useFocusBack();
 
   const load = async () => {
@@ -60,7 +64,9 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
       if (r !== 'saved') setPlan(null);
       if (r === 'changed') return closePlan(); // о чужой правке говорит полоса
       if (r !== 'saved') return;
-      setPlan(await api<PlanData>('/api/plan'));
+      const [next, name] = await Promise.all([api<PlanData>('/api/plan'), interruptedRemoval()]);
+      setInterrupted(name);
+      setPlan(next);
       setLost([]);
     } catch (e) {
       setPlan(null);
@@ -114,7 +120,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
   const apply = async () => {
     if (!plan) return;
     if (dangerous.length && !(await ask({ title: t.confirmTitle, danger: true, ok: t.confirmOk, undo: t.undo, what: <DangerList steps={dangerous} /> }))) return;
-    removalStarted();
+    forgetRemoval();
     void start(plan, removeServer);
   };
   const title = phase === 'running' ? t.running : run?.result ? t.resultTitle : removeServer ? t.removing(removeServer) : steps.length ? t.title(steps.length, new Set(steps.map((s) => s.server)).size) : text.nav.plan;

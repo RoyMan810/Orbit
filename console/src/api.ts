@@ -51,6 +51,15 @@ export async function runningProcedure(kind: string, pauseMs = 1000): Promise<nu
   }
 }
 
+/** Сервер, который убирало последнее применение, если оно не кончилось успехом: это удаление надо довести до конца. Более старые применения уже не в счёт. */
+export async function interruptedRemoval(): Promise<string | undefined> {
+  const { procedures } = await api<{ procedures: { id: number; kind: string; status: string }[] }>('/api/journal');
+  const last = procedures.find((p) => p.kind === 'apply');
+  if (!last || last.status === 'succeeded') return undefined;
+  const { details } = await api<{ details: string }>(`/api/procedures/${last.id}`);
+  return (JSON.parse(details) as { remove_server?: { name: string } }).remove_server?.name;
+}
+
 /** Ошибка запуска. null: сервер ясно отказал. Иначе ответ потерян и операция могла начаться: id идущей из журнала. */
 export async function lostRun(e: unknown, kind: string): Promise<{ id: number | null } | null> {
   const x = e instanceof ApiError ? e : undefined;

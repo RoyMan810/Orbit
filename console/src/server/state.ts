@@ -119,7 +119,7 @@ export function removalOf(p: { id: string; link: ServerRow['status']; inKomodo: 
   if (p.changed) return { why: text.bar.changed };
   const live = p.applied?.servers.some((s) => s.id === p.id) ? p.applied : null;
   // черновик, где убран только этот сервер, это прошлая незаконченная попытка
-  if (live && draftDiffers(p.topology, live) && removedServer(p.topology, live, p.modules) !== p.id) return { why: x.others };
+  if (live && draftDiffers(p.topology, live) && !removedServer(p.topology, live, p.modules, [p.id])) return { why: x.others };
   if (p.inKomodo === null || (p.inKomodo && p.link === 'unknown')) return { why: x.unknown };
   if (!live) return { how: p.inKomodo ? 'disconnect' : 'draft' };
   return { how: p.inKomodo && p.link !== 'online' ? 'forget' : 'plan' };

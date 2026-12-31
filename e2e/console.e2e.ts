@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 // у пункта может быть отметка: «План черновик»
@@ -1077,17 +1077,28 @@ test('сервер недоступен: «Забыть» с предупреж�
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
-/** Ответы на применение по очереди; тела запросов копятся. Настоящий сервер ничего не применяет. */
+/** Ответы на применение по очереди; тела запросов копятся. Настоящий сервер ничего не применяет, поэтому процедура 999 дописывается в журнал. */
 async function fakeApply(page: Page, ...answers: ('failed' | 'lost' | 'refused' | Promise<void>)[]) {
   const sent: { remove_server?: string }[] = [];
+  let status: string | null = null;
+  let name: string | undefined;
+  await page.route('**/api/journal', async (route) => {
+    const j = (await (await route.fetch()).json()) as { procedures: object[] };
+    if (status) j.procedures.unshift({ id: 999, kind: 'apply', status, started_at: new Date().toISOString(), finished_at: null, author: 'admin', error: null });
+    await route.fulfill({ json: j });
+  });
+  await page.route('**/api/procedures/999', (route) => route.fulfill({ json: { status, started_at: new Date().toISOString(), details: JSON.stringify({ plan: { steps: [] }, remove_server: name && { id: null, name } }) } }));
   await page.route('**/api/apply', async (route) => {
     sent.push(route.request().postDataJSON() as { remove_server?: string });
     const a = answers[sent.length - 1];
     if (a === 'lost') return route.abort('connectionreset');
     if (a === 'refused') return route.fulfill({ status: 409, json: { error: 'busy', message: 'Идёт бэкап' } });
+    status = 'running';
+    name = sent.at(-1)!.remove_server;
     await page.unroute('**/api/procedures/999/events');
     await page.route('**/api/procedures/999/events', async (r) => {
       if (typeof a === 'object') await a;
+      status = 'failed';
       await r.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'done', status: 'failed', error: 'Komodo не ответил' })}\n\n` });
     });
     return route.fulfill({ json: { procedure_id: 999 } });
@@ -1106,6 +1117,12 @@ const toRemovePlan = async (page: Page) => {
   await typeName(page, 'sub', 'Перейти к плану');
   await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
 };
+/** Журнал не читается, пока не вызвали возвращённое. */
+const breakJournal = async (page: Page) => {
+  const abort = (r: Route) => r.abort('connectionreset');
+  await page.route('**/api/journal', abort);
+  return () => page.unroute('**/api/journal', abort);
+};
 const draftServers = async (page: Page) => ((await (await page.request.get('/api/draft')).json()) as { topology: { servers: { id: string }[] } }).topology.servers.map((s) => s.id);
 const dropRemoval = async (page: Page) => {
   await button(page, 'Отменить').click();
@@ -1117,10 +1134,13 @@ const dropRemoval = async (page: Page) => {
 test('удаление сорвалось: повтор с полосы, в том числе после F5, снова отключает сервер', async ({ page }) => {
   await login(page);
   await page.goto('/servers/sub');
-  const sent = await fakeApply(page, 'failed', 'failed', 'refused');
+  const sent = await fakeApply(page, 'failed', 'refused', 'failed', 'refused');
   await toRemovePlan(page);
   await applyPlan(page);
   await expect(planWindow(page).getByText('Komodo не ответил')).toBeVisible();
+  // повтор в том же окне получил отказ: первое применение уже что-то остановило
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Идёт бэкап')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(planWindow(page)).toHaveCount(0);
   expect(await draftServers(page)).not.toContain('sub');
@@ -1139,8 +1159,66 @@ test('удаление сорвалось: повтор с полосы, в то
   await button(page, REVIEW).click();
   await applyPlan(page);
   await expect(planWindow(page).getByText('Идёт бэкап')).toBeVisible();
-  expect(sent.map((s) => s.remove_server)).toEqual(['sub', 'sub', 'sub']);
+  expect(sent.map((s) => s.remove_server)).toEqual(['sub', 'sub', 'sub', 'sub']);
   await page.keyboard.press('Escape');
+  await dropRemoval(page);
+});
+
+test('откат и импорт к состоянию без сервера: обычный план, сервер от Orbit не отключается', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  await toRemovePlan(page);
+  const { topology } = (await (await page.request.get('/api/draft')).json()) as { topology: object };
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toHaveCount(0);
+  const sent = await fakeApply(page, 'refused', 'refused');
+  const candidate = { topology, errors: [], secrets: [], versions: [], warnings: [], deferred: [], adopted: [], choose: {} };
+  await page.route('**/api/revisions/1/candidate', (route) => route.fulfill({ json: candidate }));
+  await page.route('**/api/import', (route) => route.fulfill({ json: { active: true, source: 'files', started_at: new Date().toISOString(), has_settings: false, choices: {} } }));
+  await page.route('**/api/import/candidate', (route) => route.fulfill({ json: candidate }));
+  for (const from of ['/rollback/1', '/import']) {
+    await page.goto(from);
+    await button(page, 'Поместить в черновик').click();
+    await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
+    await expect(planWindow(page)).not.toContainText('Убрать сервер');
+    await applyPlan(page);
+    await expect(planWindow(page).getByText('Идёт бэкап')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(planWindow(page)).toHaveCount(0);
+    await dropRemoval(page);
+  }
+  expect(sent.map((s) => 'remove_server' in s)).toEqual([false, false]);
+});
+
+test('ответ на удаление потерян: ни Esc, ни «Сверить» и Esc черновик не возвращают', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  const sent = await fakeApply(page, 'lost', 'lost');
+  const unknown = planWindow(page).getByText('Ответ на запуск не получен: исход неизвестен');
+  await toRemovePlan(page);
+  // журнал читается, но процедуры в нём нет: черновик бережёт только сам неизвестный исход
+  await applyPlan(page);
+  await expect(unknown).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toContainText('Связь с ходом применения потеряна');
+  await expect(page.locator('main')).not.toHaveAttribute('inert');
+  expect(await draftServers(page)).not.toContain('sub');
+  await button(page, 'Скрыть').click();
+  await dropRemoval(page);
+
+  await toRemovePlan(page);
+  const mend = await breakJournal(page);
+  await applyPlan(page);
+  await expect(unknown).toBeVisible();
+  await mend();
+  await button(page, 'Сверить').click();
+  await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(bar(page)).toBeVisible();
+  await expect(page.locator('main')).not.toHaveAttribute('inert');
+  expect(await draftServers(page)).not.toContain('sub');
+  expect(sent.map((s) => s.remove_server)).toEqual(['sub', 'sub']);
   await dropRemoval(page);
 });
 
@@ -1159,13 +1237,13 @@ test('удаление идёт или его исход неизвестен: �
   await button(page, 'Показать итог').click();
   await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
 
-  await page.route('**/api/journal', (r) => r.abort('connectionreset'));
+  const mend = await breakJournal(page);
   await applyPlan(page);
   await expect(planWindow(page).getByText('исход неизвестен')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(bar(page)).toContainText('Связь с ходом применения потеряна');
   expect(await draftServers(page)).not.toContain('sub');
-  await page.unroute('**/api/journal');
+  await mend();
   await button(page, 'Показать итог').click();
   await button(page, 'Сверить').click();
   await applyPlan(page);
@@ -1194,7 +1272,7 @@ test('«Вперёд» к отменённому плану удаления н�
   await login(page);
   await page.goto('/servers/sub');
   await toRemovePlan(page);
-  await page.keyboard.press('Escape');
+  await page.goBack(); // «Назад», а не Esc: запись истории остаётся прежней
   await expect(bar(page)).toHaveCount(0);
   const title = card(page, 'dummy-web').getByLabel('title');
   await title.fill('Новая правка');
@@ -1268,6 +1346,8 @@ test('события сервера не перечитываются с каж�
   expect(await tile.locator('strong').evaluate((x) => x.scrollWidth <= x.clientWidth)).toBe(true);
   await expect.poll(() => reads).toBeGreaterThan(0);
   await expect.poll(() => polls).toBeGreaterThan(0);
+  // чтения при открытии идут не разом: ждём, пока их число перестанет расти
+  await page.waitForLoadState('networkidle');
   const [was, polled] = [reads, polls];
   await page.clock.runFor(31_000);
   await expect.poll(() => polls).toBeGreaterThan(polled);

@@ -122,11 +122,9 @@ export function removeServer(t: Topology, modules: ModuleInfo[], id: string): To
   return points?.includes(id) ? patchMonitoring(next, { points: points.filter((p) => p !== id) }) : next;
 }
 
-/** Какой сервер убирает черновик: он должен быть равен применённому без этого сервера, без других правок. asked: имена от тех, кто открыл план или начал применение; без них имя видно по самому черновику. */
-export function removedServer(draft: Topology, applied: Topology | null, modules: ModuleInfo[], asked: (string | undefined)[] = []): string | undefined {
-  if (!applied) return undefined;
-  const gone = applied.servers.filter((s) => !serverOf(draft, s.id) && !s.roles.includes('controller')).map((s) => s.id);
-  return [...asked, ...gone].find((id) => id !== undefined && !serverOf(draft, id) && !draftDiffers(draft, removeServer(applied, modules, id)));
+/** Какой сервер из asked убирает черновик: он должен быть равен применённому без этого сервера, без других правок. asked: кого просили убрать; одного черновика мало, таким же его делают откат и импорт. */
+export function removedServer(draft: Topology, applied: Topology | null, modules: ModuleInfo[], asked: (string | undefined)[]): string | undefined {
+  return asked.find((id) => id !== undefined && applied && !serverOf(draft, id) && !draftDiffers(draft, removeServer(applied, modules, id)));
 }
 
 /** Строки «Orbit сделает сам»: различия черновиков без того, что выбрал человек (asked). */

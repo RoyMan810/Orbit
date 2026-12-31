@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApiError, lostRun, runningProcedure, saveDraft } from './api.ts';
+import { ApiError, interruptedRemoval, lostRun, runningProcedure, saveDraft } from './api.ts';
 import type { Topology } from './lib.ts';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -31,6 +31,19 @@ it('применение принято, но в журнал ещё не зап
   expect(await runningProcedure('apply', 0)).toBe(9);
   expect(await runningProcedure('apply', 0)).toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(3);
+});
+
+it('незаконченное удаление: только последнее применение и только не успешное', async () => {
+  const of = async (...applies: [string, string?][]) => {
+    const rows = applies.map(([status, name], i) => ({ id: 9 - i, kind: 'apply', status, details: JSON.stringify({ plan: {}, ...(name ? { remove_server: { id: null, name } } : {}) }) }));
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => ({ ok: true, json: async () => (url === '/api/journal' ? { procedures: [{ id: 10, kind: 'backup.run', status: 'failed' }, ...rows] } : rows.find((r) => url === `/api/procedures/${r.id}`)) })));
+    return interruptedRemoval();
+  };
+  for (const s of ['failed', 'unknown', 'running']) expect(await of([s, 'n1'], ['succeeded'])).toBe('n1');
+  expect(await of(['succeeded'], ['failed', 'n1'])).toBeUndefined();
+  expect(await of(['failed'], ['failed', 'n1'])).toBeUndefined();
+  expect(await of(['succeeded', 'n1'])).toBeUndefined();
+  expect(await of()).toBeUndefined();
 });
 
 it('журнал не прочитан: это не «ничего не идёт», а ошибка; потерянный запуск остаётся без номера', async () => {

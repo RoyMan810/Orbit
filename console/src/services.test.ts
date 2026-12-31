@@ -208,24 +208,23 @@ describe('prunePicked', () => {
 
 describe('removedServer: кого убирает черновик', () => {
   const applied = topo([ctl(), { id: 'n1', roles: ['node'] }, { id: 'n2', roles: [] }], { modules: { remnawave: {}, 'ingress-nginx': {} } });
-  const of = (draft: Topology, asked?: (string | undefined)[], now: Topology | null = applied) => removedServer(draft, now, modules, asked);
-  it('черновик без одного сервера и без других правок: его имя, кем бы план ни был открыт', () => {
+  const of = (draft: Topology, asked: (string | undefined)[], now: Topology | null = applied) => removedServer(draft, now, modules, asked);
+  it('имя даёт только тот, кто убирает: откат или импорт к состоянию без сервера его не отключает', () => {
     const draft = removeServer(applied, modules, 'n1');
-    expect(of(draft)).toBe('n1');
     expect(of(draft, [undefined, 'n1'])).toBe('n1');
+    expect(of(draft, [undefined])).toBeUndefined();
+    expect(of(draft, ['n2'])).toBeUndefined();
   });
-  it('сервер снова в черновике, есть другие правки, убраны двое или сам Orbit: никого', () => {
+  it('сервер снова в черновике, есть другие правки, убраны двое: никого', () => {
     const draft = removeServer(applied, modules, 'n1');
     expect(of(applied, ['n1'])).toBeUndefined();
     expect(of({ ...draft, domains: { x: 'a.example.com' } }, ['n1'])).toBeUndefined();
     expect(of(removeServer(draft, modules, 'n2'), ['n1'])).toBeUndefined();
-    expect(of(removeServer(applied, modules, 'ctl'))).toBeUndefined();
     expect(of(draft, ['n1'], null)).toBeUndefined();
   });
   it('сервера нет и в применённом, остались его сервисы: имя даёт тот, кто убирает', () => {
     const draft = removeServer(applied, modules, 'n1');
     expect(of(draft, ['n1'], draft)).toBe('n1');
-    expect(of(draft, [], draft)).toBeUndefined();
   });
 });
 
