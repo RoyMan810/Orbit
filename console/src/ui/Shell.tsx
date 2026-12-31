@@ -21,7 +21,7 @@ const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1
 
 /** Открытые инциденты для меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */
 function useOpenIncidents(path: string) {
-  const [mark, setMark] = useState({ count: 0, fail: false });
+  const [mark, setMark] = useState({ fails: 0, loads: 0 });
   useEffect(() => {
     let alive = true;
     const load = () => void api<Incident[]>('/api/incidents?state=open').then((l) => alive && setMark(menuMark(l)), () => undefined);
@@ -46,6 +46,7 @@ const Brand = () => (
 
 export function Shell({ path, planOpen, user, onLogout, children }: { path: string; planOpen: boolean; user: string; onLogout: () => void; children: ReactNode }) {
   const mark = useOpenIncidents(path);
+  const marked = [mark.fails && t.openIncidents(mark.fails), mark.loads && t.openLoads(mark.loads)].filter(Boolean).join(', ');
   const here = sectionOf(path);
   const main = useRef<HTMLElement>(null);
   const shown = useRef(path);
@@ -68,9 +69,7 @@ export function Shell({ path, planOpen, user, onLogout, children }: { path: stri
           {ITEMS.map(([href, name]) => (
             <Link key={href} href={href} current={here === href} className={c.item}>
               <Ic name={name} /><span>{text.nav[name]}</span>
-              {name === 'incidents' && mark.count > 0 && (mark.fail
-                ? <span className={c.mark} aria-label={t.openIncidents(mark.count)}>{mark.count}</span>
-                : <span className={c.mark} data-load title={t.openLoads(mark.count)} aria-label={t.openLoads(mark.count)}><Ic name="warn" />{mark.count}</span>)}
+              {name === 'incidents' && marked && <span className={c.mark} data-load={!mark.fails || undefined} title={marked} aria-label={marked}>{!mark.fails && <Ic name="warn" />}{mark.fails + mark.loads}</span>}
             </Link>
           ))}
         </nav>

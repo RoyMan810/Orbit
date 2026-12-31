@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Incident, LinkSummary, ModuleInfo, ModuleRole, TLink, Topology } from './lib.ts';
 import { mapView } from './mapView.ts';
-import { failReasons, failures, incidentText, layout, loadsOf, mapLinks, mapServers, menuMark, objectName, openState, serviceLinks, verdict, type Check, type KServer } from './overview.ts';
+import { failReasons, failures, incidentText, layout, loadsOf, mapLinks, mapServers, menuMark, objectName, openState, serviceLinks, signalName, unreadLoad, verdict, type Check, type KServer } from './overview.ts';
 
 const link = (id: string, from: string, to: string) => ({ id, from, to, kind: 'cascade', outbound: 'vless', bridge_port: 1, expected_exit_ip: '' }) as TLink;
 const topo = (servers: Record<string, string[]>, links: TLink[] = []) => ({ version: 1, servers: Object.entries(servers).map(([id, roles]) => ({ id, roles })), modules: {}, domains: {}, links, firewall: { admin_allow_from: [] } }) as Topology;
@@ -88,6 +88,24 @@ describe('высокая нагрузка это внимание, а не от�
     const v = see({ ...good, incidents: [load('mem'), incident('server:main')] }).verdict;
     expect(v.kind).toBe('fail');
     expect(v.title).toBe('Есть проблемы: сервер main');
+    expect(v.detail).toBe('Открытых сбоев: 1');
+    // отказ виден, а сбой ещё не открыт: нагрузка его не заменяет
+    const early = see({ ...good, checks: [check('p', 'service:main:remnawave.panel', 'fail')], incidents: [load('mem')] }).verdict;
+    expect(early.detail).toBe('Открытых сбоев: 0');
+  });
+  it('сигналы: у каждого диска своя точка монтирования', () => {
+    const at = (check_id: string, object: string, title: string | null = 'Проверка') => signalName({ check_id, title }, object);
+    expect(at('komodo.resource.main.disk:/data', 'resource:main:disk')).toBe('диск /data на main');
+    expect(at('komodo.resource.main.disk:/', 'resource:main:disk', null)).toBe('диск / на main');
+    expect(at('komodo.resource.main.mem', 'resource:main:mem')).toBe('память main');
+    expect(at('komodo.resource.main.disk', 'resource:main:disk')).toBe('диск main');
+    expect(at('panel.http', 'service:main:x.panel')).toBe('Проверка');
+    expect(at('panel.http', 'service:main:x.panel', null)).toBe('panel.http');
+  });
+  it('нераспознанное сообщение о нагрузке не теряется', () => {
+    expect(unreadLoad(load('disk', 'warning', 'место кончается'))).toBe('место кончается');
+    expect(unreadLoad(load('disk', 'warning', 'занято 88% на /data'))).toBe('');
+    expect(unreadLoad({ ...incident('server:main'), message: 'нет связи' })).toBe('');
   });
   it('нет данных: неизвестно важнее замечаний', () => {
     expect(see({ ...good, checks: [], incidents: [load('cpu')] }).verdict.kind).toBe('unknown');
@@ -105,8 +123,8 @@ describe('высокая нагрузка это внимание, а не от�
     expect(incidentText({ ...incident('server:main'), title: 'Не отвечает' })).toBe('Не отвечает');
   });
   it('пометка в меню красная только при настоящем отказе', () => {
-    expect(menuMark([load('mem')])).toEqual({ count: 1, fail: false });
-    expect(menuMark([load('mem'), incident('server:main'), { ...incident('link:x'), state: 'absorbed' }])).toEqual({ count: 2, fail: true });
+    expect(menuMark([load('mem')])).toEqual({ fails: 0, loads: 1 });
+    expect(menuMark([load('mem'), incident('server:main'), { ...incident('link:x'), state: 'absorbed' }])).toEqual({ fails: 1, loads: 1 });
   });
   it('открытая нагрузка не «сбой»: значок внимания и слово', () => {
     expect(openState(load('mem'))).toEqual({ kind: 'warn', label: 'внимание' });

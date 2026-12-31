@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, NumberInput, Select, Table, TextInput } from '@mantine/core';
 import { api } from './api.ts';
 import { fmtDuration, incidentDuration, normalizeWindow, roleTitles, when, type Incident, type MaintenanceWindow, type ModuleInfo, type RoleTitle, type WindowForm } from './lib.ts';
-import { incidentText, isLoad, objectName, openState } from './overview.ts';
+import { incidentText, isLoad, objectName, openState, signalName, unreadLoad } from './overview.ts';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
 import { Empty, Hint, Ic, Loading, LoadError, Notice, Page, Section, Status } from './ui/ui.tsx';
@@ -62,8 +62,9 @@ function List({ list, all, none, title }: { list: Incident[]; all: Incident[]; n
             <Table.Tr key={`${i.id}d`}><Table.Td colSpan={7} className={c.detail}>
               {err ? <LoadError onRetry={() => loadDetail(i.id)}>{err}</LoadError> : !detail ? <Loading /> : (
                 <>
+                  {unreadLoad(i) && <p>{i.message}</p>}
                   <h3>{t.signals}</h3>
-                  {detail.signals.length === 0 ? <Hint>{t.noSignals}</Hint> : <ul>{detail.signals.map((s, n) => <li key={n}>{isLoad(i.object) ? objectName(i.object, title) : s.title ?? s.check_id}{s.point && ` (${t.point(s.point)})`}: {t.role[s.role as keyof typeof t.role] ?? s.role}, {when(s.at)}</li>)}</ul>}
+                  {detail.signals.length === 0 ? <Hint>{t.noSignals}</Hint> : <ul>{detail.signals.map((s, n) => <li key={n}>{signalName(s, i.object, title)}{s.point && ` (${t.point(s.point)})`}: {t.role[s.role as keyof typeof t.role] ?? s.role}, {when(s.at)}</li>)}</ul>}
                   {detail.absorbed.length > 0 && <><h3>{t.absorbed}</h3><ul>{detail.absorbed.map((a) => <li key={a.id}>{isLoad(a.object) ? incidentText(a) : `${objectName(a.object, title)}: ${a.title}`}</li>)}</ul></>}
                 </>
               )}

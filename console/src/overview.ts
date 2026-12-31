@@ -114,11 +114,23 @@ export const isLoad = (object: string): boolean => object.startsWith('resource:'
 export const loadsOf = (incidents: Incident[]): Incident[] => incidents.filter((i) => i.state === 'open' && isLoad(i.object))
   .sort((a, b) => Number(b.level === 'critical') - Number(a.level === 'critical'));
 
+/** Процент и точка монтирования из сообщения о нагрузке: «занято 91% на /data». */
+const readLoad = (i: Pick<Incident, 'message'>) => /^занято (\d+)%(?: на (.+))?$/.exec(i.message ?? '');
+/** Сообщение о нагрузке, которое не удалось разобрать: его показывают как есть. */
+export const unreadLoad = (i: Pick<Incident, 'object' | 'message'>): string => (isLoad(i.object) && !readLoad(i) ? i.message : '');
+
+/** Что проверял сигнал. Сбой один на все диски сервера, а проверка у каждого своя: точка монтирования берётся из неё. */
+export function signalName(s: { check_id: string; title: string | null }, object: string, title: RoleTitle = plain): string {
+  if (!isLoad(object)) return s.title ?? s.check_id;
+  const mount = /\.disk:(.+)$/.exec(s.check_id)?.[1];
+  return mount ? t.object.mount(mount, object.split(':')[1]) : objectName(object, title);
+}
+
 /** Что случилось. У нагрузки вместо названия проверки значение из её сообщения: «занято 91% на /data». */
 export function incidentText(i: Pick<Incident, 'object' | 'title' | 'message'>): string {
   if (!isLoad(i.object)) return i.title;
   const [, server, kind] = i.object.split(':');
-  const [, percent, mount] = /^занято (\d+)%(?: на (.+))?$/.exec(i.message ?? '') ?? [];
+  const [, percent, mount] = readLoad(i) ?? [];
   if (percent && kind in t.load) return t.load[kind as 'cpu' | 'mem' | 'disk'](server, percent, mount === '/' ? undefined : mount);
   const name = objectName(i.object);
   return t.load.high(name[0].toUpperCase() + name.slice(1));
@@ -129,10 +141,10 @@ export function openState(i: Pick<Incident, 'object' | 'level'>): { kind: Status
   return { kind: 'warn', label: i.level === 'critical' ? text.incidents.urgent : text.incidents.attention };
 }
 
-/** Пометка пункта «Сбои»: считает всё открытое, красная только при отказе. */
-export function menuMark(incidents: Incident[]): { count: number; fail: boolean } {
-  const open = incidents.filter((i) => i.state === 'open');
-  return { count: open.length, fail: open.some((i) => !isLoad(i.object)) };
+/** Пометка пункта меню: считает всё открытое, красная только при отказе. */
+export function menuMark(incidents: Incident[]): { fails: number; loads: number } {
+  const loads = loadsOf(incidents).length;
+  return { fails: incidents.filter((i) => i.state === 'open').length - loads, loads };
 }
 
 /** Объект инцидента словами. */
@@ -166,7 +178,7 @@ export function verdict(s: { applied: Topology | null; servers: MapServer[]; lin
   const dim = s.servers.filter((x) => x.status === 'unknown' || x.status === 'skipped' || x.status === 'disabled').map((x) => `server:${x.id}`);
   const blind = new Set((s.checks ?? []).filter((c) => c.state === 'unknown' && /^(server|monitoring):/.test(c.object) && !dim.includes(c.object)).map((c) => c.object));
   const dark = states.filter((k) => k === 'unknown' || k === 'skipped').length + s.servers.filter((x) => x.status === 'disabled').length + blind.size;
-  if (names.length) return { kind: 'fail', title: names.length > 3 ? t.manyProblems(names.length) : t.problems(names.join(', ')), detail: [t.openIncidents(open.length), ...(dark ? [t.noDataFor(dark)] : []), ...(s.failed ? [t.partial] : [])].join('. ') };
+  if (names.length) return { kind: 'fail', title: names.length > 3 ? t.manyProblems(names.length) : t.problems(names.join(', ')), detail: [t.openIncidents(menuMark(open).fails), ...(dark ? [t.noDataFor(dark)] : []), ...(s.failed ? [t.partial] : [])].join('. ') };
   if (s.failed) return { kind: 'unknown', title: t.unknownTitle, detail: t.partial };
   if (!s.applied) return { kind: 'none', title: t.nothingTitle, detail: t.nothingDetail };
   if (!s.checks?.length) return { kind: 'unknown', title: t.noChecksTitle, detail: t.noChecksDetail };

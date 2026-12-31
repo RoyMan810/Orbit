@@ -547,7 +547,7 @@ export const text = {
     noChecksTitle: 'Проверок нет, состояние неизвестно', noChecksDetail: 'Мониторинг не применён или ещё не прислал данных: добавьте его на странице сервера.',
     darkTitle: 'Сбоев не видно, но данные есть не обо всём', splitTitle: 'Точки наблюдения расходятся', splitDetail: 'Отказ видят не все точки, сбой не открыт. Проверьте саму точку.',
     okTitle: 'Всё работает', okDetail: (servers: number, services: number, links: number) => `Сбоев нет. На проверки отвечают: серверы ${servers}, сервисы ${services}, каскады ${links}.`,
-    object: { server: (id: string) => `сервер ${id}`, link: (id: string) => `каскад ${id}`, service: (role: string, id: string) => `${role} на ${id}`, monitoring: (id: string) => `точка наблюдения ${id}`, resource: { cpu: (id: string) => `CPU ${id}`, mem: (id: string) => `память ${id}`, disk: (id: string) => `диск ${id}` } },
+    object: { server: (id: string) => `сервер ${id}`, link: (id: string) => `каскад ${id}`, service: (role: string, id: string) => `${role} на ${id}`, monitoring: (id: string) => `точка наблюдения ${id}`, resource: { cpu: (id: string) => `CPU ${id}`, mem: (id: string) => `память ${id}`, disk: (id: string) => `диск ${id}` }, mount: (path: string, id: string) => `диск ${path} на ${id}` },
     load: {
       cpu: (id: string, p: string) => `CPU ${id} загружен на ${p}%`, mem: (id: string, p: string) => `Память ${id} заполнена на ${p}%`,
       disk: (id: string, p: string, mount?: string) => `Диск ${mount ? `${mount} на ${id}` : id} заполнен на ${p}%`, high: (name: string) => `${name}: высокая нагрузка`,

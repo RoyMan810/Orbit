@@ -946,6 +946,21 @@ test('«Обзор» на 1280 px: столбец справа прокручи�
   expect(await side.evaluate((s) => s.querySelector('section:last-of-type')!.getBoundingClientRect().bottom <= s.getBoundingClientRect().bottom + 1)).toBe(true);
 });
 
+test('«Обзор»: в списке дел отказ, затем «Срочно», затем «Предупредить»; пункт меню называет и сбои, и нагрузку', async ({ page }) => {
+  const at = new Date().toISOString();
+  const open = (id: number, object: string, title: string, more: object = {}) => ({ id, object, state: 'open', cause_check: '', title, message: '', started_at: at, opened_at: at, closed_at: null, parent_id: null, reopen_count: 0, ...more });
+  await page.route('**/api/incidents?state=open', (route) => route.fulfill({ json: [
+    open(3, 'resource:main:mem', '', { level: 'warning', message: 'занято 81%' }), open(2, 'resource:main:disk', '', { level: 'critical', message: 'занято 96% на /data' }), open(1, 'server:main', 'Сервер не отвечает'),
+  ] }));
+  await login(page);
+  await showMap(page, { main: ['Панель'] });
+  const items = card(page, 'Что сделать').getByRole('listitem');
+  await expect(items.nth(0)).toContainText('Сервер не отвечает');
+  await expect(items.nth(1)).toContainText('Срочно: Диск /data на main заполнен на 96%');
+  await expect(items.nth(2)).toContainText('Память main заполнена на 81%');
+  await expect(sections(page).getByLabel('открытых сбоев: 1, замечаний по нагрузке: 2')).toHaveText('3');
+});
+
 test('«Обзор»: одно изменение, один набор запросов событий; поглощённый сбой в «Событиях»; чужая правка черновика видна', async ({ page }) => {
   await login(page);
   await page.clock.install();
