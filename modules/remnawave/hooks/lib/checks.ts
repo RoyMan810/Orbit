@@ -40,20 +40,30 @@ export function compareAddr(a: string, b: string): 'same' | 'differ' | 'unknown'
   return a.toLowerCase() === b.toLowerCase() ? 'same' : 'unknown';
 }
 
-/** Учётные данные outbound ноды-входа к выходу связи: плоская форма (settings.address/id) и vnext[0]. undecided: нашёлся outbound с тем же портом, но адреса домен и IP несопоставимы. */
+/** Исходящее подключение VLESS или Hysteria 2: плоская форма (settings.address/id) и vnext[0]; null: другой протокол. id это секрет, наружу не отдавать. */
 // Hysteria 2: панель кладёт в auth inbound vlessUuid пользователя (Remnawave 3.4.11, подписка /json служебного пользователя)
+export function readOutbound(o: unknown): { kind: TopologyLink['outbound']; address: unknown; port: unknown; id: string | null } | null {
+  const ob = obj(o);
+  const hy = ob.protocol === 'hysteria';
+  if (!hy && ob.protocol !== 'vless') return null;
+  const st = obj(ob.settings);
+  const vnext = obj(Array.isArray(st.vnext) ? st.vnext[0] : undefined);
+  const flat = hy || typeof st.address === 'string';
+  const { address, port } = flat ? st : vnext;
+  const id = hy ? obj(obj(ob.streamSettings).hysteriaSettings).auth : flat ? st.id : obj(Array.isArray(vnext.users) ? vnext.users[0] : undefined).id;
+  return { kind: hy ? 'hysteria2' : 'vless', address, port, id: typeof id === 'string' ? id.toLowerCase() : null };
+}
+export const outboundsOf = (config: unknown) => {
+  const list = obj(config).outbounds;
+  return (Array.isArray(list) ? (list as unknown[]) : []).map(readOutbound).filter((o) => o !== null);
+};
+
+/** Учётные данные outbound ноды-входа к выходу связи. undecided: нашёлся outbound с тем же портом, но адреса домен и IP несопоставимы. */
 export function findOutboundId(config: unknown, exit: { address: string | null; port: number }, kind: 'vless' | 'hysteria2' = 'vless'): { id: string | null; seen: string[]; undecided: boolean } {
   const seen: string[] = [];
   let undecided = false;
-  for (const o of Array.isArray(obj(config).outbounds) ? (obj(config).outbounds as unknown[]) : []) {
-    const ob = obj(o);
-    const hy = kind === 'hysteria2';
-    if (ob.protocol !== (hy ? 'hysteria' : 'vless')) continue;
-    const st = obj(ob.settings);
-    const vnext = obj(Array.isArray(st.vnext) ? st.vnext[0] : undefined);
-    const flat = hy || typeof st.address === 'string';
-    const address = flat ? st.address : vnext.address;
-    const port = flat ? st.port : vnext.port;
+  for (const { kind: k, address, port, id } of outboundsOf(config)) {
+    if (k !== kind) continue;
     seen.push(`${String(address)}:${String(port)}`);
     if (port !== exit.port) continue;
     const cmp = exit.address && typeof address === 'string' ? compareAddr(address, exit.address) : 'same';
@@ -62,8 +72,7 @@ export function findOutboundId(config: unknown, exit: { address: string | null; 
       undecided = true;
       continue;
     }
-    const id = hy ? obj(obj(ob.streamSettings).hysteriaSettings).auth : flat ? st.id : obj(Array.isArray(vnext.users) ? vnext.users[0] : undefined).id;
-    return { id: typeof id === 'string' ? id.toLowerCase() : null, seen, undecided: false };
+    return { id, seen, undecided: false };
   }
   return { id: null, seen, undecided };
 }
@@ -91,7 +100,7 @@ export const checks: Handler = async (input, deps) => {
 };
 
 /** Имя ноды в панели (role_config.name) хуку не видно: сначала адрес сервера, id как имя только запасной путь. */
-const nodeOf = (nodes: Parameters<typeof findNode>[0], server: string, address: string | null | undefined) =>
+export const nodeOf = (nodes: Parameters<typeof findNode>[0], server: string, address: string | null | undefined) =>
   (address ? nodes.find((n) => n.address === address) : undefined) ?? findNode(nodes, server, null);
 
 async function collect(input: HookInput, c: PanelClient, token: string, now: Date, panelOk: Signal): Promise<HookChecks> {

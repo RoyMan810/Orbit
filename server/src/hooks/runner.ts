@@ -60,8 +60,21 @@ export interface HookInput {
   observed?: string;
   /** Только хук discover остальных модулей: прочитанное на сервере, detect модуля и его images.lock. */
   discover?: { inventory: Inventory; detect: DetectSpec; images: LockImage[] };
+  /** Только хук options роли с link_options: найти каскады (options.links) вместо значений полей. */
+  query?: 'links';
   /** Только хук grant: возможность, права и потребитель. */
   grant?: GrantInput;
+}
+
+/** Каскад, найденный хуком options. to: null и exact: false, если адрес выхода не совпал с сервером Orbit (домен). */
+export interface FoundLink {
+  from: string;
+  to: string | null;
+  address: string;
+  outbound: 'vless' | 'hysteria2';
+  bridge_port: number;
+  service_user?: string;
+  exact: boolean;
 }
 
 /** Токен поставщика: uuid и имя (значения здесь не бывает). */
@@ -162,6 +175,12 @@ const validFound = (r: FoundRole): boolean =>
   (r.data.database === null || (!!r.data.database && [r.data.database.container, r.data.database.database, r.data.database.user].every(str)));
 
 const validPort = (p: unknown) => Number.isInteger(p) && (p as number) >= 1 && (p as number) <= 65535;
+/** Находки хука: только известные поля, записи неверной формы отброшены; null: это не список. */
+export const readFoundLinks = (x: unknown): FoundLink[] | null =>
+  !Array.isArray(x) ? null : (x as (FoundLink | null)[]).flatMap((l) =>
+    l && str(l.from) && nullable(l.to) && str(l.address) && (l.outbound === 'vless' || l.outbound === 'hysteria2') && validPort(l.bridge_port) && typeof l.exact === 'boolean'
+      ? [{ from: l.from, to: l.to, address: l.address, outbound: l.outbound, bridge_port: l.bridge_port, ...(str(l.service_user) ? { service_user: l.service_user } : {}), exact: l.exact }]
+      : []);
 const validFwRule = (r: HookFirewallRule): boolean =>
   !!r && (validPort(r.port) || (Array.isArray(r.port) && r.port.length === 2 && validPort(r.port[0]) && validPort(r.port[1]) && r.port[0] <= r.port[1])) &&
   (r.proto === 'tcp' || r.proto === 'udp') && typeof r.from === 'string' && /^(any|admin|managed|link-exit|role:.+|server:.+)$/.test(r.from);

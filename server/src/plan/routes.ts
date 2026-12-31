@@ -4,7 +4,7 @@ import { changing } from '../busy.ts';
 import { deleteServer, finishRemoval, identityRefusal, interruptedRemoval, removalRefusal, removedText } from '../removal.ts';
 import { mapState, type ClientFactory } from '../servers.ts';
 import type { Db } from '../db/index.ts';
-import { HookError, HookUnknownError, hookRunOptions, runHook, type RunOptions } from '../hooks/runner.ts';
+import { HookError, HookUnknownError, hookRunOptions, readFoundLinks, runHook, type HookInput, type RunOptions } from '../hooks/runner.ts';
 import { addRevision, finishProcedure, startProcedure } from '../journal.ts';
 import { collectVolumes, type LostSecret } from './checks.ts';
 import { KomodoError, type KomodoServerItem } from '../komodo/client.ts';
@@ -49,7 +49,7 @@ const OPTIONS_MAX_OUTPUT = 16_000_000;
 type ModuleManifest = NonNullable<ReturnType<ModuleRegistry['get']>>;
 
 /** Хук options со списком допустимых значений; контекст роли берётся из переданной топологии. Его же зовёт импорт. */
-export async function runOptionsHook(d: { db: Db; registry: ModuleRegistry; makeClient: ClientFactory; opts: PlanOptions }, topology: Topology | null, manifest: ModuleManifest, rel: string, role: string, server: string, jwt: string) {
+export async function runOptionsHook(d: { db: Db; registry: ModuleRegistry; makeClient: ClientFactory; opts: PlanOptions }, topology: Topology | null, manifest: ModuleManifest, rel: string, role: string, server: string, jwt: string, query?: HookInput['query']) {
   const { db, registry, makeClient, opts } = d;
   // роли ещё может не быть в топологии (форма открыта до размещения): тогда контекст любой уже размещённой роли модуля
   // (адреса и домены в нём те же; панель для options ноды ищется по ним)
@@ -64,7 +64,7 @@ export async function runOptionsHook(d: { db: Db; registry: ModuleRegistry; make
     }
   }
   const secrets = role ? await loadRoleSecrets(makeClient(jwt), registry, manifest.id, role, undefined, opts.secretsDir ? { db, secretsDir: opts.secretsDir } : undefined) : {};
-  return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets }, { maxOutputBytes: OPTIONS_MAX_OUTPUT, ...hookRunOptions(manifest, opts.hook) });
+  return runHook(join(registry.dirOf(manifest.id), rel), { hook: 'options', module: manifest.id, role, server, context, secrets, ...(query ? { query } : {}) }, { maxOutputBytes: OPTIONS_MAX_OUTPUT, ...hookRunOptions(manifest, opts.hook) });
 }
 
 export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegistry, makeClient: ClientFactory, opts: PlanOptions = {}) {
@@ -283,8 +283,15 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     raw.on('close', () => run.listeners.delete(listener));
   });
 
-  const callOptions = (manifest: ModuleManifest, rel: string, role: string, server: string, jwt: string) =>
-    runOptionsHook({ db, registry, makeClient, opts }, readTopology('topology'), manifest, rel, role, server, jwt);
+  const callOptions = (manifest: ModuleManifest, rel: string, role: string, server: string, jwt: string, query?: HookInput['query']) =>
+    runOptionsHook({ db, registry, makeClient, opts }, readTopology('topology'), manifest, rel, role, server, jwt, query);
+  /** Вызов хука options роли с link_options (по манифесту); undefined: такой роли в черновике нет. */
+  const linkOptions = () => {
+    const topology = readTopology('topology');
+    const p = topology ? placedRoles(topology, registry).find((x) => x.role.link_options && x.moduleId && registry.get(x.moduleId)?.hooks?.options) : undefined;
+    const manifest = p && registry.get(p.moduleId!)!;
+    return p && manifest && ((jwt: string, query?: HookInput['query']) => callOptions(manifest, manifest.hooks!.options!, p.name, p.server.id, jwt, query));
+  };
 
   /**
    * «перед применением значение проверяется снова». Отказ только для значения, выбранного после прошлого применения;
@@ -319,18 +326,34 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
     return { errors, warnings };
   }
 
-  // Экран Каскады: имена пользователей панели для links[].service_user; хук options роли с link_options (по манифесту)
+  // Экран Каскады: имена пользователей панели для links[].service_user
   app.get('/api/links/service-user-options', async (request, reply) => {
-    const topology = readTopology('topology');
-    const panel = topology ? placedRoles(topology, registry).find((p) => p.role.link_options && p.moduleId && registry.get(p.moduleId)?.hooks?.options) : undefined;
-    if (!panel) return { service_user: [] };
+    const call = linkOptions();
+    if (!call) return { service_user: [] };
     try {
-      const out = await callOptions(registry.get(panel.moduleId!)!, registry.get(panel.moduleId!)!.hooks!.options!, panel.name, panel.server.id, request.session!.jwt);
+      const out = await call(request.session!.jwt);
       if (out.status === 'fail') return reply.code(502).send({ error: 'hook_failed', message: out.message ?? 'хук options отказал' });
       return { service_user: Array.isArray(out.options?.service_user) ? out.options.service_user : [], ...(out.message ? { message: out.message } : {}) };
     } catch (e) {
       if (e instanceof HookError || e instanceof HookUnknownError) return reply.code(502).send({ error: 'hook_failed', message: e.message });
       throw e;
+    }
+  });
+
+  // Экран Каскады: каскады, найденные в профилях панели. Читается по нажатию: хук разбирает все профили
+  app.get('/api/links/found', async (request, reply) => {
+    const call = linkOptions();
+    if (!call) return { links: [], message: 'В черновике нет панели: искать каскады негде. Сначала добавьте её на сервер.' };
+    const failed = (message = 'Каскады не прочитаны. Проверьте, что панель работает, и повторите.') => reply.code(502).send({ error: 'hook_failed', message });
+    try {
+      const out = await call(request.session!.jwt, 'links');
+      if (out.status === 'fail') return failed(out.message);
+      const links = readFoundLinks(out.options?.links);
+      return links ? { links, ...(out.message ? { message: out.message } : {}) } : failed();
+    } catch (e) {
+      if (!(e instanceof HookError || e instanceof HookUnknownError)) throw e;
+      app.log.warn({ err: e.message }, 'поиск каскадов не удался');
+      return failed();
     }
   });
 
