@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Checkbox, FileInput, Radio, Select, Table, Timeline, Title } from '@mantine/core';
-import { steps } from './Adopt.tsx';
 import { api, ApiError, useAction } from './api.ts';
 import { CandidateView } from './Candidate.tsx';
 import { IssueList } from './Issues.tsx';
@@ -10,9 +9,12 @@ import { Link, LinkButton, navigate } from './nav.tsx';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
 import { Facts, Hint, Ic, Loading, LoadError, Notice, Page, Section, Stack, Status } from './ui/ui.tsx';
+import wizard from './Adopt.module.css';
 import css from './Candidate.module.css';
 
 const t = text.import;
+/** Шаги мастера: вид Timeline из темы Orbit. */
+const steps = { bulletSize: 30, lineWidth: 2, classNames: { root: wizard.steps, item: wizard.item, itemBullet: wizard.bullet, itemTitle: wizard.title, itemContent: wizard.content } } as const;
 const code = (e: Error) => (e instanceof ApiError ? e.body.error : undefined);
 const explain = (e: Error) => withHint(e.message, code(e));
 /** Предел сервера на файл YAML; JSON экспорта содержит четыре файла. */
@@ -218,7 +220,7 @@ function Candidate({ saved, onGone }: { saved: Choices; onGone: (why: string) =>
             )}
           </div>
           {c.adopted.length > 0 && (
-            <Section order={3} title={t.adopted} actions={<Link href="/adopt">{t.toAdopt}</Link>}>
+            <Section order={3} title={t.adopted} actions={<Link href="/servers">{t.toAdopt}</Link>}>
               <ul className={css.list}>{c.adopted.map((a, i) => <li key={i}>{t.adoptedItem(a.server, a.roles.join(', '), a.project)}</li>)}</ul>
             </Section>
           )}

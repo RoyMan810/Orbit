@@ -1,8 +1,8 @@
 // Чистая логика страницы сервера: список серверов, состояния, подсказки об адресе и домене.
 import type { AddressReply } from '../api.ts';
-import { draftDiffers, type ModuleRole, type Topology } from '../lib.ts';
-import type { KServer, MapServer } from '../overview.ts';
-import { primaryFields } from '../services.ts';
+import { draftDiffers, fmtDuration, fwPerServer, incidentDuration, sshChoice, type BackupCopy, type Incident, type Issue, type ModuleInfo, type ModuleRole, type RoleTitle, type Topology } from '../lib.ts';
+import { objectName, type KServer, type MapServer } from '../overview.ts';
+import { primaryFields, removeServer } from '../services.ts';
 import { text } from '../text.ts';
 import type { StatusKind } from '../ui/ui.tsx';
 
@@ -10,14 +10,18 @@ const t = text.server;
 
 /** Строка GET /api/servers. */
 export interface ServerRow extends KServer { version: string | null; err: string | null }
-export interface ListedServer { name: string; configured: boolean; link: ServerRow['status'] }
+/** leaving: из черновика сервер уже убран, но в применённом ещё есть. */
+export interface ListedServer { name: string; configured: boolean; link: ServerRow['status']; leaving?: boolean }
 export interface State { kind: StatusKind; label: string }
 
 /** Подключённые серверы и серверы черновика одним списком. komodo null: Komodo не ответил, связь неизвестна. */
-export function mergeServers(komodo: ServerRow[] | null, topology: Topology): ListedServer[] {
+export function mergeServers(komodo: ServerRow[] | null, topology: Topology, applied?: Topology | null): ListedServer[] {
+  const link = (id: string) => komodo?.find((k) => k.name === id)?.status ?? 'unknown' as const;
+  const leaving = (applied?.servers ?? []).filter((a) => !topology.servers.some((s) => s.id === a.id));
   return [
-    ...topology.servers.map((s) => ({ name: s.id, configured: true, link: komodo?.find((k) => k.name === s.id)?.status ?? 'unknown' as const })),
-    ...(komodo ?? []).filter((k) => !topology.servers.some((s) => s.id === k.name)).map((k) => ({ name: k.name, configured: false, link: k.status })),
+    ...topology.servers.map((s) => ({ name: s.id, configured: true, link: link(s.id) })),
+    ...leaving.map((s) => ({ name: s.id, configured: false, leaving: true, link: link(s.id) })),
+    ...(komodo ?? []).filter((k) => ![...topology.servers, ...leaving].some((s) => s.id === k.name)).map((k) => ({ name: k.name, configured: false, link: k.status })),
   ];
 }
 
@@ -42,6 +46,7 @@ export function serverAt(path: string): string | undefined {
 export function serverState(row: ListedServer, map: MapServer | undefined): State {
   const link = text.overview.server[row.link];
   if (row.link === 'offline') return { kind: 'fail', label: link };
+  if (row.leaving) return { kind: 'draft', label: t.leaving };
   if (!row.configured) return { kind: 'disabled', label: t.notConfigured };
   if (row.link !== 'online') return { kind: row.link, label: link };
   if (!map) return { kind: 'draft', label: t.notApplied };
@@ -102,4 +107,44 @@ export function emptyChoice(role: ModuleRole, reply: { options: Record<string, u
     if (Array.isArray(list) ? list.length === 0 : list === undefined && reply.message) return reply.message ? reply.message.replace(/[^.!?]$/, '$&.') : t.add.empty(props[f]?.title ?? f);
   }
   return null;
+}
+
+/** draft: сервер есть только в черновике. disconnect: подключён, но не применён. plan: сервисы останавливает план. forget: недоступен, остановить нечем. */
+export type Removal = { how: 'draft' | 'disconnect' | 'plan' | 'forget' } | { why: string };
+/** Как убрать сервер или почему сейчас нельзя. inKomodo null: список серверов не прочитан. */
+export function removalOf(p: { id: string; link: ServerRow['status']; inKomodo: boolean | null; topology: Topology; applied: Topology | null; modules: ModuleInfo[]; phase?: string; changed?: boolean }): Removal {
+  const x = t.drop.why;
+  if (p.phase === 'running') return { why: x.running };
+  if (p.phase === 'lost') return { why: x.lost };
+  if (p.changed) return { why: text.bar.changed };
+  const live = p.applied?.servers.some((s) => s.id === p.id) ? p.applied : null;
+  // черновик, где убран только этот сервер, это прошлая незаконченная попытка
+  if (live && draftDiffers(p.topology, live) && draftDiffers(p.topology, removeServer(live, p.modules, p.id))) return { why: x.others };
+  if (p.inKomodo === null || (p.inKomodo && p.link === 'unknown')) return { why: x.unknown };
+  if (!live) return { how: p.inKomodo ? 'disconnect' : 'draft' };
+  return { how: p.inKomodo && p.link !== 'online' ? 'forget' : 'plan' };
+}
+
+/** То же замечание о SSH, что даст проверка черновика, но сразу при выборе. */
+export function sshIssue(topology: Topology, id: string): Issue | null {
+  const { mode } = sshChoice(topology, id);
+  if (!fwPerServer(topology, id).manage || mode === 'list') return null;
+  return { rule: 'R6', path: `firewall.per_server.${id}.ssh.allow_from`, ...(mode === 'any' ? { severity: 'warning', ...text.firewall.sshAnyIssue } : { severity: 'error', ...text.firewall.sshNoneIssue }) };
+}
+
+export interface ServerEvent { key: string; at: string; status: State; text: string; href?: string }
+export interface EventSources { incidents: Incident[]; backups: Pick<BackupCopy, 'id' | 'created_at' | 'verify'>[]; revisions: { id: number; created_at: string; summary: string; diff: string }[] }
+/** События одного сервера, новые сверху. У процедур журнала сервер не указан, поэтому их здесь нет. */
+export function serverEvents(id: string, s: EventSources, title: RoleTitle): ServerEvent[] {
+  const e = t.events;
+  const mine = (diff: string) => { try { return (JSON.parse(diff) as { server?: unknown } | null)?.server === id; } catch { return false; } };
+  return [
+    ...s.incidents.filter((i) => i.object.split(':')[1] === id).map((i): ServerEvent => ({
+      key: `i${i.id}`, at: i.started_at, href: `/incidents/${i.id}`,
+      status: i.state === 'open' ? { kind: 'fail', label: text.incidents.stillOpen } : i.state === 'absorbed' ? { kind: 'skipped', label: text.incidents.isAbsorbed } : { kind: 'disabled', label: text.incidents.isClosed },
+      text: `${objectName(i.object, title)}: ${i.title}${i.closed_at ? `, ${e.lasted(fmtDuration(incidentDuration(i, 0)))}` : ''}`,
+    })),
+    ...s.backups.map((b): ServerEvent => ({ key: `b${b.id}`, at: b.created_at, status: { kind: ({ ok: 'ok', failed: 'fail', stale: 'stale', never: 'unknown' } as const)[b.verify], label: e.verify[b.verify] }, text: e.copy })),
+    ...s.revisions.filter((r) => mine(r.diff)).map((r): ServerEvent => ({ key: `r${r.id}`, at: r.created_at, status: { kind: 'disabled', label: e.journal }, text: r.summary })),
+  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }

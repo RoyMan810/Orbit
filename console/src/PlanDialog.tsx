@@ -18,8 +18,15 @@ const t = text.plan;
 interface PlanData { steps: PlanStep[]; hash: string; warnings?: string[] }
 
 export function PlanDialog({ open, removeServer }: { open: boolean; removeServer?: string }) {
-  const { seen } = useSharedDraft().run;
-  useEffect(() => { if (!open) seen(); }, [open, seen]);
+  const { discard, run: { seen, state } } = useSharedDraft();
+  const removing = useRef<string>(undefined);
+  useEffect(() => {
+    if (open) { removing.current = removeServer; return; }
+    // «Убрать сервер» закрыли, ничего не запустив: в черновике было только это удаление
+    if (removing.current && (!state || state.phase === 'refused')) void discard();
+    removing.current = undefined;
+    seen();
+  }, [open]);
   return open && <PlanWindow removeServer={removeServer} />;
 }
 

@@ -316,7 +316,7 @@ describe('принятие установок', () => {
     const t = adoptRoles(adoptRoles(empty, modules, 'main', entry('a', 'panel'), {}), modules, 'main', entry('b', 'bot'), {});
     expect(setLevel(t, 'main', 'b', 'manage').servers[0].adopted!.map((a) => a.level)).toEqual(['observe', 'manage']);
     const ok = entry('a', 'panel').entry;
-    expect(manageRefusal(ok, undefined)).toContain('выполните обнаружение');
+    expect(manageRefusal(ok, undefined)).toContain('Принять существующую установку');
     expect(manageRefusal(ok, { name: 'a', status: 'recognized', notes: [] })).toBeNull();
     expect(manageRefusal(ok, { name: 'a', status: 'partial', notes: ['нет БД'] })).toContain('нет БД');
     expect(manageRefusal(entry('a', 'panel', 'node').entry, undefined)).toContain('несколько ролей');
@@ -653,9 +653,9 @@ describe('fieldHref: поле ошибки плана ведёт на экран
   it('домен и общие параметры: карточка сервиса, который их показывает', () => {
     expect(['domains.panel', 'domains.controller', 'domains.komodo', 'modules.m.config.token'].map(at)).toEqual(['/servers/n%201#service-web', '/servers/main#service-controller', '/servers/main#service-controller', '/servers/n%201#service-web']);
   });
-  it('чего на странице сервера нет: прежние экраны', () => {
+  it('файрвол на странице сервера, остального там нет: прежние экраны', () => {
     expect(['domains.lost', 'modules.ingress-nginx.config.x', 'modules.zz', 'servers[7].address', 'firewall.admin_allow_from[0]', ''].map(at)).toEqual(['/topology', '/modules', '/modules', '/topology', '/topology', '/topology']);
-    expect(['firewall.per_server.n1.ssh', 'links[0].from', 'backups.schedule', 'maintenance'].map(at)).toEqual(['/firewall', '/cascades', '/backups', '/updates']);
+    expect(['firewall.per_server.main.ssh.allow_from[0]', 'links[0].from', 'backups.schedule', 'maintenance'].map(at)).toEqual(['/servers/main#firewall', '/cascades', '/backups', '/updates']);
     expect(['monitoring.points[0]', 'notifications.deadman_url'].map(at)).toEqual(['/settings#monitoring', '/settings#deadman']);
   });
 });

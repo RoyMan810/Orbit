@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { ModuleRole, Topology, TServer } from '../lib.ts';
+import type { ModuleInfo, ModuleRole, Topology, TServer } from '../lib.ts';
 import type { MapServer } from '../overview.ts';
-import { addressNote, domainNote, emptyChoice, lateAddress, mergeServers, pickServer, serverAt, serverState, serviceState, splitCards, unreachable, type ServerRow } from './state.ts';
+import { addressNote, domainNote, emptyChoice, lateAddress, mergeServers, pickServer, removalOf, serverAt, serverEvents, serverState, sshIssue, serviceState, splitCards, unreachable, type ServerRow } from './state.ts';
 
 const row = (name: string, status: ServerRow['status'] = 'online'): ServerRow => ({ id: `id-${name}`, name, status, version: '2.4.0', err: null });
 const topo = (...servers: TServer[]): Topology => ({ version: 1, servers, modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } });
@@ -11,6 +11,11 @@ describe('mergeServers', () => {
     expect(mergeServers([row('a'), row('b', 'offline')], topo({ id: 'a', roles: [] }))).toEqual([{ name: 'a', configured: true, link: 'online' }, { name: 'b', configured: false, link: 'offline' }]);
   });
   it('сервер только в черновике: связь неизвестна', () => expect(mergeServers([], topo({ id: 'a', roles: [] }))).toEqual([{ name: 'a', configured: true, link: 'unknown' }]));
+  it('уже убран из черновика, но ещё применён: остаётся в списке, чтобы удаление можно было закончить', () => {
+    const both = topo({ id: 'a', roles: [] }, { id: 'b', roles: [] });
+    expect(mergeServers([row('a')], topo({ id: 'a', roles: [] }), both)[1]).toEqual({ name: 'b', configured: false, leaving: true, link: 'unknown' });
+    expect(serverState({ name: 'b', configured: false, leaving: true, link: 'online' }, undefined)).toEqual({ kind: 'draft', label: 'уходит из настроек' });
+  });
   it('Komodo не ответил: неизвестно у всех', () => {
     expect(mergeServers(null, topo({ id: 'a', roles: [] }, { id: 'b', roles: [] })).map((r) => r.link)).toEqual(['unknown', 'unknown']);
   });
@@ -117,4 +122,50 @@ it('splitCards: порядок сохраняется, столбцы близк
   expect(splitCards([2, 2])).toBe(1);
   expect(splitCards([5])).toBe(1);
   expect(splitCards([])).toBe(0);
+});
+
+describe('removalOf', () => {
+  const applied = topo({ id: 'orbit', roles: ['controller'] }, { id: 'n1', roles: ['web'], address: '203.0.113.5' });
+  const without = topo({ id: 'orbit', roles: ['controller'] });
+  const of = (p: object = {}) => removalOf({ id: 'n1', link: 'online', inKomodo: true, topology: applied, applied, modules: [] as ModuleInfo[], ...p });
+  it('в сети и применён: планом; недоступен или выключен: забыть; не применён: сразу', () => {
+    expect(of()).toEqual({ how: 'plan' });
+    expect(of({ link: 'offline' })).toEqual({ how: 'forget' });
+    expect(of({ link: 'disabled' })).toEqual({ how: 'forget' });
+    expect(of({ topology: without, applied: without })).toEqual({ how: 'disconnect' });
+    expect(of({ applied: null, inKomodo: false })).toEqual({ how: 'draft' });
+  });
+  it('прошлая попытка оборвалась: черновик уже без сервера, запись в Komodo уже удалена', () => {
+    expect(of({ topology: without })).toEqual({ how: 'plan' });
+    expect(of({ inKomodo: false, link: 'unknown' })).toEqual({ how: 'plan' });
+  });
+  it('почему сейчас нельзя: применение, неизвестный исход, другие изменения, связь неизвестна', () => {
+    const why = (p: object) => (of(p) as { why: string }).why;
+    expect(why({ phase: 'running' })).toContain('применение');
+    expect(why({ phase: 'lost' })).toContain('Исход');
+    expect(why({ topology: { ...applied, domains: { x: 'a.example.com' } } })).toContain('примените или отмените');
+    expect(why({ link: 'unknown' })).toContain('неизвестно');
+    expect(why({ inKomodo: null, link: 'unknown' })).toContain('неизвестно');
+  });
+});
+
+describe('sshIssue', () => {
+  const t = (allow: string[] | undefined, manage = true): Topology => ({ ...topo({ id: 'a', roles: [] }), firewall: { admin_allow_from: [], per_server: { a: { manage, ...(allow ? { ssh: { allow_from: allow } } : {}) } } } });
+  it('всем: предупреждение; не выбрано: ошибка; адрес или чужой файрвол: ничего', () => {
+    expect(sshIssue(t(['0.0.0.0/0']), 'a')).toMatchObject({ severity: 'warning', rule: 'R6', path: 'firewall.per_server.a.ssh.allow_from' });
+    expect(sshIssue(t(undefined), 'a')?.severity).toBe('error');
+    expect(sshIssue(t(['198.51.100.7']), 'a')).toBeNull();
+    expect(sshIssue(t(undefined, false), 'a')).toBeNull();
+  });
+});
+
+it('serverEvents: только этот сервер, новые сверху, испорченная запись журнала не мешает', () => {
+  const inc = (id: number, object: string, started_at: string, closed_at: string | null) => ({ id, object, state: closed_at ? 'closed' as const : 'open' as const, cause_check: '', title: 'Не отвечает', message: '', started_at, opened_at: started_at, closed_at, parent_id: null, reopen_count: 0 });
+  const events = serverEvents('n1', {
+    incidents: [inc(1, 'server:n1', '2026-01-01T00:00:00Z', '2026-01-01T00:10:00Z'), inc(2, 'service:n1:m.web', '2026-01-04T00:00:00Z', null), inc(3, 'server:n10', '2026-01-05T00:00:00Z', null)],
+    backups: [{ id: 7, created_at: '2026-01-03T00:00:00Z', verify: 'never' as const }],
+    revisions: [{ id: 5, created_at: '2026-01-02T00:00:00Z', summary: 'Сервер n1 подключён', diff: '{"server":"n1"}' }, { id: 6, created_at: '2026-01-06T00:00:00Z', summary: 'другое', diff: '{"server":"n2"}' }, { id: 7, created_at: '2026-01-06T00:00:00Z', summary: 'x', diff: 'null' }],
+  }, (r) => r);
+  expect(events.map((e) => [e.key, e.status.kind])).toEqual([['i2', 'fail'], ['b7', 'unknown'], ['r5', 'disabled'], ['i1', 'disabled']]);
+  expect(events[3].text).toContain('10 мин');
 });

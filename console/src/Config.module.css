@@ -1,12 +1,10 @@
-/* Карточки сервера, каскада и модуля на экранах Модули, Каскады, Файрвол */
+/* Карточки сервера, каскада и модуля на экранах Модули и Каскады */
 .card { margin: 18px 0; }
 .version { font: 400 13px/18px var(--font-text); color: var(--ink-2); }
 .h { margin: 20px 0 6px; font: 700 15px/20px var(--font-head); }
 .checks { display: flex; flex-direction: column; gap: 12px; max-width: 78ch; }
-.under { margin: 10px 0 0 28px; }
 .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; gap: 14px 16px; margin-bottom: 12px; }
 .wide { grid-column: span 2; }
 .foot { display: flex; align-items: center; gap: 12px; margin-top: 14px; }
 .card details { margin-top: 16px; }
 .card summary { cursor: pointer; width: max-content; color: var(--action); font-weight: 500; }
-.rules { display: flex; flex-direction: column; gap: 4px; overflow-wrap: anywhere; }

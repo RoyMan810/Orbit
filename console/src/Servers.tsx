@@ -1,11 +1,10 @@
 // Серверы: полоса со всеми серверами сверху, под ней страница открытого. Настройки берутся из черновика и видны, даже если Komodo не ответил.
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Modal, TextInput } from '@mantine/core';
-import { AdoptedList } from './Adopt.tsx';
 import { api } from './api.ts';
 import { useSharedDraft } from './draft.tsx';
 import { roleTitles, serverHref, type Incident } from './lib.ts';
-import { Link } from './nav.tsx';
+import { Link, navigate, PLAN } from './nav.tsx';
 import { mapServers, type Check } from './overview.ts';
 import { ServerPage } from './server/ServerPage.tsx';
 import { mergeServers, pickServer, serverState, unreachable, type ServerRow } from './server/state.ts';
@@ -30,7 +29,7 @@ export function Servers({ name }: { name?: string }) {
     void load();
     const timer = setInterval(() => void load(), 10_000);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, d.applied]);
   useEffect(() => {
     void loadLive();
     const timer = setInterval(() => void loadLive(), 30_000);
@@ -39,7 +38,7 @@ export function Servers({ name }: { name?: string }) {
 
   const title = useMemo(() => roleTitles(d.modules), [d.modules]);
   const maps = useMemo(() => (d.applied ? mapServers(d.applied, rows ?? null, live?.checks ?? null, live?.incidents ?? [], title) : []), [d.applied, rows, live, title]);
-  const listed = d.topology && mergeServers(rows ?? null, d.topology);
+  const listed = d.topology && mergeServers(rows ?? null, d.topology, d.applied);
   const states = listed?.map((r) => ({ ...r, state: serverState(r, maps.find((m) => m.id === r.name)) }));
   // без имени в адресе сервер выбирается один раз: при обновлении данных страница не перескакивает на другой, пока он есть в списке
   const [picked, setPicked] = useState<string | null>(null);
@@ -48,12 +47,22 @@ export function Servers({ name }: { name?: string }) {
     if (!name && ready && !states.some((s) => s.name === picked)) setPicked(pickServer(states.map((s) => ({ ...s, attention: s.state.kind === 'fail' || s.state.kind === 'warn' }))));
   }, [name, ready, picked, states]);
 
+  // сервер убрали: страница открывает другой; пока открыт план, на ней виден его итог
+  const [gone, setGone] = useState<string | null>(null);
+  const last = useRef<string>(undefined);
+  useEffect(() => {
+    if (!name || !ready) return;
+    if (states.some((s) => s.name === name)) { last.current = name; return; }
+    if (last.current !== name || error || location.pathname === PLAN) return;
+    last.current = undefined;
+    navigate('/servers');
+  });
+
   if (d.error) return <Page title={text.nav.servers}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
   if (!d.topology || !states) return <Page title={text.nav.servers}><Loading /></Page>;
   const shown = name ?? picked;
   const open = states.find((s) => s.name === shown);
   const summary = (id: string) => d.topology!.servers.find((s) => s.id === id)?.roles.filter((r) => r !== 'ingress').map((r) => title(r)).join(', ') || t.noServices;
-  const adopted = [d.topology, d.applied].some((x) => x?.servers.some((s) => s.adopted?.length));
 
   return (
     <div className={c.screen}>
@@ -68,11 +77,14 @@ export function Servers({ name }: { name?: string }) {
       </nav>
       {error && <LoadError onRetry={() => void load()}>{t.listFailed} {error}</LoadError>}
       {live?.error && !error && <LoadError onRetry={() => void loadLive()}>{t.checksFailed}: {live.error}</LoadError>}
-      {open ? <ServerPage key={open.name} row={open} info={rows?.find((r) => r.name === open.name)} map={maps.find((m) => m.id === open.name)} />
+      {gone && <Notice kind="ok" title={t.drop.done(gone)} action={<Button onClick={() => setGone(null)}>{text.plan.close}</Button>}>{t.drop.doneHint}</Notice>}
+      {open ? (
+        <ServerPage key={open.name} row={open} info={rows?.find((r) => r.name === open.name)} map={maps.find((m) => m.id === open.name)} incidents={live?.incidents}
+          inKomodo={error || !rows ? null : rows.some((r) => r.name === open.name)} onStale={() => void load()} onGone={(id) => { setGone(id); void load(); }} />
+      )
         : !ready ? <Loading />
           : name ? <Page title={error ? t.maybeName(name) : t.unknownName(name)}><Empty>{error ? t.maybeHint : t.unknownHint}</Empty></Page>
             : states.length === 0 && <Page title={t.noServers}><Empty>{t.noServersHint}</Empty></Page>}
-      {adopted && <AdoptedList />}
       <Modal opened={adding} onClose={() => setAdding(false)} title={text.servers.add} closeButtonProps={{ 'aria-label': text.ui.dialog.close }} transitionProps={{ duration: 0 }}>
         <Connect />
       </Modal>

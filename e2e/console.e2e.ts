@@ -934,19 +934,168 @@ test('отмеченный сервис стал недоступен: отме�
   await page.getByRole('checkbox', { name: 'test-node' }).check();
   await expect(button(page, 'Добавить')).toBeEnabled();
   later = true;
-  await button(page, 'Повторить').click();
+  await card(page, 'Что поставить на этот сервер').getByRole('button', { name: 'Повторить' }).click();
   await expect(page.getByText('список «Профиль» пуст')).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'test-node' })).not.toBeChecked();
   await expect(button(page, 'Добавить')).toBeDisabled();
 });
 
 test('раскладка сервера: на 1920 px два столбца сервисов и служебный, на 1366 px один', async ({ page }) => {
+  await page.route('**/api/domain/check', (route) => route.fulfill({ json: { state: 'other', found: ['198.51.100.9'] } }));
   await login(page);
   await page.goto('/servers/main');
-  await expect(card(page, 'test-sub')).toBeVisible();
+  // карточка создаётся заново при смене столбца: домен проверяется сам, предупреждение не пропадает
+  await expect(card(page, 'test-panel')).toContainText('Указывает на другой адрес: 198.51.100.9');
   const lefts = async () => new Set(await page.locator('section[id^="service-"]').evaluateAll((l) => l.map((x) => Math.round(x.getBoundingClientRect().left)))).size;
   await page.setViewportSize({ width: 1920, height: 869 });
   expect(await lefts()).toBe(2);
+  for (const width of [1501, 1536]) {
+    await page.setViewportSize({ width, height: 730 });
+    expect(await page.locator('section[id^="service-"]').evaluateAll((l) => l.filter((x) => x.scrollWidth > x.clientWidth).length)).toBe(0);
+  }
   await page.setViewportSize({ width: 1366, height: 768 });
   expect(await lefts()).toBe(1);
+});
+
+/** Ответ /api/firewall одного сервера: у фикстур нет модуля файрвола. */
+const firewallOf = (id: string, manage: boolean) => ({
+  id, address: null, manage, observed_error: null, warnings: [], drift: [], foreign: [], check: null, diff: { add: [], remove: [] },
+  desired: manage ? [{ port: 22, proto: 'tcp', from: '198.51.100.7', tag: 'ssh' }, { port: 443, proto: 'tcp', from: null, tag: 'test-panel.test-panel' }] : [],
+  observed: { installed: true, enabled: true, ipv6: false, defaults: { incoming: 'deny', outgoing: 'allow', routed: 'deny' }, sshd_ports: [22], rollback_armed: false, rules: [{ port: 22, proto: 'tcp', from: '198.51.100.9', comment: null, v6: false, raw: '22/tcp ALLOW IN 198.51.100.9' }], docker: null },
+});
+
+test('файрвол на странице сервера: видно, откуда SSH; предупреждение одно, «только мой адрес» меняет черновик', async ({ page }) => {
+  await login(page);
+  const asked: (string | null)[] = [];
+  await page.route('**/api/auth/me', (route) => route.fulfill({ json: { username: 'admin', address: '198.51.100.20' } })); // локальный адрес Orbit не предлагает
+  await page.route('**/api/firewall?**', (route) => { const id = new URL(route.request().url()).searchParams.get('server'); asked.push(id); return route.fulfill({ json: { servers: [firewallOf(id!, false)] } }); });
+  await page.goto('/firewall');
+  await expect(menu(page, 'Файрвол')).toHaveCount(0);
+  await page.goto('/servers/main');
+  const fw = card(page, 'Файрвол');
+  await expect(fw).toContainText('22/tcp ALLOW IN 198.51.100.9');
+  expect(asked.at(-1)).toBe('main');
+  await fw.getByRole('checkbox', { name: 'Под управлением Orbit' }).check();
+  await expect(fw.getByRole('radiogroup', { name: 'Откуда разрешён SSH' })).toBeVisible();
+  await expect(fw).toContainText('198.51.100.7'); // адрес администратора из общих настроек
+  await expect(fw.getByText(/SSH открыт/)).toHaveCount(0);
+  await fw.getByRole('radio', { name: 'С любого адреса' }).check();
+  await expect(fw.getByText(/SSH открыт/)).toHaveCount(1);
+  await button(page, REVIEW).click();
+  await expect(planWindow(page).getByText('Строю план')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  // замечание проверки с сервера то же самое: второй раз не показано
+  await expect(fw.getByText(/SSH открыт/)).toHaveCount(1);
+  await fw.getByRole('button', { name: 'Разрешить только мой адрес' }).click();
+  await expect(fw.getByText(/SSH открыт/)).toHaveCount(0);
+  await expect(fw.getByLabel(/^Адреса/)).toHaveValue('198.51.100.20');
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(fw.getByRole('checkbox', { name: 'Под управлением Orbit' })).not.toBeChecked();
+});
+
+test('принятие на странице сервера: найти, отметить, доступ не подтверждён сказано до применения', async ({ page }) => {
+  await login(page);
+  const entry = { project: 'legacy', run_directory: '/opt/legacy', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-node': { service: 'node', containers: ['legacy-node'] } } };
+  await page.route('**/api/adoption', (route) => route.fulfill({ json: { applied: null, secrets: [{ module: 'test-node', title: 'Токен узла', description: '', set: false }, { module: 'other', title: 'Чужой токен', description: '', set: false }], servers: {} } }));
+  await page.route('**/api/adoption/drift', (route) => route.fulfill({ json: { servers: [] } }));
+  await page.route('**/api/adoption/discover', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ servers: ['a'] });
+    return route.fulfill({ json: { servers: [{ server: 'a', projects: [{ project: 'legacy', run_directory: '/opt/legacy', status: 'recognized', reasons: [], containers: ['legacy-node'], roles: [{ role: 'test-node', version: '1.0', differences: [] }], state: 'new', entry, refusal: null, domains: {} }], static_installs: [], published: [], ingress: { listeners: [], sites: [] }, firewall: { state: null, error: null } }] } });
+  });
+  await page.route('**/api/adoption/check', (route) => route.fulfill({ json: { checks: [{ server: 'a', role: 'test-node', status: 'fail', message: 'токен не подходит' }, { server: 'other', role: 'x', status: 'ok', message: '' }] } }));
+  await page.route('**/api/draft?**', async (route) => (route.request().method() === 'PUT' ? route.fulfill({ json: { topology: route.request().postDataJSON() as object, issues: [], updated_at: 'e2e' } }) : route.continue()));
+  await page.goto('/servers/a');
+  await expect(button(page, 'Принять существующую установку')).toHaveCount(1);
+  await button(page, 'Принять существующую установку').click();
+  await page.getByRole('checkbox', { name: 'Принять legacy' }).check();
+  await expect(page.getByLabel('Токен узла')).toBeVisible();
+  await expect(page.getByLabel('Чужой токен')).toHaveCount(0);
+  await expect(card(page, 'Принятые установки')).toContainText('Наблюдение');
+  await expect(button(page, 'Принять существующую установку')).toHaveCount(1);
+  await button(page, 'Проверить доступ').click();
+  await expect(page.getByText('токен не подходит')).toBeVisible();
+  await expect(page.getByText('Сначала исправьте причину')).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Принять legacy' }).uncheck();
+});
+
+const removeButton = (page: Page) => button(page, 'Убрать сервер');
+const typeName = async (page: Page, name: string, ok: string) => {
+  const q = page.getByRole('dialog');
+  await expect(q.getByRole('button', { name: ok, exact: true })).toBeDisabled();
+  await q.getByLabel(/^Введите имя/).fill(name);
+  await q.getByRole('button', { name: ok, exact: true }).click();
+};
+
+test('убрать сервер: у сервера Orbit кнопки нет, при других изменениях сказано почему, отказ в плане возвращает черновик', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/main');
+  await expect(card(page, 'test-panel')).toBeVisible();
+  await expect(removeButton(page)).toHaveCount(0);
+  await page.goto('/servers/sub');
+  const title = card(page, 'dummy-web').getByLabel('title');
+  const was = await title.inputValue();
+  await title.fill('Другое');
+  await removeButton(page).click();
+  await expect(page.getByRole('main').getByRole('alert').filter({ hasText: 'Сейчас убрать нельзя' })).toContainText('примените или отмените');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await title.fill(was);
+  await expect(page.getByText('примените или отмените')).toHaveCount(0);
+  await title.fill('Другое');
+  await expect(bar(page)).toBeVisible();
+  await expect(page.getByText('примените или отмените')).toHaveCount(0);
+  await title.fill(was);
+
+  await removeButton(page).click();
+  const q = page.getByRole('dialog');
+  await expect(q).toContainText('dummy-web');
+  await expect(q).toContainText('правила файрвола');
+  await expect(q).toContainText('агент Komodo');
+  await typeName(page, 'sub', 'Перейти к плану');
+  await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(card(page, 'dummy-web')).toBeVisible();
+  await expect(bar(page)).toHaveCount(0);
+});
+
+test('сервер недоступен: «Забыть» с предупреждением; состояние неизвестно: сказано почему нельзя', async ({ page }) => {
+  await login(page);
+  let status = 'offline';
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList('main', 'sub').map((s) => (s.name === 'sub' ? { ...s, status } : s)) }));
+  let sent: unknown;
+  await page.route('**/api/servers/id-sub', (route) => { sent = route.request().postDataJSON(); return route.fulfill({ status: 403, json: { error: 'relogin_required', message: 'Выйдите из Orbit, войдите снова и повторите.' } }); });
+  await page.goto('/servers/sub');
+  await button(page, 'Забыть сервер').click();
+  await expect(page.getByRole('dialog')).toContainText('могут ещё работать');
+  await typeName(page, 'sub', 'Забыть сервер');
+  await expect(page.getByRole('main').getByText('войдите снова')).toBeVisible();
+  expect(sent).toEqual({ confirm: 'sub', forget: true });
+  status = 'unknown';
+  await page.reload();
+  await removeButton(page).click();
+  await expect(page.getByRole('main').getByRole('alert').filter({ hasText: 'Сейчас убрать нельзя' })).toContainText('неизвестно');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('ненастроенный сервер убирается сразу, настроенный планом; открывается другой сервер', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/d');
+  await removeButton(page).click();
+  await typeName(page, 'd', 'Убрать сервер');
+  await expect(page.getByText('Сервер d убран')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('d');
+  const strip = page.getByRole('navigation', { name: 'Серверы', exact: true });
+  await expect(strip.getByRole('link', { name: /^d / })).toHaveCount(0);
+
+  await page.goto('/servers/sub');
+  await removeButton(page).click();
+  await typeName(page, 'sub', 'Перейти к плану');
+  await planWindow(page).getByRole('button', { name: 'Применить', exact: true }).click();
+  const done = planWindow(page).getByText('Применено успешно');
+  await expect(confirm(page).or(done)).toBeVisible();
+  if (await confirm(page).isVisible()) await confirm(page).click();
+  await expect(done).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('sub');
+  await expect(strip.getByRole('link', { name: /^sub/ })).toHaveCount(0);
 });

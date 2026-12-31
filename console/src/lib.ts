@@ -281,7 +281,7 @@ export function groupSteps<T extends StepLike>(steps: T[]): { server: string; st
   return out;
 }
 
-// Экран Файрвол: типы ответа GET /api/firewall и чистые функции показа.
+// Файрвол сервера: типы ответа GET /api/firewall и чистые функции показа.
 export type FwPort = number | [number, number];
 export interface FirewallRuleLine { port: FwPort; proto: 'tcp' | 'udp'; from: string | null; tag: string }
 export interface ObservedRule { port: FwPort; proto: 'tcp' | 'udp' | 'any'; from: string | null; comment: string | null; v6: boolean | null; raw: string }
@@ -924,7 +924,7 @@ export function configPlace(t: Topology, m: ModuleInfo): { server: string; role:
   return m.roles.flatMap((r) => t.servers.filter((s) => s.roles.includes(r.name)).map((s) => ({ server: s.id, role: r.name })))[0];
 }
 
-/** Страница сервера и часть на ней: address, sites или service-<роль>. */
+/** Страница сервера и часть на ней: address, sites, firewall или service-<роль>. */
 export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
 
 /** Где сейчас правят поле из ответа проверки. shortcut: по экрану на раздел, до карты полей (fieldHome) в задаче 11. */
@@ -944,7 +944,8 @@ export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): str
     const s = t.servers.find((x) => role && x.roles.includes(role));
     return s ? card(s, role!) : section === 'modules' ? '/modules' : '/topology';
   }
-  if (path.startsWith('firewall.per_server')) return '/firewall';
+  const fw = /^firewall\.per_server\.([^.[]+)/.exec(path)?.[1];
+  if (fw && t.servers.some((s) => s.id === fw)) return serverHref(fw, 'firewall');
   const home: Record<string, string> = { links: '/cascades', backups: '/backups', maintenance: '/updates', monitoring: '/settings#monitoring', notifications: '/settings#deadman' };
   return home[section] ?? '/topology';
 }

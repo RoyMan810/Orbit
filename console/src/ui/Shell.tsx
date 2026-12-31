@@ -14,11 +14,11 @@ const t = text.shell;
 type Screen = keyof typeof text.nav;
 export const GROUPS: { title: string; items: [href: string, name: Screen][] }[] = [
   { title: text.navGroups.watch, items: [['/', 'overview'], ['/incidents', 'incidents'], ['/journal', 'journal']] },
-  { title: text.navGroups.config, items: [['/servers', 'servers'], ['/topology', 'topology'], ['/modules', 'modules'], ['/cascades', 'cascades'], ['/firewall', 'firewall'], ['/plan', 'plan']] },
+  { title: text.navGroups.config, items: [['/servers', 'servers'], ['/topology', 'topology'], ['/modules', 'modules'], ['/cascades', 'cascades'], ['/plan', 'plan']] },
   { title: text.navGroups.care, items: [['/updates', 'updates'], ['/backups', 'backups'], ['/settings', 'settings']] },
 ];
 /** Экраны без своего пункта подсвечивают тот, откуда на них попадают. */
-const PARENT: [string, string][] = [['/incidents/', '/incidents'], ['/rollback/', '/journal'], ['/adopt', '/servers'], ['/servers/', '/servers'], ['/import', '/settings'], ['/welcome', '/settings']];
+const PARENT: [string, string][] = [['/incidents/', '/incidents'], ['/rollback/', '/journal'], ['/adopt', '/servers'], ['/firewall', '/servers'], ['/servers/', '/servers'], ['/import', '/settings'], ['/welcome', '/settings']];
 export const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1] ?? path;
 
 /** Число открытых инцидентов для меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */

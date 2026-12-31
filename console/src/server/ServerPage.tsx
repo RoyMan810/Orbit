@@ -1,27 +1,30 @@
 // Страница сервера: шапка с адресом, сервисы, сайты и служебное. Правки идут в общий черновик, сохраняет и применяет их полоса изменений.
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Modal, Select, TextInput, Title } from '@mantine/core';
 import { api, readAddress, type AddressReply } from '../api.ts';
 import { useSharedDraft } from '../draft.tsx';
 import { changeDraft, FieldIssues } from '../Issues.tsx';
-import { domainKeysOf, EXTERNAL_INGRESS, ownerOf, roleTitles, when, type BackupsData, type ModuleInfo, type Topology, type TServer } from '../lib.ts';
-import { Link, LinkButton } from '../nav.tsx';
+import { domainKeysOf, EXTERNAL_INGRESS, fwPerServer, ownerOf, roleTitles, when, type BackupsData, type Incident, type ModuleInfo, type Topology, type TServer } from '../lib.ts';
+import { Link } from '../nav.tsx';
 import type { MapServer } from '../overview.ts';
 import { addServices, autoRoles, ownsModuleConfig, setAddress, setIngress } from '../services.ts';
 import { text } from '../text.ts';
 import { LongTask } from '../ui/LongTask.tsx';
 import { Hint, Ic, Row, Status } from '../ui/ui.tsx';
 import { AddService } from './AddService.tsx';
+import { AdoptedCard, AdoptPanel } from './AdoptedCard.tsx';
+import { EventsCard } from './EventsCard.tsx';
+import { FirewallCard } from './FirewallCard.tsx';
+import { Panel } from './Panel.tsx';
+import { useRemoveServer, type RemoveProps } from './RemoveServer.tsx';
 import { ServiceCard } from './ServiceCard.tsx';
-import { addressNote, lateAddress, serviceState, splitCards, type ListedServer, type ServerRow } from './state.ts';
+import { addressNote, lateAddress, serviceState, splitCards } from './state.ts';
 import c from './server.module.css';
 
 const t = text.server;
 
-/** Блок боковой колонки; id: якорь для ссылки из плана. */
-const Panel = ({ id, title, children }: { id?: string; title: string; children: ReactNode }) => <section id={id} className={c.panel}><Title order={2} size="h3">{title}</Title>{children}</section>;
-
-export function ServerPage({ row, info, map }: { row: ListedServer; info?: ServerRow; map?: MapServer }) {
+export function ServerPage({ map, incidents, ...removal }: RemoveProps & { map?: MapServer; /** Открытые инциденты всех серверов */ incidents?: Incident[] }) {
+  const { row, info } = removal;
   const d = useSharedDraft();
   const id = row.name;
   const topology = d.topology!;
@@ -50,21 +53,29 @@ export function ServerPage({ row, info, map }: { row: ListedServer; info?: Serve
     if (address) setTopology(setAddress(topology, id, address));
   }, [read, busy, applied, topology, id, setTopology]);
 
-  const plan = (roles: string[]) => {
-    const next = addServices(topology, d.modules, id, roles);
-    return read?.public && read.address && !next.servers.find((x) => x.id === id)?.address ? setAddress(next, id, read.address) : next;
-  };
+  const fill = (next: Topology) => (read?.public && read.address && !next.servers.find((x) => x.id === id)?.address ? setAddress(next, id, read.address) : next);
+  const plan = (roles: string[]) => fill(addServices(topology, d.modules, id, roles));
+  /** Файрвол и принятие возможны и до первого сервиса: тогда сервер встаёт в черновик вместе с ними. */
+  const withServer = (t: Topology) => (t.servers.some((x) => x.id === id) ? t : fill({ ...t, servers: [...t.servers, { id, roles: [] }] }));
   const add = (roles: string[]) => {
     if (!read && !s?.address) wanted.current = [...wanted.current, ...roles];
     changeDraft(d, plan(roles));
   };
   const [adding, setAdding] = useState(false);
+  const [adopting, setAdopting] = useState(false);
+  const [reads, setReads] = useState(0);
+  const remove = useRemoveServer(removal);
 
   const services = s?.roles.filter((r) => r !== 'ingress') ?? [];
   // сам Orbit и один сервис: хватает одного столбца
-  const left = services.filter((r) => r !== 'controller').length > 1 ? splitCards(services.map((r) => cardWeight(topology, d.modules, id, r))) : services.length;
+  const few = services.filter((r) => r !== 'controller').length <= 1;
+  const left = !few ? splitCards(services.map((r) => cardWeight(topology, d.modules, id, r))) : services.length;
   const note = read ? addressNote(s?.address ?? '', read) : null;
   const issue = (path: string, deep?: boolean) => <FieldIssues issues={d.issues} path={`servers[${at}]${path}`} deep={deep} />;
+  // файрвол под управлением высокий: события встают в другой столбец. По применённому, чтобы они не прыгали от галочки
+  const eventsLeft = few && !!applied && !!fwPerServer(applied, id).manage;
+  const events = <EventsCard id={id} open={incidents} />;
+  const side = services.length > 0 && <><Sites s={s!} at={at} map={map} /><Auto id={id} map={map} /></>;
   return (
     // после правки поля прежние замечания перепроверяются при уходе с него
     <div className={c.body} onBlur={() => { if (d.issues.length && d.stale) void d.validate(topology); }}>
@@ -87,28 +98,39 @@ export function ServerPage({ row, info, map }: { row: ListedServer; info?: Serve
         )}
         <div className={c.actions}>
           {services.length > 0 && <Button variant="filled" leftSection={<Ic name="add" />} onClick={() => setAdding(true)}>{t.add.open}</Button>}
-          <LinkButton href="/adopt" leftSection={<Ic name="fetch" />}>{text.adopt.open}</LinkButton>
+          {!row.leaving && <Button className={c.adopt} leftSection={<Ic name="fetch" />} aria-expanded={adopting} onClick={() => setAdopting(!adopting)}>{text.adopt.open}</Button>}
+          {remove.button}
         </div>
       </header>
       {s && <>{issue('')}{issue('.id')}{issue('.roles')}{issue('.adopted', true)}{issue('.adopted_static', true)}</>}
 
-      {services.length === 0 ? (
-        <section className={c.panel}>
-          <Title order={2}>{t.add.first}</Title>
-          <Hint>{t.add.firstHint}</Hint>
-          {since !== null && !s && <LongTask title={t.address.reading(id)} startedAt={since} stays="screen" />}
-          <AddService server={id} plan={plan} onAdd={add} />
-        </section>
-      ) : (
-        <div className={c.columns}>
-          {/* широкий экран: два столбца, узкий: те же карточки друг под другом в том же порядке */}
-          <div className={c.services}>
-            {[services.slice(0, left), services.slice(left)].map((list, n) => list.length > 0 && <div key={n} className={c.cards}>{list.map((r) => <ServiceCard key={r} server={s!} at={at} role={r} map={map} />)}</div>)}
+      {remove.status}
+      {adopting && !row.leaving && <AdoptPanel id={id} withServer={withServer} onRead={() => setReads((n) => n + 1)} onClose={() => setAdopting(false)} />}
+
+      {row.leaving ? <Panel title={t.leavingTitle}><p>{t.leavingHint}</p></Panel> : (
+        // мало сервисов: служебное встаёт под ними, а рядом файрвол и события
+        <div className={few ? `${c.columns} ${c.even}` : c.columns}>
+          <div className={c.cards}>
+            {services.length === 0 ? (
+              <Panel title={t.add.first}>
+                <Hint>{t.add.firstHint}</Hint>
+                {since !== null && !s && <LongTask title={t.address.reading(id)} startedAt={since} stays="screen" />}
+                <AddService server={id} plan={plan} onAdd={add} />
+              </Panel>
+            ) : (
+              // широкий экран: два столбца, узкий: те же карточки друг под другом в том же порядке
+              <div className={c.services}>
+                {[services.slice(0, left), services.slice(left)].map((list, n) => list.length > 0 && <div key={n} className={c.cards}>{list.map((r) => <ServiceCard key={r} server={s!} at={at} role={r} map={map} />)}</div>)}
+              </div>
+            )}
+            <AdoptedCard id={id} reads={reads} />
+            {few && side}
+            {eventsLeft && events}
           </div>
-          {/* файрвол, расхождения и удаление сервера встанут сюда же (задача 10) */}
-          <aside className={c.side}>
-            <Sites s={s!} at={at} map={map} />
-            <Auto id={id} map={map} />
+          <aside className={c.cards}>
+            <FirewallCard id={id} online={online} withServer={withServer} />
+            {!few && side}
+            {!eventsLeft && events}
           </aside>
         </div>
       )}

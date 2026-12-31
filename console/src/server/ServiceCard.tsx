@@ -85,15 +85,14 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
   );
 }
 
-/** Домен сервиса. Куда он указывает, проверяется при уходе с поля; это предупреждение, а не запрет. */
+/** Домен сервиса. Куда он указывает, проверяется при появлении карточки и при уходе с поля; это предупреждение, а не запрет. */
 function DomainField({ value, address, onChange }: { value: string; address?: string; onChange: (v: string) => void }) {
   // итог относится только к тем домену и адресу, для которых получен
   const now = `${value.trim()} ${address ?? ''}`;
   const [seen, setSeen] = useState<{ of: string; note?: { kind: StatusKind; text: string } }>();
-  const entered = useRef('');
   const check = async () => {
     const domain = value.trim();
-    if (!domain || seen?.of === now || (!seen && entered.current === value)) return;
+    if (!domain || seen?.of === now) return;
     setSeen({ of: now });
     const note = await api<DomainReply>('/api/domain/check', 'POST', { domain, ...(isIp(address) ? { address } : {}) }).then(
       (r) => domainNote(r, isIp(address)),
@@ -101,10 +100,12 @@ function DomainField({ value, address, onChange }: { value: string; address?: st
     );
     setSeen((x) => (x?.of === now ? { of: now, note } : x));
   };
+  // карточка, перешедшая в другой столбец, создаётся заново: предупреждение не должно пропасть
+  useEffect(() => void check(), []);
   const shown = seen?.of === now ? seen : undefined;
   return (
     <div className={c.domain}>
-      <TextInput label={t.domain.label} value={value} placeholder="panel.example.com" autoComplete="off" spellCheck={false} onFocus={() => { entered.current = value; }} onChange={(e) => onChange(e.target.value)} onBlur={() => void check()} />
+      <TextInput label={t.domain.label} value={value} placeholder="panel.example.com" autoComplete="off" spellCheck={false} onChange={(e) => onChange(e.target.value)} onBlur={() => void check()} />
       <div role="status" className={c.check}>{shown && (shown.note ? <Status kind={shown.note.kind}>{shown.note.text}</Status> : <Hint>{t.domain.checking}</Hint>)}</div>
     </div>
   );

@@ -121,7 +121,7 @@ export function buildCandidate(input: CandidateInput): Candidate {
   for (const [id, fw] of Object.entries(out.firewall.per_server ?? {})) {
     if (!fw.manage || sshSources(out, id).length) continue;
     delete fw.manage;
-    warnings.push(`Управление файрволом сервера "${id}" не включено: выберите на экране «Файрвол», откуда разрешён SSH.`);
+    warnings.push(`Управление файрволом сервера "${id}" не включено: на странице сервера выберите, откуда разрешён SSH.`);
   }
   /** Модули, чей раздел остаётся нынешним, и почему. */
   const keep = new Map<string, string>();

@@ -442,6 +442,16 @@ describe('GET /api/firewall', () => {
     expect(servers[1]).toMatchObject({ observed: null, observed_error: 'agent down' });
     expect(servers[0]).toMatchObject({ observed_error: null });
   });
+  it('server: читается и проверяется только он, в том числе ещё не настроенный', async () => {
+    const read = () => new Set(k.api.executeTerminal.mock.calls.map((c) => (c as unknown[])[0]));
+    const get = async (server: string) => ((await app.inject({ method: 'GET', url: `/api/firewall?server=${server}`, headers: { cookie } })).json() as { servers: Record<string, unknown>[] }).servers;
+    expect(await get('sub')).toMatchObject([{ id: 'sub', manage: true, diff: { add: [expect.objectContaining({ tag: 'ssh' })] } }]);
+    expect(read()).toEqual(new Set(['sub']));
+    expect(await get('fresh')).toMatchObject([{ id: 'fresh', address: null, manage: false, desired: [], observed: { installed: true } }]);
+    const r = await app.inject({ method: 'POST', url: '/api/firewall/check', payload: { server: 'main' }, headers: { cookie } });
+    expect((r.json() as { servers: Record<string, unknown>[] }).servers).toMatchObject([{ id: 'main', check: null }]);
+    expect((await get('sub'))[0].check).toBeNull();
+  });
   it('POST /api/firewall/check: результат в ответе', async () => {
     const r = await app.inject({ method: 'POST', url: '/api/firewall/check', payload: {}, headers: { cookie } });
     expect(r.statusCode, r.body).toBe(200);
