@@ -205,7 +205,7 @@ export class PanelClient {
     const r = await this.call<{ configProfiles: { uuid: string; name: string }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name }));
   }
-  /** Профили вместе с config Xray (в нём закрытые ключи Reality): только для разбора outbounds хуком checks, наружу не отдавать. */
+  /** Профили вместе с config Xray (в нём закрытые ключи Reality): только для разбора outbounds хуками checks и options, наружу не отдавать. */
   async profilesWithConfig(token: string): Promise<{ uuid: string; name: string; config: unknown }[]> {
     const r = await this.call<{ configProfiles: { uuid: string; name: string; config: unknown }[] }>('GET', '/api/config-profiles', { token });
     return r.configProfiles.map((p) => ({ uuid: p.uuid, name: p.name, config: p.config }));
