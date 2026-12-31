@@ -171,3 +171,10 @@ it('serverEvents: только этот сервер, новые сверху, �
   expect(events.map((e) => [e.key, e.status.kind])).toEqual([['i2', 'fail'], ['b7', 'unknown'], ['r5', 'disabled'], ['i1', 'disabled']]);
   expect(events[3].text).toContain('10 мин');
 });
+it('serverEvents без имени: события всех серверов, у копии назван сервер', () => {
+  const events = serverEvents(undefined, {
+    incidents: [], backups: [{ id: 7, server: 'n1', created_at: '2026-01-03T00:00:00Z', verify: 'ok' }],
+    revisions: [{ id: 5, created_at: '2026-01-02T00:00:00Z', summary: 'Применено', diff: 'не JSON' }],
+  }, (r) => r);
+  expect(events.map((e) => [e.key, e.text])).toEqual([['b7', 'Создана резервная копия сервера n1'], ['r5', 'Применено']]);
+});

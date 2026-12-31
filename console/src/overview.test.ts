@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { Incident, LinkSummary, TLink, Topology } from './lib.ts';
-import { failReasons, failures, layout, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import type { Incident, LinkSummary, ModuleInfo, ModuleRole, TLink, Topology } from './lib.ts';
+import { mapView } from './mapView.ts';
+import { failReasons, failures, layout, mapLinks, mapServers, objectName, serviceLinks, verdict, type Check, type KServer } from './overview.ts';
 
 const link = (id: string, from: string, to: string) => ({ id, from, to, kind: 'cascade', outbound: 'vless', bridge_port: 1, expected_exit_ip: '' }) as TLink;
 const topo = (servers: Record<string, string[]>, links: TLink[] = []) => ({ version: 1, servers: Object.entries(servers).map(([id, roles]) => ({ id, roles })), modules: {}, domains: {}, links, firewall: { admin_allow_from: [] } }) as Topology;
@@ -101,4 +102,79 @@ it('объект инцидента словами', () => {
   expect(objectName('service:main:remnawave.panel')).toBe('panel на main');
   expect(objectName('strange')).toBe('strange');
   expect(objectName('service:main:remnawave.panel', (role, module) => `${module}/${role}`)).toBe('remnawave/panel на main');
+});
+
+// роли не из настоящих модулей: консоль судит только по манифесту
+const role = (name: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title: `Сервис ${name}`, optional: false, ...p });
+const MODULES: ModuleInfo[] = [{ id: 'm', title: 'M', version: '1', config_schema: null, roles: [
+  role('panel', { provides: ['m.api'] }), role('node', { requires: ['m.api'], requires_address: true }), role('agent', { requires: ['m.api'] }),
+  role('bot', { requires: ['m.api'], provides: ['m.bot'] }), role('cabinet', { requires: ['m.bot'] }),
+] }];
+const end = (server: string, r: string) => ({ server, role: r });
+
+describe('связи сервисов', () => {
+  it('нода на другом сервере: одна связь, панель управляет', () => {
+    expect(serviceLinks(topo({ main: ['panel'], de: ['node'] }), MODULES)).toEqual([{ from: end('main', 'panel'), to: end('de', 'node'), kind: 'manages' }]);
+  });
+  it('бот работает через панель, кабинет через бота', () => {
+    expect(serviceLinks(topo({ main: ['panel'], shop: ['bot', 'cabinet'] }), MODULES)).toEqual([
+      { from: end('shop', 'bot'), to: end('main', 'panel'), kind: 'uses' }, { from: end('shop', 'cabinet'), to: end('shop', 'bot'), kind: 'uses' },
+    ]);
+  });
+  it('без поставщика и без ролей связей нет', () => {
+    expect(serviceLinks(topo({ de: ['node'], shop: ['cabinet'] }), MODULES)).toEqual([]);
+    expect(serviceLinks(topo({ a: [], b: ['controller', 'ingress'] }), MODULES)).toEqual([]);
+    expect(serviceLinks(topo({ main: ['panel'], de: ['node'] }), [])).toEqual([]);
+  });
+  it('поставщик на том же сервере важнее, как при применении', () => {
+    expect(serviceLinks(topo({ one: ['panel'], two: ['panel', 'bot'] }), MODULES)).toEqual([{ from: end('two', 'bot'), to: end('two', 'panel'), kind: 'uses' }]);
+  });
+  it('на сервере каскада управляют нодой, а сайту рядом с ней панель нужна для работы', () => {
+    const cascade = [link('x', 'ru', 'de')];
+    expect(serviceLinks(topo({ main: ['panel'], ru: ['agent'], de: [] }, cascade), MODULES).map((l) => l.kind)).toEqual(['manages']);
+    expect(serviceLinks(topo({ main: ['panel'], ru: ['node', 'bot'], de: [] }, cascade), MODULES).map((l) => [l.to.role, l.kind])).toEqual([['node', 'manages'], ['panel', 'uses']]);
+  });
+});
+
+describe('вид схемы', () => {
+  const view = (applied: Topology | null, draft: Topology, o: { rows?: KServer[] | null; checks?: Check[] } = {}) => {
+    const rows = o.rows === undefined ? online(...draft.servers.map((s) => s.id)) : o.rows;
+    return mapView({ applied, draft, rows, modules: MODULES, servers: applied ? mapServers(applied, rows, o.checks ?? [], []) : [], links: applied ? mapLinks(applied, null, o.checks ?? [], []) : [] });
+  };
+  const live = topo({ ctl: ['controller'], main: ['panel', 'ingress'], ru: ['node'], de: ['node'], fi: ['node'] }, [link('ru-de', 'ru', 'de')]);
+  it('столбцы: управление, входы и ноды, каскады, выходы', () => {
+    expect(view(live, live).stages.map((s) => [s.kind, s.ids])).toEqual([['servers', ['ctl', 'main']], ['servers', ['ru', 'fi']], ['links', ['ru-de']], ['servers', ['de']]]);
+    expect(view(live, topo({ ctl: ['controller'] })).stages.flatMap((s) => s.ids)).toContain('de');
+  });
+  it('один столбец: серверы рядом', () => {
+    const few = topo({ ctl: ['controller'], main: ['panel'] });
+    expect(view(few, few).stages.map((s) => s.ids)).toEqual([['ctl'], ['main']]);
+  });
+  it('веб-сервер не карточка, а мелкая строка', () => {
+    const main = view(live, live).servers.find((s) => s.id === 'main')!;
+    expect(main.services.map((s) => s.role)).toEqual(['panel']);
+    expect(main.aux.map((s) => s.role)).toEqual(['ingress']);
+  });
+  it('добавленное в черновике новое, убранное уходит, а не пропадает', () => {
+    const draft = topo({ ctl: ['controller'], main: ['panel', 'bot'], ru: ['node'], de: [], nl: ['node'] }, [link('ru-nl', 'ru', 'nl')]);
+    const v = view(live, draft);
+    const service = (id: string, r: string) => v.servers.find((s) => s.id === id)!.services.find((s) => s.role === r)!;
+    expect(service('main', 'bot')).toMatchObject({ change: 'new', status: 'draft' });
+    expect(service('de', 'node')).toMatchObject({ change: 'leaving', status: 'draft', href: '/servers/de' });
+    expect(service('main', 'panel').change).toBeUndefined();
+    expect(v.servers.find((s) => s.id === 'fi')).toMatchObject({ change: 'leaving' });
+    expect(v.cascades.map((l) => [l.id, l.change])).toEqual([['ru-de', 'leaving'], ['ru-nl', 'new']]);
+    const wires = Object.fromEntries(v.wires.map((w) => [`${w.from.server}/${w.from.role}-${w.to.server}/${w.to.role}`, w.change]));
+    expect(wires).toEqual({ 'main/panel-ru/node': undefined, 'main/panel-de/node': 'leaving', 'main/panel-fi/node': 'leaving', 'main/bot-main/panel': 'new', 'main/panel-nl/node': 'new' });
+  });
+  it('сбой уходящего сервиса виден', () => {
+    const v = view(live, topo({ main: [] }), { checks: [check('p', 'service:main:m.panel', 'fail')] });
+    expect(v.servers.find((s) => s.id === 'main')!.services[0]).toMatchObject({ change: 'leaving', status: 'fail' });
+  });
+  it('Komodo не ответил: сервер неизвестен, а не в порядке', () => {
+    expect(new Set(view(live, live, { rows: null }).servers.map((s) => s.status))).toEqual(new Set(['unknown']));
+  });
+  it('подключённый, но ненастроенный сервер тоже на схеме', () => {
+    expect(view(live, live, { rows: online('new1') }).servers.find((s) => s.id === 'new1')).toMatchObject({ status: 'disabled', services: [] });
+  });
 });

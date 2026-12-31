@@ -682,14 +682,107 @@ test('схема на Обзоре: много проверок каскада �
     servers: ['in', 'out'].map((id) => ({ id, address: '203.0.113.1', roles: [] })),
     links: [{ id: 'in-out', kind: 'cascade', from: 'in', to: 'out', outbound: 'vless', bridge_port: 1, expected_exit_ip: '' }],
   };
-  await page.route('**/api/draft', (r) => r.fulfill({ json: { ...draft, applied } }));
+  await page.route('**/api/draft', (r) => r.fulfill({ json: { ...draft, topology: applied, applied } }));
   const checks = ['c1', 'c2', 'c3', 'c3', 'c3'].map((kind, i) => ({ kind, check_id: `${i}`, title: '', points: [{ point: 'in', state: 'ok', message: '', at: null }] }));
   await page.route('**/api/monitoring/state', (r) => r.fulfill({ json: { checks: [], links: [{ link: 'in-out', checks }] } }));
   await page.goto('/');
-  const pill = page.locator('[data-link="in-out"]');
+  const pill = page.locator('[data-node="link:in-out"]');
   await expect(pill.locator('[aria-label]')).toHaveCount(5);
   const right = async (l: ReturnType<typeof page.locator>) => { const b = (await l.boundingBox())!; return b.x + b.width; };
   for (const x of await pill.locator('[aria-label]').all()) expect(await right(x)).toBeLessThanOrEqual(await right(pill));
+});
+
+type Servers = Record<string, string[]>;
+/** Схема на «Обзоре» с подменой топологии: у фикстур нет ноды, которой нужен адрес. */
+async function showMap(page: Page, applied: Servers, o: { draft?: Servers; links?: [string, string][]; offline?: string[]; komodo?: false } = {}) {
+  const role = (name: string, p: object = {}) => ({ name, title: name, optional: false, config_schema: null, requires: [], provides: [], ...p });
+  const topology = (servers: Servers) => ({
+    version: 1, servers: Object.entries(servers).map(([id, roles]) => ({ id, roles })), modules: { test: {} }, domains: {}, firewall: { admin_allow_from: [] },
+    links: (o.links ?? []).map(([from, to]) => ({ id: `${from}-${to}`, kind: 'cascade', from, to, outbound: 'vless', bridge_port: 1, expected_exit_ip: '' })),
+  });
+  await page.route('**/api/modules', (route) => route.fulfill({ json: [{ id: 'test', title: 'test', version: '1', config_schema: null, roles: [
+    role('Панель', { provides: ['api'] }), role('Нода', { requires: ['api'], requires_address: true }), role('Подписка', { requires: ['api'] }), role('Бот', { requires: ['api'], provides: ['bot'] }), role('Кабинет', { requires: ['bot'] }),
+  ] }] }));
+  await page.route('**/api/draft', async (route) => route.fulfill({ json: { ...((await (await route.fetch()).json()) as object), topology: topology(o.draft ?? applied), applied: topology(applied), issues: [] } }));
+  await page.route('**/api/servers', (route) => (o.komodo === false ? route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }) : route.fulfill({ json: serverList(...Object.keys(applied)) })));
+  await page.goto('/');
+  await expect(page.locator('article').first()).toBeVisible();
+}
+const node = (page: Page, id: string) => page.locator(`[data-node="${id}"]`);
+const TEN: Servers = { ctl: ['controller'], main: ['Панель', 'Подписка'], shop: ['Бот', 'Кабинет'], ru1: ['Нода'], ru2: ['Нода'], de1: ['Нода'], nl1: ['Нода'], fi1: ['Нода'], se1: ['Нода'], pl1: ['Нода'] };
+const TEN_LINKS: [string, string][] = [['ru1', 'de1'], ['ru1', 'nl1'], ['ru2', 'de1'], ['ru2', 'fi1'], ['ru2', 'se1']];
+
+test('схема: наведение и фокус выделяют связи сервиса и приглушают остальное, нажатие открывает сервис', async ({ page }) => {
+  await login(page);
+  await showMap(page, TEN, { links: TEN_LINKS });
+  const dimmed = () => page.locator('article [data-node][data-dim]').evaluateAll((l) => l.map((x) => (x as HTMLElement).dataset.node));
+  await node(page, 'shop/Бот').hover();
+  await expect(node(page, 'main/Панель')).toHaveAttribute('data-lit');
+  await expect(node(page, 'shop/Кабинет')).toHaveAttribute('data-lit');
+  await expect(node(page, 'server:ru1')).toHaveAttribute('data-dim');
+  await expect(node(page, 'link:ru1-de1')).toHaveAttribute('data-dim');
+  await expect(page.locator('[data-line]:not([data-dim])')).toHaveCount(2 + 3); // две связи бота и три образца под схемой
+  const hovered = await dimmed();
+  await page.mouse.move(0, 0);
+  await expect(page.locator('[data-dim]')).toHaveCount(0);
+  await page.getByRole('link', { name: /^Бот/ }).focus();
+  await expect(node(page, 'server:ru1')).toHaveAttribute('data-dim');
+  expect(await dimmed()).toEqual(hovered);
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/servers\/shop#/);
+  await expect(card(page, 'Бот')).toBeInViewport();
+  await page.goBack();
+  await page.getByRole('link', { name: /^ru1 / }).first().click();
+  await expect(page).toHaveURL(/\/servers\/ru1$/);
+});
+
+for (const [width, height] of [[1366, 768], [1280, 800], [1920, 869]]) test(`схема: 10 серверов на ${width}×${height} без наложений, линии не идут по тексту`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
+  await login(page);
+  await showMap(page, { ...TEN, pl1: ['Нода', 'Подписка'] }, { links: [...TEN_LINKS, ['de1', 'pl1'], ['ru1', 'pl1']] });
+  await expect(page.locator('g[data-line="cascade"]')).toHaveCount(14 + 1);
+  const bad = await page.evaluate(() => {
+    const map = document.querySelector<HTMLElement>('main [data-stage]')!.parentElement!;
+    const o = map.getBoundingClientRect();
+    const boxes = (s: string) => [...map.querySelectorAll<HTMLElement>(s)].map((e) => { const r = e.getBoundingClientRect(); return { name: e.dataset.node ?? e.textContent, l: r.left - o.left, r: r.right - o.left, t: r.top - o.top, b: r.bottom - o.top }; });
+    const out: string[] = [];
+    const blocks = boxes('article, [data-node^="link:"], h3');
+    blocks.forEach((a, i) => blocks.slice(i + 1).forEach((b) => { if (a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b) out.push(`${a.name} на ${b.name}`); }));
+    for (const x of boxes('article *, [data-node^="link:"], [data-node^="link:"] *')) if (x.l < 0 || x.r > o.width || x.b > o.height) out.push(`${x.name} за краем`);
+    const texts = boxes('[data-node]:not(article), article a > strong, article [data-kind], h3');
+    for (const p of map.querySelectorAll<SVGPathElement>('g[data-line] path:first-child')) for (let at = 0, n = p.getTotalLength(); at < n; at += 3) {
+      const { x, y } = p.getPointAtLength(at);
+      const hit = texts.find((b) => x > b.l + 1 && x < b.r - 1 && y > b.t + 1 && y < b.b - 1);
+      if (hit) { out.push(`линия ${p.getAttribute('d')} по ${hit.name}`); break; }
+    }
+    return out;
+  });
+  expect(bad).toEqual([]);
+  // не помещается: прокручивается схема, а не экран
+  expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('схема: неприменённое и уходящее пунктиром и словами, связи есть текстом', async ({ page }) => {
+  await login(page);
+  const live = { main: ['Панель'], de1: ['Нода'], fi1: ['Нода'] };
+  await showMap(page, live, { draft: { main: ['Панель', 'Бот'], de1: ['Нода'] } });
+  await expect(node(page, 'main/Бот')).toContainText('ещё не применено');
+  await expect(node(page, 'main/Бот')).toHaveCSS('border-top-style', 'dashed');
+  await expect(node(page, 'fi1/Нода')).toContainText('убирается');
+  await expect(node(page, 'server:fi1')).toContainText('уходит из настроек');
+  const dash = (change: string) => page.locator(`article ~ svg, [data-stage] ~ svg`).locator(`[data-change="${change}"] path`).first();
+  for (const change of ['new', 'leaving']) await expect(dash(change)).not.toHaveCSS('stroke-dasharray', 'none');
+  await expect(page.getByRole('list', { name: 'Связи на схеме' }).getByRole('listitem')).toHaveText(['Панель на main управляет: Нода на de1', 'Панель на main управляет: Нода на fi1 (убирается)', 'Бот на main работает через: Панель на main (ещё не применено)']);
+});
+
+test('схема: Komodo не ответил, серверы неизвестны; один сервер: ссылка на «Серверы», а не вторая кнопка', async ({ page }) => {
+  await login(page);
+  await showMap(page, { ctl: ['controller'] }, { komodo: false });
+  await expect(node(page, 'server:ctl')).toHaveAttribute('data-kind', 'unknown');
+  const map = page.getByRole('region', { name: 'Серверы, сервисы и связи' }).first();
+  await expect(map.getByRole('button')).toHaveCount(0);
+  await map.getByRole('link', { name: 'Серверы', exact: true }).click();
+  await expect(page).toHaveURL(/\/servers$/);
 });
 
 test('после конца сессии экран просит войти заново', async ({ page, context }) => {
@@ -713,6 +806,9 @@ test('после конца сессии экран просит войти за
   page.once('dialog', (d) => void d.accept());
   // переход на другой экран
   await login(page);
+  // «Обзор» дочитал своё: иначе конец сессии заметит он, а не переход
+  await expect(card(page, 'События')).toBeVisible();
+  await expect(card(page, 'События').getByRole('status')).toHaveCount(0);
   await context.clearCookies();
   await menu(page, 'Журнал').click();
   await expect(loginForm).toBeVisible();

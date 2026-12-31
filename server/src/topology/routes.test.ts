@@ -155,7 +155,7 @@ describe('/api/modules: модули из репозитория', () => {
     const role = (id: string, r: string) => m.find((x) => x.id === id)!.roles.find((x) => x.name === r)!;
     expect((m as { id: string; updatable?: boolean }[]).filter((x) => ['remnawave', 'firewall-ufw'].includes(x.id)).map((x) => [x.id, x.updatable]).sort()).toEqual([['firewall-ufw', false], ['remnawave', true]]);
     expect(role('remnawave', 'panel')).toMatchObject({ has_backup: true, has_login: true, provides: ['remnawave.api'], requires: [] });
-    expect(role('remnawave', 'node')).toMatchObject({ has_backup: false, has_login: false, requires: ['remnawave.api'] });
+    expect(role('remnawave', 'node')).toMatchObject({ has_backup: false, has_login: false, requires: ['remnawave.api'], requires_address: true });
     expect(JSON.stringify(m)).not.toContain('ADMIN_PASSWORD');
     expect(m.flatMap((x) => x.presets.map((p) => p.title))).toEqual(expect.arrayContaining(['Панель и страница подписки', 'Нода', 'Магазин с ботом']));
     expect(m.find((x) => x.id === 'ingress-nginx')!.presets).toEqual([]);

@@ -35,7 +35,7 @@ export interface Topology {
   [k: string]: unknown;
 }
 
-export interface ModuleRole { name: string; title: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null; requires?: string[]; requires_role?: string; provides?: string[]; has_backup?: boolean; has_login?: boolean }
+export interface ModuleRole { name: string; title: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null; requires?: string[]; requires_role?: string; requires_address?: boolean; provides?: string[]; has_backup?: boolean; has_login?: boolean }
 export interface ModuleInfo { /** Есть источники новых версий. */ updatable?: boolean; id: string; title: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null; presets?: { title: string; roles: string[] }[] }
 
 /** Ошибки поля: точное совпадение path; deep = и вложенные (servers[0] включает servers[0].roles[1]). */

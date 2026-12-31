@@ -157,6 +157,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
         ports: r.ports,
         requires: (r.requires ?? []).map((q) => q.capability),
         requires_role: r.requires_role,
+        requires_address: r.requires_address ?? false,
         provides: (r.provides ?? []).map((p) => p.capability),
         has_backup: !!r.backup,
         has_login: !!r.login,

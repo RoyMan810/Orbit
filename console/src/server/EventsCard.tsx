@@ -1,4 +1,4 @@
-// События одного сервера: инциденты, копии и записи журнала, где он назван.
+// События одного сервера или всех: инциденты, копии и записи журнала, где он назван.
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.ts';
 import { useSharedDraft } from '../draft.tsx';
@@ -13,8 +13,8 @@ import c from './server.module.css';
 const t = text.server.events;
 const SHOWN = 10;
 
-/** open: открытые инциденты, их страница уже опрашивает. Остальное перечитывается, когда их список или применённое сменились. */
-export function EventsCard({ id, open }: { id: string; open: Incident[] | undefined }) {
+/** Без id: события всех серверов. at: когда экран перечитал своё, события перечитываются вместе с ним. open: открытые инциденты, их страница уже опрашивает. Остальное перечитывается, когда их список или применённое сменились. */
+export function EventsCard({ id, open, at }: { id?: string; open: Incident[] | undefined; at?: Date }) {
   const { modules, applied } = useSharedDraft();
   const [data, setData] = useState<EventSources>();
   const [err, setErr] = useState<string | null>(null);
@@ -26,12 +26,12 @@ export function EventsCard({ id, open }: { id: string; open: Incident[] | undefi
     setErr(failed ? (failed.reason as Error).message : null);
     setData((old) => ({
       incidents: closed.status === 'fulfilled' ? closed.value : old?.incidents ?? [],
-      backups: backups.status === 'fulfilled' ? backups.value.servers.find((x) => x.server === id)?.backups ?? [] : old?.backups ?? [],
+      backups: backups.status === 'fulfilled' ? backups.value.servers.filter((x) => id === undefined || x.server === id).flatMap((x) => x.backups) : old?.backups ?? [],
       revisions: journal.status === 'fulfilled' ? journal.value.revisions : old?.revisions ?? [],
     }));
   }, [id]);
   const opened = open?.map((i) => i.id).join();
-  useEffect(() => void load(), [load, opened, applied]);
+  useEffect(() => void load(), [load, opened, applied, at]);
   const events = data && serverEvents(id, { ...data, incidents: [...(open ?? []), ...data.incidents] }, roleTitles(modules)).slice(0, SHOWN);
   return (
     <Panel title={t.title}>

@@ -3,12 +3,14 @@ import { Button } from '@mantine/core';
 import { api } from './api.ts';
 import { countUpdates, exportProblem, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, roleTitles, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type ModuleInfo, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
 import { useSharedDraft } from './draft.tsx';
-import { Link, LinkButton } from './nav.tsx';
+import { Link } from './nav.tsx';
 import { failReasons, failures, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import { EventsCard } from './server/EventsCard.tsx';
+import { Panel } from './server/Panel.tsx';
 import { SystemMap } from './SystemMap.tsx';
 import { text } from './text.ts';
 import { icons, iconProps, type IconName } from './ui/icons.ts';
-import { Empty, Ic, Loading, Notice, Section, Status } from './ui/ui.tsx';
+import { Ic, Loading, Notice, Status } from './ui/ui.tsx';
 import c from './Overview.module.css';
 
 const t = text.overview;
@@ -53,9 +55,10 @@ function useOverview() {
 type Level = 'fail' | 'warn' | 'info';
 interface Todo { key: string; level: Level; icon?: IconName; text: ReactNode; sub?: ReactNode; age?: string; link?: ReactNode }
 
-/** Главная: всё ли в порядке, что сделать, схема серверов и каскадов. */
+/** Главная: схема серверов и сервисов во всю высоту, рядом всё ли в порядке, что сделать и события. */
 export function Overview() {
   const { data, failed, at, busy, load } = useOverview();
+  const shared = useSharedDraft();
   if (!at) return <Loading />;
 
   const incidents = data.incidents?.filter((i) => i.state === 'open') ?? null;
@@ -95,45 +98,48 @@ export function Overview() {
 
   return (
     <div className={c.page}>
-      <div className={c.verdict} data-kind={v.kind} role={v.kind === 'fail' ? 'alert' : 'status'}>
-        <VerdictIcon kind={v.kind} />
-        <div><h1>{v.title}</h1><p>{v.detail}</p></div>
+      <div className={c.map}>
+        {data.draft ? <SystemMap applied={applied} draft={shared.topology ?? data.draft.topology} rows={data.servers ?? null} servers={servers} links={links} modules={data.mods ?? shared.modules} />
+          : <Panel title={t.mapTitle}><Notice kind="unknown">{t.notLoaded}</Notice></Panel>}
       </div>
-      <div className={c.when}><span>{t.asOf(at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))}</span><Button size="xs" loading={busy} leftSection={<Ic name="refresh" />} onClick={() => void load()}>{t.refresh}</Button></div>
-      {lost.length > 0 && <Notice kind="unknown" title={t.notLoaded}><ul>{lost.map((k) => <li key={k}>{t.sources[k]}: {failed[k]}</li>)}</ul></Notice>}
+      <div className={c.side}>
+        <div className={c.verdict} data-kind={v.kind} role={v.kind === 'fail' ? 'alert' : 'status'}>
+          <VerdictIcon kind={v.kind} />
+          <div><h1>{v.title}</h1><p>{v.detail}</p></div>
+        </div>
+        <div className={c.when}><span>{t.asOf(at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))}</span><Button size="xs" loading={busy} leftSection={<Ic name="refresh" />} onClick={() => void load()}>{t.refresh}</Button></div>
+        {lost.length > 0 && <Notice kind="unknown" title={t.notLoaded}><ul>{lost.map((k) => <li key={k}>{t.sources[k]}: {failed[k]}</li>)}</ul></Notice>}
 
-      <Section title={!urgent && todo.length > 0 && !lost.length ? t.todoCalm : t.todo}>
-        {todo.length > 0 ? (
-          <ul className={c.todo}>
-            {todo.map((x) => (
-              <li key={x.key} data-level={x.level}>
-                <span className={c.mark}><Ic name={x.icon ?? x.level} /></span>
-                <div>{x.text}{x.sub && <small>{x.sub}</small>}</div>
-                <span className={c.age}>{x.age}</span>{x.link ?? <span />}
-              </li>
-            ))}
-          </ul>
-        ) : <p>{lost.length ? t.todoIncomplete : t.todoNone}</p>}
-      </Section>
+        <Panel title={!urgent && todo.length > 0 && !lost.length ? t.todoCalm : t.todo}>
+          {todo.length > 0 ? (
+            <ul className={c.todo}>
+              {todo.map((x) => (
+                <li key={x.key} data-level={x.level}>
+                  <span className={c.mark}><Ic name={x.icon ?? x.level} /></span>
+                  <div>{x.text}{x.sub && <small>{x.sub}</small>}<span className={c.more}>{x.link}{x.age && <span className={c.age}>{x.age}</span>}</span></div>
+                </li>
+              ))}
+            </ul>
+          ) : <p>{lost.length ? t.todoIncomplete : t.todoNone}</p>}
+        </Panel>
 
-      {applied ? <SystemMap applied={applied} servers={servers} links={links} /> : (
-        <Section title={t.mapTitle}>{failed.draft ? <Notice kind="unknown">{t.notLoaded}</Notice> : <Empty action={<LinkButton href="/servers">{t.toServers}</LinkButton>}>{t.mapEmpty}</Empty>}</Section>
-      )}
-
-      {drift.length > 0 && (
-        <Section title={t.adopted} actions={<Link href="/servers">{text.drift.toServers}</Link>}>
-          <ul className={c.drift}>
-            {drift.map((d) => (
-              <li key={d.server}>
-                <strong>{d.server}</strong>
-                <Status kind={d.error ? 'stale' : !d.at ? 'unknown' : d.items.length ? 'warn' : 'ok'}>{!d.at ? text.drift.never : d.items.length ? text.drift.count(d.items.length) : d.error ? t.driftStale : text.drift.none}</Status>
-                {d.at && <span className={c.age}>{text.drift.asOf(when(d.at))}</span>}
-                {d.risks.length > 0 && <ul>{d.risks.map((r) => <li key={r}>{r}</li>)}</ul>}
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
+        {drift.length > 0 && (
+          <Panel title={t.adopted} actions={<Link href="/servers">{text.drift.toServers}</Link>}>
+            <ul className={c.drift}>
+              {drift.map((d) => (
+                <li key={d.server}>
+                  <strong>{d.server}</strong>
+                  <Status kind={d.error ? 'stale' : !d.at ? 'unknown' : d.items.length ? 'warn' : 'ok'}>{!d.at ? text.drift.never : d.items.length ? text.drift.count(d.items.length) : d.error ? t.driftStale : text.drift.none}</Status>
+                  {d.at && <span className={c.age}>{text.drift.asOf(when(d.at))}</span>}
+                  {d.risks.length > 0 && <ul>{d.risks.map((r) => <li key={r}>{r}</li>)}</ul>}
+                </li>
+              ))}
+            </ul>
+          </Panel>
+        )}
+        {/* открытые инциденты уже стоят в «Что сделать» */}
+        <div className={c.events}><EventsCard open={[]} at={at} /></div>
+      </div>
     </div>
   );
 }

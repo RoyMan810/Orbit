@@ -1,5 +1,5 @@
-// Чистая логика Обзора: сводка состояния и раскладка схемы. Источник только применённая топология и ответы проверок, черновик сюда не попадает.
-import type { Incident, LinkState, LinkSummary, RoleTitle, TLink, Topology } from './lib.ts';
+// Чистая логика Обзора: сводка состояния и раскладка схемы. Источник только применённая топология и ответы проверок; черновик добавляет mapView.ts.
+import { ownerOf, type Incident, type LinkState, type LinkSummary, type ModuleInfo, type RoleTitle, type TLink, type Topology } from './lib.ts';
 import { text } from './text.ts';
 import type { StatusKind } from './ui/ui.tsx';
 
@@ -80,6 +80,30 @@ export function layout(applied: Pick<Topology, 'servers' | 'links'>): { loose: s
   const at = (id: string) => columns[depth(id)].indexOf(id);
   lanes.forEach((lane) => lane.sort((a, b) => at(a.from) - at(b.from) || at(a.to) - at(b.to)));
   return { loose: ids.filter((id) => !linked.includes(id)), columns, lanes };
+}
+
+const roleOf = (modules: ModuleInfo[], role: string) => ownerOf(modules, role)?.roles.find((r) => r.name === role);
+/** Роль, которой по манифесту нужен адрес сервера: к ней подключаются снаружи, как к ноде. */
+export const needsAddress = (modules: ModuleInfo[], role: string): boolean => !!roleOf(modules, role)?.requires_address;
+
+/** manages: from управляет to. uses: from работает через to. */
+export interface ServiceLink { from: { server: string; role: string }; to: { server: string; role: string }; kind: 'manages' | 'uses' }
+/** Связи сервисов по requires и provides манифестов. Поставщик на том же сервере важнее, как при применении. */
+export function serviceLinks(t: Topology, modules: ModuleInfo[]): ServiceLink[] {
+  const all = t.servers.flatMap((s) => s.roles.map((role) => ({ server: s.id, role, info: roleOf(modules, role) })));
+  return t.servers.flatMap((s) => {
+    // сервер каскада без ролей с requires_address: манифест о ноде молчит, но это она
+    const cascade = t.links.some((l) => l.from === s.id || l.to === s.id) && !s.roles.some((r) => needsAddress(modules, r));
+    return s.roles.flatMap((role) => {
+      const me = { server: s.id, role };
+      const found = (roleOf(modules, role)?.requires ?? []).flatMap((need) => {
+        const able = all.filter((p) => p.info?.provides?.includes(need));
+        return able.find((p) => p.server === s.id) ?? able[0] ?? [];
+      });
+      return [...new Set(found)].map(({ server, role: by }): ServiceLink =>
+        (cascade || needsAddress(modules, role) ? { from: { server, role: by }, to: me, kind: 'manages' } : { from: me, to: { server, role: by }, kind: 'uses' }));
+    });
+  });
 }
 
 /** Объект инцидента словами. */
