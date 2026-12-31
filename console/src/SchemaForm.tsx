@@ -30,8 +30,8 @@ function FieldErrors({ errors, schema }: FieldErrorProps) {
 }
 /** Поля схемы в колонках; всё, кроме обязательного без значения по умолчанию, под «Редкие параметры». */
 function Fields(p: ObjectFieldTemplateProps) {
-  const primary = (p.registry.formContext as { primary?: string[] }).primary;
-  const [open, setOpen] = useState(true);
+  const { primary, folded } = p.registry.formContext as { primary?: string[]; folded?: boolean };
+  const [open, setOpen] = useState(!folded);
   const id = useId();
   if (!primary || p.fieldPathId.path.length) return <ThemeObject {...p} />;
   const shown = p.properties.filter((x) => !x.hidden);
@@ -70,8 +70,8 @@ const translate = (s: TranslatableString, params?: string[]) => {
  * Форма параметров по JSON Schema (RJSF). Перед показом запрашивает хук options и подставляет значения как enum/oneOf.
  * Ошибка хука показывается текстом, форма остаётся доступной.
  */
-export function SchemaForm(props: { /** Поля, видимые сразу; остальные под «Редкие параметры». Не задано: обычный вид в один столбец */ primary?: string[]; schema: Record<string, unknown>; module: string; role?: string; server?: string; value: Record<string, unknown> | undefined; onChange: (v: Record<string, unknown>) => void }) {
-  const { schema, module, role = '', server = '', primary } = props;
+export function SchemaForm(props: { /** Поля, видимые сразу; остальные под «Редкие параметры». Не задано: обычный вид в один столбец */ primary?: string[]; /** «Редкие параметры» сначала свёрнуты. */ folded?: boolean; schema: Record<string, unknown>; module: string; role?: string; server?: string; value: Record<string, unknown> | undefined; onChange: (v: Record<string, unknown>) => void }) {
+  const { schema, module, role = '', server = '', primary, folded } = props;
   const id = useId(); // форм на экране несколько: без своего id подписи ведут в поля первой
   const [options, setOptions] = useState<Record<string, unknown>>({});
   const [optError, setOptError] = useState<string | null>(null);
@@ -109,7 +109,7 @@ export function SchemaForm(props: { /** Поля, видимые сразу; о�
         onError={() => {}} // ошибки уже у полей, без обработчика RJSF пишет их в консоль браузера
         idPrefix={id}
         schema={effective}
-        formContext={{ primary }}
+        formContext={{ primary, folded }}
         validator={validator}
         formData={(hideMarkers(props.value ?? {}) as Record<string, unknown>)}
         onChange={(e) => touched.current && props.onChange(restoreMarkers(e.formData ?? {}, props.value) as Record<string, unknown>)}

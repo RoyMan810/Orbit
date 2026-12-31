@@ -1590,6 +1590,7 @@ test('«Мониторинг»: действующие пороги показа
   const memory = limitField(page, 'Память, %: Предупредить');
   await expect(memory).toHaveValue('75');
   await expect(page.locator('#limits')).toContainText('У серверов разные пороги, показаны пороги main');
+  await expect(page.locator('#limits')).not.toContainText('Если убрать пороги');
   await expect(bar(page)).toHaveCount(0);
   await memory.fill('70');
   await expect(bar(page)).toBeVisible();
@@ -1605,6 +1606,7 @@ test('«Мониторинг»: действующие пороги показа
   await expect.poll(async () => ((await (await page.request.get('/api/draft')).json()) as { topology: { monitoring?: { resources?: object } } }).topology.monitoring?.resources)
     .toEqual({ ...LIMITS, mem: { warning: 70, critical: 95 }, disk: { warning: 75, critical: 96 } });
   await page.keyboard.press('Escape');
+  await expect(page.locator('#limits')).toContainText('Если убрать пороги');
   await button(page, 'Убрать пороги из Orbit').click();
   await expect(memory).toHaveValue('75');
   await page.request.post('/api/draft/discard');
@@ -1621,11 +1623,11 @@ test('«Мониторинг»: Komodo не ответил, пороги не в
 });
 
 /** Применены серверы main и sub; нагрузку и историю отдаёт тест. */
-async function showLoad(page: Page, load: () => object[], history: (name: string, period: string) => { step_ms: number; points: object[] } | null = () => ({ step_ms: 600_000, points: [] })) {
+async function showLoad(page: Page, load: () => object[], history: (name: string, period: string) => { step_ms: number; points: object[] } | null = () => ({ step_ms: 600_000, points: [] }), more: object = {}) {
   await page.route('**/api/draft', async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
     const d = (await (await route.fetch()).json()) as object;
-    const applied = { ...bare, servers: ['main', 'sub'].map((id) => ({ id, roles: [] })), modules: {} };
+    const applied = { ...bare, servers: ['main', 'sub'].map((id) => ({ id, roles: [] })), modules: {}, ...more };
     await route.fulfill({ json: { ...d, topology: applied, applied, issues: [] } });
   });
   const asked = { load: 0, history: [] as string[] };
@@ -1721,6 +1723,79 @@ test('«Мониторинг»: на рабочих размерах главн�
     await outside.scrollIntoViewIfNeeded();
     await expect(outside).toBeInViewport({ ratio: 1 });
   }
+});
+
+test('«Открытых сбоев нет» зелёное, только когда проверки известны; иначе то же, что на «Обзоре»', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')], undefined, { servers: [{ id: 'main', roles: ['panel'] }] });
+  await page.route('**/api/incidents?state=**', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList('main') }));
+  let state = 'unknown';
+  await page.route('**/api/monitoring/state', (route) => route.fulfill({ json: { checks: [{ id: 'p', object: 'service:main:test-panel.panel', title: 'Панель', state, observation_warning: false, signals: [] }], links: [], observed: [] } }));
+  await page.goto('/');
+  await expect(page.getByText('Сбоев не видно, но данные есть не обо всём')).toBeVisible();
+  await page.goto('/monitoring');
+  await expect(card(page, 'Открытые сбои').locator('[data-kind=unknown]')).toHaveText('Сбоев не видно, но данные есть не обо всём');
+  await expect(card(page, 'Открытые сбои')).not.toContainText('Открытых сбоев нет');
+  state = 'ok';
+  await page.reload();
+  await expect(card(page, 'Открытые сбои').locator('[data-kind=ok]')).toHaveText('Открытых сбоев нет');
+  // источник не ответил: зелёного нет
+  await page.route('**/api/servers', (route) => route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }));
+  await page.reload();
+  await expect(card(page, 'Сервисы и каскады').getByRole('alert')).toBeVisible();
+  await expect(card(page, 'Открытые сбои').locator('[data-kind=unknown]')).toBeVisible();
+  await expect(card(page, 'Открытые сбои').locator('[data-kind=ok]')).toHaveCount(0);
+});
+
+test('каскады названы одинаково в списке, полосе и сбоях; два между теми же серверами различимы', async ({ page }) => {
+  await login(page);
+  const link = (id: string) => ({ id, kind: 'cascade', from: 'main', to: 'sub', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '203.0.113.5' });
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')], undefined, { links: [link('one'), link('two')] });
+  const at = new Date().toISOString();
+  await page.route('**/api/incidents?state=open', (route) => route.fulfill({ json: [{ id: 1, object: 'link:one', state: 'open', cause_check: '', title: 'Трафик не проходит', message: '', started_at: at, opened_at: at, closed_at: null, parent_id: null, reopen_count: 0 }] }));
+  await page.goto('/monitoring');
+  await expect(card(page, 'Открытые сбои')).toContainText('Каскад one');
+  for (const name of ['Каскад one', 'Каскад two']) {
+    await expect(card(page, 'Сервисы и каскады').getByRole('link', { name, exact: true })).toHaveCount(1);
+    await expect(card(page, 'Прошлые сбои').getByText(name, { exact: true })).toHaveCount(1);
+  }
+  await expect(card(page, 'Сервисы и каскады')).toContainText('main › sub');
+});
+
+test('список объектов обслуживания не загрузился: начать нельзя, причина и повтор видны', async ({ page }) => {
+  await login(page);
+  let broken = true;
+  await page.route('**/api/maintenance/objects', (route) => (broken ? route.fulfill({ status: 500, json: { message: 'Список не прочитан' } }) : route.fulfill({ json: ['server:main'] })));
+  await page.goto('/monitoring');
+  const panel = card(page, 'Обслуживание');
+  await expect(panel.getByRole('alert')).toContainText('Список не прочитан');
+  await expect(button(page, 'Начать обслуживание')).toBeDisabled();
+  broken = false;
+  await panel.getByRole('button', { name: 'Повторить' }).click();
+  await expect(button(page, 'Начать обслуживание')).toBeEnabled();
+});
+
+test('прежняя закладка открывает «Мониторинг» на нужном разделе; редкие параметры свёрнуты', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await login(page);
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')], undefined, { modules: { 'test-monitoring': {} } });
+  await page.route('**/api/modules', async (route) => {
+    const mods = (await (await route.fetch()).json()) as { id: string }[];
+    await route.fulfill({ json: mods.map((m) => (m.id === 'test-monitoring' ? { ...m, config_schema: { type: 'object', properties: { port: { type: 'integer', title: 'Порт' } } } } : m)) });
+  });
+  // пороги приходят позже остального и раздвигают панель
+  await page.route('**/api/monitoring/load', async (route) => { await new Promise((r) => setTimeout(r, 500)); await route.fulfill({ json: { servers: [loadOf('main'), loadOf('sub')] } }); });
+  for (const [old, id] of [['deadman', 'deadman'], ['monitoring', 'checks']]) {
+    await page.goto('about:blank');
+    await page.goto(`/settings#${old}`);
+    await expect(page.locator('#limits input').first()).toBeVisible();
+    await expect(page.locator(`#${id} h3`)).toBeInViewport({ ratio: 1 });
+  }
+  const rare = page.locator('#ports').getByRole('button', { name: 'Редкие параметры' });
+  await expect(rare).toHaveAttribute('aria-expanded', 'false');
+  await rare.click();
+  await expect(page.locator('#ports').getByLabel('Порт')).toBeVisible();
 });
 
 test('старая ссылка из Telegram открывает нужный сбой, даже если он не среди последних; удалённый назван', async ({ page }) => {

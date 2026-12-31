@@ -23,6 +23,7 @@
   .incidents > li > :first-child { grid-row: span 2; }
   .incidents > li > button { justify-self: end; }
 }
+.quiet [data-kind] { white-space: normal; }
 .detail { padding: 8px 12px 10px; border-radius: 6px; background: var(--panel); }
 .detail h3 { margin: 4px 0; font: 700 15px/20px var(--font-head); }
 .detail li { padding: 2px 0; }

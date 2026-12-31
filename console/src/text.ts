@@ -315,7 +315,7 @@ export const text = {
     services: 'Сервисы и каскады', link: (from: string, to: string) => `${from} › ${to}`,
     open: 'Открытые сбои', past: 'Прошлые сбои', lastDays: 'Последние 14 дней, справа сегодня', noneOpen: 'Открытых сбоев нет', noneClosed: 'Прошлых сбоев нет.', more: (n: number) => `Показать ещё ${n}`,
     notFound: (id: number) => `Сбоя #${id} нет: возможно, данные Orbit восстановлены из более ранней копии.`,
-    day: { ok: 'без сбоев', warn: 'высокая нагрузка', fail: 'был сбой', none: 'нет данных' },
+    day: { ok: 'без сбоев', warn: 'высокая нагрузка', fail: 'был сбой', none: 'нет данных' }, seen: (percent: number) => `наблюдался ${percent} % дня`,
     stripSays: (fail: number, warn: number, none: number) => `За 14 дней: дней со сбоем ${fail}, с высокой нагрузкой ${warn}, без данных ${none}`,
     lasted: (d: string) => `длился ${d}`, lasts: (d: string) => `идёт ${d}`,
     absorbedBy: (parent: string) => `Причина: ${parent}`,

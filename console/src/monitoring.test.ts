@@ -68,10 +68,33 @@ describe('полоса за 14 дней', () => {
   const strip = (id: string, incidents: Incident[], spans: ReturnType<typeof seen>[], since = 0) => dayStrip(id, incidents, spans, now, since).map((d) => d.state);
 
   it('без данных не зелёный: до начала наблюдения и в перерыве', () => {
-    const days = strip('server:a', [], [seen('server:a', at(9), at(8)), seen('server:a', at(2))]);
+    const days = strip('server:a', [], [seen('server:a', at(9, 0), at(7, 0)), seen('server:a', at(2, 0))]);
     expect(days).toHaveLength(14);
     expect(days).toEqual(['none', 'none', 'none', 'none', 'ok', 'ok', 'none', 'none', 'none', 'none', 'none', 'ok', 'ok', 'ok']);
     expect(strip('server:a', [], []).every((x) => x === 'none')).toBe(true);
+  });
+  it('зелёный день только при наблюдении не меньше 90 % его прошедшей части; сколько наблюдали, известно', () => {
+    const last = (from: string, to?: string) => dayStrip('server:a', [], [seen('server:a', from, to)], now).at(-1)!;
+    const yesterday = (from: string, to: string) => { const d = dayStrip('server:a', [], [seen('server:a', from, to)], now).at(-2)!; return [d.state, d.seen]; };
+    // один опрос за сутки
+    expect(yesterday(at(1, 9), at(1, 9))).toEqual(['none', 0]);
+    // первый день наблюдения считается с полуночи
+    expect(yesterday(at(1, 6), at(0, 0))).toEqual(['none', 75]);
+    expect(yesterday(at(1, 1), at(1, 23))).toEqual(['ok', 91]);
+    // сегодня в 12:00
+    expect(last(at(0, 1))).toMatchObject({ state: 'ok', seen: 91 });
+    expect(last(at(0, 6))).toMatchObject({ state: 'none', seen: 50 });
+  });
+  it('последний опрос был только что: время до следующего не пробел', () => {
+    const early = new Date(2026, 11, 31, 0, 5).getTime();
+    const spans = [seen('server:a', at(3), new Date(early - 90_000).toISOString())];
+    expect(dayStrip('server:a', [], spans, early).at(-1)!.state).toBe('ok');
+    expect(dayStrip('server:a', [], [seen('server:a', at(3), new Date(early - 200_000).toISOString())], early).at(-1)!.state).toBe('none');
+    // опросы раз в час
+    expect(dayStrip('server:a', [], [seen('server:a', at(3), at(0, 10))], now, 0, 3600).at(-1)!.state).toBe('ok');
+  });
+  it('день со сбоем остаётся красным при любом покрытии', () => {
+    expect(strip('server:a', [inc('server:a', at(1), at(1, 7))], []).at(-2)).toBe('fail');
   });
   it('сбой закрашивает все свои дни, нагрузка это внимание, отказ важнее', () => {
     const all = [seen('server:a', at(20))];

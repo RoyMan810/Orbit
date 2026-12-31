@@ -8,7 +8,7 @@ import { effectivePoints, fmtDuration, incidentDuration, normalizeWindow, numOrU
 import { LoadHistory, Loads } from './Load.tsx';
 import { capital, dayStrip, dropLimits, limitsView, loadRows, METRICS, objectOptions, setLimit, toWatch, type LoadServer, type ObservedSpan } from './monitoring.ts';
 import { Link, LinkButton } from './nav.tsx';
-import { failReasons, incidentText, isLoad, mapLinks, mapServers, objectName, openState, signalName, unreadLoad, type Check, type KServer } from './overview.ts';
+import { failReasons, incidentText, isLoad, mapLinks, mapServers, objectName, openState, signalName, unreadLoad, verdict, type Check, type KServer } from './overview.ts';
 import { Panel } from './server/Panel.tsx';
 import { ModuleParams } from './Settings.tsx';
 import { text } from './text.ts';
@@ -49,7 +49,9 @@ function useMonitoring(applied: Topology | null) {
     const bad = keys.filter((k) => failed[k]);
     return bad.length > 0 && <LoadError onRetry={() => void load(bad)}>{[...new Set(bad.map((k) => failed[k]))].join(' ')}</LoadError>;
   };
-  return { data, load, errorOf };
+  /** Все источники ответили хотя бы раз: данными или ошибкой. */
+  const settled = (Object.keys(SOURCES) as (keyof Data)[]).every((k) => data[k] !== undefined || failed[k]);
+  return { data, load, errorOf, settled };
 }
 type Source = ReturnType<typeof useMonitoring>;
 
@@ -85,7 +87,7 @@ function Services({ s, applied, title }: { s: Source; applied: Topology | null; 
             row(x.id, <strong><Link href={serverHref(x.id)}>{x.id}</Link></strong>, x.status, x.label, why((o) => o === `server:${x.id}`)),
             ...x.services.map((r) => row(`${x.id} ${r.role}`, <span className={c.sub}>{r.title}</span>, r.status, r.label, why((o) => o.startsWith(`service:${x.id}:`) && o.endsWith(`.${r.role}`)))),
           ])}
-          {mapLinks(applied, state?.links ?? null, checks, open ?? []).map((l) => row(`link ${l.id}`, <strong><Link href="/cascades">{t.link(l.from, l.to)}</Link></strong>, l.status, l.label, why((o) => o === `link:${l.id}`)))}
+          {mapLinks(applied, state?.links ?? null, checks, open ?? []).map((l) => row(`link ${l.id}`, <><strong><Link href="/cascades">{capital(objectName(`link:${l.id}`))}</Link></strong><Hint>{t.link(l.from, l.to)}</Hint></>, l.status, l.label, why((o) => o === `link:${l.id}`)))}
         </ul>
       )}
     </Panel>
@@ -115,6 +117,17 @@ function Details({ i, title }: { i: Incident; title: RoleTitle }) {
       {detail.absorbed.length > 0 && <><h3>{t.absorbed}</h3><ul>{detail.absorbed.map((a) => <li key={a.id}>{isLoad(a.object) ? incidentText(a) : `${objectName(a.object, title)}: ${a.title}`}</li>)}</ul></>}
     </div>
   );
+}
+
+/** Открытых сбоев нет. Зелёное, только когда проверки известны, иначе вывод «Обзора». */
+function Quiet({ s, applied, title }: { s: Source; applied: Topology | null; title: RoleTitle }) {
+  const { state, servers } = s.data;
+  const failed = !!s.errorOf('state', 'servers');
+  if (!failed && (!state || !servers)) return <Loading />;
+  const checks = state?.checks ?? null;
+  const v = verdict({ applied, checks, incidents: [], failed, title, servers: applied ? mapServers(applied, servers ?? null, checks, [], title) : [], links: applied ? mapLinks(applied, state?.links ?? null, checks, []) : [] });
+  if (v.kind === 'none') return <Hint>{t.noneOpen}</Hint>;
+  return v.kind === 'ok' ? <Status kind="ok">{t.noneOpen}</Status> : <div className={c.quiet}><Status kind={v.kind}>{v.title}</Status><Hint>{v.detail}</Hint></div>;
 }
 
 /** linked: сбой, на который ведёт ссылка из Telegram, «Обзора» или событий сервера. */
@@ -153,7 +166,8 @@ function Incidents({ s, applied, title, linked, between }: { s: Source; applied:
       </li>
     );
   };
-  const strips = applied && [...applied.servers.map((x) => ({ id: `server:${x.id}`, name: x.id })), ...applied.links.map((l) => ({ id: `link:${l.id}`, name: t.link(l.from, l.to) }))];
+  // каскад везде зовётся по имени: между одними серверами их бывает несколько
+  const strips = applied && [...applied.servers.map((x) => ({ id: `server:${x.id}`, name: x.id })), ...applied.links.map((l) => ({ id: `link:${l.id}`, name: capital(objectName(`link:${l.id}`)) }))];
   // список обрезан: о более ранних днях он молчит
   const from = closed?.length === CLOSED_MAX ? Date.parse(closed.at(-1)!.started_at) : 0;
   const last = Math.max(more ? past.length : PAST_SHOWN, past.findIndex((i) => i.id === linked) + 1);
@@ -162,7 +176,7 @@ function Incidents({ s, applied, title, linked, between }: { s: Source; applied:
       <Panel title={t.open}>
         {lost && <Notice kind="unknown">{lost}</Notice>}
         {s.errorOf('open')}
-        {open ? open.length ? <ul className={c.incidents}>{open.map(item)}</ul> : <Status kind="ok">{t.noneOpen}</Status> : !s.errorOf('open') && <Loading />}
+        {open ? open.length ? <ul className={c.incidents}>{open.map(item)}</ul> : <Quiet s={s} applied={applied} title={title} /> : !s.errorOf('open') && <Loading />}
       </Panel>
       {between}
       <Panel title={t.past}>
@@ -172,12 +186,12 @@ function Incidents({ s, applied, title, linked, between }: { s: Source; applied:
             <Hint>{t.lastDays}</Hint>
             <ul className={`${c.days} ${c.grow}`}>
               {strips.map((x) => {
-                const days = dayStrip(x.id, all, state.observed, now, from);
+                const days = dayStrip(x.id, all, state.observed, now, from, applied?.monitoring?.interval_seconds);
                 const count = (k: 'fail' | 'warn' | 'none') => days.filter((d) => d.state === k).length;
                 return (
                   <li key={x.id}>
                     <span title={x.name}>{x.name}</span>
-                    <span role="img" className={c.strip} aria-label={t.stripSays(count('fail'), count('warn'), count('none'))}>{days.map((d) => <i key={d.at.getTime()} data-state={d.state} title={`${d.at.toLocaleDateString('ru-RU')}: ${t.day[d.state]}`} />)}</span>
+                    <span role="img" className={c.strip} aria-label={t.stripSays(count('fail'), count('warn'), count('none'))}>{days.map((d) => <i key={d.at.getTime()} data-state={d.state} title={`${d.at.toLocaleDateString('ru-RU')}: ${t.day[d.state]}${d.seen > 0 && d.seen < 100 ? `, ${t.seen(d.seen)}` : ''}`} />)}</span>
                   </li>
                 );
               })}
@@ -220,8 +234,7 @@ function LimitFields({ s, d, top }: { s: Source; d: SharedDraft; top: Topology }
         </div>
       )}
       <FieldIssues issues={d.issues} path="monitoring.resources" deep />
-      <Hint>{t.limitsHint}</Hint>
-      {v.own && <div><Button size="xs" onClick={() => d.setTopology(dropLimits(top))}>{t.limitsDrop}</Button></div>}
+      {v.own && <><Hint>{t.limitsHint}</Hint><div><Button size="xs" onClick={() => d.setTopology(dropLimits(top))}>{t.limitsDrop}</Button></div></>}
     </Part>
   );
 }
@@ -316,7 +329,7 @@ function Windows({ s, title }: { s: Source; title: RoleTitle }) {
           <TextInput label={t.wTitle} value={form.title} onChange={(e) => set({ title: e.target.value })} />
         </div>
         {err && <Notice kind="fail">{err}</Notice>}
-        <Button type="submit" variant="filled" leftSection={<Ic name="add" />} loading={busy}>{t.create}</Button>
+        <Button type="submit" variant="filled" leftSection={<Ic name="add" />} loading={busy} disabled={!objects}>{t.create}</Button>
       </form>
     </Panel>
   );
@@ -328,6 +341,9 @@ export function Monitoring({ incident }: { incident?: number }) {
   const s = useMonitoring(d.applied);
   const title = roleTitles(d.modules);
   const top = d.topology;
+  // раздел из адреса (/monitoring#deadman): к нему прокручивают, когда панели над ним уже не сдвинутся
+  const ready = !!top && s.settled;
+  useEffect(() => { if (ready) document.getElementById(location.hash.slice(1))?.scrollIntoView(); }, [ready]);
   const windows = <Windows s={s} title={title} />;
   // один сервер: сбоев и сервисов мало, под ними осталась бы пустота
   const few = (d.applied?.servers.length ?? 0) <= 1;

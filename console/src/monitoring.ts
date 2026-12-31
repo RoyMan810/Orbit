@@ -48,23 +48,30 @@ export const dropLimits = (t: Topology): Topology => patchMonitoring(t, { resour
 
 /** Отрезок времени, когда Orbit знал состояние объекта. */
 export interface ObservedSpan { object: string; since: string; until: string }
-export interface Day { at: Date; state: 'ok' | 'warn' | 'fail' | 'none' }
+/** seen: сколько процентов прошедшей части дня Orbit знал состояние. */
+export interface Day { at: Date; state: 'ok' | 'warn' | 'fail' | 'none'; seen: number }
 const DAYS = 14;
+/** Меньше этой доли дня: о дне сказать нечего. */
+const ENOUGH = 90;
 
-/** Дни сервера или каскада, последний сегодня. Зелёный только день, за который есть данные. from: раньше этого момента (мс) список сбоев неполон. */
-export function dayStrip(id: string, incidents: Incident[], spans: ObservedSpan[], now: number, from = 0): Day[] {
+/** Дни сервера или каскада, последний сегодня. Зелёный только день, который Orbit наблюдал почти целиком. from: раньше этого момента (мс) список сбоев неполон. interval: секунд между опросами. */
+export function dayStrip(id: string, incidents: Incident[], spans: ObservedSpan[], now: number, from = 0, interval = 60): Day[] {
   const [kind, name] = id.split(':');
   // к серверу относятся и его сервисы, нагрузка и точка наблюдения
   const mine = incidents.filter((i) => (kind === 'link' ? i.object === id : !i.object.startsWith('link:') && i.object.split(':')[1] === name));
-  const seen = spans.filter((s) => s.object === id);
+  // последний опрос был только что: время до следующего не пробел (сервер рвёт отрезок после трёх пропущенных)
+  const seen = spans.filter((s) => s.object === id).map((s) => ({ since: Date.parse(s.since), until: now - Date.parse(s.until) <= 3 * interval * 1000 ? now : Date.parse(s.until) }));
   const today = new Date(now);
   return Array.from({ length: DAYS }, (_, n) => {
     const day = (k: number) => new Date(today.getFullYear(), today.getMonth(), today.getDate() - DAYS + 1 + k);
     const at = day(n);
     const during = (since: string, until: string | null) => Date.parse(since) < day(n + 1).getTime() && (until ? Date.parse(until) : now) >= at.getTime();
     const bad = mine.filter((i) => during(i.started_at, i.closed_at));
-    const known = at.getTime() >= from && seen.some((s) => during(s.since, s.until));
-    return { at, state: bad.some((i) => !isLoad(i.object)) ? 'fail' : bad.length ? 'warn' : known ? 'ok' : 'none' };
+    const start = at.getTime();
+    const end = Math.min(now, day(n + 1).getTime());
+    const covered = seen.reduce((sum, s) => sum + Math.max(0, Math.min(s.until, end) - Math.max(s.since, start)), 0);
+    const share = Math.floor((covered / Math.max(1, end - start)) * 100);
+    return { at, seen: share, state: bad.some((i) => !isLoad(i.object)) ? 'fail' : bad.length ? 'warn' : start >= from && share >= ENOUGH ? 'ok' : 'none' };
   });
 }
 

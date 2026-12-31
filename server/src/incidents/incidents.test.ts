@@ -530,7 +530,9 @@ describe('окна обслуживания: объекты', () => {
     expect(ok.json()).toHaveProperty('id');
     const bad = await post(['server:nope']);
     expect(bad.statusCode).toBe(400);
-    expect(bad.json()).toMatchObject({ error: 'unknown_scope', message: expect.stringContaining('Неизвестный объект окна: server:nope') });
+    expect(bad.json()).toMatchObject({ error: 'unknown_scope', message: 'Объекта «сервер nope» больше нет. Обновите страницу и выберите другой.' });
+    expect((await post(['service:gone:remnawave.node'])).json().message).toContain('«Нода Remnawave на gone»');
+    expect((await post(['link:ru-de'])).json().message).toContain('«каскад ru-de»');
     expect((await a.inject({ method: 'POST', url: '/api/maintenance/windows', payload: { starts_at: 'x', duration_minutes: 30 } })).json().message).toContain('Начало окна');
   });
 

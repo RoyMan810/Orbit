@@ -38,7 +38,8 @@ const sig = (id: string, point: string) => (db.prepare('SELECT state FROM signal
 const exec = vi.fn();
 const listAlerts = vi.fn();
 const listStacks = vi.fn();
-const client = () => ({ executeTerminal: exec, listAlerts, listStacks, getVariable: vi.fn() }) as unknown as MonitorClient;
+const listServers = vi.fn();
+const client = () => ({ executeTerminal: exec, listAlerts, listStacks, listServers, getVariable: vi.fn() }) as unknown as MonitorClient;
 const opts = (over = {}) => ({ db, config: { secretsDir: dir, komodoUrl: 'https://komodo.test' }, registry: loadModules(join(root, 'modules')), log, makeClient: client, now: () => new Date(Date.parse(T) + 5000), ...over });
 
 beforeEach(() => {
@@ -46,9 +47,10 @@ beforeEach(() => {
   writeFileSync(join(dir, 'komodo-service.json'), JSON.stringify({ key: 'K', secret: 'S' }));
   db = openDb(':memory:');
   clearStatusCache();
-  for (const m of [exec, listAlerts, listStacks, log.warn, log.error]) m.mockReset();
+  for (const m of [exec, listAlerts, listStacks, listServers, log.warn, log.error]) m.mockReset();
   listAlerts.mockResolvedValue({ alerts: [], next_page: null });
   listStacks.mockResolvedValue([]);
+  listServers.mockResolvedValue([{ id: '1', name: 'p1', info: { state: 'Ok' } }]);
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -69,6 +71,18 @@ describe('когда Orbit наблюдал за объектом', () => {
     listAlerts.mockRejectedValue(new Error('нет связи'));
     await run(0);
     expect(spans('server:p1')).toEqual([]);
+  });
+  it('сервер отключён в Komodo, пропал или его состояние неизвестно: наблюдения нет; не отвечает: есть', async () => {
+    const list = (state?: string) => listServers.mockResolvedValue(state === undefined ? [] : [{ id: '1', name: 'p1', info: { state } }]);
+    for (const state of ['Disabled', 'Странное', undefined]) { list(state); await run(0); }
+    listServers.mockRejectedValue(new Error('нет связи'));
+    await run(1);
+    expect(spans('server:p1')).toEqual([]);
+    list('NotOk');
+    listServers.mockClear();
+    await run(2);
+    expect(spans('server:p1')).toEqual([[at(2), at(2)]]);
+    expect(listServers).toHaveBeenCalledTimes(1);
   });
   it('о сервисе ничего не известно: день его сервера не считается проверенным', async () => {
     db.prepare("INSERT INTO checks (id, source, object, title, updated_at) VALUES ('x', 'gatus', 'service:p1:x.y', 't', ?)").run(at(0));

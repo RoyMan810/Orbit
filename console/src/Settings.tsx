@@ -5,7 +5,7 @@ import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { ExportSettings } from './Export.tsx';
 import { CERTIFICATES, moduleHome } from './fieldHome.ts';
 import { FieldIssues } from './Issues.tsx';
-import { numOrUndef, telegramFormError, when, type ModuleInfo, type Topology, sourceRef } from './lib.ts';
+import { issuesAt, numOrUndef, telegramFormError, when, type ModuleInfo, type Topology, sourceRef } from './lib.ts';
 import { LinkButton, setKeyShown, useDirty } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { Secrets } from './Secrets.tsx';
@@ -185,12 +185,12 @@ function Contents() {
   );
 }
 
-/** Общие параметры модуля, у которого нет карточки на странице сервера. folded: названия нет, необязательное свёрнуто. */
+/** Параметры модуля. folded: без заголовка, необязательное под «Редкие параметры», свёрнуто, пока в нём нет ошибок. */
 export function ModuleParams({ d, top, m, folded }: { d: SharedDraft; top: Topology; m: ModuleInfo; folded?: boolean }) {
   return (
     <>
       {!folded && <h3 className={c.module}>{m.title}</h3>}
-      <SchemaForm primary={folded ? primaryFields(m.config_schema) : undefined} schema={m.config_schema!} module={m.id} value={top.modules[m.id]?.config} onChange={(v) => d.setTopology({ ...top, modules: { ...top.modules, [m.id]: { ...top.modules[m.id], config: v } } })} />
+      <SchemaForm primary={folded ? primaryFields(m.config_schema) : undefined} folded={folded && issuesAt(d.issues, `modules.${m.id}`, true).length === 0} schema={m.config_schema!} module={m.id} value={top.modules[m.id]?.config} onChange={(v) => d.setTopology({ ...top, modules: { ...top.modules, [m.id]: { ...top.modules[m.id], config: v } } })} />
       <FieldIssues issues={d.issues} path={`modules.${m.id}`} deep />
     </>
   );
