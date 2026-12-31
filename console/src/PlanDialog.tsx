@@ -6,7 +6,7 @@ import { useSharedDraft, type SaveResult } from './draft.tsx';
 import { IssueList } from './Issues.tsx';
 import type { Issue } from './lib.ts';
 import { closePlan, forgetRemoval, LinkButton } from './nav.tsx';
-import { DangerList, LostSecretForm, PlanSteps, Progress, type LostSecret } from './Plan.tsx';
+import { DangerList, DomainWarnings, LostSecretForm, PlanSteps, Progress, ReadyServices, type LostSecret } from './Plan.tsx';
 import type { PlanStep } from './Procedure.tsx';
 import { removedServer } from './services.ts';
 import { text } from './text.ts';
@@ -123,7 +123,8 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
     if (!plan) return;
     if (dangerous.length && !(await ask({ title: t.confirmTitle, danger: true, ok: t.confirmOk, undo: t.undo, what: <DangerList steps={dangerous} /> }))) return;
     forgetRemoval();
-    void start(plan, removeServer);
+    const fresh = d.topology!.servers.flatMap((s) => s.roles.filter((role) => !d.applied?.servers.find((x) => x.id === s.id)?.roles.includes(role)).map((role) => ({ server: s.id, role })));
+    void start(plan, removeServer, fresh);
   };
   const title = phase === 'running' ? t.running : run?.result ? t.resultTitle : removeServer ? t.removing(removeServer) : steps.length ? t.title(steps.length, new Set(steps.map((s) => s.server)).size) : text.nav.plan;
   const refresh = <Button leftSection={<Ic name="refresh" />} onClick={() => void check()} disabled={busy}>{t.refresh}</Button>;
@@ -139,7 +140,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
         {d.error && <Notice kind="fail" title={t.notBuilt} action={<Button onClick={() => void d.reload()}>{text.ui.retry}</Button>}>{d.error}</Notice>}
         {run?.result && (
           <Notice kind={succeeded ? 'ok' : run.result.status === 'failed' ? 'fail' : 'unknown'} title={t[run.result.status]}
-            action={succeeded ? <Button onClick={closePlan}>{t.close}</Button> : <LinkButton href="/journal">{text.proc.journal}</LinkButton>}>
+            action={!succeeded && <LinkButton href="/journal">{text.proc.journal}</LinkButton>}>
             {[run.result.message, run.result.error].filter(Boolean).join(' ')}
           </Notice>
         )}
@@ -148,6 +149,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
         {phase === 'lost' && run?.note && !busy && reconcile}
         {refusal && <Notice kind="warn" title={t.notStarted}>{refusal}</Notice>}
         {!!run?.warnings?.length && <Notice kind="warn"><ul>{run.warnings.map((w) => <li key={w}>{w}</li>)}</ul></Notice>}
+        {run && succeeded && <ReadyServices run={run} />}
         {run && <Progress run={run} />}
         {problem && building === null && <Notice kind="fail" title={t.notBuilt} action={saved !== 'rejected' && phase !== 'lost' && refresh}><span className={c.lines}>{problem}</span></Notice>}
         {building === null && found.length > 0 && <IssueList issues={found} linked />}
@@ -157,6 +159,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
         {plan && phase !== 'running' && (
           <>
             {!!plan.warnings?.length && <Notice kind="warn" title={text.warning}><ul>{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></Notice>}
+            <DomainWarnings />
             {steps.length > 0 ? <PlanSteps steps={steps} actions={<>{applyButton}{refresh}</>} />
               : building === null && <Empty action={removeServer ? applyButton : refresh}>{removeServer ? t.removeOnly(removeServer) : t.empty}</Empty>}
           </>

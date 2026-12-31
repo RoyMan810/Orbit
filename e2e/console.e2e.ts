@@ -48,6 +48,20 @@ async function holdApply(page: Page) {
   return { resolve: async () => { held.resolve(); await page.unroute('**/api/journal'); } };
 }
 
+/** У фикстур нет сервисов с входом: test-panel получает его подменой ответов. broken: имя пока не читается. */
+async function withLogin(page: Page, broken: () => boolean = () => false) {
+  await page.route('**/api/modules', async (route) => {
+    const list = (await (await route.fetch()).json()) as { id: string; roles: { has_login: boolean }[] }[];
+    list.find((m) => m.id === 'test-panel')!.roles[0].has_login = true;
+    await route.fulfill({ json: list });
+  });
+  await page.route('**/api/servers/main/login/test-panel', (route) => {
+    if (route.request().method() === 'POST') return route.fulfill({ json: { username: 'orbit-admin', password: 'example-password' } });
+    return broken() ? route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }) : route.fulfill({ json: { username: 'orbit-admin' } });
+  });
+}
+const ready = (page: Page) => planWindow(page).getByRole('heading', { name: 'test-panel готова' });
+
 test('вход с паролем и кодом, неверный код показывает ошибку', async ({ page }) => {
   await page.goto('/');
   await enterPassword(page);
@@ -59,14 +73,36 @@ test('вход с паролем и кодом, неверный код пока
 });
 
 test('топология: правка, план с различиями, подтверждение, применение, итог', async ({ page }) => {
+  await withLogin(page);
+  let dns: { status?: number; json: unknown } = { json: { state: 'ok', found: ['203.0.113.10'] } };
+  await page.route('**/api/domain/check', (route) => route.fulfill(dns));
   await login(page);
   const result = planWindow(page).getByRole('status').filter({ hasText: 'Применено' });
 
   // первое развёртывание засеянного черновика: ничего не перезапускает, подтверждения нет
   await expect(bar(page)).toContainText('Добавлен сервер: main');
   await button(page, REVIEW).click();
+  // окно закрыто во время применения: итог открывается с полосы, и блок входа в нём есть
+  const held = gate();
+  await page.route('**/api/procedures/*/events', async (route) => { await held.promise; await route.continue(); });
   await button(page, 'Применить').click();
+  await expect(planWindow(page)).toContainText('Жду первый шаг');
+  await page.keyboard.press('Escape');
+  held.resolve();
+  await button(page, 'Показать итог').click();
+  await page.unroute('**/api/procedures/*/events');
   await expect(result).toBeVisible();
+  await expect(ready(page)).toBeVisible();
+  await expect(planWindow(page)).toContainText('orbit-admin');
+  await expect(planWindow(page).getByRole('link', { name: 'Открыть' })).toHaveAttribute('href', /^https:\/\/.+/);
+  await expect(planWindow(page)).not.toContainText('example-password');
+  await planWindow(page).getByRole('button', { name: 'Показать', exact: true }).click();
+  await expect(planWindow(page)).toContainText('example-password');
+  await planWindow(page).getByRole('button', { name: 'Скрыть', exact: true }).click();
+  await expect(planWindow(page)).not.toContainText('example-password');
+  await expect(planWindow(page)).toContainText('Смена пароля в самой панели');
+  // закрытие одно: крестик и Esc
+  await expect(button(page, 'Закрыть')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await expect(planWindow(page)).toHaveCount(0);
   await expect(page).toHaveURL(/\/$/);
@@ -75,7 +111,18 @@ test('топология: правка, план с различиями, под
   await menu(page, 'Топология').click();
   await panelField(page).fill('p2.example.com');
   await expect(bar(page)).toContainText('Не применено: 1');
+  dns = { json: { state: 'other', found: ['198.51.100.9'] } };
   await button(page, REVIEW).click();
+  const warning = planWindow(page).getByRole('alert').filter({ hasText: 'p2.example.com' });
+  await expect(warning).toContainText('Указывает на другой адрес: 198.51.100.9');
+  await expect(warning).toContainText('исправьте запись у регистратора домена');
+  // предупреждение не запрет
+  await expect(button(page, 'Применить')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  // не проверенный домен тоже не считается хорошим
+  dns = { status: 502, json: { message: 'DNS не ответил' } };
+  await button(page, REVIEW).click();
+  await expect(warning).toContainText('узнать не удалось');
   // раскрываем первое различие, где есть новый домен
   await page.locator('details', { hasText: '+domain: p2.example.com' }).first().getByText('Что изменится', { exact: true }).click();
   await expect(page.getByText('+domain: p2.example.com', { exact: true })).toBeVisible();
@@ -88,7 +135,9 @@ test('топология: правка, план с различиями, под
   await button(page, 'Применить').click();
   await confirm(page).click();
   await expect(result).toBeVisible();
-  await button(page, 'Закрыть').first().click();
+  // обычная правка ничего нового не поставила
+  await expect(ready(page)).toHaveCount(0);
+  await button(page, 'Закрыть').click();
   // окно закрылось на том же экране
   await expect(page).toHaveURL(/\/topology$/);
   await expect(panelField(page)).toHaveValue('p2.example.com');
@@ -752,17 +801,8 @@ test('Komodo не отвечает: страница сервера открыв
 
 test('пароль сервиса: после «Скрыть» его нет на странице, фокус остаётся на кнопке', async ({ page }) => {
   await login(page);
-  // у фикстур нет сервисов с входом
-  await page.route('**/api/modules', async (route) => {
-    const list = (await (await route.fetch()).json()) as { id: string; roles: { has_login: boolean }[] }[];
-    list.find((m) => m.id === 'test-panel')!.roles[0].has_login = true;
-    await route.fulfill({ json: list });
-  });
   let broken = true;
-  await page.route('**/api/servers/main/login/test-panel', (route) => {
-    if (route.request().method() === 'POST') return route.fulfill({ json: { username: 'orbit-admin', password: 'example-password' } });
-    return broken ? route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }) : route.fulfill({ json: { username: 'orbit-admin' } });
-  });
+  await withLogin(page, () => broken);
   await page.goto('/servers/main');
   const panel = card(page, 'test-panel');
   await expect(panel.getByRole('alert')).toContainText('Komodo не ответил');
@@ -774,6 +814,23 @@ test('пароль сервиса: после «Скрыть» его нет н�
   await page.keyboard.press('Enter');
   await expect(panel).not.toContainText('example-password');
   await expect(panel.getByRole('button', { name: 'Показать' })).toBeFocused();
+});
+
+test('неудачное применение: блока входа нет', async ({ page }) => {
+  await withLogin(page);
+  // как до первой установки: всё в черновике новое; сервер заглушки не трогаем
+  await page.route('**/api/draft', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    await route.fulfill({ json: { ...((await (await route.fetch()).json()) as object), applied: null } });
+  });
+  await page.route('**/api/plan', (route) => route.fulfill({ json: { hash: 'h', steps: [{ id: '1', server: 'main', stack: 'main-test-panel', kind: 'stack.deploy', summary: 'Поставить панель', restarts: [], dangerous: false }] } }));
+  await page.route('**/api/apply', (route) => route.fulfill({ json: { procedure_id: 999 } }));
+  await page.route('**/api/procedures/999/events', (route) => route.fulfill({ contentType: 'text/event-stream', body: 'data: {"type":"done","status":"failed","error":"Стек не поднялся"}\n\n' }));
+  await login(page);
+  await page.goto('/plan');
+  await button(page, 'Применить').click();
+  await expect(planWindow(page)).toContainText('Применение не удалось');
+  await expect(ready(page)).toHaveCount(0);
 });
 
 const serverList = (...names: string[]) => names.map((name) => ({ id: `id-${name}`, name, status: 'online', version: '2.4.0', err: null }));

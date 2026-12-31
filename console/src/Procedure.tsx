@@ -51,7 +51,10 @@ export interface ApplyRun {
   id?: number; startedAt: number; steps: PlanStep[]; events: StepEvent[]; result?: DoneEvent; note?: string; warnings?: string[]; error?: ApiError | Error;
   /** Сервер, который это применение отключает от Orbit. */
   removeServer?: string;
+  /** Сервисы, которых до этого применения в применённой конфигурации не было. Нет значения: неизвестно (запуск был не отсюда или до F5). */
+  fresh?: ServiceAt[];
 }
+export interface ServiceAt { server: string; role: string }
 
 /** Последнее событие каждого шага: начат, выполнен или сорвался. */
 export const progressOf = (run: ApplyRun): StepEvent[] => [...new Map(run.events.map((e) => [e.id, e])).values()];
@@ -115,9 +118,9 @@ export function useApplyRun(onEnd: () => Promise<unknown>) {
   }, [attach]);
   useEffect(look, [look]);
 
-  const start = useCallback(async (plan: { hash: string; steps: PlanStep[] }, removeServer?: string) => {
+  const start = useCallback(async (plan: { hash: string; steps: PlanStep[] }, removeServer?: string, fresh?: ServiceAt[]) => {
     if (now.current?.phase === 'running') return;
-    put({ phase: 'running', startedAt: Date.now(), steps: plan.steps, events: [], removeServer });
+    put({ phase: 'running', startedAt: Date.now(), steps: plan.steps, events: [], removeServer, fresh });
     const refuse = (error: Error) => patch({ phase: 'refused', error });
     try {
       const r = await api<{ procedure_id: number | null; message?: string; warnings?: string[] }>('/api/apply', 'POST', {

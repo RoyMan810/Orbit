@@ -1,15 +1,18 @@
 // Содержимое окна плана: шаги по серверам, итог справа, ход применения и потерянные секреты.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Button, PasswordInput } from '@mantine/core';
-import { api } from './api.ts';
+import { api, ApiError } from './api.ts';
 import { Diff } from './Diff.tsx';
-import { groupSteps } from './lib.ts';
+import { useSharedDraft } from './draft.tsx';
+import { adoptedProject, domainKeysOf, groupSteps, ownerOf, roleTitles } from './lib.ts';
+import { LoginInfo } from './LoginInfo.tsx';
 import { progressOf, type ApplyRun, type PlanStep } from './Procedure.tsx';
+import { domainNote, isIp, type DomainReply } from './server/state.ts';
 import { text } from './text.ts';
 import type { IconName } from './ui/icons.ts';
 import { LongTask } from './ui/LongTask.tsx';
 import type { TaskStep } from './ui/longTask.ts';
-import { Ic, Section, Status } from './ui/ui.tsx';
+import { Hint, Ic, Notice, Section, Status, type StatusKind } from './ui/ui.tsx';
 import c from './Plan.module.css';
 
 const t = text.plan;
@@ -69,6 +72,55 @@ export function Progress({ run }: { run: ApplyRun }) {
       </ol>
     </Section>
   );
+}
+
+/** Что это применение поставило и куда теперь можно войти. */
+export function ReadyServices({ run }: { run: ApplyRun }) {
+  const { applied, modules } = useSharedDraft();
+  const title = roleTitles(modules);
+  return run.fresh?.map(({ server, role }) => {
+    const s = applied?.servers.find((x) => x.id === server);
+    const m = ownerOf(modules, role);
+    // сервер без шагов был недоступен: на нём ничего не поставили
+    if (!s?.roles.includes(role) || adoptedProject(s, role) || !m?.roles.find((r) => r.name === role)?.has_login || !run.steps.some((x) => x.server === server)) return null;
+    return (
+      <Section key={`${server}/${role}`} title={t.ready(title(role))}>
+        <LoginInfo server={server} role={role} domain={applied!.domains[domainKeysOf(m, role)[0]]} />
+      </Section>
+    );
+  });
+}
+
+interface NewDomain { domain: string; server: string; address?: string }
+interface DomainWarning { domain: string; server: string; kind: StatusKind; text: string; fix?: string }
+
+async function checkNewDomain({ domain, server, address }: NewDomain): Promise<DomainWarning> {
+  const of = { domain, server };
+  try {
+    const r = await api<DomainReply>('/api/domain/check', 'POST', { domain, ...(isIp(address) ? { address } : {}) });
+    const note = domainNote(r, isIp(address));
+    const fix = r.state === 'other' ? t.domainFix.other : r.state !== 'unknown' ? undefined : !isIp(address) && r.found.length ? t.domainFix.noAddress : t.domainFix.unknown;
+    return { ...of, ...note, fix };
+  } catch (e) {
+    const d = text.server.domain;
+    return e instanceof ApiError && e.status === 400 ? { ...of, kind: 'warn', text: d.bad } : { ...of, kind: 'unknown', text: d.unknown, fix: t.domainFix.unknown };
+  }
+}
+
+/** Новые и изменённые домены: указывают ли они на свой сервер. Только предупреждает, применить можно. */
+export function DomainWarnings() {
+  const { topology, applied, modules } = useSharedDraft();
+  const domains = Object.entries(topology?.domains ?? {}).flatMap(([key, domain]): NewDomain[] => {
+    const s = topology!.servers.find((x) => x.roles.some((r) => (key === 'controller' || key === 'komodo' ? r === 'controller' : domainKeysOf(ownerOf(modules, r), r).includes(key))));
+    return domain && s && applied?.domains[key] !== domain ? [{ domain, server: s.id, address: s.address }] : [];
+  });
+  const of = JSON.stringify(domains);
+  const [checked, setChecked] = useState<{ of: string; list: DomainWarning[] }>();
+  useEffect(() => void Promise.all(domains.map(checkNewDomain)).then((list) => setChecked({ of, list })), [of]);
+  if (checked?.of !== of) return domains.length > 0 && <Hint>{text.server.domain.checking}</Hint>;
+  return checked.list.filter((w) => w.kind !== 'ok').map((w) => (
+    <Notice key={`${w.server}/${w.domain}`} kind={w.kind === 'warn' ? 'warn' : 'unknown'} title={`${w.server}: ${w.domain}`}>{w.text}{w.fix && <div>{w.fix}</div>}</Notice>
+  ));
 }
 
 /** Что опасного подтверждает администратор. */
