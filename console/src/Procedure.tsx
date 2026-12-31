@@ -49,6 +49,8 @@ type DoneEvent = { type: 'done'; status: 'succeeded' | 'failed' | 'unknown'; err
 export interface ApplyRun {
   phase: 'running' | 'ended' | 'lost' | 'refused';
   id?: number; startedAt: number; steps: PlanStep[]; events: StepEvent[]; result?: DoneEvent; note?: string; warnings?: string[]; error?: ApiError | Error;
+  /** Сервер, который это применение отключает от Orbit. */
+  removeServer?: string;
 }
 
 /** Последнее событие каждого шага: начат, выполнен или сорвался. */
@@ -58,6 +60,8 @@ const LOOK_MS = 5000;
 /** Ход применения для всей консоли: живёт вне окна, поэтому окно можно закрыть, а после F5 ход находится по журналу. onEnd: применённое на сервере могло смениться. */
 export function useApplyRun(onEnd: () => Promise<unknown>) {
   const [state, setState] = useState<ApplyRun | null>(null);
+  /** Журнал ещё не прочитан: state null не значит, что ничего не идёт. */
+  const [unread, setUnread] = useState(true);
   const now = useRef<ApplyRun | null>(null);
   const source = useRef<EventSource | null>(null);
   const looking = useRef<Promise<boolean> | null>(null);
@@ -97,11 +101,11 @@ export function useApplyRun(onEnd: () => Promise<unknown>) {
       if (now.current?.phase === 'running') return true;
       if (id === null) return false;
       const p = await api<{ started_at: string; details: string }>(`/api/procedures/${id}`).catch(() => null);
-      const { plan } = JSON.parse(p?.details ?? '{}') as { plan?: { steps: PlanStep[] } };
-      put({ phase: 'running', startedAt: p ? Date.parse(p.started_at) : Date.now(), steps: plan?.steps ?? [], events: [] });
+      const { plan, remove_server: removed } = JSON.parse(p?.details ?? '{}') as { plan?: { steps: PlanStep[] }; remove_server?: { name: string } };
+      put({ phase: 'running', startedAt: p ? Date.parse(p.started_at) : Date.now(), steps: plan?.steps ?? [], events: [], removeServer: removed?.name });
       follow(id);
       return true;
-    })().finally(() => { looking.current = null; });
+    })().then((found) => { setUnread(false); return found; }, (e: unknown) => { setUnread(true); throw e; }).finally(() => { looking.current = null; });
     return looking.current;
   }, [follow, put]);
   /** Ищет идущее применение, пока журнал не прочитан: иначе один сбой скрыл бы его до перезагрузки. */
@@ -113,7 +117,7 @@ export function useApplyRun(onEnd: () => Promise<unknown>) {
 
   const start = useCallback(async (plan: { hash: string; steps: PlanStep[] }, removeServer?: string) => {
     if (now.current?.phase === 'running') return;
-    put({ phase: 'running', startedAt: Date.now(), steps: plan.steps, events: [] });
+    put({ phase: 'running', startedAt: Date.now(), steps: plan.steps, events: [], removeServer });
     const refuse = (error: Error) => patch({ phase: 'refused', error });
     try {
       const r = await api<{ procedure_id: number | null; message?: string; warnings?: string[] }>('/api/apply', 'POST', {
@@ -143,5 +147,5 @@ export function useApplyRun(onEnd: () => Promise<unknown>) {
   /** Окно закрыли: итог просмотрен, а неизвестный исход остаётся в полосе. */
   const seen = useCallback(() => { if (now.current?.phase !== 'lost') dismiss(); }, [dismiss]);
 
-  return useMemo(() => ({ state, attach, start, dismiss, seen }), [state, attach, start, dismiss, seen]);
+  return useMemo(() => ({ state, unread, attach, start, dismiss, seen }), [state, unread, attach, start, dismiss, seen]);
 }

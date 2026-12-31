@@ -834,6 +834,30 @@ describe('убрать сервер', () => {
       expect(proc(2).status).toBe('succeeded');
       expect((await forget()).statusCode).toBe(404);
     });
+    it('запись удалена, но «Забыть» оборвалось: повтор планом, как из консоли, доходит до конца', async () => {
+      await deploy(open());
+      stateOf('sub', 'NotOk');
+      const drop = k.api.deleteServer.getMockImplementation()!;
+      k.api.deleteServer.mockImplementationOnce(async (id) => {
+        await drop(id);
+        k.api.listServers.mockRejectedValueOnce(new TypeError('fetch failed'));
+        throw new TypeError('fetch failed');
+      });
+      expect((await forget()).statusCode).toBe(502);
+      expect((await k.api.listServers()).map((s) => s.name)).not.toContain('sub');
+      expect(k.stacks.get('sub-test-sub')!.config.server_id).toBe('');
+      expect(ids('applied')).toEqual(['main', 'sub']);
+      const [first] = db.prepare("SELECT id FROM procedures WHERE kind = 'server.delete'").all() as { id: number }[];
+      k.calls.length = 0;
+      await setDraft(withoutSub(open()));
+      const r = await remove();
+      expect(r, r.res.body).toMatchObject({ status: 'succeeded', error: null });
+      expect(stops()).toEqual([]);
+      expect([...k.stacks.keys()].filter((n) => n.startsWith('sub-'))).toEqual([]);
+      expect(ids('applied')).toEqual(['main']);
+      expect(proc(first.id).status).toBe('succeeded');
+      expect((await getPlan()).steps).toEqual([]);
+    });
     it('под тем же именем подключён новый сервер: прерванное удаление старого его не трогает', async () => {
       await deploy();
       stateOf('sub', 'NotOk');

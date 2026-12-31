@@ -69,8 +69,8 @@ export function Servers({ name }: { name?: string }) {
       <nav className={c.strip} aria-label={t.strip}>
         {states.map((s) => (
           <Link key={s.name} href={serverHref(s.name)} current={s.name === shown} className={c.tile}>
-            <span className={c.tileHead}><strong>{s.name}</strong><Status kind={s.state.kind}>{s.state.label}</Status></span>
-            <span className={c.tileText} title={summary(s.name)}>{summary(s.name)}</span>
+            <strong title={s.name}>{s.name}</strong>
+            <span className={c.tileHead}><Status kind={s.state.kind}>{s.state.label}</Status><span className={c.tileText} title={summary(s.name)}>{summary(s.name)}</span></span>
           </Link>
         ))}
         <Button className={c.tileAdd} leftSection={<Ic name="add" />} onClick={() => setAdding(true)}>{text.servers.add}</Button>

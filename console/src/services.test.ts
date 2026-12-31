@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ModuleInfo, ModuleRole, Topology, TServer } from './lib.ts';
-import { addService, autoChanges, autoRoles, ownsModuleConfig, primaryFields, prunePicked, removalLosses, removeServer, removeService, setAddress, setIngress, unavailable } from './services.ts';
+import { addService, autoChanges, autoRoles, ownsModuleConfig, primaryFields, prunePicked, removalLosses, removedServer, removeServer, removeService, setAddress, setIngress, unavailable } from './services.ts';
 
 const r = (name: string, title: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title, optional: false, ...p });
 const m = (id: string, title: string, roles: ModuleRole[]): ModuleInfo => ({ id, title, version: '1', roles, config_schema: null });
@@ -203,6 +203,29 @@ describe('prunePicked', () => {
   it('сняли нужный сервис: зависимые выборы тоже снимаются', () => {
     expect(prunePicked(base(), modules, 'n1', ['subscription-page', 'panel'])).toEqual(['subscription-page', 'panel']);
     expect(prunePicked(base(), modules, 'n1', ['subscription-page', 'node'])).toEqual([]);
+  });
+});
+
+describe('removedServer: кого убирает черновик', () => {
+  const applied = topo([ctl(), { id: 'n1', roles: ['node'] }, { id: 'n2', roles: [] }], { modules: { remnawave: {}, 'ingress-nginx': {} } });
+  const of = (draft: Topology, asked?: (string | undefined)[], now: Topology | null = applied) => removedServer(draft, now, modules, asked);
+  it('черновик без одного сервера и без других правок: его имя, кем бы план ни был открыт', () => {
+    const draft = removeServer(applied, modules, 'n1');
+    expect(of(draft)).toBe('n1');
+    expect(of(draft, [undefined, 'n1'])).toBe('n1');
+  });
+  it('сервер снова в черновике, есть другие правки, убраны двое или сам Orbit: никого', () => {
+    const draft = removeServer(applied, modules, 'n1');
+    expect(of(applied, ['n1'])).toBeUndefined();
+    expect(of({ ...draft, domains: { x: 'a.example.com' } }, ['n1'])).toBeUndefined();
+    expect(of(removeServer(draft, modules, 'n2'), ['n1'])).toBeUndefined();
+    expect(of(removeServer(applied, modules, 'ctl'))).toBeUndefined();
+    expect(of(draft, ['n1'], null)).toBeUndefined();
+  });
+  it('сервера нет и в применённом, остались его сервисы: имя даёт тот, кто убирает', () => {
+    const draft = removeServer(applied, modules, 'n1');
+    expect(of(draft, ['n1'], draft)).toBe('n1');
+    expect(of(draft, [], draft)).toBeUndefined();
   });
 });
 

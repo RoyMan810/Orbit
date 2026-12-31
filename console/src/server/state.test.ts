@@ -154,6 +154,8 @@ describe('sshIssue', () => {
   it('всем: предупреждение; не выбрано: ошибка; адрес или чужой файрвол: ничего', () => {
     expect(sshIssue(t(['0.0.0.0/0']), 'a')).toMatchObject({ severity: 'warning', rule: 'R6', path: 'firewall.per_server.a.ssh.allow_from' });
     expect(sshIssue(t(undefined), 'a')?.severity).toBe('error');
+    // выбрали «С адресов» и ещё ничего не ввели или стёрли последний
+    expect(sshIssue(t([]), 'a')).toMatchObject({ severity: 'error', path: 'firewall.per_server.a.ssh.allow_from' });
     expect(sshIssue(t(['198.51.100.7']), 'a')).toBeNull();
     expect(sshIssue(t(undefined, false), 'a')).toBeNull();
   });

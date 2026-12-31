@@ -1077,6 +1077,205 @@ test('сервер недоступен: «Забыть» с предупреж�
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+/** Ответы на применение по очереди; тела запросов копятся. Настоящий сервер ничего не применяет. */
+async function fakeApply(page: Page, ...answers: ('failed' | 'lost' | 'refused' | Promise<void>)[]) {
+  const sent: { remove_server?: string }[] = [];
+  await page.route('**/api/apply', async (route) => {
+    sent.push(route.request().postDataJSON() as { remove_server?: string });
+    const a = answers[sent.length - 1];
+    if (a === 'lost') return route.abort('connectionreset');
+    if (a === 'refused') return route.fulfill({ status: 409, json: { error: 'busy', message: 'Идёт бэкап' } });
+    await page.unroute('**/api/procedures/999/events');
+    await page.route('**/api/procedures/999/events', async (r) => {
+      if (typeof a === 'object') await a;
+      await r.fulfill({ contentType: 'text/event-stream', body: `data: ${JSON.stringify({ type: 'done', status: 'failed', error: 'Komodo не ответил' })}\n\n` });
+    });
+    return route.fulfill({ json: { procedure_id: 999 } });
+  });
+  return sent;
+}
+const applyPlan = async (page: Page) => {
+  const sent = page.waitForRequest('**/api/apply');
+  await planWindow(page).getByRole('button', { name: 'Применить', exact: true }).click();
+  await confirm(page).or(planWindow(page).getByText('Применяю план')).first().waitFor();
+  if (await confirm(page).isVisible()) await confirm(page).click();
+  await sent;
+};
+const toRemovePlan = async (page: Page) => {
+  await removeButton(page).click();
+  await typeName(page, 'sub', 'Перейти к плану');
+  await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
+};
+const draftServers = async (page: Page) => ((await (await page.request.get('/api/draft')).json()) as { topology: { servers: { id: string }[] } }).topology.servers.map((s) => s.id);
+const dropRemoval = async (page: Page) => {
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await expect(bar(page)).toHaveCount(0);
+  expect(await draftServers(page)).toContain('sub');
+};
+
+test('удаление сорвалось: повтор с полосы, в том числе после F5, снова отключает сервер', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  const sent = await fakeApply(page, 'failed', 'failed', 'refused');
+  await toRemovePlan(page);
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Komodo не ответил')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  expect(await draftServers(page)).not.toContain('sub');
+
+  await button(page, REVIEW).click();
+  await expect(planWindow(page)).toContainText('Убрать сервер sub');
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Komodo не ответил')).toBeVisible();
+  // F5 при открытом окне: удаление уже начато, закрытие черновик не возвращает
+  await page.reload();
+  await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  expect(await draftServers(page)).not.toContain('sub');
+
+  await button(page, REVIEW).click();
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Идёт бэкап')).toBeVisible();
+  expect(sent.map((s) => s.remove_server)).toEqual(['sub', 'sub', 'sub']);
+  await page.keyboard.press('Escape');
+  await dropRemoval(page);
+});
+
+test('удаление идёт или его исход неизвестен: закрытие окна черновик не возвращает, повтор отключает сервер', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  const held = gate();
+  const sent = await fakeApply(page, held.promise, 'lost', 'refused');
+  await toRemovePlan(page);
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Можно закрыть, работа продолжится')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toContainText('Применяется');
+  expect(await draftServers(page)).not.toContain('sub');
+  held.resolve();
+  await button(page, 'Показать итог').click();
+  await expect(planWindow(page).getByRole('button', { name: 'Применить', exact: true })).toBeVisible();
+
+  await page.route('**/api/journal', (r) => r.abort('connectionreset'));
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('исход неизвестен')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toContainText('Связь с ходом применения потеряна');
+  expect(await draftServers(page)).not.toContain('sub');
+  await page.unroute('**/api/journal');
+  await button(page, 'Показать итог').click();
+  await button(page, 'Сверить').click();
+  await applyPlan(page);
+  await expect(planWindow(page).getByText('Идёт бэкап')).toBeVisible();
+  expect(sent.map((s) => s.remove_server)).toEqual(['sub', 'sub', 'sub']);
+  await page.keyboard.press('Escape');
+  await dropRemoval(page);
+});
+
+test('после F5 журнал не прочитан: закрытие окна удаления черновик не возвращает', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  await toRemovePlan(page);
+  await page.route('**/api/journal', (r) => r.abort('connectionreset'));
+  await page.reload();
+  await expect(planWindow(page).getByText('Журнал не прочитан')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(bar(page)).toBeVisible();
+  expect(await draftServers(page)).not.toContain('sub');
+  await page.unroute('**/api/journal');
+  await dropRemoval(page);
+});
+
+test('«Вперёд» к отменённому плану удаления новые правки не стирает', async ({ page }) => {
+  await login(page);
+  await page.goto('/servers/sub');
+  await toRemovePlan(page);
+  await page.keyboard.press('Escape');
+  await expect(bar(page)).toHaveCount(0);
+  const title = card(page, 'dummy-web').getByLabel('title');
+  await title.fill('Новая правка');
+  await expect(bar(page)).toBeVisible();
+  await page.goForward();
+  await expect(planWindow(page)).toBeVisible();
+  await expect(planWindow(page).getByText('Строю план')).toHaveCount(0);
+  await expect(planWindow(page)).not.toContainText('Убрать сервер');
+  await page.keyboard.press('Escape');
+  await expect(planWindow(page)).toHaveCount(0);
+  await expect(title).toHaveValue('Новая правка');
+  await expect(bar(page)).toBeVisible();
+  await dropRemoval(page);
+});
+
+test('«Забыть» прошло: сказано об этом, открыт другой сервер', async ({ page }) => {
+  await login(page);
+  let gone = false;
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList(...(gone ? ['main'] : ['main', 'sub'])).map((s) => (s.name === 'sub' ? { ...s, status: 'offline' } : s)) }));
+  await page.route('**/api/servers/id-sub', (route) => { gone = true; return route.fulfill({ json: {} }); });
+  await page.route('**/api/draft', async (route) => {
+    const d = (await (await route.fetch()).json()) as Record<'topology' | 'applied', { servers: { id: string }[] }>;
+    if (gone) for (const x of [d.topology, d.applied]) x.servers = x.servers.filter((s) => s.id !== 'sub');
+    await route.fulfill({ json: d });
+  });
+  await page.goto('/servers/sub');
+  await button(page, 'Забыть сервер').click();
+  await typeName(page, 'sub', 'Забыть сервер');
+  await expect(page.getByText('Сервер sub убран')).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('sub');
+  await expect(bar(page)).toHaveCount(0);
+});
+
+test('файрвол: пустой список SSH назван ошибкой у поля; после сбоя чтения прежние правила устарели', async ({ page }) => {
+  await login(page);
+  let down = false;
+  await page.route('**/api/firewall?**', (route) => (down ? route.fulfill({ status: 502, json: { error: 'x', message: 'Komodo не ответил' } }) : route.fulfill({ json: { servers: [firewallOf('main', true)] } })));
+  await page.route('**/api/firewall/check', (route) => { down = true; return route.fulfill({ status: 502, json: { error: 'x', message: 'Komodo не ответил' } }); });
+  await page.goto('/servers/main');
+  const fw = card(page, 'Файрвол');
+  await expect(fw.locator('[data-kind=ok]').first()).toBeVisible();
+  await fw.getByRole('checkbox', { name: 'Под управлением Orbit' }).check();
+  await fw.getByRole('radio', { name: 'С любого адреса' }).check();
+  await fw.getByRole('radio', { name: 'С указанных адресов' }).check();
+  await expect(fw.getByText('Не указано, откуда разрешён SSH')).toHaveCount(1);
+  await button(page, 'Отменить').click();
+  await button(page, 'Отменить изменения').click();
+  await fw.getByRole('button', { name: 'Проверить снаружи' }).click();
+  await expect(fw.getByText('Komodo не ответил')).toBeVisible();
+  await expect(fw.getByText('устарело').first()).toBeVisible();
+  await expect(fw.locator('[data-kind=ok]')).toHaveCount(0);
+});
+
+test('события сервера не перечитываются с каждым опросом; имя на плитке видно целиком', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 768 });
+  await login(page);
+  let reads = 0;
+  let polls = 0;
+  await page.route('**/api/incidents?state=closed**', (route) => { reads++; return route.continue(); });
+  await page.route('**/api/incidents?state=open', (route) => { polls++; return route.continue(); });
+  await page.route('**/api/draft', async (route) => {
+    const d = (await (await route.fetch()).json()) as { topology: { servers: object[] } };
+    d.topology.servers.push({ id: 'node-de', roles: [] });
+    await route.fulfill({ json: d });
+  });
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList('main', 'sub', 'node-de') }));
+  await page.clock.install();
+  await page.goto('/servers/main');
+  const tile = page.getByRole('navigation', { name: 'Серверы', exact: true }).getByRole('link', { name: /^node-de/ });
+  await expect(tile).toContainText('ещё не применено');
+  expect(await tile.locator('strong').evaluate((x) => x.scrollWidth <= x.clientWidth)).toBe(true);
+  await expect.poll(() => reads).toBeGreaterThan(0);
+  await expect.poll(() => polls).toBeGreaterThan(0);
+  const [was, polled] = [reads, polls];
+  await page.clock.runFor(31_000);
+  await expect.poll(() => polls).toBeGreaterThan(polled);
+  await page.clock.runFor(31_000);
+  await expect.poll(() => polls).toBeGreaterThan(polled + 1);
+  expect(reads).toBe(was);
+});
+
 test('ненастроенный сервер убирается сразу, настроенный планом; открывается другой сервер', async ({ page }) => {
   await login(page);
   await page.goto('/servers/d');

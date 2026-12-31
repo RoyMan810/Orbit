@@ -1,5 +1,5 @@
 // Добавление и удаление сервиса: чистые функции над черновиком по манифестам (ADR 0011, «Что Orbit делает сам»).
-import { configPlace, domainKeysOf, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
+import { configPlace, domainKeysOf, draftDiffers, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
 import { text } from './text.ts';
 
 const roleInfo = (modules: ModuleInfo[], role: string): ModuleRole | undefined => ownerOf(modules, role)?.roles.find((r) => r.name === role);
@@ -120,6 +120,13 @@ export function removeServer(t: Topology, modules: ModuleInfo[], id: string): To
   if (next.firewall.per_server) next = { ...next, firewall: { ...next.firewall, per_server: omit(next.firewall.per_server as object, id) } };
   const points = next.monitoring?.points;
   return points?.includes(id) ? patchMonitoring(next, { points: points.filter((p) => p !== id) }) : next;
+}
+
+/** Какой сервер убирает черновик: он должен быть равен применённому без этого сервера, без других правок. asked: имена от тех, кто открыл план или начал применение; без них имя видно по самому черновику. */
+export function removedServer(draft: Topology, applied: Topology | null, modules: ModuleInfo[], asked: (string | undefined)[] = []): string | undefined {
+  if (!applied) return undefined;
+  const gone = applied.servers.filter((s) => !serverOf(draft, s.id) && !s.roles.includes('controller')).map((s) => s.id);
+  return [...asked, ...gone].find((id) => id !== undefined && !serverOf(draft, id) && !draftDiffers(draft, removeServer(applied, modules, id)));
 }
 
 /** Строки «Orbit сделает сам»: различия черновиков без того, что выбрал человек (asked). */

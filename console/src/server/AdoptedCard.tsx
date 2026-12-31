@@ -216,28 +216,28 @@ export function AdoptedCard({ id: server, reads }: { id: string; /** Сколь�
       {!info && !infoErr && <Loading />}
       {rows.map(({ a, applied, draft, found }) => {
         const refusal = manageRefusal(a, found);
-      const pending = !applied ? t.pendingNew : !draft ? t.pendingRelease : draft.level !== a.level ? t.pendingLevel(t.level[draft.level]) : null;
-      const stack = stackOf(server, a.project);
-      return (
-        <Fieldset key={a.project} legend={a.project} className={c.fieldset}>
-          <Facts items={[
-            [t.cols.roles, Object.keys(a.roles).map((r) => title(r)).join(', ')],
-            [t.cols.level, <div className={c.level}>{t.level[a.level]}{pending && <><Status kind="draft">{t.inDraft}</Status><Hint>{pending}</Hint></>}</div>],
-            [t.cols.notes, found ? <>{found.notes.length ? <ul className={c.bullets}>{found.notes.map((n) => <li key={n}>{n}</li>)}</ul> : '—'}<Hint>{t.asOf(seen!.at)}</Hint></> : <Status kind="unknown">{t.notChecked}</Status>],
-          ]} />
-          <Row>
-            {!draft ? <Button leftSection={<Ic name="undo" />} onClick={() => void change(restoreAdopted(topology, d.applied!, modules, server, a), planQuestion(t.askKeep, a.project, t.askKeep.undo))}>{t.undo}</Button> : <>
-              {applied && a.level === 'manage' && <Button leftSection={<Ic name="settings" />} aria-expanded={env === stack} onClick={() => setEnv(env === stack ? null : stack)}>{text.env.open}</Button>}
-              {draft.level === 'observe'
-                ? <Button disabled={!!refusal} onClick={() => void change(setLevel(topology, server, a.project, 'manage'), planQuestion(t.askManage, a.project, t.askManage.undo))}>{t.manage}</Button>
-                : <Button onClick={() => void change(setLevel(topology, server, a.project, 'observe'), planQuestion(t.askObserve, a.project, t.askObserve.undo))}>{t.observe}</Button>}
-              <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void change(Object.keys(a.roles).reduce((x, r) => removeRole(x, modules, server, r), topology), planQuestion(t.askRelease, a.project, applied ? t.askRelease.undo : t.askRelease.undoNew))}>{t.release}</Button>
-              {draft.level === 'observe' && refusal && <Hint>{refusal}</Hint>}
-            </>}
-          </Row>
-          {env === stack && <AdoptedEnv key={env} stack={env} onClose={() => setEnv(null)} />}
-        </Fieldset>
-      );
+        const pending = !applied ? t.pendingNew : !draft ? t.pendingRelease : draft.level !== a.level ? t.pendingLevel(t.level[draft.level]) : null;
+        const stack = stackOf(server, a.project);
+        return (
+          <Fieldset key={a.project} legend={a.project} className={c.fieldset}>
+            <Facts items={[
+              [t.cols.roles, Object.keys(a.roles).map((r) => title(r)).join(', ')],
+              [t.cols.level, <div className={c.level}>{t.level[a.level]}{pending && <><Status kind="draft">{t.inDraft}</Status><Hint>{pending}</Hint></>}</div>],
+              [t.cols.notes, found ? <>{found.notes.length ? <ul className={c.bullets}>{found.notes.map((n) => <li key={n}>{n}</li>)}</ul> : '—'}<Hint>{t.asOf(seen!.at)}</Hint></> : <Status kind="unknown">{t.notChecked}</Status>],
+            ]} />
+            <Row>
+              {!draft ? <Button leftSection={<Ic name="undo" />} onClick={() => void change(restoreAdopted(topology, d.applied!, modules, server, a), planQuestion(t.askKeep, a.project, t.askKeep.undo))}>{t.undo}</Button> : <>
+                {applied && a.level === 'manage' && <Button leftSection={<Ic name="settings" />} aria-expanded={env === stack} onClick={() => setEnv(env === stack ? null : stack)}>{text.env.open}</Button>}
+                {draft.level === 'observe'
+                  ? <Button disabled={!!refusal} onClick={() => void change(setLevel(topology, server, a.project, 'manage'), planQuestion(t.askManage, a.project, t.askManage.undo))}>{t.manage}</Button>
+                  : <Button onClick={() => void change(setLevel(topology, server, a.project, 'observe'), planQuestion(t.askObserve, a.project, t.askObserve.undo))}>{t.observe}</Button>}
+                <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void change(Object.keys(a.roles).reduce((x, r) => removeRole(x, modules, server, r), topology), planQuestion(t.askRelease, a.project, applied ? t.askRelease.undo : t.askRelease.undoNew))}>{t.release}</Button>
+                {draft.level === 'observe' && refusal && <Hint>{refusal}</Hint>}
+              </>}
+            </Row>
+            {env === stack && <AdoptedEnv key={env} stack={env} onClose={() => setEnv(null)} />}
+          </Fieldset>
+        );
       })}
       {live.length > 0 && <Drift server={server} draft={topology} change={change} />}
     </Panel>

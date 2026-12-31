@@ -5,9 +5,10 @@ import { api, ApiError } from './api.ts';
 import { useSharedDraft, type SaveResult } from './draft.tsx';
 import { IssueList } from './Issues.tsx';
 import type { Issue } from './lib.ts';
-import { closePlan, LinkButton } from './nav.tsx';
+import { closePlan, LinkButton, removalStarted } from './nav.tsx';
 import { DangerList, LostSecretForm, PlanSteps, Progress, type LostSecret } from './Plan.tsx';
 import type { PlanStep } from './Procedure.tsx';
+import { removedServer } from './services.ts';
 import { text } from './text.ts';
 import { ask, isAsking, useFocusBack } from './ui/dialog.tsx';
 import { LongTask } from './ui/LongTask.tsx';
@@ -17,20 +18,21 @@ import c from './Plan.module.css';
 const t = text.plan;
 interface PlanData { steps: PlanStep[]; hash: string; warnings?: string[] }
 
+/** removeServer: окно открыла кнопка «Убрать сервер», и удаление ещё не начато. */
 export function PlanDialog({ open, removeServer }: { open: boolean; removeServer?: string }) {
-  const { discard, run: { seen, state } } = useSharedDraft();
+  const { topology, applied, modules, discard, run: { seen, state, unread } } = useSharedDraft();
   const removing = useRef<string>(undefined);
   useEffect(() => {
     if (open) { removing.current = removeServer; return; }
-    // «Убрать сервер» закрыли, ничего не запустив: в черновике было только это удаление
-    if (removing.current && (!state || state.phase === 'refused')) void discard();
+    // «Убрать сервер» закрыли, ничего не запустив: черновик возвращается, если в нём только это удаление
+    if (removing.current && !unread && (!state || state.phase === 'refused') && topology && removedServer(topology, applied, modules) === removing.current) void discard();
     removing.current = undefined;
     seen();
   }, [open]);
   return open && <PlanWindow removeServer={removeServer} />;
 }
 
-function PlanWindow({ removeServer }: { removeServer?: string }) {
+function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
   const d = useSharedDraft();
   const { save } = d;
   const { state: run, attach, start, dismiss } = d.run;
@@ -41,6 +43,10 @@ function PlanWindow({ removeServer }: { removeServer?: string }) {
   const [saved, setSaved] = useState<SaveResult>('saved');
   /** Когда начали строить план; null: не строится. */
   const [building, setBuilding] = useState<number | null>(Date.now);
+  // прошлое применение после сверки забывается, а кого оно убирало, ещё нужно
+  const [before] = useState(d.run.state?.removeServer);
+  // окно открывают и с полосы, и по меню: недоделанное удаление должно и там отключить сервер
+  const removeServer = d.topology ? removedServer(d.topology, d.applied, d.modules, [asked, run?.removeServer, before]) : undefined;
   useFocusBack();
 
   const load = async () => {
@@ -108,6 +114,7 @@ function PlanWindow({ removeServer }: { removeServer?: string }) {
   const apply = async () => {
     if (!plan) return;
     if (dangerous.length && !(await ask({ title: t.confirmTitle, danger: true, ok: t.confirmOk, undo: t.undo, what: <DangerList steps={dangerous} /> }))) return;
+    removalStarted();
     void start(plan, removeServer);
   };
   const title = phase === 'running' ? t.running : run?.result ? t.resultTitle : removeServer ? t.removing(removeServer) : steps.length ? t.title(steps.length, new Set(steps.map((s) => s.server)).size) : text.nav.plan;

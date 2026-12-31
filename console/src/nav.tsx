@@ -75,6 +75,9 @@ export function closePlan(): void {
   dispatchEvent(new PopStateEvent('popstate'));
 }
 
+/** Удаление начато: запись истории его больше не обещает, и закрытие окна после F5 или «Вперёд» черновик не вернёт. */
+export const removalStarted = () => history.replaceState({ ...entry(), removeServer: undefined } satisfies Entry, '');
+
 /** Закрытие и перезагрузка страницы спрашивают подтверждение, пока есть что терять. */
 export function useUnloadWarning(): void {
   useEffect(() => {

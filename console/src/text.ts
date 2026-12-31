@@ -293,6 +293,7 @@ export const text = {
     no: 'нет',
     checkedAt: 'Проверено',
     willAdd: 'будет добавлено',
+    old: (label: string) => `${label}, устарело`,
     willRemove: 'Будет удалено',
     all: 'все',
     foreign: 'Чужие правила',
