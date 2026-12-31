@@ -369,7 +369,7 @@ export function fmtDuration(ms: number): string {
   return h % 24 ? `${d} ${u.d} ${h % 24} ${u.h}` : `${d} ${u.d}`;
 }
 
-export interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; message: string; started_at: string; opened_at: string; closed_at: string | null; parent_id: number | null; reopen_count: number }
+export interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; message: string; started_at: string; opened_at: string; closed_at: string | null; parent_id: number | null; reopen_count: number; level?: 'warning' | 'critical' | null }
 /** Длительность инцидента: для открытого и поглощённого до now, для закрытого до closed_at. */
 export function incidentDuration(i: Pick<Incident, 'started_at' | 'closed_at'>, now: number): number {
   return (i.closed_at ? Date.parse(i.closed_at) : now) - Date.parse(i.started_at);

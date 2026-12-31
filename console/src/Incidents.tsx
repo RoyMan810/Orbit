@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, NumberInput, Select, Table, TextInput } from '@mantine/core';
 import { api } from './api.ts';
 import { fmtDuration, incidentDuration, normalizeWindow, roleTitles, when, type Incident, type MaintenanceWindow, type ModuleInfo, type RoleTitle, type WindowForm } from './lib.ts';
-import { objectName } from './overview.ts';
+import { incidentText, isLoad, objectName, openState } from './overview.ts';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
 import { Empty, Hint, Ic, Loading, LoadError, Notice, Page, Section, Status } from './ui/ui.tsx';
@@ -17,7 +17,7 @@ function State({ i, all, title }: { i: Incident; all: Incident[]; title: RoleTit
   const parent = all.find((x) => x.id === i.parent_id)?.object;
   return (
     <>
-      {i.state === 'open' ? <Status kind="fail">{t.stillOpen}</Status> : i.state === 'absorbed' ? <Status kind="skipped">{t.isAbsorbed}</Status> : <Status kind="disabled">{t.isClosed}</Status>}
+      {i.state === 'open' ? <Status kind={openState(i).kind}>{openState(i).label}</Status> : i.state === 'absorbed' ? <Status kind="skipped">{t.isAbsorbed}</Status> : <Status kind="disabled">{t.isClosed}</Status>}
       {i.state === 'absorbed' && <div><Hint>{t.absorbedBy(parent ? objectName(parent, title) : `#${i.parent_id}`)}</Hint></div>}
       {i.reopen_count > 0 && <div><Hint>{t.reopened(i.reopen_count)}</Hint></div>}
     </>
@@ -53,7 +53,7 @@ function List({ list, all, none, title }: { list: Incident[]; all: Incident[]; n
       <Table.Tbody>
         {list.flatMap((i) => [
           <Table.Tr key={i.id} className={open === i.id ? c.opened : undefined}>
-            <Table.Td><strong>{objectName(i.object, title)}</strong><div><Hint>{i.object}</Hint></div></Table.Td><Table.Td>{i.title}{i.message && <div><Hint>{i.message}</Hint></div>}</Table.Td><Table.Td>{when(i.started_at)}</Table.Td>
+            <Table.Td><strong>{objectName(i.object, title)}</strong><div><Hint>{i.object}</Hint></div></Table.Td><Table.Td>{incidentText(i)}{i.message && !isLoad(i.object) && <div><Hint>{i.message}</Hint></div>}</Table.Td><Table.Td>{when(i.started_at)}</Table.Td>
             <Table.Td>{i.closed_at ? when(i.closed_at) : '—'}</Table.Td><Table.Td>{fmtDuration(incidentDuration(i, now))}</Table.Td>
             <Table.Td><State i={i} all={all} title={title} /></Table.Td>
             <Table.Td><Button aria-expanded={open === i.id} onClick={() => toggle(i.id)}>{open === i.id ? t.hide : t.details}</Button></Table.Td>
@@ -63,8 +63,8 @@ function List({ list, all, none, title }: { list: Incident[]; all: Incident[]; n
               {err ? <LoadError onRetry={() => loadDetail(i.id)}>{err}</LoadError> : !detail ? <Loading /> : (
                 <>
                   <h3>{t.signals}</h3>
-                  {detail.signals.length === 0 ? <Hint>{t.noSignals}</Hint> : <ul>{detail.signals.map((s, n) => <li key={n}>{s.title ?? s.check_id}{s.point && ` (${t.point(s.point)})`}: {t.role[s.role as keyof typeof t.role] ?? s.role}, {when(s.at)}</li>)}</ul>}
-                  {detail.absorbed.length > 0 && <><h3>{t.absorbed}</h3><ul>{detail.absorbed.map((a) => <li key={a.id}>{objectName(a.object, title)}: {a.title}</li>)}</ul></>}
+                  {detail.signals.length === 0 ? <Hint>{t.noSignals}</Hint> : <ul>{detail.signals.map((s, n) => <li key={n}>{isLoad(i.object) ? objectName(i.object, title) : s.title ?? s.check_id}{s.point && ` (${t.point(s.point)})`}: {t.role[s.role as keyof typeof t.role] ?? s.role}, {when(s.at)}</li>)}</ul>}
+                  {detail.absorbed.length > 0 && <><h3>{t.absorbed}</h3><ul>{detail.absorbed.map((a) => <li key={a.id}>{isLoad(a.object) ? incidentText(a) : `${objectName(a.object, title)}: ${a.title}`}</li>)}</ul></>}
                 </>
               )}
             </Table.Td></Table.Tr>

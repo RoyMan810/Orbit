@@ -171,6 +171,11 @@ it('serverEvents: только этот сервер, новые сверху, �
   expect(events.map((e) => [e.key, e.status.kind])).toEqual([['i2', 'fail'], ['b7', 'unknown'], ['r5', 'disabled'], ['i1', 'disabled']]);
   expect(events[3].text).toContain('10 мин');
 });
+it('serverEvents: нагрузка не сбой и названа словами', () => {
+  const load = { id: 1, object: 'resource:n1:mem', state: 'open' as const, level: 'critical' as const, cause_check: '', title: 'Ресурс память: n1', message: 'занято 91%', started_at: '2026-01-01T00:00:00Z', opened_at: '2026-01-01T00:00:00Z', closed_at: null, parent_id: null, reopen_count: 0 };
+  const [e] = serverEvents('n1', { incidents: [load], backups: [], revisions: [] }, (r) => r);
+  expect(e).toMatchObject({ status: { kind: 'warn', label: 'срочно' }, text: 'Память n1 заполнена на 91%' });
+});
 it('serverEvents без имени: события всех серверов, у копии назван сервер', () => {
   const events = serverEvents(undefined, {
     incidents: [], backups: [{ id: 7, server: 'n1', created_at: '2026-01-03T00:00:00Z', verify: 'ok' }],

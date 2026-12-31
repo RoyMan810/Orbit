@@ -107,6 +107,34 @@ export function serviceLinks(t: Topology, modules: ModuleInfo[]): ServiceLink[] 
   });
 }
 
+/** Высокая нагрузка это «внимание», а не отказ. */
+export const isLoad = (object: string): boolean => object.startsWith('resource:');
+
+/** Открытые инциденты о нагрузке, «Срочно» первыми. */
+export const loadsOf = (incidents: Incident[]): Incident[] => incidents.filter((i) => i.state === 'open' && isLoad(i.object))
+  .sort((a, b) => Number(b.level === 'critical') - Number(a.level === 'critical'));
+
+/** Что случилось. У нагрузки вместо названия проверки значение из её сообщения: «занято 91% на /data». */
+export function incidentText(i: Pick<Incident, 'object' | 'title' | 'message'>): string {
+  if (!isLoad(i.object)) return i.title;
+  const [, server, kind] = i.object.split(':');
+  const [, percent, mount] = /^занято (\d+)%(?: на (.+))?$/.exec(i.message ?? '') ?? [];
+  if (percent && kind in t.load) return t.load[kind as 'cpu' | 'mem' | 'disk'](server, percent, mount === '/' ? undefined : mount);
+  const name = objectName(i.object);
+  return t.load.high(name[0].toUpperCase() + name.slice(1));
+}
+
+export function openState(i: Pick<Incident, 'object' | 'level'>): { kind: StatusKind; label: string } {
+  if (!isLoad(i.object)) return { kind: 'fail', label: text.incidents.stillOpen };
+  return { kind: 'warn', label: i.level === 'critical' ? text.incidents.urgent : text.incidents.attention };
+}
+
+/** Пометка пункта «Сбои»: считает всё открытое, красная только при отказе. */
+export function menuMark(incidents: Incident[]): { count: number; fail: boolean } {
+  const open = incidents.filter((i) => i.state === 'open');
+  return { count: open.length, fail: open.some((i) => !isLoad(i.object)) };
+}
+
 /** Объект инцидента словами. */
 export function objectName(object: string, title: RoleTitle = plain): string {
   const [kind, a = '', b = ''] = object.split(':');
@@ -114,15 +142,15 @@ export function objectName(object: string, title: RoleTitle = plain): string {
   if (kind === 'link') return t.object.link(a);
   if (kind === 'service') return t.object.service(title(b.slice(b.lastIndexOf('.') + 1), b.slice(0, b.lastIndexOf('.'))), a);
   if (kind === 'monitoring') return t.object.monitoring(a);
-  if (kind === 'resource') return t.object.resource(a);
+  if (kind === 'resource' && b in t.object.resource) return t.object.resource[b as 'cpu' | 'mem' | 'disk'](a);
   return object;
 }
 
-export interface Verdict { kind: 'fail' | 'unknown' | 'ok' | 'none'; title: string; detail: string }
+export interface Verdict { kind: 'fail' | 'warn' | 'unknown' | 'ok' | 'none'; title: string; detail: string }
 
 /** Отказы: объекты открытых инцидентов и то, что уже падает, а инцидента ещё нет (orphan). */
 export function failures(servers: MapServer[], links: MapLink[], incidents: Incident[], title: RoleTitle = plain): { object: string; name: string; orphan: boolean }[] {
-  const open = [...new Set(incidents.filter((i) => i.state === 'open').map((i) => i.object))];
+  const open = [...new Set(incidents.filter((i) => i.state === 'open' && !isLoad(i.object)).map((i) => i.object))];
   const down = [...servers.filter((x) => x.status === 'fail').map((x) => `server:${x.id}`), ...links.filter((x) => x.status === 'fail').map((x) => `link:${x.id}`)].filter((o) => !open.includes(o));
   // у инцидента сервиса объект с именем модуля, на схеме только роль
   const services = servers.flatMap((x) => x.services.filter((r) => r.status === 'fail' && !open.some((o) => o.startsWith(`service:${x.id}:`) && o.endsWith(`.${r.role}`))).map((r) => ({ object: `service:${x.id}:${r.role}`, name: t.object.service(r.title, x.id), orphan: true })));
@@ -144,5 +172,7 @@ export function verdict(s: { applied: Topology | null; servers: MapServer[]; lin
   if (!s.checks?.length) return { kind: 'unknown', title: t.noChecksTitle, detail: t.noChecksDetail };
   if (dark) return { kind: 'unknown', title: t.darkTitle, detail: t.noDataFor(dark) };
   if (states.some((k) => k === 'warn')) return { kind: 'unknown', title: t.splitTitle, detail: t.splitDetail };
+  const loads = loadsOf(open).length;
+  if (loads) return { kind: 'warn', title: t.warnTitle, detail: t.warnDetail(loads) };
   return { kind: 'ok', title: t.okTitle, detail: t.okDetail(s.servers.length, s.servers.flatMap((x) => x.services.filter((r) => r.status === 'ok')).length, s.links.length) };
 }

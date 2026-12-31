@@ -1,7 +1,7 @@
 // Чистая логика страницы сервера: список серверов, состояния, подсказки об адресе и домене.
 import type { AddressReply } from '../api.ts';
 import { draftDiffers, fmtDuration, fwPerServer, incidentDuration, sshChoice, type BackupCopy, type Incident, type Issue, type ModuleInfo, type ModuleRole, type RoleTitle, type Topology } from '../lib.ts';
-import { objectName, type KServer, type MapServer } from '../overview.ts';
+import { incidentText, isLoad, objectName, openState, type KServer, type MapServer } from '../overview.ts';
 import { primaryFields, removedServer } from '../services.ts';
 import { text } from '../text.ts';
 import type { StatusKind } from '../ui/ui.tsx';
@@ -141,8 +141,8 @@ export function serverEvents(id: string | undefined, s: EventSources, title: Rol
   return [
     ...s.incidents.filter((i) => id === undefined || i.object.split(':')[1] === id).map((i): ServerEvent => ({
       key: `i${i.id}`, at: i.started_at, href: `/incidents/${i.id}`,
-      status: i.state === 'open' ? { kind: 'fail', label: text.incidents.stillOpen } : i.state === 'absorbed' ? { kind: 'skipped', label: text.incidents.isAbsorbed } : { kind: 'disabled', label: text.incidents.isClosed },
-      text: `${objectName(i.object, title)}: ${i.title}${i.closed_at ? `, ${e.lasted(fmtDuration(incidentDuration(i, 0)))}` : ''}`,
+      status: i.state === 'open' ? openState(i) : i.state === 'absorbed' ? { kind: 'skipped', label: text.incidents.isAbsorbed } : { kind: 'disabled', label: text.incidents.isClosed },
+      text: `${isLoad(i.object) ? incidentText(i) : `${objectName(i.object, title)}: ${i.title}`}${i.closed_at ? `, ${e.lasted(fmtDuration(incidentDuration(i, 0)))}` : ''}`,
     })),
     ...s.backups.map((b): ServerEvent => ({ key: `b${b.id}`, at: b.created_at, status: { kind: ({ ok: 'ok', failed: 'fail', stale: 'stale', never: 'unknown' } as const)[b.verify], label: e.verify[b.verify] }, text: id === undefined && b.server ? e.copyOf(b.server) : e.copy })),
     ...s.revisions.filter((r) => mine(r.diff)).map((r): ServerEvent => ({ key: `r${r.id}`, at: r.created_at, status: { kind: 'disabled', label: e.journal }, text: r.summary })),
