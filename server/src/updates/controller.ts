@@ -572,7 +572,7 @@ export async function planController(d: ControllerDeps, req: ControllerRequest):
   if (req.orbit_image && req.orbit_release) throw new ControllerRefusal('nothing', 'Выберите что-то одно: релиз или загруженный образ Orbit.');
   if (isUpgrading(d.db)) throw new ControllerRefusal('busy', 'Обновление контроллера уже идёт.');
   // без роли или ключа копия точно не сделается: отказ до скачивания образа и подтверждения, а не после
-  if (!backupServers(d).includes(ctl.id)) throw new ControllerRefusal('no_backup_role', 'Перед обновлением нужна копия контроллера, а бэкапы не настроены. Включите модуль «Бэкапы» на экране «Модули», примените план и повторите обновление.');
+  if (!backupServers(d).includes(ctl.id)) throw new ControllerRefusal('no_backup_role', 'Перед обновлением нужна копия контроллера, а бэкапы не настроены. Включите «Делать бэкапы» на экране «Бэкапы», примените план и повторите обновление.');
   if (!hasKey(d.db)) throw new ControllerRefusal('no_backup_key', 'Перед обновлением нужна копия контроллера, а ключа шифрования бэкапов нет. Создайте его на экране «Настройки» и повторите обновление.');
   const steps: ControllerPlan['steps'] = [{ id: 'backup', summary: `Копия контроллера (pre_update) сервера ${ctl.id}; без успешной копии обновление не начинается`, dangerous: false }];
   let komodo: ControllerPlan['komodo'] = null;

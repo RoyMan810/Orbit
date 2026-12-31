@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Checkbox, NumberInput, Select, Table, TextInput } from '@mantine/core';
 import { api, ApiError, lostRun, usePoll } from './api.ts';
 import { useSharedDraft } from './draft.tsx';
 import { FieldIssues } from './Issues.tsx';
-import { fmtBytes, missingTables, numOrUndef, patchBackups, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TransferItem } from './lib.ts';
-import { Link, LinkButton } from './nav.tsx';
+import { fmtBytes, missingTables, numOrUndef, omit, patchBackups, when, type BackupCopy, type BackupsData, type BackupsDefaults, type TModule, type Topology, type TransferItem } from './lib.ts';
+import { Link } from './nav.tsx';
 import { Danger, Panel, Upload } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
@@ -138,6 +138,31 @@ function PolicyEditor({ defaults }: { defaults: BackupsDefaults }) {
   );
 }
 
+/** «Делать бэкапы»: модуль, чью роль Orbit ставит на серверы с данными (placement has-backup). */
+function Enable() {
+  const d = useSharedDraft();
+  // пока вопрос открыт, черновик может измениться
+  const now = useRef(d);
+  useEffect(() => { now.current = d; });
+  const m = d.modules.find((x) => x.roles.some((r) => r.placement === 'has-backup'));
+  if (!d.topology || !m) return null;
+  const on = !!d.topology.modules[m.id];
+  const set = async (next: boolean) => {
+    if (!next && !(await ask({ ...t.offAsk, danger: true }))) return;
+    const { topology, applied, saved, setTopology } = now.current;
+    if (!topology) return;
+    // возврат галочки возвращает параметры модуля из применённого или сохранённого
+    const modules = next ? { ...topology.modules, [m.id]: applied?.modules[m.id] ?? saved?.modules[m.id] ?? {} } : omit(topology.modules, m.id) as Record<string, TModule>;
+    setTopology({ ...topology, modules } as Topology);
+  };
+  return (
+    <div className={c.enable}>
+      <Checkbox label={t.enable} description={t.enableHint} checked={on} onChange={(e) => void set(e.target.checked)} />
+      <FieldIssues issues={d.issues} path={`modules.${m.id}`} deep />
+    </div>
+  );
+}
+
 type Source = 'copies' | 'warns' | 'transfers';
 
 export function Backups() {
@@ -200,7 +225,7 @@ export function Backups() {
     window.location.assign(r.url);
   });
 
-  if (!data) return <Page title={text.nav.backups} intro={t.intro}>{failed.copies ? <LoadError onRetry={load}>{failed.copies}</LoadError> : <Loading />}</Page>;
+  if (!data) return <Page title={text.nav.backups} intro={t.intro} wide>{failed.copies ? <LoadError onRetry={load}>{failed.copies}</LoadError> : <Loading />}</Page>;
   const serverIds = data.servers.map((s) => s.server);
   const row = (b: BackupCopy, orphan: boolean, running: boolean) => {
     const missing = b.verify === 'ok' ? missingTables(b.verify_detail) : [];
@@ -230,7 +255,7 @@ export function Backups() {
     </Table>
   );
   return (
-    <Page title={text.nav.backups} intro={t.intro}>
+    <Page title={text.nav.backups} intro={t.intro} wide>
       {err && <Notice kind="fail">{err}</Notice>}
       {unsure && <Notice kind="unknown">{unsure}</Notice>}
       {failed.copies && <Notice kind="unknown" action={<Button leftSection={<Ic name="refresh" />} onClick={load}>{text.ui.retry}</Button>}>{t.refreshFailed(failed.copies)}</Notice>}
@@ -242,7 +267,19 @@ export function Backups() {
       )}
       {proc !== null && <Procedure id={proc} onDone={load} />}
       {restore && <Restore key={`${restore.kind}${restore.id}`} {...restore} servers={serverIds} initial={restore.server} onStarted={load} onClose={() => { setRestore(null); load(); }} />}
-      {data.servers.length === 0 && <Empty action={<LinkButton href="/modules">{t.toModules}</LinkButton>}>{t.noServers}</Empty>}
+      <div className={c.split}>
+      <div className={c.rules}>
+      <Enable />
+      <Section title={t.policy} hint={t.policyHint}>
+        <Facts items={[
+          [t.schedule, <code>{data.schedule}</code>], [t.nextRun, data.next_run ? when(data.next_run) : <><Status kind="unknown">{t.unknownNext}</Status><div><Hint>{t.unknownNextHint}</Hint></div></>], [t.dir, <code>{data.local_dir}</code>],
+          ['Telegram', data.telegram ? t.telegramOn : t.telegramOff], [t.key, <Row><Status kind={data.key_set ? 'ok' : 'warn'}>{data.key_set ? t.keySet : t.keyNone}</Status><Link href="/settings#backup-key">{t.toSettings}</Link></Row>],
+        ]} />
+      </Section>
+      <PolicyEditor defaults={data.defaults} />
+      </div>
+      <div className={c.main}>
+      {data.servers.length === 0 && <Empty>{t.noServers}</Empty>}
       {data.servers.map((s) => (
         <Section key={s.server} title={s.server} actions={<>
           {s.running && <Status kind="running">{t.running}</Status>}
@@ -278,14 +315,8 @@ export function Backups() {
           </Table>
         )}
       </Section>
-
-      <Section title={t.policy} hint={t.policyHint}>
-        <Facts items={[
-          [t.schedule, <code>{data.schedule}</code>], [t.nextRun, data.next_run ? when(data.next_run) : <><Status kind="unknown">{t.unknownNext}</Status><div><Hint>{t.unknownNextHint}</Hint></div></>], [t.dir, <code>{data.local_dir}</code>],
-          ['Telegram', data.telegram ? t.telegramOn : t.telegramOff], [t.key, <Row><Status kind={data.key_set ? 'ok' : 'warn'}>{data.key_set ? t.keySet : t.keyNone}</Status><Link href="/settings">{t.toSettings}</Link></Row>],
-        ]} />
-      </Section>
-      <PolicyEditor defaults={data.defaults} />
+      </div>
+      </div>
     </Page>
   );
 }

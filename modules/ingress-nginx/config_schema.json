@@ -6,14 +6,16 @@
   "else": { "properties": { "custom_certs": { "maxProperties": 0 } } },
   "properties": {
     "cert_mode": {
+      "title": "Как получать сертификаты",
       "enum": ["acme_http01", "custom"],
       "default": "acme_http01",
       "description": "Способ получения сертификата: ACME HTTP-01 (порт 80) или свой сертификат"
     },
-    "acme_email": { "type": "string", "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", "description": "Адрес для учётной записи ACME (Let's Encrypt), формат email; нужен при acme_http01" },
-    "acme_server": { "enum": ["letsencrypt", "letsencrypt_test"], "default": "letsencrypt", "description": "Сервер ACME: боевой Let's Encrypt или staging (letsencrypt_test, для проверки на VPS; сертификаты staging не доверенные)" },
-    "ipv6": { "type": "boolean", "default": true, "description": "Слушать IPv6 (listen [::]); выключите на хосте без IPv6, иначе nginx не стартует" },
+    "acme_email": { "title": "Почта для Let's Encrypt", "type": "string", "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", "description": "Адрес для учётной записи ACME (Let's Encrypt), формат email; нужен при acme_http01" },
+    "acme_server": { "title": "Сервер ACME", "enum": ["letsencrypt", "letsencrypt_test"], "default": "letsencrypt", "description": "Сервер ACME: боевой Let's Encrypt или staging (letsencrypt_test, для проверки на VPS; сертификаты staging не доверенные)" },
+    "ipv6": { "title": "Слушать IPv6", "type": "boolean", "default": true, "description": "Слушать IPv6 (listen [::]); выключите на хосте без IPv6, иначе nginx не стартует" },
     "custom_certs": {
+      "title": "Свои сертификаты",
       "type": "object",
       "default": {},
       "propertyNames": { "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" },
@@ -29,6 +31,7 @@
       "description": "Свой сертификат на домен (только при cert_mode=custom): домен → цепочка и ключ. Ключ уходит в секретную Variable, файлы кладёт Orbit в certs/<домен>/"
     },
     "extra_config": {
+      "title": "Дополнительные настройки доменов",
       "type": "object",
       "default": {},
       "propertyNames": { "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" },

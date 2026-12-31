@@ -18,6 +18,7 @@
     "modules/**/*.ts",
     "installer/**/*.ts",
     "e2e/**/*.ts",
+    "console/src/coverage.test.ts",
     "playwright.config.ts",
     ".github/*.ts"
   ]

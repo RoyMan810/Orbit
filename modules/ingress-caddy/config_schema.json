@@ -6,13 +6,15 @@
   "else": { "properties": { "custom_certs": { "maxProperties": 0 } } },
   "properties": {
     "cert_mode": {
+      "title": "Как получать сертификаты",
       "enum": ["acme", "custom"],
       "default": "acme",
       "description": "Способ получения сертификата: встроенный ACME Caddy (HTTP-01 и TLS-ALPN-01) или свой сертификат. DNS-01 не поддерживается (нужна сборка Caddy с плагином)"
     },
-    "acme_email": { "type": "string", "pattern": "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$", "description": "Адрес для учётной записи ACME (Let's Encrypt); при acme рекомендуется. Узкий формат: значение попадает в Caddyfile" },
-    "acme_ca": { "enum": ["letsencrypt", "letsencrypt_test"], "default": "letsencrypt", "description": "Сервер ACME: боевой Let's Encrypt или staging (letsencrypt_test, для проверки на VPS; сертификаты staging не доверенные)" },
+    "acme_email": { "title": "Почта для Let's Encrypt", "type": "string", "pattern": "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$", "description": "Адрес для учётной записи ACME (Let's Encrypt); при acme рекомендуется. Узкий формат: значение попадает в Caddyfile" },
+    "acme_ca": { "title": "Сервер ACME", "enum": ["letsencrypt", "letsencrypt_test"], "default": "letsencrypt", "description": "Сервер ACME: боевой Let's Encrypt или staging (letsencrypt_test, для проверки на VPS; сертификаты staging не доверенные)" },
     "custom_certs": {
+      "title": "Свои сертификаты",
       "type": "object",
       "default": {},
       "propertyNames": { "pattern": "^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$" },

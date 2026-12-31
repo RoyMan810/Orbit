@@ -3,11 +3,14 @@ import { Button, Checkbox, Input, NumberInput, PasswordInput, TextInput } from '
 import { api, ApiError, saveFile } from './api.ts';
 import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { ExportSettings } from './Export.tsx';
+import { CERTIFICATES, moduleHome, MONITORING } from './fieldHome.ts';
 import { FieldIssues } from './Issues.tsx';
-import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, when, type Topology, sourceRef } from './lib.ts';
+import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, when, type ModuleInfo, type Topology, sourceRef } from './lib.ts';
 import { LinkButton, setKeyShown, useDirty } from './nav.tsx';
+import { SchemaForm } from './SchemaForm.tsx';
 import { Secrets } from './Secrets.tsx';
 import { text } from './text.ts';
+import { Lines } from './Topology.tsx';
 import { ask } from './ui/dialog.tsx';
 import { CopyBlock, Empty, Facts, Hint, Ic, Loading, LoadError, Notice, Page, Row, Section, Stack } from './ui/ui.tsx';
 import c from './Settings.module.css';
@@ -173,7 +176,7 @@ export function DraftZone({ d, children }: { d: SharedDraft; children: (top: Top
 }
 
 /** Часть экрана, на которую ведёт ссылка оглавления. */
-const Part = ({ id, children }: { id: string; children: ReactNode }) => <div id={id} tabIndex={-1} className={c.part}>{children}</div>;
+const Part = ({ id, children }: { id?: string; children: ReactNode }) => <div id={id} tabIndex={-1} className={c.part}>{children}</div>;
 
 function Contents() {
   // undefined: ещё загружается; '': получить не удалось
@@ -183,7 +186,7 @@ function Contents() {
   return (
     <nav className={c.toc} aria-label={t.toc}>
       <div><h2>{t.now}</h2>{links([['telegram', t.telegram], ['backup-key', k.title], ['secrets', text.secrets.title], ['export-git', text.export.title]])}</div>
-      <div><h2>{t.viaPlan}</h2>{links([['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep]])}</div>
+      <div><h2>{t.viaPlan}</h2>{links([['certificates', t.certificates], ['access', t.access], ['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep]])}</div>
       <div>
         <h2>{t.about}</h2>
         {version === undefined ? text.loading : (
@@ -195,6 +198,36 @@ function Contents() {
         )}
       </div>
     </nav>
+  );
+}
+
+/** Общие параметры модуля, у которого нет карточки на странице сервера. */
+function ModuleParams({ d, top, m }: { d: SharedDraft; top: Topology; m: ModuleInfo }) {
+  return (
+    <>
+      <h3 className={c.module}>{m.title}</h3>
+      <SchemaForm schema={m.config_schema!} module={m.id} value={top.modules[m.id]?.config} onChange={(v) => d.setTopology({ ...top, modules: { ...top.modules, [m.id]: { ...top.modules[m.id], config: v } } })} />
+      <FieldIssues issues={d.issues} path={`modules.${m.id}`} deep />
+    </>
+  );
+}
+
+function Certificates({ d, top }: { d: SharedDraft; top: Topology }) {
+  // веб-сервер, выбранный хотя бы одним сервером, или с уже заданными параметрами
+  const list = d.modules.filter((m) => m.config_schema && moduleHome(m) === CERTIFICATES && (top.modules[m.id]?.config || top.servers.some((s) => `ingress-${s.ingress}` === m.id)));
+  return (
+    <Section title={t.certificates} hint={t.certificatesHint}>
+      {list.length === 0 ? <Empty action={<LinkButton href="/servers">{text.nav.servers}</LinkButton>}>{t.certificatesNone}</Empty> : list.map((m) => <ModuleParams key={m.id} d={d} top={top} m={m} />)}
+    </Section>
+  );
+}
+
+function Access({ d, top }: { d: SharedDraft; top: Topology }) {
+  return (
+    <Section title={t.access} hint={t.accessHint}>
+      <Lines label={text.topology.admin} description={text.topology.adminHint} value={top.firewall.admin_allow_from} onChange={(v) => d.setTopology({ ...top, firewall: { ...top.firewall, admin_allow_from: v } })} />
+      <FieldIssues issues={d.issues} path="firewall.admin_allow_from" deep />
+    </Section>
   );
 }
 
@@ -210,7 +243,7 @@ function Monitoring({ d, top }: { d: SharedDraft; top: Topology }) {
   return (
     <Section title={t.monitoring} hint={t.monitoringHint}>
       <div className={c.points}>
-        {candidates.length === 0 ? <Input.Wrapper label={t.points} labelElement="div"><Empty action={<LinkButton href="/topology">{t.toTopology}</LinkButton>}>{t.pointsEmpty}</Empty></Input.Wrapper> : (
+        {candidates.length === 0 ? <Input.Wrapper label={t.points} labelElement="div"><Empty action={<LinkButton href="/servers">{text.nav.servers}</LinkButton>}>{t.pointsEmpty}</Empty></Input.Wrapper> : (
           <Checkbox.Group label={t.points} description={own.length === 0 && t.pointsDefault} value={chosen} onChange={(points) => edit(patchMonitoring(top, { points }))}>
             <div className={c.note}><Row>{candidates.map((id) => <Checkbox key={id} value={id} label={id} disabled={chosen.length === 1 && chosen[0] === id} />)}</Row></div>
           </Checkbox.Group>
@@ -224,6 +257,7 @@ function Monitoring({ d, top }: { d: SharedDraft; top: Topology }) {
       </Row>
       <FieldIssues issues={d.issues} path="monitoring.interval_seconds" />
       <FieldIssues issues={d.issues} path="monitoring.thresholds" deep />
+      {d.modules.filter((x) => x.config_schema && top.modules[x.id] && moduleHome(x) === MONITORING).map((x) => <ModuleParams key={x.id} d={d} top={top} m={x} />)}
     </Section>
   );
 }
@@ -231,27 +265,28 @@ function Monitoring({ d, top }: { d: SharedDraft; top: Topology }) {
 export function Settings() {
   const d = useSharedDraft();
   const [keyRevision, setKeyRevision] = useState(0);
+  const top = d.topology;
+  // части черновика: пока он не прочитан, на их месте одна загрузка или ошибка
+  const draft = (id: string, node: (top: Topology) => ReactNode) => top && !d.error && <Part id={id}>{node(top)}</Part>;
   return (
-    <Page title={text.nav.settings}>
+    <Page title={text.nav.settings} wide>
       <Contents />
-      <Part id="telegram"><Telegram /></Part>
-      <Part id="backup-key"><BackupKey /></Part>
+      <div className={c.board}>
+        <Part id="telegram"><Telegram /></Part>
+        {(d.error || !top) && <Part>{d.error ? <Section title={t.viaPlan}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section> : <Loading />}</Part>}
+        {draft('certificates', (top) => <Certificates d={d} top={top} />)}
+        {draft('monitoring', (top) => <Monitoring d={d} top={top} />)}
+        {draft('deadman', (top) => (
+          <Section title={text.setup.deadmanStep} hint={text.setup.deadmanHint}>
+            <DeadmanField topology={top} onChange={d.setTopology} />
+            <FieldIssues issues={d.issues} path="notifications" deep />
+          </Section>
+        ))}
+        {draft('access', (top) => <Access d={d} top={top} />)}
+        <Part id="backup-key"><BackupKey /></Part>
+        <Part><ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} /></Part>
+      </div>
       <Part id="secrets"><Secrets revision={keyRevision} /></Part>
-      <ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} />
-      <DraftZone d={d}>
-        {(top) => (
-          <>
-            <Notice kind="draft" quiet title={t.draftZone}>{t.draftZoneHint}</Notice>
-            <Part id="monitoring"><Monitoring d={d} top={top} /></Part>
-            <Part id="deadman">
-              <Section title={text.setup.deadmanStep} hint={text.setup.deadmanHint}>
-                <DeadmanField topology={top} onChange={d.setTopology} />
-                <FieldIssues issues={d.issues} path="notifications" deep />
-              </Section>
-            </Part>
-          </>
-        )}
-      </DraftZone>
     </Page>
   );
 }

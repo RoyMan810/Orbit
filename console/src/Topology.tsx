@@ -108,11 +108,6 @@ export function Topology() {
       </Section>
 
       <Section title={text.topology.links} hint={text.topology.linksMoved} actions={<LinkButton href="/cascades" leftSection={<Ic name="cascades" />}>{text.topology.toCascades}</LinkButton>} />
-
-      <Section title={text.topology.adminTitle}>
-        <Lines label={text.topology.admin} description={text.topology.adminHint} value={t.firewall.admin_allow_from} onChange={(v) => edit({ ...t, firewall: { ...t.firewall, admin_allow_from: v } })} />
-        <FieldIssues issues={d.issues} path="firewall.admin_allow_from" deep />
-      </Section>
     </Page>
   );
 }

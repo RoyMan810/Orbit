@@ -37,3 +37,18 @@
 .keep input, .fields input, .field input { scroll-margin-bottom: 110px; }
 /* длинное пояснение в статусе переносится */
 .wrap > span { white-space: normal; }
+/* «Бэкапы»: правила слева, копии справа; на узком экране друг под другом, правила в два столбца */
+.split, .columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 24px; align-items: start; }
+.rules { columns: 400px; column-gap: 24px; }
+.rules > * { break-inside: avoid; margin: 0 0 16px; }
+.rules .fields, .rules .keep { max-width: none; }
+.main, .side { min-width: 0; }
+.enable { padding: 12px 16px; border: 1px solid var(--rule); border-radius: 6px; background: var(--raised); }
+.policy { display: flex; flex-wrap: wrap; gap: 10px 32px; margin: 8px 0; }
+.policy > * { flex: 1 1 320px; max-width: 480px; }
+.other { margin-top: 16px; }
+.other h3 { font: 700 15px/20px var(--font-head); }
+@media (min-width: 1600px) {
+  .split { grid-template-columns: 440px minmax(0, 1fr); }
+  .columns { grid-template-columns: minmax(0, 1fr) 420px; }
+}

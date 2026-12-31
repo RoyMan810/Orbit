@@ -190,7 +190,7 @@ describe('копия перед обновлением', () => {
     db.prepare("DELETE FROM settings WHERE key = 'backup.age_public'").run();
     expect(await code(planController(deps(), { komodo_tag: '2.4.0' }))).toBe('no_backup_key');
     db.prepare("UPDATE drafts SET body = json_set(body, '$.modules', json('{}')) WHERE id = 'applied'").run();
-    await expect(planController(deps(), { komodo_tag: '2.4.0' })).rejects.toMatchObject({ code: 'no_backup_role', message: expect.stringContaining('«Модули»') as string });
+    await expect(planController(deps(), { komodo_tag: '2.4.0' })).rejects.toMatchObject({ code: 'no_backup_role', message: expect.stringContaining('«Делать бэкапы»') as string });
     expect(terminal).not.toHaveBeenCalled();
   });
 });

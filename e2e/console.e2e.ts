@@ -460,16 +460,16 @@ test('выключенный модуль с введённым секретом
 });
 
 test('ссылка на поле того же экрана закрывает окно и прокручивает к разделу', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 500 });
+  await page.setViewportSize({ width: 1280, height: 300 });
   await login(page);
   await menu(page, 'Настройки').click();
-  await expect(page.locator('#monitoring')).not.toBeInViewport();
-  await page.route('**/api/plan', (r) => r.fulfill({ status: 422, json: { issues: [{ rule: 'schema', severity: 'error', path: 'monitoring.interval_seconds', message: 'Интервал слишком мал' }] } }));
+  await expect(page.locator('#deadman')).not.toBeInViewport();
+  await page.route('**/api/plan', (r) => r.fulfill({ status: 422, json: { issues: [{ rule: 'schema', severity: 'error', path: 'notifications.deadman_url', message: 'Адрес не подходит' }] } }));
   await menu(page, 'План').click();
   await planWindow(page).getByRole('link', { name: 'Перейти к полю' }).click();
   await expect(planWindow(page)).toHaveCount(0);
-  await expect(page).toHaveURL(/\/settings#monitoring$/);
-  await expect(page.locator('#monitoring')).toBeInViewport();
+  await expect(page).toHaveURL(/\/settings#deadman$/);
+  await expect(page.locator('#deadman')).toBeInViewport();
 });
 
 test('ответ на запуск и журнал недоступны: «исход неизвестен» переживает закрытие окна и неудачную сверку', async ({ page }) => {
@@ -1098,4 +1098,55 @@ test('ненастроенный сервер убирается сразу, н�
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { level: 1 })).not.toHaveText('sub');
   await expect(strip.getByRole('link', { name: /^sub/ })).toHaveCount(0);
+});
+
+test('общие параметры на своих экранах: каждая правка видна в полосе', async ({ page }) => {
+  await login(page);
+  // полоса называет отдельные правки только поверх применённого: при запуске этого теста отдельно сначала применяется черновик
+  if (!((await (await page.request.get('/api/draft')).json()) as { applied: unknown }).applied) {
+    await button(page, REVIEW).click();
+    await planWindow(page).getByRole('button', { name: 'Применить', exact: true }).click();
+    await expect(planWindow(page).getByText('Применено успешно')).toBeVisible();
+    await page.keyboard.press('Escape');
+  }
+  const changed = async (line: string) => {
+    await expect(bar(page)).toContainText(line);
+    await button(page, 'Отменить').click();
+    await button(page, 'Отменить изменения').click();
+    await expect(bar(page).filter({ hasText: line })).toHaveCount(0);
+  };
+
+  await menu(page, 'Настройки').click();
+  await page.locator('#certificates').getByLabel('Почта для сертификатов').fill('admin@example.com');
+  await changed('Включено: ingress-test');
+  await page.locator('#access').getByLabel('Адреса администратора').fill('192.0.2.44');
+  await changed('Изменены адреса администратора');
+
+  await menu(page, 'Обновления').click();
+  const others = page.getByRole('group', { name: 'test-panel' });
+  await others.getByRole('checkbox', { name: 'Автообновление' }).check();
+  await changed('Изменены общие параметры: test-panel');
+  await others.getByRole('checkbox', { name: 'Разрешить latest' }).check();
+  await changed('Изменены общие параметры: test-panel');
+
+  await menu(page, 'Бэкапы').click();
+  const enable = page.getByRole('checkbox', { name: 'Делать бэкапы' });
+  await enable.check();
+  await expect(bar(page)).toContainText('Включено: Бэкапы (тест)');
+  await enable.click();
+  const question = page.getByRole('dialog', { name: 'Выключить бэкапы?' });
+  await expect(question).toContainText('нужна копия перед обновлением');
+  await question.getByRole('button', { name: 'Оставить' }).click();
+  await expect(enable).toBeChecked();
+  await enable.click();
+  await question.getByRole('button', { name: 'Выключить бэкапы' }).click();
+  await expect(enable).not.toBeChecked();
+  await expect(bar(page).filter({ hasText: 'Включено: Бэкапы (тест)' })).toHaveCount(0);
+
+  await menu(page, 'Модули').click();
+  await expect(page.getByRole('group', { name: /^test-backup/ })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Автообновление' })).toHaveCount(0);
+  await menu(page, 'Топология').click();
+  await expect(panelField(page)).toBeVisible();
+  await expect(page.getByLabel('Адреса администратора')).toHaveCount(0);
 });

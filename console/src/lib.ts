@@ -1,5 +1,6 @@
 // Чистые функции Console без DOM: сопоставление ошибок по path, разбор diff, подстановка options в схему.
 // Console не знает ничего про конкретные модули: всё приходит из /api/modules и черновика.
+import { FIELD_HOME, moduleHome, SERVICE } from './fieldHome.ts';
 import { text } from './text.ts';
 
 export interface Issue {
@@ -927,25 +928,34 @@ export function configPlace(t: Topology, m: ModuleInfo): { server: string; role:
 /** Страница сервера и часть на ней: address, sites, firewall или service-<роль>. */
 export const serverHref = (id: string, part?: string): string => `/servers/${encodeURIComponent(id)}${part ? `#${part}` : ''}`;
 
-/** Где сейчас правят поле из ответа проверки. shortcut: по экрану на раздел, до карты полей (fieldHome) в задаче 11. */
+/** Где правят поле из ответа проверки; адреса из таблицы FIELD_HOME. shortcut: /topology и /modules для того, чего больше негде показать, до удаления этих экранов (задача 15). */
 export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): string {
-  const [section, key = ''] = [/^\w*/.exec(path)![0], /^\w+\.([^.[]+)/.exec(path)?.[1]];
+  const segs = path.split(/[.[\]]+/).filter(Boolean);
+  const [section, key = ''] = segs;
   const card = (s: TServer, role: string) => serverHref(s.id, role === 'ingress' ? 'sites' : `service-${role}`);
   if (section === 'servers') {
     const [, n, rest] = /^servers\[(\d+)\]\.?(.*)$/.exec(path) ?? [];
     const s = t.servers[Number(n)];
     if (!s) return '/topology';
     const role = s.roles[Number(/^roles\[(\d+)\]/.exec(rest)?.[1] ?? -1)] ?? /^role_config\.([^.[]+)/.exec(rest)?.[1];
-    return role ? card(s, role) : serverHref(s.id, rest === 'address' ? 'address' : rest === 'ingress' ? 'sites' : undefined);
+    return role ? card(s, role) : FIELD_HOME[`servers.*.${rest}`]?.replace(':server', encodeURIComponent(s.id)) ?? serverHref(s.id);
   }
   if (section === 'domains' || section === 'modules') {
     const m = modules.find((x) => x.id === key);
+    if (section === 'modules') {
+      // свой экран: автообновление и latest, «Делать бэкапы», сертификаты и мониторинг
+      const home = segs[2] === 'auto_update' || segs[2] === 'allow_latest' ? FIELD_HOME[`modules.*.${segs[2]}`]
+        : m?.roles.some((r) => r.placement === 'has-backup') ? FIELD_HOME['backups.schedule'] : m && moduleHome(m);
+      if (home && home !== SERVICE) return home;
+    }
     const role = section === 'modules' ? m && configPlace(t, m)?.role : ['controller', 'komodo'].includes(key) ? 'controller' : modules.flatMap((x) => x.roles).find((r) => domainKeysOf(ownerOf(modules, r.name), r.name).includes(key))?.name;
     const s = t.servers.find((x) => role && x.roles.includes(role));
     return s ? card(s, role!) : section === 'modules' ? '/modules' : '/topology';
   }
   const fw = /^firewall\.per_server\.([^.[]+)/.exec(path)?.[1];
   if (fw && t.servers.some((s) => s.id === fw)) return serverHref(fw, 'firewall');
-  const home: Record<string, string> = { links: '/cascades', backups: '/backups', maintenance: '/updates', monitoring: '/settings#monitoring', notifications: '/settings#deadman' };
-  return home[section] ?? '/topology';
+  // путь может быть короче записи (backups.retention) или длиннее (элемент списка)
+  const fits = (k: string) => k.split('.').every((p, i) => i >= segs.length || p === '*' || p === segs[i]);
+  const home = section ? Object.entries(FIELD_HOME).find(([k, v]) => v.startsWith('/') && !v.includes(':') && fits(k))?.[1] : undefined;
+  return home ?? '/topology';
 }

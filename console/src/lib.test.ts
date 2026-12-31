@@ -653,8 +653,14 @@ describe('fieldHref: поле ошибки плана ведёт на экран
   it('домен и общие параметры: карточка сервиса, который их показывает', () => {
     expect(['domains.panel', 'domains.controller', 'domains.komodo', 'modules.m.config.token'].map(at)).toEqual(['/servers/n%201#service-web', '/servers/main#service-controller', '/servers/main#service-controller', '/servers/n%201#service-web']);
   });
+  it('параметры модулей со своим экраном: сертификаты, мониторинг, копии, обновления', () => {
+    const own: ModuleInfo[] = [...mods, { id: 'b', title: 'b', version: '1', config_schema: null, roles: [role('backup', { placement: 'has-backup' })] },
+      { id: 'w', title: 'w', version: '1', config_schema: null, roles: [role('monitoring')] }];
+    expect(['modules.ingress-nginx.config.x', 'modules.ingress-nginx', 'modules.w.config.port', 'modules.b', 'modules.m.auto_update', 'modules.ingress-nginx.allow_latest', 'firewall.admin_allow_from[0]'].map((p) => fieldHref(p, t, own)))
+      .toEqual(['/settings#certificates', '/settings#certificates', '/settings#monitoring', '/backups', '/updates', '/updates', '/settings#access']);
+  });
   it('файрвол на странице сервера, остального там нет: прежние экраны', () => {
-    expect(['domains.lost', 'modules.ingress-nginx.config.x', 'modules.zz', 'servers[7].address', 'firewall.admin_allow_from[0]', ''].map(at)).toEqual(['/topology', '/modules', '/modules', '/topology', '/topology', '/topology']);
+    expect(['domains.lost', 'modules.zz', 'servers[7].address', ''].map(at)).toEqual(['/topology', '/modules', '/topology', '/topology']);
     expect(['firewall.per_server.main.ssh.allow_from[0]', 'links[0].from', 'backups.schedule', 'maintenance'].map(at)).toEqual(['/servers/main#firewall', '/cascades', '/backups', '/updates']);
     expect(['monitoring.points[0]', 'notifications.deadman_url'].map(at)).toEqual(['/settings#monitoring', '/settings#deadman']);
   });

@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Checkbox, Fieldset } from '@mantine/core';
 import { useSharedDraft } from './draft.tsx';
+import { moduleHome, SERVICE } from './fieldHome.ts';
 import { FieldIssues, IssueList } from './Issues.tsx';
 import { omit, withName, type TModule } from './lib.ts';
 import { SchemaForm } from './SchemaForm.tsx';
@@ -23,7 +24,8 @@ export function Modules() {
     <Page title={text.nav.modules} intro={text.modules.intro}>
       <IssueList issues={d.issues} stale={d.stale} />
       {d.modules.length === 0 && <Empty>{text.modules.none}</Empty>}
-      {d.modules.map((m) => {
+      {/* копии включаются на «Бэкапах», остальное перенесённое: в «Настройках» и «Обновлениях» */}
+      {d.modules.filter((m) => !m.roles.some((r) => r.placement === 'has-backup')).map((m) => {
         const cur = t.modules[m.id];
         // выключение ingress, на котором стоят сайты, молча вернуло бы его параметры (сертификаты) к умолчаниям
         const users = t.servers.filter((s) => s.ingress && `ingress-${s.ingress}` === m.id).map((s) => s.id);
@@ -33,11 +35,9 @@ export function Modules() {
             <div className={c.checks}>
               <Checkbox label={text.modules.enabled} description={locked && `${text.modules.inUse}: ${users.join(', ')}`} checked={!!cur} disabled={locked}
                 onChange={(e) => { if (cur) off.current[m.id] = cur; setModule(m.id, e.target.checked ? off.current[m.id] ?? {} : null); }} />
-              {cur && <Checkbox label={text.modules.autoUpdate} description={text.modules.autoUpdateHint} checked={!!cur.auto_update} onChange={(e) => setModule(m.id, { ...cur, auto_update: e.target.checked })} />}
-              {cur && <Checkbox label={text.modules.allowLatest} description={text.modules.allowLatestHint} checked={!!cur.allow_latest} onChange={(e) => setModule(m.id, { ...cur, allow_latest: e.target.checked })} />}
             </div>
             <FieldIssues issues={d.issues} path={`modules.${m.id}`} deep />
-            {cur && m.config_schema && (
+            {cur && m.config_schema && moduleHome(m) === SERVICE && (
               <details open>
                 <summary>{text.modules.params}</summary>
                 <SchemaForm schema={m.config_schema} module={m.id} value={cur.config} onChange={(v) => setModule(m.id, { ...cur, config: v })} />

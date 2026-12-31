@@ -1,5 +1,6 @@
 .icon { flex: none; display: block; }
 .page { max-width: 1240px; }
+.page[data-wide] { max-width: none; }
 .pageHead { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
 .intro { color: var(--ink-2); max-width: 78ch; margin-top: 4px; }
 .section { margin-top: 32px; }

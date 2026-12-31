@@ -4,9 +4,9 @@ import { api, ApiError, lostRun, usePoll } from './api.ts';
 import { useSharedDraft } from './draft.tsx';
 import { FieldIssues } from './Issues.tsx';
 import { Diff } from './Diff.tsx';
-import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, when, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
+import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, when, type TModule, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
-import { Link, LinkButton } from './nav.tsx';
+import { Link } from './nav.tsx';
 import { Danger, Panel } from './Operation.tsx';
 import { Procedure } from './Procedure.tsx';
 import { text } from './text.ts';
@@ -201,6 +201,41 @@ function WindowEditor({ def }: { def: number }) {
   );
 }
 
+/** Автообновление и latest модуля в черновике. */
+function Policy({ id }: { id: string }) {
+  const d = useSharedDraft();
+  const top = d.topology;
+  const cur = top?.modules[id];
+  if (!top || !cur) return null;
+  const set = (patch: TModule) => d.setTopology({ ...top, modules: { ...top.modules, [id]: { ...cur, ...patch } } });
+  return (
+    <div className={c.policy}>
+      <Checkbox label={t.auto} description={t.autoHint} checked={!!cur.auto_update} onChange={(e) => set({ auto_update: e.target.checked })} />
+      <Checkbox label={t.latest} description={t.latestHint} checked={!!cur.allow_latest} onChange={(e) => set({ allow_latest: e.target.checked })} />
+    </div>
+  );
+}
+
+/** Модули черновика, версий которых здесь нет: ещё не применены или не обновляются. */
+function OtherModules({ shown }: { shown: string[] }) {
+  const { topology, modules } = useSharedDraft();
+  const ids = Object.keys(topology?.modules ?? {}).filter((id) => !shown.includes(id));
+  if (!ids.length) return null;
+  return (
+    <Section title={t.others} hint={t.othersHint}>
+      {ids.map((id) => {
+        const title = modules.find((m) => m.id === id)?.title ?? id;
+        return (
+          <div key={id} className={c.other} role="group" aria-label={title}>
+            <h3>{title}</h3>
+            <Policy id={id} />
+          </div>
+        );
+      })}
+    </Section>
+  );
+}
+
 const IMAGE: Record<UpdateImage['status'], StatusKind> = { current: 'ok', update_available: 'warn', unknown: 'unknown', unused: 'disabled' };
 // незнакомый итог это «неизвестно», а не «успешно»
 const RESULT: Record<string, StatusKind> = { running: 'running', succeeded: 'ok', partial: 'warn', rolled_back: 'warn', needs_restore: 'fail', restored: 'warn', resolved_manually: 'warn', failed: 'fail' };
@@ -279,15 +314,16 @@ export function Updates() {
     return <Row><span>{t.result}:</span><Status kind={RESULT[key] ?? 'unknown'}>{t.res[key as keyof typeof t.res] ?? key}</Status>{!restored && lu.error && <span>{lu.error}</span>}</Row>;
   };
   return (
-    <Page title={text.nav.updates} intro={t.intro} actions={<Button leftSection={<Ic name="refresh" />} loading={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</Button>}>
+    <Page title={text.nav.updates} intro={t.intro} wide actions={<Button leftSection={<Ic name="refresh" />} loading={busy} onClick={() => void check()}>{busy ? t.checking : t.check}</Button>}>
       {err && <Notice kind="fail">{err}</Notice>}
       {mods.flatMap((m) => m.pending.map((u) => <Decision key={u.id} m={m} u={u} onDone={() => void load()} />))}
       {job && <Flow key={`${job.kind}${job.module}${job.image}${job.kind === 'pin' ? job.stack : ''}`} job={job} onClose={close} />}
-      {mods.length === 0 && <Empty action={<LinkButton href="/modules">{text.nav.modules}</LinkButton>}>{t.none}</Empty>}
+      <div className={c.columns}>
+      <div className={c.main}>
+      {mods.length === 0 && <Empty>{t.none}</Empty>}
       {mods.map((m) => (
         <Section key={m.module} title={t.module(m.module)} actions={m.updating && <Status kind="running">{text.backups.running}</Status>}>
-          <Row><span>{t.auto}:</span><Status kind={m.auto_update ? 'ok' : 'disabled'}>{m.auto_update ? t.autoOn : t.autoOff}</Status><Hint>{t.autoHint} <Link href="/modules">{text.nav.modules}</Link></Hint></Row>
-          <Row><span>{t.latest}:</span><Status kind={m.allow_latest ? 'ok' : 'disabled'}>{m.allow_latest ? t.latestOn : t.latestOff}</Status><Hint>{t.latestHint} <Link href="/modules">{text.nav.modules}</Link></Hint></Row>
+          <Policy id={m.module} />
           {m.last_update && lastUpdate(m.last_update)}
           {m.auto_refusal && <Notice kind="warn">{t.autoRefused(when(m.auto_refusal.at), m.auto_refusal.tag, m.auto_refusal.message)}</Notice>}
           {m.roles.map((r) => (
@@ -318,7 +354,12 @@ export function Updates() {
         )}
       </Section>
       <ControllerUpdates revision={checks} />
-      <WindowEditor def={winDef} />
+      </div>
+      <div className={c.side}>
+        <WindowEditor def={winDef} />
+        <OtherModules shown={mods.map((m) => m.module)} />
+      </div>
+      </div>
     </Page>
   );
 }
