@@ -39,6 +39,14 @@
 .value { text-align: right; overflow-wrap: anywhere; flex-shrink: 0; max-width: 62%; }
 .lines { margin: 4px 0 8px; padding-left: 18px; list-style: disc; }
 .add { display: flex; flex-direction: column; gap: 12px; }
+.sets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.sets li { display: flex; }
+.set { flex: 1; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 6px; background: var(--raised); }
+.set strong { display: block; font-weight: 600; }
+.set span { display: block; color: var(--ink-2); font-size: 13px; line-height: 18px; }
+.set:hover:not(:disabled) { background: var(--action-soft); }
+.set[aria-pressed='true'] { border-color: var(--action); background: var(--action-soft); box-shadow: inset 0 0 0 1px var(--action); }
+.set:disabled { background: var(--unknown-soft); border-color: var(--rule); color: var(--ink-2); cursor: default; }
 .picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px 24px; }
 .picker li { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 @media (max-width: 1500px) {

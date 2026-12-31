@@ -27,7 +27,8 @@ function Ufw({ o, manage, stale }: { o: FirewallState | null; manage: boolean; s
   return <Seen stale={stale} kind={manage ? 'warn' : 'disabled'}>{o.installed ? t.disabled : t.notInstalled}</Seen>;
 }
 
-function Ssh({ id, top, edit }: { id: string } & Omit<CardProps, 's'>) {
+/** Откуда разрешён SSH: значение из общих настроек видно до выбора. */
+export function Ssh({ id, top, edit }: { id: string } & Omit<CardProps, 's'>) {
   const ssh = sshChoice(top, id);
   return (
     <>

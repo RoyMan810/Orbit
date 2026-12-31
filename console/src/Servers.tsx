@@ -1,15 +1,16 @@
 // Серверы: полоса со всеми серверами сверху, под ней страница открытого. Настройки берутся из черновика и видны, даже если Komodo не ответил.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Modal, TextInput } from '@mantine/core';
+import { Button } from '@mantine/core';
 import { api } from './api.ts';
 import { useSharedDraft } from './draft.tsx';
 import { roleTitles, serverHref, type Incident } from './lib.ts';
 import { Link, navigate, PLAN } from './nav.tsx';
 import { mapServers, type Check } from './overview.ts';
+import { AddServerWizard, type WizardEnd } from './server/AddServerWizard.tsx';
 import { ServerPage } from './server/ServerPage.tsx';
 import { mergeServers, pickServer, serverState, unreachable, type ServerRow } from './server/state.ts';
 import { text } from './text.ts';
-import { CopyBlock, Empty, Hint, Ic, Loading, LoadError, Notice, Page, Row, Status } from './ui/ui.tsx';
+import { Empty, Ic, Loading, LoadError, Notice, Page, Status } from './ui/ui.tsx';
 import c from './server/server.module.css';
 
 const t = text.server;
@@ -21,15 +22,18 @@ export function Servers({ name }: { name?: string }) {
   const [rows, setRows] = useState<ServerRow[] | null>();
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState<Live>();
-  const [adding, setAdding] = useState(false);
+  // мастер открыт; id: сервер подключился, выбираются сервисы
+  const [wizard, setWizard] = useState<{ id?: string } | null>(null);
+  const [ended, setEnded] = useState<WizardEnd | null>(null);
+  const waiting = wizard !== null && !wizard.id;
   const load = useCallback(() => api<ServerRow[]>('/api/servers').then((r) => { setRows(r); setError(null); }, (e: Error) => { setRows(unreachable); setError(e.message); }), []);
   const loadLive = useCallback(() => Promise.all([api<{ checks: Check[] }>('/api/monitoring/state'), api<Incident[]>('/api/incidents?state=open')])
     .then(([m, incidents]) => setLive({ checks: m.checks, incidents, error: null }), (e: Error) => setLive({ checks: null, incidents: [], error: e.message })), []);
   useEffect(() => {
     void load();
-    const timer = setInterval(() => void load(), 10_000);
+    const timer = setInterval(() => void load(), waiting ? 3000 : 10_000);
     return () => clearInterval(timer);
-  }, [load, d.applied]);
+  }, [load, d.applied, waiting]);
   useEffect(() => {
     void loadLive();
     const timer = setInterval(() => void loadLive(), 30_000);
@@ -58,6 +62,15 @@ export function Servers({ name }: { name?: string }) {
     navigate('/servers');
   });
 
+  // мастер закончился: открывается страница его сервера, и уже над ней план
+  const { openPlan } = d;
+  const leave = (end: WizardEnd) => { setWizard(null); setEnded(end); navigate(serverHref(end.id)); };
+  useEffect(() => {
+    if (!ended || name !== ended.id) return;
+    setEnded(null);
+    if (ended.plan) openPlan();
+  }, [ended, name, openPlan]);
+
   if (d.error) return <Page title={text.nav.servers}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
   if (!d.topology || !states) return <Page title={text.nav.servers}><Loading /></Page>;
   const shown = name ?? picked;
@@ -73,58 +86,23 @@ export function Servers({ name }: { name?: string }) {
             <span className={c.tileHead}><Status kind={s.state.kind}>{s.state.label}</Status><span className={c.tileText} title={summary(s.name)}>{summary(s.name)}</span></span>
           </Link>
         ))}
-        <Button className={c.tileAdd} leftSection={<Ic name="add" />} onClick={() => setAdding(true)}>{text.servers.add}</Button>
+        <Button className={c.tileAdd} leftSection={<Ic name="add" />} onClick={() => setWizard({})}>{text.servers.add}</Button>
       </nav>
       {error && <LoadError onRetry={() => void load()}>{t.listFailed} {error}</LoadError>}
       {live?.error && !error && <LoadError onRetry={() => void loadLive()}>{t.checksFailed}: {live.error}</LoadError>}
       {gone && <Notice kind="ok" title={t.drop.done(gone)} action={<Button onClick={() => setGone(null)}>{text.plan.close}</Button>}>{t.drop.doneHint}</Notice>}
-      {open ? (
-        <ServerPage key={open.name} row={open} info={rows?.find((r) => r.name === open.name)} map={maps.find((m) => m.id === open.name)} incidents={live?.incidents}
+      {/* пока открыт мастер, новый сервер читает только он: параллельные чтения обрывают друг друга */}
+      {open ? open.name !== wizard?.id && (
+        <ServerPage key={open.name} row={open} info={rows?.find((r) => r.name === open.name)} map={maps.find((m) => m.id === open.name)} incidents={live?.incidents} found={ended?.id === open.name ? ended.found : undefined}
           inKomodo={error || !rows ? null : rows.some((r) => r.name === open.name)} onStale={() => void load()} onGone={(id) => { setGone(id); void load(); }} />
       )
         : !ready ? <Loading />
           : name ? <Page title={error ? t.maybeName(name) : t.unknownName(name)}><Empty>{error ? t.maybeHint : t.unknownHint}</Empty></Page>
             : states.length === 0 && <Page title={t.noServers}><Empty>{t.noServersHint}</Empty></Page>}
-      <Modal opened={adding} onClose={() => setAdding(false)} title={text.servers.add} closeButtonProps={{ 'aria-label': text.ui.dialog.close }} transitionProps={{ duration: 0 }}>
-        <Connect />
-      </Modal>
-    </div>
-  );
-}
-
-/** Команда подключения нового сервера. */
-function Connect() {
-  const x = text.servers;
-  const [name, setName] = useState('');
-  const [added, setAdded] = useState<{ command: string; expiresAt: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const add = async () => {
-    setError(null);
-    setBusy(true);
-    try {
-      setAdded(await api<{ command: string; expiresAt: number }>('/api/servers', 'POST', { name }));
-      setName('');
-    } catch (e) {
-      setError((e as Error).message);
-    }
-    setBusy(false);
-  };
-  return (
-    <>
-      <Hint>{x.addHint}</Hint>
-      <form onSubmit={(e) => { e.preventDefault(); void add(); }}>
-        <TextInput my="sm" data-autofocus label={x.name} description={x.nameHint} value={name} onChange={(e) => setName(e.target.value)} pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?" title={x.nameHint} autoComplete="off" required />
-        <Row><Button type="submit" variant="filled" leftSection={<Ic name="add" />} loading={busy}>{x.getCommand}</Button></Row>
-      </form>
-      {error && <Notice kind="fail" title={x.addFailed}>{error}</Notice>}
-      {added && (
-        <Notice kind="info" title={x.commandTitle(new Date(added.expiresAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }))}>
-          <strong>{x.commandSecret}</strong> {t.commandAppears}
-          <CopyBlock value={added.command} copyLabel={x.copyCommand} />
-          {x.commandOther} <code>/etc/komodo/*.orbit-old</code>.
-        </Notice>
+      {wizard && (
+        <AddServerWizard id={wizard.id} rows={rows} listError={error} onClose={() => setWizard(null)} onEnd={leave}
+          onConnected={(id) => (d.topology!.servers.find((s) => s.id === id)?.roles.length ? leave({ id }) : setWizard({ id }))} />
       )}
-    </>
+    </div>
   );
 }

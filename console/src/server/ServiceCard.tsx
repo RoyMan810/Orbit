@@ -86,7 +86,7 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
 }
 
 /** Домен сервиса. Куда он указывает, проверяется при появлении карточки и при уходе с поля; это предупреждение, а не запрет. */
-function DomainField({ value, address, onChange }: { value: string; address?: string; onChange: (v: string) => void }) {
+export function DomainField({ value, address, onChange }: { value: string; address?: string; onChange: (v: string) => void }) {
   // итог относится только к тем домену и адресу, для которых получен
   const now = `${value.trim()} ${address ?? ''}`;
   const [seen, setSeen] = useState<{ of: string; note?: { kind: StatusKind; text: string } }>();

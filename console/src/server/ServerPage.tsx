@@ -12,7 +12,7 @@ import { text } from '../text.ts';
 import { LongTask } from '../ui/LongTask.tsx';
 import { Hint, Ic, Row, Status } from '../ui/ui.tsx';
 import { AddService } from './AddService.tsx';
-import { AdoptedCard, AdoptPanel } from './AdoptedCard.tsx';
+import { AdoptedCard, AdoptPanel, type Found } from './AdoptedCard.tsx';
 import { EventsCard } from './EventsCard.tsx';
 import { FirewallCard } from './FirewallCard.tsx';
 import { Panel } from './Panel.tsx';
@@ -23,7 +23,7 @@ import c from './server.module.css';
 
 const t = text.server;
 
-export function ServerPage({ map, incidents, ...removal }: RemoveProps & { map?: MapServer; /** Открытые инциденты всех серверов */ incidents?: Incident[] }) {
+export function ServerPage({ map, incidents, found, ...removal }: RemoveProps & { map?: MapServer; /** Мастер нашёл готовые установки: страница открывается с принятием */ found?: Found; /** Открытые инциденты всех серверов */ incidents?: Incident[] }) {
   const { row, info } = removal;
   const d = useSharedDraft();
   const id = row.name;
@@ -62,7 +62,8 @@ export function ServerPage({ map, incidents, ...removal }: RemoveProps & { map?:
     changeDraft(d, plan(roles));
   };
   const [adding, setAdding] = useState(false);
-  const [adopting, setAdopting] = useState(false);
+  const [first] = useState(found);
+  const [adopting, setAdopting] = useState(!!found);
   const [reads, setReads] = useState(0);
   const remove = useRemoveServer(removal);
 
@@ -105,7 +106,7 @@ export function ServerPage({ map, incidents, ...removal }: RemoveProps & { map?:
       {s && <>{issue('')}{issue('.id')}{issue('.roles')}{issue('.adopted', true)}{issue('.adopted_static', true)}</>}
 
       {remove.status}
-      {adopting && !row.leaving && <AdoptPanel id={id} withServer={withServer} onRead={() => setReads((n) => n + 1)} onClose={() => setAdopting(false)} />}
+      {adopting && !row.leaving && <AdoptPanel id={id} found={first} withServer={withServer} onRead={() => setReads((n) => n + 1)} onClose={() => setAdopting(false)} />}
 
       {row.leaving ? <Panel title={t.leavingTitle}><p>{t.leavingHint}</p></Panel> : (
         // мало сервисов: служебное встаёт под ними, а рядом файрвол и события

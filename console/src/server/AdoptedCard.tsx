@@ -24,11 +24,17 @@ interface Candidate {
   state: 'new' | 'adopted' | 'orbit'; entry: AdoptedEntry | null; refusal: string | null; domains: Record<string, string[]>;
 }
 interface StaticInstall { role: string; root: string; domains: string[]; state: 'new' | 'adopted'; refusal: string | null }
-interface Found {
+export interface Found {
   server: string; error?: string; projects: Candidate[]; static_installs: StaticInstall[];
   published: { container: string; port: number; proto: string }[];
   ingress: { listeners: { port: number; process: string; container: string | null }[]; sites: { file: string; server_names: string[]; proxy: string[]; root: string | null }[] };
   firewall: { state: FirewallState | null; error: string | null };
+}
+/** Читает сервер: что на нём уже стоит. */
+export async function discoverServer(id: string): Promise<Found> {
+  const [found] = (await api<{ servers: Found[] }>('/api/adoption/discover', 'POST', { servers: [id] })).servers;
+  if (found.error !== undefined) throw new Error(found.error);
+  return found;
 }
 interface Check { server: string; role: string; status: 'ok' | 'degraded' | 'fail'; message: string }
 
@@ -74,11 +80,11 @@ function ServerFacts({ f }: { f: Found }) {
 }
 
 /** Принятие на этом сервере: сразу читает его и показывает найденное. Отметка правит черновик; адрес и домены правят на самой странице, план открывает полоса изменений. */
-export function AdoptPanel({ id, withServer, onRead, onClose }: { id: string; withServer: (t: Topology) => Topology; onRead: () => void; onClose: () => void }) {
+export function AdoptPanel({ id, found, withServer, onRead, onClose }: { id: string; /** Только что прочитано мастером: второй раз не читается */ found?: Found; withServer: (t: Topology) => Topology; onRead: () => void; onClose: () => void }) {
   const d = useSharedDraft();
   const [info, setInfo] = useState<Adoption | null>(null);
   const [infoErr, setInfoErr] = useState<string | null>(null);
-  const [f, setFound] = useState<Found | null>(null);
+  const [f, setFound] = useState<Found | null>(found ?? null);
   const [checks, setChecks] = useState<Check[] | null>(null);
   const [task, setTask] = useState<{ title: string; at: number } | null>(null);
   const [err, setErr] = useState<{ title: string; text: string } | null>(null);
@@ -94,13 +100,12 @@ export function AdoptPanel({ id, withServer, onRead, onClose }: { id: string; wi
     setTask(null);
   }, []);
   const discover = useCallback(() => during(t.discovering(id), t.notRead, async () => {
-    const [found] = (await api<{ servers: Found[] }>('/api/adoption/discover', 'POST', { servers: [id] })).servers;
-    if (found.error !== undefined) throw new Error(found.error);
-    setFound(found);
+    setFound(await discoverServer(id));
     read.current();
   }), [during, id]);
   const read = useRef(onRead);
-  useEffect(() => { loadInfo(); void discover(); }, [loadInfo, discover]);
+  const ready = useRef(!!found);
+  useEffect(() => { loadInfo(); if (!ready.current) void discover(); }, [loadInfo, discover]);
 
   const top = d.topology!;
   const draft = top.servers.find((s) => s.id === id);

@@ -1466,3 +1466,175 @@ test('обновления и бэкапы: названия из манифес
   await menu(page, 'Обновления').click();
   await expect(auto).toBeChecked();
 });
+
+const wizard = (page: Page) => page.getByRole('dialog', { name: /^(Добавить сервер|Что поставить на )/ });
+const nothingFound = { projects: [], static_installs: [], published: [], ingress: { listeners: [], sites: [] }, firewall: { state: null, error: null } };
+/** Мастер на своём черновике: применённое без чужих правок. discover: что нашлось на новом сервере. */
+async function openWizard(page: Page, name: string, found: object = nothingFound) {
+  await login(page);
+  const d = (await (await page.request.get('/api/draft')).json()) as { topology: object; applied: { servers: { roles: string[] }[] } | null };
+  const clean = (d.applied ?? d.topology) as { servers: { roles: string[] }[] };
+  // набор мог поставить соседний сценарий: домены у него одни на всех
+  clean.servers = clean.servers.filter((s) => !s.roles.some((r) => r.startsWith('pack-')));
+  expect((await page.request.put('/api/draft', { data: clean })).ok()).toBe(true);
+  await page.route('**/api/adoption/discover', (route) => route.fulfill({ json: { servers: [{ server: name, ...found }] } }));
+  await page.route('**/api/domain/check', (route) => route.fulfill({ json: { state: 'ok', found: ['203.0.113.12'] } }));
+  await page.goto('/servers/main');
+  await button(page, 'Добавить сервер').click();
+  await wizard(page).getByLabel('Имя сервера').fill(name);
+  await button(page, 'Получить команду').click();
+  return { restore: async () => { expect((await page.request.put('/api/draft', { data: clean })).ok()).toBe(true); } };
+}
+const strip = (page: Page) => page.getByRole('navigation', { name: 'Серверы', exact: true });
+const preset = (page: Page, name: string) => wizard(page).getByRole('button', { name: new RegExp(`^${name}`) });
+
+test('мастер: команда, переход сам, набор, домены, файрвол выключен, план и применение', async ({ page }) => {
+  await openWizard(page, 'wiz-full');
+  await expect(wizard(page)).toContainText('--connect-as');
+  await expect(wizard(page).getByText('Жду подключения сервера wiz-full')).toBeVisible();
+  await expect(wizard(page).getByRole('listitem').filter({ hasText: 'Подключить' })).toHaveAttribute('aria-current', 'step');
+  // дальше открывается само, фокус остаётся в окне
+  await expect(page.getByRole('dialog', { name: 'Что поставить на wiz-full' })).toBeVisible({ timeout: 12_000 });
+  await expect(wizard(page).getByLabel('IP-адрес сервера')).toHaveValue('203.0.113.12');
+  await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[role=dialog]'))).toBe(true);
+  await expect(preset(page, 'Нода')).toBeDisabled();
+  await expect(preset(page, 'Нода')).toContainText('Сначала добавьте «Панель (набор)»');
+  await expect(button(page, 'Дальше')).toBeDisabled();
+
+  await preset(page, 'Панель и страница подписки').click();
+  await expect(preset(page, 'Панель и страница подписки')).toHaveAttribute('aria-pressed', 'true');
+  await expect(wizard(page).getByRole('checkbox', { name: /набор/ })).toHaveCount(2);
+  await expect(wizard(page)).toContainText('Добавит «Веб-сервер nginx»');
+  await expect(button(page, 'Дальше')).toBeDisabled();
+  await expect(wizard(page)).toContainText('Осталось заполнить: домен «Панель (набор)»');
+  const domain = (role: string) => wizard(page).getByRole('group', { name: role }).getByLabel('Домен');
+  await domain('Панель (набор)').fill('wiz-panel.example.com');
+  await domain('Страница подписки (набор)').fill('wiz-sub.example.com');
+  await domain('Страница подписки (набор)').blur();
+  await expect(wizard(page).getByText('Указывает на этот сервер').first()).toBeVisible();
+
+  const firewall = wizard(page).getByRole('switch', { name: 'Включить файрвол' });
+  await expect(firewall).not.toBeChecked();
+  await expect(wizard(page).getByRole('radiogroup')).toHaveCount(0);
+  await firewall.click();
+  await expect(wizard(page).getByRole('radiogroup', { name: 'Откуда разрешён SSH' }).getByRole('radio', { name: 'С указанных адресов' })).toBeChecked();
+  await expect(wizard(page)).toContainText('198.51.100.7');
+  await firewall.click();
+  await expect(wizard(page).getByRole('radiogroup')).toHaveCount(0);
+
+  await button(page, 'Дальше').click();
+  await expect(wizard(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/plan$/);
+  const plan = planWindow(page);
+  await expect(plan).toContainText('wiz-full');
+  await plan.getByRole('button', { name: 'Применить', exact: true }).click();
+  const done = plan.getByText('Применено успешно');
+  await expect(confirm(page).or(done)).toBeVisible();
+  if (await confirm(page).isVisible()) await confirm(page).click();
+  await expect(done).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/\/servers\/wiz-full$/);
+  await expect(card(page, 'Панель (набор)').getByLabel('Домен')).toHaveValue('wiz-panel.example.com');
+  await expect(card(page, 'Файрвол').getByRole('checkbox', { name: 'Под управлением Orbit' })).not.toBeChecked();
+});
+
+test('мастер закрыли на первом шаге: сервер в списке «не настроен», выбор сервисов на его странице', async ({ page }) => {
+  await openWizard(page, 'wiz-closed');
+  await expect(wizard(page).getByText('Жду подключения')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(wizard(page)).toHaveCount(0);
+  await expect(button(page, 'Добавить сервер')).toBeFocused();
+  const tile = strip(page).getByRole('link', { name: /^wiz-closed/ });
+  await expect(tile).toContainText('не настроен', { timeout: 12_000 });
+  await tile.click();
+  await expect(page.getByRole('heading', { name: 'Что поставить на этот сервер' })).toBeVisible();
+  await expect(bar(page).filter({ hasText: 'wiz-closed' })).toHaveCount(0);
+});
+
+test('мастер закрыли на втором шаге: вопрос только о введённом, черновик не изменён', async ({ page }) => {
+  await openWizard(page, 'wiz-later');
+  await expect(preset(page, 'Панель и страница подписки')).toBeEnabled({ timeout: 12_000 });
+  await preset(page, 'Панель и страница подписки').click();
+  await wizard(page).getByLabel('Домен').first().fill('typed.example.com');
+  await button(page, 'Настроить позже').click();
+  await button(page, 'Остаться').click();
+  await expect(wizard(page).getByLabel('Домен').first()).toHaveValue('typed.example.com');
+  await button(page, 'Настроить позже').click();
+  await button(page, 'Уйти без сохранения').click();
+  await expect(page).toHaveURL(/\/servers\/wiz-later$/);
+  await expect(page.getByRole('heading', { name: 'Что поставить на этот сервер' })).toBeVisible();
+  await expect(bar(page).filter({ hasText: 'wiz-later' })).toHaveCount(0);
+});
+
+test('мастер: чужая неприменённая правка остаётся в черновике и в плане', async ({ page }) => {
+  const draft = await openWizard(page, 'wiz-other');
+  await page.keyboard.press('Escape');
+  await card(page, 'test-panel').getByLabel('Домен').fill('foreign.example.com');
+  await expect(bar(page)).toBeVisible();
+  await button(page, 'Добавить сервер').click();
+  await wizard(page).getByLabel('Имя сервера').fill('wiz-other-2');
+  await button(page, 'Получить команду').click();
+  await expect(preset(page, 'Выбрать самому')).toBeVisible({ timeout: 12_000 });
+  await preset(page, 'Выбрать самому').click();
+  await wizard(page).getByRole('checkbox', { name: 'test-node' }).check();
+  await button(page, 'Дальше').click();
+  await expect(planWindow(page)).toContainText('wiz-other-2');
+  await expect(planWindow(page).getByText('foreign.example.com').first()).toBeAttached();
+  await draft.restore();
+});
+
+test('мастер: истёкшая команда предлагает новую, подключённое имя занято', async ({ page }) => {
+  let expired = true;
+  await page.route('**/api/servers', (route) => (route.request().method() === 'POST'
+    ? route.fulfill({ json: { command: expired ? 'old-command' : 'new-command', expiresAt: Date.now() + (expired ? -1000 : 1_800_000) } }) : route.continue()));
+  await openWizard(page, 'main');
+  await expect(wizard(page).getByRole('alert')).toContainText('Сервер main уже подключён');
+  await wizard(page).getByLabel('Имя сервера').fill('wiz-expired');
+  await button(page, 'Получить команду').click();
+  await expect(wizard(page).getByRole('alert')).toContainText('Срок команды вышел');
+  await expect(wizard(page)).not.toContainText('old-command');
+  expired = false;
+  await button(page, 'Получить новую').click();
+  await expect(wizard(page)).toContainText('new-command');
+  await expect(wizard(page).getByText('Срок команды вышел')).toHaveCount(0);
+});
+
+test('мастер: частный адрес только подсказка; без источника SSH файрвол дальше не пускает', async ({ page }) => {
+  await page.route('**/api/servers/wiz-nat/address', (route) => route.fulfill({ json: { address: '10.0.0.5', public: false } }));
+  const draft = await openWizard(page, 'wiz-nat');
+  const address = wizard(page).getByLabel('IP-адрес сервера');
+  await expect(address).toHaveValue('', { timeout: 12_000 });
+  await expect(wizard(page)).toContainText('На сервере только частный адрес 10.0.0.5. Введите публичный.');
+  await address.fill('203.0.113.77');
+  await preset(page, 'Выбрать самому').click();
+  await wizard(page).getByRole('checkbox', { name: 'test-node' }).check();
+  await expect(button(page, 'Дальше')).toBeEnabled();
+  await wizard(page).getByRole('switch', { name: 'Включить файрвол' }).click();
+  await wizard(page).getByRole('radio', { name: 'С любого адреса' }).check();
+  await expect(wizard(page)).toContainText('SSH открыт для всех');
+  await wizard(page).getByRole('radio', { name: 'С указанных адресов' }).check();
+  await expect(wizard(page)).toContainText('Не указано, откуда разрешён SSH');
+  await expect(button(page, 'Дальше')).toBeDisabled();
+  await wizard(page).getByLabel(/^Адреса/).fill('198.51.100.20');
+  await button(page, 'Дальше').click();
+  await expect(planWindow(page)).toContainText('wiz-nat');
+  await page.keyboard.press('Escape');
+  await expect(page.getByLabel('IP-адрес сервера')).toHaveValue('203.0.113.77');
+  await expect(card(page, 'Файрвол').getByLabel(/^Адреса/)).toHaveValue('198.51.100.20');
+  await draft.restore();
+});
+
+test('мастер: найденная установка предложена первой и открывает принятие без второго чтения', async ({ page }) => {
+  const entry = { project: 'legacy', run_directory: '/opt/legacy', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-node': { service: 'node', containers: ['legacy-node'] } } };
+  await openWizard(page, 'wiz-found', { ...nothingFound, projects: [{ project: 'legacy', run_directory: '/opt/legacy', status: 'recognized', reasons: [], containers: ['legacy-node'], roles: [{ role: 'test-node', version: '1.0', differences: [] }], state: 'new', entry, refusal: null, domains: {} }] });
+  let reads = 0;
+  page.on('request', (r) => { if (r.url().endsWith('/api/adoption/discover')) reads++; });
+  const offer = wizard(page).getByRole('status').filter({ hasText: 'На сервере уже есть установки' });
+  await expect(offer).toContainText('legacy', { timeout: 12_000 });
+  const before = reads;
+  await offer.getByRole('button', { name: 'Перейти к принятию' }).click();
+  await expect(wizard(page)).toHaveCount(0);
+  await expect(page).toHaveURL(/\/servers\/wiz-found$/);
+  await expect(page.getByRole('checkbox', { name: 'Принять legacy' })).toBeVisible();
+  expect(reads).toBe(before);
+});
