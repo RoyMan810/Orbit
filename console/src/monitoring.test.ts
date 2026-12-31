@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+import type { Incident, Limits, Topology } from './lib.ts';
+import { dayStrip, dropLimits, limitsView, objectOptions, setLimit } from './monitoring.ts';
+
+const DEFAULTS: Limits = { cpu: { warning: 90, critical: 99 }, mem: { warning: 75, critical: 95 }, disk: { warning: 75, critical: 95 } };
+const other: Limits = { ...DEFAULTS, mem: { warning: 60, critical: 80 } };
+const topo = (more: object = {}) => ({ version: 1, servers: [{ id: 'a', roles: [] }, { id: 'b', roles: [] }], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] }, ...more }) as Topology;
+const live = (a: Limits | null, b: Limits | null) => [{ name: 'чужой', limits: other }, { name: 'a', limits: a }, { name: 'b', limits: b }];
+
+describe('пороги нагрузки', () => {
+  it('не заданы в Orbit: показаны действующие', () => {
+    expect(limitsView(topo(), live(DEFAULTS, DEFAULTS))).toEqual({ limits: DEFAULTS, own: false, from: 'a', differ: false, unknown: [] });
+  });
+  it('у серверов разные: сказано, чьи показаны', () => {
+    expect(limitsView(topo(), live(DEFAULTS, other))).toMatchObject({ limits: DEFAULTS, from: 'a', differ: true });
+  });
+  it('пороги части серверов неизвестны: названы; неизвестны все: показать нечего', () => {
+    expect(limitsView(topo(), live(null, other))).toEqual({ limits: other, own: false, from: 'b', differ: false, unknown: ['a'] });
+    expect(limitsView(topo(), [])).toMatchObject({ limits: null, unknown: ['a', 'b'] });
+    expect(limitsView(topo(), null)).toMatchObject({ limits: null, unknown: [] });
+  });
+  it('заданы в Orbit: действующие не важны', () => {
+    expect(limitsView(topo({ monitoring: { resources: other } }), live(DEFAULTS, null))).toEqual({ limits: other, own: true, differ: false, unknown: [] });
+  });
+  it('правка одного записывает все шесть и не трогает остальной мониторинг', () => {
+    const next = setLimit(topo({ monitoring: { interval_seconds: 60 } }), DEFAULTS, 'mem', 'warning', 70);
+    expect(next.monitoring).toEqual({ interval_seconds: 60, resources: { ...DEFAULTS, mem: { warning: 70, critical: 95 } } });
+  });
+  it('очищенное поле остаётся пустым, а не нулём: проверка попросит его заполнить', () => {
+    expect(JSON.parse(JSON.stringify(setLimit(topo(), DEFAULTS, 'cpu', 'critical', undefined).monitoring!.resources!.cpu))).toEqual({ warning: 90 });
+  });
+  it('перестать задавать: остальное на месте, пустой раздел исчезает', () => {
+    expect(dropLimits(topo({ monitoring: { resources: other, interval_seconds: 60 } })).monitoring).toEqual({ interval_seconds: 60 });
+    expect(dropLimits(topo({ monitoring: { resources: other } }))).not.toHaveProperty('monitoring');
+  });
+});
+
+describe('полоса за 14 дней', () => {
+  const now = new Date(2026, 11, 31, 12).getTime();
+  /** Местное время, сколько-то дней назад. */
+  const at = (daysAgo: number, hour = 6) => new Date(2026, 11, 31 - daysAgo, hour).toISOString();
+  const inc = (object: string, from: string, to: string | null) => ({ object, started_at: from, closed_at: to, state: to ? 'closed' : 'open' }) as Incident;
+  const seen = (object: string, from: string, to = at(0, 12)) => ({ object, since: from, until: to });
+  const strip = (id: string, incidents: Incident[], spans: ReturnType<typeof seen>[], since = 0) => dayStrip(id, incidents, spans, now, since).map((d) => d.state);
+
+  it('без данных не зелёный: до начала наблюдения и в перерыве', () => {
+    const days = strip('server:a', [], [seen('server:a', at(9), at(8)), seen('server:a', at(2))]);
+    expect(days).toHaveLength(14);
+    expect(days).toEqual(['none', 'none', 'none', 'none', 'ok', 'ok', 'none', 'none', 'none', 'none', 'none', 'ok', 'ok', 'ok']);
+    expect(strip('server:a', [], []).every((x) => x === 'none')).toBe(true);
+  });
+  it('сбой закрашивает все свои дни, нагрузка это внимание, отказ важнее', () => {
+    const all = [seen('server:a', at(20))];
+    expect(strip('server:a', [inc('service:a:m.panel', at(3), at(2))], all).slice(-5)).toEqual(['ok', 'fail', 'fail', 'ok', 'ok']);
+    expect(strip('server:a', [inc('resource:a:mem', at(1), null)], all).slice(-3)).toEqual(['ok', 'warn', 'warn']);
+    expect(strip('server:a', [inc('resource:a:mem', at(1), null), inc('server:a', at(0), null)], all).slice(-2)).toEqual(['warn', 'fail']);
+  });
+  it('чужие сбои не считаются, каскад с именем сервера не путается с ним', () => {
+    const all = [seen('server:a', at(20)), seen('link:a', at(20))];
+    expect(strip('server:a', [inc('server:ab', at(0), null), inc('link:a', at(0), null)], all).at(-1)).toBe('ok');
+    expect(strip('link:a', [inc('link:a', at(0), null), inc('server:a', at(1), null)], all).slice(-2)).toEqual(['ok', 'fail']);
+  });
+  it('список сбоев получен не весь: более ранние дни не зелёные', () => {
+    expect(strip('server:a', [], [seen('server:a', at(20))], Date.parse(at(1))).slice(-3)).toEqual(['none', 'none', 'ok']);
+  });
+});
+
+it('объекты обслуживания: понятные названия, прежние идентификаторы', () => {
+  const title = (role: string) => (role === 'panel' ? 'Панель' : role);
+  expect(objectOptions(['server:a', 'service:a:m.panel', 'link:a-b'], title)).toEqual([
+    { value: 'server:a', label: 'Сервер a' }, { value: 'service:a:m.panel', label: 'Панель на a' }, { value: 'link:a-b', label: 'Каскад a-b' },
+  ]);
+});

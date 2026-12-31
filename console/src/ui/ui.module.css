@@ -29,6 +29,7 @@
 .loading { display: flex; align-items: center; gap: 10px; color: var(--ink-2); padding: 12px 0; }
 .empty { display: flex; align-items: center; gap: 16px; padding: 16px; border-radius: 6px; background: var(--panel); color: var(--ink); }
 .empty p { max-width: 70ch; }
+.empty > a, .empty > button { flex: none; }
 .copy { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0; }
 .copy pre { flex: 1 0 100%; margin: 0; padding: 10px 12px; background: var(--panel); border-radius: 4px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 20px; }
 .facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 24px; margin: 8px 0 12px; }

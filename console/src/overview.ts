@@ -137,8 +137,8 @@ export function incidentText(i: Pick<Incident, 'object' | 'title' | 'message'>):
 }
 
 export function openState(i: Pick<Incident, 'object' | 'level'>): { kind: StatusKind; label: string } {
-  if (!isLoad(i.object)) return { kind: 'fail', label: text.incidents.stillOpen };
-  return { kind: 'warn', label: i.level === 'critical' ? text.incidents.urgent : text.incidents.attention };
+  if (!isLoad(i.object)) return { kind: 'fail', label: text.monitoring.stillOpen };
+  return { kind: 'warn', label: i.level === 'critical' ? text.monitoring.urgent : text.monitoring.attention };
 }
 
 /** Пометка пункта меню: считает всё открытое, красная только при отказе. */

@@ -61,7 +61,7 @@ export function navigate(href: string, plan: Pick<Entry, 'removeServer' | 'resto
   };
   if (href === PLAN ? location.pathname !== PLAN : new URL(href, location.href).pathname === from) {
     open();
-    // экран тот же и сам к разделу не прокрутит: /settings#monitoring поверх /settings
+    // экран тот же и сам к разделу не прокрутит: /monitoring#checks поверх /monitoring
     if (href !== PLAN) document.getElementById(location.hash.slice(1))?.scrollIntoView();
     return;
   }

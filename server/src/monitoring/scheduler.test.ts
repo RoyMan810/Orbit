@@ -11,7 +11,7 @@ import { loadModules } from '../modules/registry.ts';
 import { emptyTopology } from '../topology/types.ts';
 import { twoServers } from '../../test/topology-fixtures.ts';
 import { monitorOnce, nextDelay, startMonitoring, type MonitorClient } from './scheduler.ts';
-import { linksState } from './state.ts';
+import { linksState, observedSpans } from './state.ts';
 import { clearStatusCache, parseStatuses, probeMessage, setPointStatuses, statusesScript } from './statuses.ts';
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -53,6 +53,34 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe('когда Orbit наблюдал за объектом', () => {
+  const run = (minute: number) => monitorOnce(opts({ now: () => new Date(Date.parse(T) + minute * 60_000) }));
+  const at = (minute: number) => new Date(Date.parse(T) + minute * 60_000).toISOString();
+  const spans = (object: string) => observedSpans(db).filter((s) => s.object === object).map(({ since, until }) => [since, until]);
+  beforeEach(() => { setApplied({ servers: [{ id: 'p1', roles: [], address: '203.0.113.1' }], monitoring: {} }); });
+
+  it('подряд идущие опросы это один отрезок, после перерыва начинается новый', async () => {
+    for (const m of [0, 1, 2, 30]) await run(m);
+    expect(spans('server:p1')).toEqual([[at(0), at(2)], [at(30), at(30)]]);
+  });
+  it('Komodo не ответил: наблюдения за сервером нет', async () => {
+    listAlerts.mockRejectedValue(new Error('нет связи'));
+    await run(0);
+    expect(spans('server:p1')).toEqual([]);
+  });
+  it('о сервисе ничего не известно: день его сервера не считается проверенным', async () => {
+    db.prepare("INSERT INTO checks (id, source, object, title, updated_at) VALUES ('x', 'gatus', 'service:p1:x.y', 't', ?)").run(at(0));
+    await run(0);
+    expect(spans('server:p1')).toEqual([]);
+    expect(spans('service:p1:x.y')).toEqual([]);
+  });
+  it('отрезки старше 15 дней удаляются', async () => {
+    await run(0);
+    await run(16 * 1440);
+    expect(spans('server:p1')).toEqual([[at(16 * 1440), at(16 * 1440)]]);
+  });
 });
 
 describe('разбор statuses', () => {

@@ -34,7 +34,7 @@ export function withoutServer(t: Topology, registry: ModuleRegistry, id: string)
   const orphans = (of: (list: typeof was) => string[]) => { const used = new Set(of(now)); return [...new Set(of(was))].filter((k) => !used.has(k)); };
   const [domains, modules] = [orphans(domainsOf), orphans(modulesOf)];
   for (const k of domains) delete next.domains[k];
-  // параметры ingress и мониторинга живут в «Настройках» и остаются
+  // параметры ingress и мониторинга живут на своих экранах и остаются
   const inSettings = (m: string) => ['ingress', 'monitoring'].some((r) => Object.hasOwn(registry.get(m)?.roles ?? {}, r));
   for (const m of modules) if (!(inSettings(m) && next.modules[m]?.config)) delete next.modules[m];
   return { next, domains, modules };

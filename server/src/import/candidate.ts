@@ -368,7 +368,7 @@ export async function buildImportCandidate(input: { file: Topology; draft: Topol
   const choose = mergeController(t, draft, registry, choices, warnings);
   const { deferred, adopted, partial } = await defer(t, draft, applied, registry, choices, options, warnings);
   holdFirewall(t, draft, partial, warnings);
-  if (!draft.notifications?.deadman_url) warnings.push('Адрес внешнего контроля Orbit не переносится: если он был, задайте его в «Настройках».');
+  if (!draft.notifications?.deadman_url) warnings.push('Адрес внешнего контроля Orbit не переносится: если он был, задайте его в «Мониторинге».');
   const versions = { modules: {}, adopted: {} };
   const { topology, errors, secrets, warnings: rollback } = buildCandidate({ target: t, draft, applied, versions, current: versions, registry, variables: input.variables, askNested: true });
   if (choose.cert_mode) errors.push({ rule: 'schema', severity: 'error', path: 'choose.cert_mode', message: 'Способ выпуска сертификатов в файле и на этом контроллере разный.', hint: 'Выберите, какой оставить.' });

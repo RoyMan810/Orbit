@@ -522,6 +522,9 @@ describe('окна обслуживания: объекты', () => {
     registerIncidents(a, db, registry, () => new Date(T0));
     await a.ready();
     db.prepare("INSERT INTO drafts (id, body, author, updated_at) VALUES ('applied', ?, 'a', 'x')").run(JSON.stringify({ servers: [{ id: 'main', roles: ['controller'] }, { id: 'node2', roles: ['node'] }], links: [], modules: { remnawave: {} } }));
+    // список выбора это ровно то, что примет создание окна
+    const objects = (await a.inject('/api/maintenance/objects')).json() as string[];
+    expect(objects).toEqual(expect.arrayContaining(['server:main', 'server:node2', 'service:node2:remnawave.node']));
     const post = (scope: string[]) => a.inject({ method: 'POST', url: '/api/maintenance/windows', payload: { starts_at: new Date(T0).toISOString(), duration_minutes: 30, scope } });
     const ok = await post(['server:node2', 'service:node2:remnawave.node']);
     expect(ok.json()).toHaveProperty('id');

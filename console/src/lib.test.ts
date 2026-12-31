@@ -152,20 +152,20 @@ describe('incidentDuration', () => {
 });
 
 describe('normalizeWindow', () => {
-  const f = { title: ' ночь ', starts_at: '2026-03-01T02:00', duration: '90', repeat: 'daily', scope: 'server:a, server:b\nlink:x' };
+  const f = { title: ' ночь ', starts_at: '2026-03-01T02:00', duration: '90', repeat: 'daily', scope: ['server:a', 'service:a:m.panel'] };
   it('собирает тело запроса', () => {
     const b = normalizeWindow(f)!;
     expect(b.title).toBe('ночь');
     expect(b.duration_minutes).toBe(90);
-    expect(b.scope).toEqual(['server:a', 'server:b', 'link:x']);
+    expect(b.scope).toEqual(['server:a', 'service:a:m.panel']);
     expect(b.starts_at).toBe(new Date('2026-03-01T02:00').toISOString());
   });
-  it('пустые объекты = всё', () => expect(normalizeWindow({ ...f, scope: '' })!.scope).toEqual([]));
+  it('пустые объекты = всё', () => expect(normalizeWindow({ ...f, scope: [] })!.scope).toEqual([]));
+  it('начало не задано: сейчас', () => expect(normalizeWindow({ ...f, starts_at: '' }, Date.parse('2026-03-01T00:00:00Z'))!.starts_at).toBe('2026-03-01T00:00:00.000Z'));
   it('отвергает границы и мусор', () => {
     expect(normalizeWindow({ ...f, duration: '0' })).toBeNull();
     expect(normalizeWindow({ ...f, duration: '10081' })).toBeNull();
     expect(normalizeWindow({ ...f, duration: '1.5' })).toBeNull();
-    expect(normalizeWindow({ ...f, starts_at: '' })).toBeNull();
     expect(normalizeWindow({ ...f, repeat: 'monthly' })).toBeNull();
   });
 });
@@ -658,7 +658,7 @@ describe('fieldHref: поле ошибки плана ведёт на экран
     const own: ModuleInfo[] = [...mods, { id: 'b', title: 'b', version: '1', config_schema: null, roles: [role('backup', { placement: 'has-backup' })] },
       { id: 'w', title: 'w', version: '1', config_schema: null, roles: [role('monitoring')] }];
     expect(['modules.ingress-nginx.config.x', 'modules.ingress-nginx', 'modules.w.config.port', 'modules.b', 'modules.m.auto_update', 'modules.ingress-nginx.allow_latest', 'firewall.admin_allow_from[0]'].map((p) => fieldHref(p, t, own)))
-      .toEqual(['/settings#certificates', '/settings#certificates', '/settings#ports', '/backups', '/updates', '/updates', '/settings#access']);
+      .toEqual(['/settings#certificates', '/settings#certificates', '/monitoring#ports', '/backups', '/updates', '/updates', '/settings#access']);
   });
   it('имя каскада, имя сервера, поле без формы и неизвестное поле раздела: экран раздела', () => {
     expect(['links[0].id', 'links[1].kind', 'backups.foo', 'servers[1].id'].map(at)).toEqual(['/cascades', '/cascades', '/backups', '/servers/n%201']);
@@ -669,7 +669,7 @@ describe('fieldHref: поле ошибки плана ведёт на экран
   });
   it('файрвол на странице сервера, у остальных разделов свои экраны', () => {
     expect(['firewall.per_server.main.ssh.allow_from[0]', 'links[0].from', 'backups.schedule', 'maintenance'].map(at)).toEqual(['/servers/main#firewall', '/cascades', '/backups', '/updates']);
-    expect(['monitoring.points[0]', 'notifications.deadman_url'].map(at)).toEqual(['/settings#monitoring', '/settings#deadman']);
+    expect(['monitoring.points[0]', 'monitoring.resources.mem.critical', 'notifications.deadman_url', 'monitoring'].map(at)).toEqual(['/monitoring#checks', '/monitoring#limits', '/monitoring#deadman', '/monitoring#checks']);
   });
 });
 

@@ -13,10 +13,10 @@ import c from './Shell.module.css';
 const t = text.shell;
 type Screen = keyof typeof text.nav;
 const ITEMS: [href: string, name: Screen][] = [
-  ['/', 'overview'], ['/servers', 'servers'], ['/cascades', 'cascades'], ['/incidents', 'incidents'], ['/journal', 'journal'], ['/updates', 'updates'], ['/backups', 'backups'], ['/settings', 'settings'],
+  ['/', 'overview'], ['/servers', 'servers'], ['/cascades', 'cascades'], ['/monitoring', 'monitoring'], ['/journal', 'journal'], ['/updates', 'updates'], ['/backups', 'backups'], ['/settings', 'settings'],
 ];
 /** Экраны без своего пункта подсвечивают тот, откуда на них попадают. */
-const PARENT: [string, string][] = [['/incidents/', '/incidents'], ['/rollback/', '/journal'], ['/servers/', '/servers'], ['/import', '/settings']];
+const PARENT: [string, string][] = [['/incidents/', '/monitoring'], ['/rollback/', '/journal'], ['/servers/', '/servers'], ['/import', '/settings']];
 const sectionOf = (path: string) => PARENT.find(([p]) => path.startsWith(p))?.[1] ?? path;
 
 /** Открытые инциденты для меню. Не загрузилось: отметки нет, сам раздел покажет ошибку. */
@@ -57,7 +57,7 @@ export function Shell({ path, planOpen, user, onLogout, children }: { path: stri
     if (shown.current === path) return;
     shown.current = path;
     main.current?.focus({ preventScroll: true });
-    // ссылка из окна плана ведёт к разделу экрана: /settings#monitoring
+    // ссылка из окна плана ведёт к разделу экрана: /monitoring#checks
     const part = document.getElementById(location.hash.slice(1));
     if (part) part.scrollIntoView(); else scrollTo(0, 0);
   }, [path, here]);
@@ -69,7 +69,7 @@ export function Shell({ path, planOpen, user, onLogout, children }: { path: stri
           {ITEMS.map(([href, name]) => (
             <Link key={href} href={href} current={here === href} className={c.item}>
               <Ic name={name} /><span>{text.nav[name]}</span>
-              {name === 'incidents' && marked && <span className={c.mark} data-load={!mark.fails || undefined} title={marked} aria-label={marked}>{!mark.fails && <Ic name="warn" />}{mark.fails + mark.loads}</span>}
+              {name === 'monitoring' && marked && <span className={c.mark} data-load={!mark.fails || undefined} title={marked} aria-label={marked}>{!mark.fails && <Ic name="warn" />}{mark.fails + mark.loads}</span>}
             </Link>
           ))}
         </nav>

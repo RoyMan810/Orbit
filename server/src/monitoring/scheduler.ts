@@ -7,14 +7,14 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { ctxFromDb } from '../incidents/routes.ts';
-import { forgetOk, pruneOrbit, reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
+import { forgetOk, monitoringState, pruneOrbit, reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
 import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { appliedTopology, type Topology } from '../topology/types.ts';
 import { isMasked, readRoleSecrets } from './role-secrets.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { PROBE_SKIPPED } from './state.ts';
+import { noteObserved, PROBE_SKIPPED } from './state.ts';
 import { fetchStatuses, setPointStatuses } from './statuses.ts';
 import { msg } from '../util.ts';
 
@@ -167,7 +167,13 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
     // чистка по полноте ответа хуков (secrets, status fail, исключение), а не по ok сигналов: сигнал в отказе остаётся в keep
     if (hooks.complete) pruneOrbit(o.db, ctxFromDb(o.db, o.registry, now()), new Set(hooks.signals.map((s) => s.id)));
     // (г)
-    tick(o.db, ctxFromDb(o.db, o.registry, now()));
+    const ctx = ctxFromDb(o.db, o.registry, now());
+    tick(o.db, ctx);
+    const checks = monitoringState(o.db, ctx).checks;
+    const unknown = checks.filter((c) => c.state === 'unknown').map((c) => c.object);
+    // о недоступном сервере сообщает Komodo; если о сервисе сервера данных нет, то и о дне сервера сказать нечего
+    const servers = alerts ? applied.servers.map((s) => s.id).filter((id) => !unknown.some((x) => x === `server:${id}` || x.startsWith(`service:${id}:`))) : [];
+    noteObserved(o.db, ctx, [...servers.map((id) => `server:${id}`), ...checks.map((c) => c.object).filter((x) => x.startsWith('link:') && !unknown.includes(x))]);
   } catch (e) {
     o.log.error({ err: msg(e) }, 'мониторинг: сбой цикла');
   }

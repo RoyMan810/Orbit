@@ -1,7 +1,7 @@
 // Чистая логика страницы сервера: список серверов, состояния, подсказки об адресе и домене.
 import type { AddressReply } from '../api.ts';
 import { draftDiffers, fmtDuration, fwPerServer, incidentDuration, sshChoice, type BackupCopy, type Incident, type Issue, type ModuleInfo, type ModuleRole, type RoleTitle, type Topology } from '../lib.ts';
-import { incidentText, isLoad, objectName, openState, type KServer, type MapServer } from '../overview.ts';
+import { incidentText, isLoad, loadsOf, objectName, openState, type KServer, type MapServer } from '../overview.ts';
 import { primaryFields, removedServer } from '../services.ts';
 import { text } from '../text.ts';
 import type { StatusKind } from '../ui/ui.tsx';
@@ -42,8 +42,8 @@ export function serverAt(path: string): string | undefined {
   }
 }
 
-/** Состояние сервера в списке. map: он же на Обзоре; нет его там: сервер ещё не применён. */
-export function serverState(row: ListedServer, map: MapServer | undefined): State {
+/** Состояние сервера в списке. map: он же на Обзоре; нет его там: сервер ещё не применён. incidents: по ним видна высокая нагрузка. */
+export function serverState(row: ListedServer, map: MapServer | undefined, incidents: Incident[] = []): State {
   const link = text.overview.server[row.link];
   if (row.link === 'offline') return { kind: 'fail', label: link };
   if (row.leaving) return { kind: 'draft', label: t.leaving };
@@ -52,6 +52,7 @@ export function serverState(row: ListedServer, map: MapServer | undefined): Stat
   if (!map) return { kind: 'draft', label: t.notApplied };
   const kinds = map.services.map((s) => s.status);
   if (map.status === 'fail' || kinds.includes('fail')) return { kind: 'fail', label: text.overview.service.fail };
+  if (loadsOf(incidents).some((i) => i.object.split(':')[1] === row.name)) return { kind: 'warn', label: text.monitoring.attention };
   if (kinds.includes('warn')) return { kind: 'warn', label: t.attention };
   if (kinds.includes('unknown') || kinds.includes('skipped')) return { kind: 'unknown', label: text.overview.service.unknown };
   return { kind: 'ok', label: kinds.includes('ok') ? t.fine : link };
@@ -141,7 +142,7 @@ export function serverEvents(id: string | undefined, s: EventSources, title: Rol
   return [
     ...s.incidents.filter((i) => id === undefined || i.object.split(':')[1] === id).map((i): ServerEvent => ({
       key: `i${i.id}`, at: i.started_at, href: `/incidents/${i.id}`,
-      status: i.state === 'open' ? openState(i) : i.state === 'absorbed' ? { kind: 'skipped', label: text.incidents.isAbsorbed } : { kind: 'disabled', label: text.incidents.isClosed },
+      status: i.state === 'open' ? openState(i) : i.state === 'absorbed' ? { kind: 'skipped', label: text.monitoring.isAbsorbed } : { kind: 'disabled', label: text.monitoring.isClosed },
       text: `${isLoad(i.object) ? incidentText(i) : `${objectName(i.object, title)}: ${i.title}`}${i.closed_at ? `, ${e.lasted(fmtDuration(incidentDuration(i, 0)))}` : ''}`,
     })),
     ...s.backups.map((b): ServerEvent => ({ key: `b${b.id}`, at: b.created_at, status: { kind: ({ ok: 'ok', failed: 'fail', stale: 'stale', never: 'unknown' } as const)[b.verify], label: e.verify[b.verify] }, text: id === undefined && b.server ? e.copyOf(b.server) : e.copy })),

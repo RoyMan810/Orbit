@@ -68,7 +68,7 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
       <div className={c.cardHead}>
         <Title order={2} size="h3">{title}</Title>
         <Status kind={state.kind}>{state.label}</Status>
-        {role === 'monitoring' && <Link href="/settings#monitoring">{t.monitoringParams}</Link>}
+        {role === 'monitoring' && <Link href="/monitoring">{t.monitoringParams}</Link>}
         {role !== 'controller' && <Button className={c.drop} variant="subtle" color="fail" leftSection={<Ic name="remove" />} aria-label={t.remove.named(title)} onClick={() => void remove()}>{t.remove.open}</Button>}
       </div>
       {adopted && <Hint>{text.adopt.adoptedAs(adopted)}</Hint>}

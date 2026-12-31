@@ -7,7 +7,7 @@ import { getSetting, setSetting } from '../setup/index.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { effectiveRoles, placedRoles } from '../render/context.ts';
 import { adoptedStackName, appliedTopology, isAdopted, type Topology } from '../topology/types.ts';
-import { linksState } from '../monitoring/state.ts';
+import { linksState, observedSpans } from '../monitoring/state.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
 const HOOK_BODY_LIMIT = 64 * 1024;
@@ -164,8 +164,10 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
 
   app.get('/api/monitoring/state', async () => {
     const ctx = ctxFromDb(db, registry, now());
-    return { ...monitoringState(db, ctx), links: linksState(db, ctx) };
+    return { ...monitoringState(db, ctx), links: linksState(db, ctx), observed: observedSpans(db) };
   });
+
+  app.get('/api/maintenance/objects', async () => [...scopeObjects(db, registry)]);
 
   app.get('/api/maintenance/windows', async () =>
     (db.prepare('SELECT * FROM maintenance_windows ORDER BY id').all() as { scope: string }[]).map((w) => ({ ...w, scope: JSON.parse(w.scope) as string[] })));

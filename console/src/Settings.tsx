@@ -1,14 +1,15 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Button, Checkbox, Input, NumberInput, PasswordInput, TextInput } from '@mantine/core';
+import { Button, Checkbox, NumberInput, PasswordInput, TextInput } from '@mantine/core';
 import { api, ApiError, saveFile } from './api.ts';
 import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { ExportSettings } from './Export.tsx';
-import { CERTIFICATES, moduleHome, MONITORING_PARAMS } from './fieldHome.ts';
+import { CERTIFICATES, moduleHome } from './fieldHome.ts';
 import { FieldIssues } from './Issues.tsx';
-import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, when, type ModuleInfo, type Topology, sourceRef } from './lib.ts';
+import { numOrUndef, telegramFormError, when, type ModuleInfo, type Topology, sourceRef } from './lib.ts';
 import { LinkButton, setKeyShown, useDirty } from './nav.tsx';
 import { SchemaForm } from './SchemaForm.tsx';
 import { Secrets } from './Secrets.tsx';
+import { primaryFields } from './services.ts';
 import { text } from './text.ts';
 import { ask } from './ui/dialog.tsx';
 import { Lines } from './ui/Lines.tsx';
@@ -158,21 +159,10 @@ function Telegram() {
   );
 }
 
-/** Адрес «мёртвого человека» в черновике. */
-function DeadmanField({ topology, onChange }: { topology: Topology; onChange: (t: Topology) => void }) {
-  return (
-    <Row end>
-      <TextInput className={c.wide} label={t.deadman} value={topology.notifications?.deadman_url ?? ''} onChange={(e) => onChange(setDeadman(topology, e.target.value))} />
-      <Button onClick={() => onChange(setDeadman(topology, ''))}>{t.deadmanClear}</Button>
-    </Row>
-  );
-}
-
 /** Часть экрана, на которую ведёт ссылка оглавления. */
 const Part = ({ id, children }: { id?: string; children: ReactNode }) => <div id={id} tabIndex={-1} className={c.part}>{children}</div>;
 
-/** ports: блок «Порты и проба» есть на экране. */
-function Contents({ ports }: { ports: boolean }) {
+function Contents() {
   // undefined: ещё загружается; '': получить не удалось
   const [version, setVersion] = useState<string>();
   useEffect(() => void api<{ version: string }>('/api/health').then((r) => setVersion(r.version ?? ''), () => setVersion('')), []);
@@ -180,7 +170,7 @@ function Contents({ ports }: { ports: boolean }) {
   return (
     <nav className={c.toc} aria-label={t.toc}>
       <div><h2>{t.now}</h2>{links([['telegram', t.telegram], ['backup-key', k.title], ['secrets', text.secrets.title], ['export-git', text.export.title]])}</div>
-      <div><h2>{t.viaPlan}</h2>{links([['certificates', t.certificates], ['access', t.access], ['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep], ...(ports ? [['ports', t.ports] as [string, string]] : [])])}</div>
+      <div><h2>{t.viaPlan}</h2>{links([['certificates', t.certificates], ['access', t.access]])}</div>
       <div>
         <h2>{t.about}</h2>
         {version === undefined ? text.loading : (
@@ -195,12 +185,12 @@ function Contents({ ports }: { ports: boolean }) {
   );
 }
 
-/** Общие параметры модуля, у которого нет карточки на странице сервера. */
-function ModuleParams({ d, top, m }: { d: SharedDraft; top: Topology; m: ModuleInfo }) {
+/** Общие параметры модуля, у которого нет карточки на странице сервера. folded: названия нет, необязательное свёрнуто. */
+export function ModuleParams({ d, top, m, folded }: { d: SharedDraft; top: Topology; m: ModuleInfo; folded?: boolean }) {
   return (
     <>
-      <h3 className={c.module}>{m.title}</h3>
-      <SchemaForm schema={m.config_schema!} module={m.id} value={top.modules[m.id]?.config} onChange={(v) => d.setTopology({ ...top, modules: { ...top.modules, [m.id]: { ...top.modules[m.id], config: v } } })} />
+      {!folded && <h3 className={c.module}>{m.title}</h3>}
+      <SchemaForm primary={folded ? primaryFields(m.config_schema) : undefined} schema={m.config_schema!} module={m.id} value={top.modules[m.id]?.config} onChange={(v) => d.setTopology({ ...top, modules: { ...top.modules, [m.id]: { ...top.modules[m.id], config: v } } })} />
       <FieldIssues issues={d.issues} path={`modules.${m.id}`} deep />
     </>
   );
@@ -225,63 +215,19 @@ function Access({ d, top }: { d: SharedDraft; top: Topology }) {
   );
 }
 
-function Monitoring({ d, top }: { d: SharedDraft; top: Topology }) {
-  const m = top.monitoring ?? {};
-  const own = m.points ?? [];
-  // кандидаты: серверы с ролью monitoring плюс уже выбранные (чтобы любую точку можно было убрать)
-  const candidates = [...new Set([...top.servers.filter((s) => s.roles.includes('monitoring')).map((s) => s.id), ...own])];
-  // пустой список = все серверы с ролью monitoring: флажки показывают то, что сохранится
-  const chosen = effectivePoints(top, candidates);
-  const edit = d.setTopology;
-  const num = (v: string | number) => numOrUndef(String(v));
-  return (
-    <Section title={t.monitoring} hint={t.monitoringHint}>
-      <div className={c.points}>
-        {candidates.length === 0 ? <Input.Wrapper label={t.points} labelElement="div"><Empty action={<LinkButton href="/servers">{text.nav.servers}</LinkButton>}>{t.pointsEmpty}</Empty></Input.Wrapper> : (
-          <Checkbox.Group label={t.points} description={own.length === 0 && t.pointsDefault} value={chosen} onChange={(points) => edit(patchMonitoring(top, { points }))}>
-            <div className={c.note}><Row>{candidates.map((id) => <Checkbox key={id} value={id} label={id} disabled={chosen.length === 1 && chosen[0] === id} />)}</Row></div>
-          </Checkbox.Group>
-        )}
-        <FieldIssues issues={d.issues} path="monitoring.points" deep d={d} />
-      </div>
-      <Row end>
-        <NumberInput allowNegative={false} allowDecimal={false} label={t.interval} value={m.interval_seconds ?? ''} onChange={(v) => edit(patchMonitoring(top, { interval_seconds: num(v) }))} />
-        <NumberInput allowNegative={false} allowDecimal={false} label={t.failure} value={m.thresholds?.failure ?? ''} onChange={(v) => edit(patchMonitoring(top, { thresholds: { ...m.thresholds, failure: num(v) } }))} />
-        <NumberInput allowNegative={false} allowDecimal={false} label={t.success} value={m.thresholds?.success ?? ''} onChange={(v) => edit(patchMonitoring(top, { thresholds: { ...m.thresholds, success: num(v) } }))} />
-      </Row>
-      <FieldIssues issues={d.issues} path="monitoring.interval_seconds" />
-      <FieldIssues issues={d.issues} path="monitoring.thresholds" deep />
-    </Section>
-  );
-}
-
 export function Settings() {
   const d = useSharedDraft();
   const [keyRevision, setKeyRevision] = useState(0);
   const top = d.topology;
-  // параметры мониторинга отдельным блоком: одним он вытягивает свой столбец вдвое
-  const probes = d.modules.filter((x) => x.config_schema && top?.modules[x.id] && moduleHome(x) === MONITORING_PARAMS);
   // части черновика: пока он не прочитан, на их месте одна загрузка или ошибка
   const draft = (id: string, node: (top: Topology) => ReactNode) => top && !d.error && <Part id={id}>{node(top)}</Part>;
   return (
     <Page title={text.nav.settings}>
-      <Contents ports={probes.length > 0} />
+      <Contents />
       <div className={c.board}>
         <Part id="telegram"><Telegram /></Part>
         {(d.error || !top) && <Part>{d.error ? <Section title={t.viaPlan}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Section> : <Loading />}</Part>}
         {draft('certificates', (top) => <Certificates d={d} top={top} />)}
-        {draft('monitoring', (top) => <Monitoring d={d} top={top} />)}
-        {draft('deadman', (top) => (
-          <Section title={text.setup.deadmanStep} hint={text.setup.deadmanHint}>
-            <DeadmanField topology={top} onChange={d.setTopology} />
-            <FieldIssues issues={d.issues} path="notifications" deep />
-          </Section>
-        ))}
-        {probes.length > 0 && draft('ports', (top) => (
-          <Section title={t.ports} hint={t.portsHint}>
-            {probes.map((x) => <ModuleParams key={x.id} d={d} top={top} m={x} />)}
-          </Section>
-        ))}
         {draft('access', (top) => <Access d={d} top={top} />)}
         <Part id="backup-key"><BackupKey /></Part>
         <Part><ExportSettings onKeyChange={() => setKeyRevision((n) => n + 1)} /></Part>

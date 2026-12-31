@@ -59,7 +59,7 @@ export function Servers({ name }: { name?: string }) {
   const title = useMemo(() => roleTitles(d.modules), [d.modules]);
   const maps = useMemo(() => (d.applied ? mapServers(d.applied, rows ?? null, live?.checks ?? null, live?.incidents ?? [], title) : []), [d.applied, rows, live, title]);
   const listed = d.topology && mergeServers(rows ?? null, d.topology, d.applied);
-  const states = listed?.map((r) => ({ ...r, state: serverState(r, maps.find((m) => m.id === r.name)) }));
+  const states = listed?.map((r) => ({ ...r, state: serverState(r, maps.find((m) => m.id === r.name), live?.incidents) }));
   // без имени в адресе сервер выбирается один раз: при обновлении данных страница не перескакивает на другой, пока он есть в списке
   const [picked, setPicked] = useState<string | null>(null);
   const ready = rows !== undefined && live !== undefined && !!states;

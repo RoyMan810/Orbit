@@ -14,9 +14,9 @@ const version = (db: DatabaseSync) => (db.prepare('PRAGMA user_version').get() a
 describe('migrate', () => {
   it('применяет миграции на чистой БД и повторный запуск ничего не делает', () => {
     const db = openDb(':memory:');
-    expect(version(db)).toBe(19);
+    expect(version(db)).toBe(20);
     migrate(db);
-    expect(version(db)).toBe(19);
+    expect(version(db)).toBe(20);
     expect(listJournal(db)).toEqual({ revisions: [], procedures: [] });
   });
 
@@ -59,7 +59,7 @@ describe('migrate: база версии 6', () => {
     const has = (t: string) => db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(t);
     expect(has('point_status')).toBeUndefined();
     migrate(db);
-    expect(version(db)).toBe(19);
+    expect(version(db)).toBe(20);
     expect(has('point_status')).toBeTruthy();
     expect(has('firewall_apply')).toBeTruthy();
   });
@@ -68,8 +68,8 @@ describe('migrate: база версии 6', () => {
 describe('migrate: защита версий', () => {
   it('0018: удалённая настройка бота убирается из сохранённых топологий, остальное не меняется', () => {
     const db = openDb(':memory:');
-    // откат схемы 0019, чтобы она применилась заново: заодно проверяется база с уже открытыми инцидентами
-    db.exec('ALTER TABLE signals DROP COLUMN level; ALTER TABLE signals DROP COLUMN alert_id; ALTER TABLE incidents DROP COLUMN level');
+    // откат схем 0019 и 0020, чтобы они применились заново: заодно проверяется база с уже открытыми инцидентами
+    db.exec('ALTER TABLE signals DROP COLUMN level; ALTER TABLE signals DROP COLUMN alert_id; ALTER TABLE incidents DROP COLUMN level; DROP TABLE observed');
     const inc = db.prepare("INSERT INTO incidents (object, state, cause_check, title, started_at, opened_at) VALUES (?, ?, 'c', 't', 'x', 'x')");
     inc.run('resource:n1:mem', 'open');
     inc.run('resource:n1:cpu', 'closed');
