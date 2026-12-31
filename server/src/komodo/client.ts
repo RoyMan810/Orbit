@@ -78,6 +78,9 @@ export function parseTerminalStream(text: string): { lines: string[]; exitCode: 
   return { lines, exitCode };
 }
 
+/** Пороги тревог сервера, проценты. */
+export type ServerThresholds = Record<`${'cpu' | 'mem' | 'disk'}_${'warning' | 'critical'}`, number>;
+
 export interface KomodoServerItem {
   id: string;
   name: string;
@@ -89,7 +92,7 @@ export interface KomodoServerItem {
     err?: { error: string; trace?: string[] } | null;
     address?: string;
     /** Действующие пороги тревог (свои или умолчания Komodo). */
-    alerting_thresholds?: Record<`${'cpu' | 'mem' | 'disk'}_${'warning' | 'critical'}`, number>;
+    alerting_thresholds?: ServerThresholds;
   };
 }
 
@@ -255,6 +258,11 @@ export class KomodoClient {
   /** Первая страница: до 200 точек, новые первыми. */
   getHistoricalServerStats(server: string, granularity: '30-sec' | '10-min' | '2-hr') {
     return this.call<{ stats: (KomodoStats & { ts: number })[] }>('read', 'GetHistoricalServerStats', { server, granularity, page: 0 });
+  }
+
+  /** Меняет только названные поля; нужно право Write на сервер. */
+  updateServer(id: string, config: Partial<ServerThresholds>) {
+    return this.call('write', 'UpdateServer', { id, config });
   }
 
   deleteServer(id: string) {
@@ -489,5 +497,5 @@ export type StackApi = Partial<Pick<KomodoClient, 'listAlerters' | 'getAlerter' 
   KomodoClient,
   | 'listStacks' | 'getStack' | 'createStack' | 'updateStack' | 'deleteStack' | 'writeStackFileContents'
   | 'deployStack' | 'restartStack' | 'destroyStack' | 'waitUpdate'
-  | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'deleteVariable' | 'executeTerminal' | 'listServers'
+  | 'listVariables' | 'getVariable' | 'createVariable' | 'updateVariableValue' | 'deleteVariable' | 'executeTerminal' | 'listServers' | 'updateServer'
 >;

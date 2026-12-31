@@ -415,6 +415,18 @@ describe('link-from, мониторинг, схема', () => {
     t.monitoring = { points: [] };
     expect(validateTopology(t, reg).filter((i) => i.rule === 'R8').map((i) => i.path)).toEqual(['monitoring.points[1]']);
   });
+  it('пороги нагрузки: целые 1–100 и целиком, «Срочно» больше «Предупредить»', () => {
+    const pair = { warning: 75, critical: 95 };
+    const issues = (cpu: object, rest: object = { mem: pair, disk: pair }) => {
+      const t = twoServers();
+      t.monitoring = { resources: { cpu, ...rest } as never };
+      return check(t).filter((i) => i.path.startsWith('monitoring'));
+    };
+    expect(issues({ warning: 1, critical: 100 })).toEqual([]);
+    for (const cpu of [{ warning: 0, critical: 95 }, { warning: 75, critical: 101 }, { warning: 75.5, critical: 95 }, { warning: 75 }]) expect(issues(cpu)).toMatchObject([{ rule: 'schema', severity: 'error' }]);
+    expect(issues(pair, { mem: pair })).toHaveLength(1);
+    for (const critical of [75, 60]) expect(issues({ warning: 75, critical })).toMatchObject([{ severity: 'error', path: 'monitoring.resources.cpu.critical', message: 'Процессор: порог «Срочно» не больше порога «Предупредить».' }]);
+  });
   it('схема: границы мониторинга, service_user, deadman_url, windows убрано', () => {
     const t = twoServers();
     const bad = (m: (t: Topology) => void) => { const x = twoServers(); m(x); return check(x).some((i) => i.rule === 'schema'); };

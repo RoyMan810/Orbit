@@ -90,6 +90,14 @@ describe('разбор файлов', () => {
 });
 
 describe('кандидат импорта', () => {
+  it('пороги нагрузки переживают экспорт и импорт', async () => {
+    const t = old();
+    const resources = { cpu: { warning: 80, critical: 90 }, mem: { warning: 60, critical: 85 }, disk: { warning: 70, critical: 88 } };
+    t.monitoring!.resources = resources;
+    const file = parseTopologyFile(topologyYaml(t, registry), registry);
+    expect(file.monitoring!.resources).toEqual(resources);
+    expect((await candidate(file, fresh())).topology.monitoring!.resources).toEqual(resources);
+  });
   it('новые адреса серверов названы одной строкой, уже известные нет', async () => {
     const line = (w: string[]) => w.filter((x) => x.includes('откроется новым адресам'));
     const first = line((await candidate(old(), fresh())).warnings);

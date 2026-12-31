@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type { KomodoClient, KomodoServerItem, KomodoStats } from '../komodo/client.ts';
 import type { ClientFactory } from '../servers.ts';
+import type { Limits } from '../topology/types.ts';
 import { msg } from '../util.ts';
 
 export type LoadApi = Pick<KomodoClient, 'listServers' | 'getSystemStats' | 'getHistoricalServerStats'>;
@@ -30,7 +31,7 @@ function usage(s: KomodoStats) {
   };
 }
 
-function limitsOf(t: KomodoServerItem['info']['alerting_thresholds']) {
+function limitsOf(t: KomodoServerItem['info']['alerting_thresholds']): Limits | null {
   return t
     ? {
         cpu: { warning: t.cpu_warning, critical: t.cpu_critical },

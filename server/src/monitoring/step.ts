@@ -1,12 +1,13 @@
 // Шаги плана мониторинга: секреты приёмников и целей пробы, alerter Komodo; запись каталога checks после применения.
 import { createHash, randomBytes } from 'node:crypto';
 import type { Db } from '../db/index.ts';
-import type { StackApi } from '../komodo/client.ts';
+import { isUnknownOutcome, type KomodoServerItem, type ServerThresholds, type StackApi } from '../komodo/client.ts';
 import { unifiedDiff } from '../plan/diff.ts';
-import type { Step } from '../plan/plan.ts';
+import { PlanError, type Step } from '../plan/plan.ts';
 import { dropPreviousHookSecrets, keepPreviousHookSecret, setHookSecret } from '../incidents/routes.ts';
 import { isMasked } from './role-secrets.ts';
 import { writeHookRotation } from '../secrets/state.ts';
+import { LOAD_METRICS, type Topology } from '../topology/types.ts';
 import { ALERTER_NAME, type MonitoringInfo } from './collect.ts';
 import type { CheckRow } from './gatus.ts';
 
@@ -114,6 +115,41 @@ export async function applyAlerter(s: Step, client: StackApi): Promise<void> {
   if (!client.createAlerter || !client.updateAlerter) throw new Error('Клиент Komodo без методов alerter');
   if (d.action === 'create') await client.createAlerter(d.name, d.config);
   else await client.updateAlerter(d.name, d.config);
+}
+
+/** Пороги нагрузки: шаг на каждый сервер топологии, у которого в Komodo действуют другие. */
+export function limitSteps(t: Topology, servers: KomodoServerItem[]): Step[] {
+  const want = t.monitoring?.resources;
+  if (!want) return [];
+  const config = Object.fromEntries(LOAD_METRICS.flatMap(([k]) => [[`${k}_warning`, want[k].warning], [`${k}_critical`, want[k].critical]])) as ServerThresholds;
+  const show = (x: ServerThresholds) => LOAD_METRICS.map(([k, title]) => `${title}: предупредить ${x[`${k}_warning`]} %, срочно ${x[`${k}_critical`]} %`).join('\n');
+  return t.servers.flatMap(({ id }): Step[] => {
+    const server = servers.find((x) => x.name === id || x.id === id);
+    const now = server?.info.alerting_thresholds;
+    if (!server || (now && LOAD_METRICS.every(([k]) => now[`${k}_warning`] === want[k].warning && now[`${k}_critical`] === want[k].critical))) return [];
+    return [{
+      id: `monitoring:monitoring.limits:${id}`,
+      server: id,
+      stack: 'monitoring',
+      kind: 'monitoring.limits',
+      summary: `Пороги предупреждений: ${id}`,
+      diff: unifiedDiff(now ? show(now) : 'неизвестно', show(config), 'сейчас', 'будет'),
+      restarts: [],
+      dangerous: false,
+      data: { id: server.id, config },
+    }];
+  });
+}
+
+export async function applyLimits(s: Step, client: StackApi): Promise<void> {
+  const d = s.data as { id: string; config: ServerThresholds };
+  try {
+    await client.updateServer(d.id, d.config);
+  } catch (e) {
+    // обычный Error: исход неизвестен, применение сверит его новым планом
+    if (isUnknownOutcome(e)) throw new Error(`Komodo не ответил: записаны ли пороги сервера ${s.server}, неизвестно. Постройте план снова.`, { cause: e });
+    throw new PlanError(`Komodo не принял пороги сервера ${s.server}.`, undefined, 'Проверьте, что вы вошли как администратор Komodo, и повторите.');
+  }
 }
 
 /** Каталог проверок Gatus после применения: upsert и удаление исчезнувших; строки Komodo и Orbit (сигналы хуков) не трогаются. */

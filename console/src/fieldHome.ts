@@ -73,6 +73,12 @@ export const FIELD_HOME: Record<string, string> = {
   'monitoring.interval_seconds': MONITORING,
   'monitoring.thresholds.failure': MONITORING,
   'monitoring.thresholds.success': MONITORING,
+  'monitoring.resources.cpu.warning': MONITORING,
+  'monitoring.resources.cpu.critical': MONITORING,
+  'monitoring.resources.mem.warning': MONITORING,
+  'monitoring.resources.mem.critical': MONITORING,
+  'monitoring.resources.disk.warning': MONITORING,
+  'monitoring.resources.disk.critical': MONITORING,
   'notifications.deadman_url': '/settings#deadman',
 };
 

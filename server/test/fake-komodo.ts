@@ -1,6 +1,6 @@
 // Состояние Komodo в памяти для тестов плана и применения: повторяет формы ответов Komodo.
 import { vi } from 'vitest';
-import { KomodoError, UpdateFailedError } from '../src/komodo/client.ts';
+import { KomodoError, UpdateFailedError, type ServerThresholds } from '../src/komodo/client.ts';
 
 interface FakeStack {
   config: Record<string, unknown>;
@@ -16,6 +16,8 @@ export function fakeKomodo() {
   const variables = new Map<string, string>();
   const alerters = new Map<string, Record<string, unknown>>();
   const calls: string[] = [];
+  /** id сервера -> свои пороги тревог поверх умолчаний Komodo. */
+  const thresholds = new Map<string, Partial<ServerThresholds>>();
   const update = { _id: { $oid: 'u1' }, status: 'Complete', success: true };
   const rec = <A extends unknown[], R>(name: string, fn: (...a: A) => R) =>
     vi.fn(async (...a: A) => {
@@ -75,8 +77,9 @@ export function fakeKomodo() {
     createAlerter: rec('createAlerter', (n: string, config: Record<string, unknown>) => void alerters.set(n, structuredClone(config))),
     updateAlerter: rec('updateAlerter', (n: string, config: Record<string, unknown>) => void alerters.set(n, structuredClone(config))),
     // план отклоняет серверы, которых нет в Komodo: по умолчанию в нём есть имена из тестовых топологий
-    listServers: rec<[], { id: string; name: string; info: { state?: string } }[]>('listServers', () =>
-      ['main', 'sub', 'a', 'd', ...Array.from({ length: 8 }, (_, i) => `node${i + 1}`)].map((name) => ({ id: `id-${name}`, name, info: { state: 'Ok' } }))),
+    listServers: rec<[], { id: string; name: string; info: { state?: string; alerting_thresholds?: ServerThresholds } }[]>('listServers', () =>
+      ['main', 'sub', 'a', 'd', ...Array.from({ length: 8 }, (_, i) => `node${i + 1}`)].map((name) => ({ id: `id-${name}`, name, info: { state: 'Ok', alerting_thresholds: { cpu_warning: 90, cpu_critical: 99, mem_warning: 75, mem_critical: 95, disk_warning: 75, disk_critical: 95, ...thresholds.get(`id-${name}`) } } }))),
+    updateServer: rec('updateServer', (id: string, config: Partial<ServerThresholds>) => void thresholds.set(id, { ...thresholds.get(id), ...config })),
     // запись сервера пропадает из списка, его стеки отвязываются (dev/docs/m7/stand-results.md)
     deleteServer: rec('deleteServer', (id: string): void => {
       const list = api.listServers.getMockImplementation()!;
@@ -85,5 +88,5 @@ export function fakeKomodo() {
     }),
     executeTerminal: rec<[server?: string, command?: string], { lines: string[]; exitCode: number | null }>('executeTerminal', () => ({ lines: ['ok'], exitCode: 0 })),
   };
-  return { api, stacks, variables, alerters, calls };
+  return { api, stacks, variables, alerters, thresholds, calls };
 }

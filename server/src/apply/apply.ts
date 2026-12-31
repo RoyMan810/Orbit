@@ -13,14 +13,14 @@ import { applyBackupToken } from '../backup/token.ts';
 import type { MonitoringInfo } from '../monitoring/collect.ts';
 import { applyServicePermissions } from '../plan/service-permissions.ts';
 import { clearRotated, isMasked, readRoleSecrets, readRegrant, readRotated, recordRotation, syncRoleSecrets, writeRegrant, type Rotated } from '../monitoring/role-secrets.ts';
-import { applyAlerter, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
+import { applyAlerter, applyLimits, applyMonitoringSecrets, syncChecks } from '../monitoring/step.ts';
 import { dropPreviousHookSecrets } from '../incidents/routes.ts';
 import { gatusHook, noteRotated, readHookRotation, FOREIGN_TOKEN, readTokens, tokenCleanup, tokenCurrent, tokenForeignPending, tokenIssued, tokenReplaced, tokenRevoked, writeHookRotation } from '../secrets/state.ts';
 import { enqueue } from '../notifier/queue.ts';
 import { isUnknownOutcome, needsRelogin, RELOGIN, UpdateFailedError, whenConnected, missingVariable, type StackApi } from '../komodo/client.ts';
 import type { HookName, ModuleRegistry } from '../modules/registry.ts';
 import { unifiedDiff } from '../plan/diff.ts';
-import { appliedAfter, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
+import { appliedAfter, CORE_ONLY, orbitStackNames, PlanError, type Plan, type Step } from '../plan/plan.ts';
 import { buildContext, placedRoles, variableName } from '../render/context.ts';
 import { effectiveVersions } from '../updates/pins.ts';
 import { maskDeadman } from '../topology/secrets.ts';
@@ -85,7 +85,7 @@ const LATE_RETRIES = 3;
 const PULL_TIMEOUT_MS = 30 * 60_000;
 
 /** Шаги, исход которых проверяется повторным планом (UpdateStack и DeleteStack применяются и при ответе 504). */
-const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'service.permissions', 'backup.token']);
+const RECONCILABLE = new Set(['stack.create', 'stack.update', 'ingress.switch', 'stack.remove', 'file.write', 'variable.create', 'monitoring.secrets', 'monitoring.alerter', 'monitoring.role-secrets', 'monitoring.limits', 'service.permissions', 'backup.token']);
 
 // до ~2 мин при интервале 3 с: ACME Caddy выпускает сертификат после старта, до выпуска рукопожатие не проходит
 const CHECK_ATTEMPTS = 40;
@@ -434,6 +434,9 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
       case 'monitoring.alerter':
         await applyAlerter(s, client);
         return;
+      case 'monitoring.limits':
+        await applyLimits(s, client);
+        return;
       case 'stack.remove':
         // сервер удалён из Komodo: стек отвязан, останавливать нечего, а destroy Core отклоняет
         if ((await client.getStack(s.stack)).config.server_id !== '') await wait(await client.destroyStack(s.stack));
@@ -612,7 +615,7 @@ export async function runApply(d: ApplyDeps): Promise<'succeeded' | 'failed' | '
         try {
           const fresh = await d.replan();
           // шаг сервера, который сейчас недоступен, в свежем плане отфильтрован: это не «применено»
-          if (!fresh.steps.some((x) => x.id === s.id) && !fresh.skipped_servers?.includes(s.server)) {
+          if (!fresh.steps.some((x) => x.id === s.id) && (CORE_ONLY.has(s.kind) || !fresh.skipped_servers?.includes(s.server))) {
             track(s);
             settle(i, s);
             if (s.kind === 'file.write') written.push(writtenOf(s)); // подтверждено сверкой: откат должен знать и об этой записи

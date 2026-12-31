@@ -21,10 +21,10 @@ import { unifiedDiff } from './diff.ts';
 import { checkPlan, type LostSecret } from './checks.ts';
 import type { AdoptedPin } from '../adoption/stacks.ts';
 
-export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'stack.adopt' | 'stack.release' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'service.permissions' | 'backup.token' | 'topology.save';
+export type StepKind = 'variable.create' | 'stack.create' | 'stack.update' | 'file.write' | 'ingress.switch' | 'stack.deploy' | 'reload' | 'hook' | 'stack.remove' | 'stack.adopt' | 'stack.release' | 'firewall.apply' | 'monitoring.secrets' | 'monitoring.alerter' | 'monitoring.role-secrets' | 'monitoring.limits' | 'service.permissions' | 'backup.token' | 'topology.save';
 
 /** Шаги без обращения к серверу (только API Komodo и БД Orbit): недоступный сервер им не мешает. */
-const CORE_ONLY = new Set<StepKind>(['topology.save', 'service.permissions', 'monitoring.role-secrets']);
+export const CORE_ONLY = new Set<StepKind>(['topology.save', 'service.permissions', 'monitoring.role-secrets', 'monitoring.limits']);
 
 export interface Step {
   /** Детерминированный: `<стек>:<вид>[:<уточнение>]`. */
@@ -85,6 +85,8 @@ export interface PlanInput {
   firewall?: Record<string, FirewallInfo>;
   /** Мониторинг: каталог Gatus точек, секреты приёмников, alerter. Нет: плану мониторинг не нужен. */
   monitoring?: MonitoringInfo | null;
+  /** Шаги порогов нагрузки (limitSteps). */
+  limits?: Step[];
   /** Файлы секретов ролей, которые нужно (пере)записать; независимо от точек мониторинга. */
   roleSecrets?: string[];
   /** Пометки перевыпуска ключей после восстановления панели (roles.regrant): grant как будто Variable нет, перезапуск потребителей. */
@@ -629,6 +631,7 @@ export function buildPlan(input: PlanInput): Plan {
   if (input.backupToken?.step) steps.unshift(input.backupToken.step);
   steps.push(...mon.tail);
   if (input.roleSecrets?.length) steps.push(roleSecretsStep(input.roleSecrets, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? ''));
+  steps.push(...(input.limits ?? []));
   const sp = servicePermissionsStep(input.servicePermissions, (topology.servers.find((x) => x.roles.includes('controller')) ?? topology.servers[0])?.id ?? '');
   if (sp) steps.unshift(sp);
   // права токена и контейнеры принятых проектов проверяются до создания любых других ресурсов
@@ -660,8 +663,9 @@ export function buildPlan(input: PlanInput): Plan {
   const next = appliedAfter(topology, applied, skipped, registry);
   const paths = changedPaths(before, next);
   if (kept.length) {
-    // серверы, модули и домены видны в шагах; остальное (хранение копий, пороги, уведомления) сохранилось бы молча
-    const silent = applied ? paths.filter((p) => !/^(servers|modules|domains)\b/.test(p)) : [];
+    // серверы, модули, домены и пороги нагрузки видны в шагах; остальное (хранение копий, пороги проверок, уведомления) сохранилось бы молча
+    const seen = input.limits?.length ? /^(servers|modules|domains|monitoring\.resources)\b/ : /^(servers|modules|domains)\b/;
+    const silent = applied ? paths.filter((p) => !seen.test(p)) : [];
     if (silent.length) warnings.push(`Вместе с планом сохранятся настройки Orbit: ${silent.join(', ')}`);
   } else {
     // правка, не меняющая ни стеков, ни файлов (auto_update, расписание бэкапов и т. п.): без шага applied не обновился бы, а фоновые задачи читают его

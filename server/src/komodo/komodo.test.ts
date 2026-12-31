@@ -34,10 +34,12 @@ describe('KomodoClient', () => {
     await keyClient.createOnboardingKey({ name: 'n', expires: 0 });
     await keyClient.deleteOnboardingKey('pub');
     await keyClient.createVariable({ name: 'V', value: 'x', is_secret: true });
+    await keyClient.updateServer('s1', { mem_warning: 60 });
     const bodies = f.mock.calls.map((c) => JSON.parse(c[1].body));
     expect(bodies[0]).toEqual({ type: 'CreateOnboardingKey', params: { name: 'n', expires: 0 } });
     expect(bodies[1]).toEqual({ type: 'DeleteOnboardingKey', params: { public_key: 'pub' } });
     expect(bodies[2]).toEqual({ type: 'CreateVariable', params: { name: 'V', value: 'x', is_secret: true } });
+    expect(bodies[3]).toEqual({ type: 'UpdateServer', params: { id: 's1', config: { mem_warning: 60 } } });
     expect(f.mock.calls[0][0]).toBe('https://k.test/write');
   });
 
