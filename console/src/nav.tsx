@@ -21,7 +21,8 @@ const indexNow = (): number | undefined => entry().index;
 const screenNow = (): string => (location.pathname === PLAN ? entry().under ?? '/' : location.pathname);
 /** Черновик общий для всех экранов и переход его не теряет: спрашивают только формы со своим сохранением. */
 const forms = () => [...dirty].some((f) => f !== 'draft');
-const dropForms = () => { for (const f of dirty) if (f !== 'draft') dirty.delete(f); };
+/** Человек согласился уйти: формы экрана больше не спрашивают. */
+export const dropForms = () => { for (const f of dirty) if (f !== 'draft') dirty.delete(f); };
 
 /** Формы сообщают о несохранённых изменениях; их видит и navigate, и beforeunload. */
 export function setDirty(v: boolean, form = 'draft'): void {

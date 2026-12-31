@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { fwPerServer, sshChoice, type ModuleInfo, type ModuleRole, type Topology } from '../lib.ts';
 import { unavailable } from '../services.ts';
-import { firewallOn, missingFields, noChoice, presetRefusal, primarySchema, withChoice } from './wizard.ts';
+import { firewallOn, missingFields, nameUse, noChoice, presetRefusal, primarySchema, withChoice } from './wizard.ts';
 
 const r = (name: string, title: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title, optional: false, ...p });
 const m = (id: string, roles: ModuleRole[], config_schema: ModuleInfo['config_schema'] = null): ModuleInfo => ({ id, title: id, version: '1', roles, config_schema });
@@ -21,6 +21,14 @@ describe('presetRefusal', () => {
     expect(refusal(topo(), ['node'])).toContain('Сначала добавьте «Панель»');
     expect(refusal(topo({ servers: [{ id: 'main', roles: ['controller', 'panel'] }] }), ['panel', 'page'])).toContain('уже стоит на сервере main');
   });
+});
+
+it('nameUse: имя ищется в Komodo, черновике и применённом', () => {
+  const row = (name: string, status: 'online' | 'offline' | 'disabled' | 'unknown') => ({ id: name, name, status, version: null, err: null });
+  const rows = [row('on', 'online'), row('off', 'offline'), row('dis', 'disabled'), row('unk', 'unknown')];
+  const applied = topo({ servers: [{ id: 'gone', roles: [] }] });
+  expect(['on', 'off', 'dis', 'unk', 'main', 'gone', 'new'].map((n) => nameUse(n, rows, topo(), applied))).toEqual(['online', 'known', 'known', 'known', 'known', 'known', 'free']);
+  expect(nameUse('new', rows, topo(), null)).toBe('free');
 });
 
 describe('withChoice', () => {

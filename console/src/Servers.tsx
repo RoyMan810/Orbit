@@ -4,7 +4,7 @@ import { Button } from '@mantine/core';
 import { api } from './api.ts';
 import { useSharedDraft } from './draft.tsx';
 import { roleTitles, serverHref, type Incident } from './lib.ts';
-import { Link, navigate, PLAN } from './nav.tsx';
+import { dropForms, Link, mayLeave, navigate, PLAN } from './nav.tsx';
 import { mapServers, type Check } from './overview.ts';
 import { AddServerWizard, type WizardEnd } from './server/AddServerWizard.tsx';
 import { ServerPage } from './server/ServerPage.tsx';
@@ -22,16 +22,32 @@ export function Servers({ name }: { name?: string }) {
   const [rows, setRows] = useState<ServerRow[] | null>();
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState<Live>();
-  // мастер открыт; id: сервер подключился, выбираются сервисы
-  const [wizard, setWizard] = useState<{ id?: string } | null>(null);
+  // мастер открыт; waiting: команда выдана, ждём сервер; id: он подключился, выбираются сервисы
+  const [wizard, setWizard] = useState<{ waiting?: boolean; id?: string } | null>(null);
   const [ended, setEnded] = useState<WizardEnd | null>(null);
-  const waiting = wizard !== null && !wizard.id;
-  const load = useCallback(() => api<ServerRow[]>('/api/servers').then((r) => { setRows(r); setError(null); }, (e: Error) => { setRows(unreachable); setError(e.message); }), []);
+  const waiting = !!wizard?.waiting;
+  const reading = useRef(0);
+  /** null: список не прочитан. */
+  const load = useCallback(async () => {
+    reading.current++;
+    try {
+      const r = await api<ServerRow[]>('/api/servers');
+      setRows(r);
+      setError(null);
+      return r;
+    } catch (e) {
+      setRows(unreachable);
+      setError((e as Error).message);
+      return null;
+    } finally {
+      reading.current--;
+    }
+  }, []);
   const loadLive = useCallback(() => Promise.all([api<{ checks: Check[] }>('/api/monitoring/state'), api<Incident[]>('/api/incidents?state=open')])
     .then(([m, incidents]) => setLive({ checks: m.checks, incidents, error: null }), (e: Error) => setLive({ checks: null, incidents: [], error: e.message })), []);
   useEffect(() => {
     void load();
-    const timer = setInterval(() => void load(), waiting ? 3000 : 10_000);
+    const timer = setInterval(() => { if (!reading.current) void load(); }, waiting ? 3000 : 10_000);
     return () => clearInterval(timer);
   }, [load, d.applied, waiting]);
   useEffect(() => {
@@ -64,11 +80,25 @@ export function Servers({ name }: { name?: string }) {
 
   // мастер закончился: открывается страница его сервера, и уже над ней план
   const { openPlan } = d;
-  const leave = (end: WizardEnd) => { setWizard(null); setEnded(end); navigate(serverHref(end.id)); };
+  /** false: человек остался. Спрашивается один раз и до любых изменений: и о введённом в мастере, и о форме экрана под ним. */
+  const leave = async (end: WizardEnd) => {
+    if (wizard?.id || end.id !== name) {
+      if (!(await mayLeave())) return false;
+      dropForms();
+    }
+    if (end.draft) {
+      d.setTopology(end.draft);
+      d.run.seen(); // итог прошлого применения не должен выглядеть итогом этого; неизвестный исход остаётся
+    }
+    setWizard(null);
+    setEnded(end);
+    navigate(serverHref(end.id));
+    return true;
+  };
   useEffect(() => {
     if (!ended || name !== ended.id) return;
     setEnded(null);
-    if (ended.plan) openPlan();
+    if (ended.draft) openPlan();
   }, [ended, name, openPlan]);
 
   if (d.error) return <Page title={text.nav.servers}><LoadError onRetry={() => void d.reload()}>{d.error}</LoadError></Page>;
@@ -100,8 +130,7 @@ export function Servers({ name }: { name?: string }) {
           : name ? <Page title={error ? t.maybeName(name) : t.unknownName(name)}><Empty>{error ? t.maybeHint : t.unknownHint}</Empty></Page>
             : states.length === 0 && <Page title={t.noServers}><Empty>{t.noServersHint}</Empty></Page>}
       {wizard && (
-        <AddServerWizard id={wizard.id} rows={rows} listError={error} onClose={() => setWizard(null)} onEnd={leave}
-          onConnected={(id) => (d.topology!.servers.find((s) => s.id === id)?.roles.length ? leave({ id }) : setWizard({ id }))} />
+        <AddServerWizard id={wizard.id} rows={rows} listError={error} onRead={load} onClose={() => setWizard(null)} onEnd={leave} onWaiting={() => setWizard({ waiting: true })} onConnected={(id) => setWizard({ id })} />
       )}
     </div>
   );

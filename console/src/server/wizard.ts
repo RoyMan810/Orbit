@@ -2,10 +2,18 @@
 import { domainKeysOf, fwPerServer, omit, ownerOf, roleTitles, setDomain, setFwPerServer, sshChoice, type ModuleInfo, type Topology } from '../lib.ts';
 import { addService, addServices, ownsModuleConfig, patchServer, primaryFields, setAddress } from '../services.ts';
 import { text } from '../text.ts';
+import type { ServerRow } from './state.ts';
+
+/** Занято ли имя: искать надо и в Komodo, и в настройках. online: сервер работает; known: есть, но не в сети или только в настройках. */
+export function nameUse(name: string, rows: ServerRow[], ...settings: (Topology | null)[]): 'free' | 'online' | 'known' {
+  const row = rows.find((r) => r.name === name);
+  if (row?.status === 'online') return 'online';
+  return row || settings.some((t) => t?.servers.some((s) => s.id === name)) ? 'known' : 'free';
+}
 
 type Schema = Record<string, unknown>;
 type Values = Record<string, Record<string, unknown>>;
-/** Выбор на втором шаге. domains по ключу домена, roles по роли, common по модулю; firewall нет: выключен. */
+/** Выбор на втором шаге. domains по ключу домена, roles по роли, common по модулю; firewall нет: как в черновике. */
 export interface Choice { picked: string[]; address: string; domains: Record<string, string>; roles: Values; common: Values; firewall?: ReturnType<typeof fwPerServer> }
 export const noChoice: Choice = { picked: [], address: '', domains: {}, roles: {}, common: {} };
 

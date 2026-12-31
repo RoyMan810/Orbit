@@ -38,7 +38,6 @@ export function ServicePicker({ server, value, onChange, presets }: { server: st
   const why = (r: ModuleRole, at = next) => unavailable(at, modules, server, r.name) ?? (primaryFields(r.config_schema ?? null).length ? notYetApplied(r, modules, at, applied) : null);
   const sets = presets ? modules.flatMap((m) => m.presets ?? []) : [];
   const [set, setSet] = useState<string>();
-  const chosen = sets.find((s) => s.title === set);
 
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [attempt, setAttempt] = useState(0);
@@ -82,20 +81,24 @@ export function ServicePicker({ server, value, onChange, presets }: { server: st
       <UnstyledButton className={c.set} aria-pressed={set === name} disabled={off} onClick={() => { setSet(name); if (roles) onChange(roles); }}><strong>{label}</strong><span>{hint}</span></UnstyledButton>
     </li>
   );
-  const shown = !sets.length || set === OWN ? rows : rows.filter((x) => chosen?.roles.includes(x.r.name));
+  const shown = !sets.length || set === OWN ? rows : [];
+  const offers = sets.map((s) => {
+    const own = rows.filter((x) => s.roles.includes(x.r.name));
+    const stop = presetRefusal(topology!, modules, server, s.roles, (at, role) => { const x = own.find((o) => o.r.name === role); return x ? why(x.r, at) ?? x.answer : null; });
+    return { ...s, stop, wait: own.some((x) => x.wait) };
+  });
+  const offer = (o: (typeof offers)[number]) => tile(o.title, o.title, o.stop ?? o.roles.map((r) => title(r)).join(', '), o.roles, o.stop !== null || o.wait);
   const again = <Button leftSection={<Ic name="refresh" />} onClick={() => { setChoices({}); setAttempt(attempt + 1); }}>{text.ui.retry}</Button>;
   return (
     <>
       {sets.length > 0 && (
         <ul className={c.sets} aria-label={text.wizard.sets}>
-          {sets.map((s) => {
-            const own = rows.filter((x) => s.roles.includes(x.r.name));
-            const stop = presetRefusal(topology!, modules, server, s.roles, (at, role) => { const x = own.find((o) => o.r.name === role); return x ? why(x.r, at) ?? x.answer : null; });
-            return tile(s.title, s.title, stop ?? s.roles.map((r) => title(r)).join(', '), s.roles, stop !== null || own.some((x) => x.wait));
-          })}
+          {offers.filter((o) => o.stop === null).map(offer)}
           {tile(OWN, text.wizard.own, text.wizard.ownHint, null)}
+          {offers.filter((o) => o.stop !== null).map(offer)}
         </ul>
       )}
+      {set !== undefined && set !== OWN && <Hint>{text.wizard.ownMore}</Hint>}
       {rows.some((x) => x.failed && !shown.includes(x)) && <Row>{again}</Row>}
       {shown.length > 0 && <ul className={c.picker}>
         {shown.map(({ r, failed, stop, wait }) => (
