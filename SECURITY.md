@@ -55,7 +55,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 2. Уберите сервер: «Серверы», страница этого сервера, кнопка «Убрать сервер», затем примените план. Если связи с сервером нет, кнопка называется «Забыть сервер». Остановите агент на сервере (служба `periphery`), если он ещё на связи.
 3. Смените секреты, которые были на этом сервере: ключ нод `SECRET_KEY` и пароли баз на нём, API-токен панели и токен страницы подписки, если они там работали, ключ бота, если бот там. Порядок и последствия — в [docs/secrets.md](docs/secrets.md). Если на сервере делались бэкапы, замените ключ бэкапов («Настройки» → «Заменить ключ», затем подтвердите, что сохранили новый): туда мог попасть служебный ключ. Он открывает копии сервисов всех серверов, но не копии контроллера.
 4. Проверьте правила UFW и журнал сервера. Новый агент подключается только новой командой из интерфейса.
-5. Если сервер был точкой наблюдения, назначьте другую в «Настройках», раздел «Мониторинг», и примените план: Orbit должен проверять сервисы с другого адреса.
+5. Если сервер был точкой наблюдения, назначьте другую на экране «Мониторинг», «Откуда проверять», и примените план: Orbit должен проверять сервисы с другого адреса.
 
 ---
 
@@ -114,4 +114,4 @@ Act quickly. Secret rotation is described in [docs/secrets.md](docs/secrets.md) 
 2. Remove the server: "Серверы" (Servers), the page of this server, button "Убрать сервер" (Remove server), then apply the plan. If there is no connection to the server, the button is "Забыть сервер" (Forget server). Stop the agent on the server (the `periphery` service) if it is still connected.
 3. Rotate the secrets that were on this server: the node key `SECRET_KEY` and the database passwords on it, the panel API token and the Subscription Page token if they were used there, the bot key if the bot runs there. The order and the effects are in [docs/secrets.md](docs/secrets.md). If the server made backups, replace the backup key ("Settings") and confirm that you saved the new one: the service key may have been exposed there. It opens the service copies of all servers, but not the controller copies.
 4. Check the UFW rules and the server journal. A new agent connects only with a new command from the interface.
-5. If the server was a monitoring point, assign another one in "Настройки" (Settings), section "Мониторинг" (Monitoring), and apply the plan, so that Orbit checks services from another address.
+5. If the server was a monitoring point, assign another one on the "Мониторинг" (Monitoring) screen, "Откуда проверять" (Check from), and apply the plan, so that Orbit checks services from another address.

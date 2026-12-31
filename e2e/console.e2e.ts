@@ -1662,6 +1662,76 @@ test('нагрузка: старый замер и отсутствующий с
   await expect(card(page, 'История main').getByRole('alert')).toContainText('Komodo не знает этот сервер');
 });
 
+test('«Мониторинг»: в применённых настройках нет серверов, экран работает', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [], undefined, { servers: [] });
+  await page.goto('/monitoring');
+  await expect(card(page, 'Сервисы и каскады')).toContainText('Ещё ничего не развёрнуто');
+  await expect(card(page, 'Нагрузка серверов')).toHaveCount(0);
+  await expect(button(page, 'Начать обслуживание')).toBeVisible();
+});
+
+test('нагрузка: один сервер, между таблицей и графиками нет пустоты', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [loadOf('main')], undefined, { servers: [{ id: 'main', roles: [] }] });
+  await page.goto('/monitoring');
+  await expect(loadRow(page, 'main')).toBeVisible();
+  const [load, past] = [(await card(page, 'Нагрузка серверов').boundingBox())!, (await card(page, 'История main').boundingBox())!];
+  expect(past.y - load.y - load.height).toBeLessThan(20);
+});
+
+test('нагрузка: число не округлено до порога, пока он не достигнут', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [loadOf('main', { mem: 74.9 }), loadOf('sub', { mem: 75 })]);
+  await page.goto('/monitoring');
+  await expect(loadRow(page, 'main')).toContainText('74%');
+  await expect(loadRow(page, 'main')).toContainText('в норме');
+  await expect(loadRow(page, 'sub')).toContainText('75%');
+  await expect(loadRow(page, 'sub')).toContainText('внимание');
+});
+
+test('нагрузка: серверов много, сказано, сколько ниже, выбранный сам прокручен на вид', async ({ page }) => {
+  await login(page);
+  const names = Array.from({ length: 12 }, (_, n) => `node-${n + 1}`);
+  await showLoad(page, () => names.map((n) => loadOf(n, n === 'node-9' ? { mem: 81 } : {})), undefined, { servers: names.map((id) => ({ id, roles: [] })) });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/monitoring');
+  await expect(card(page, 'История node-9')).toBeVisible();
+  const below = page.getByText(/^Ниже ещё серверов: \d+$/);
+  await expect(below).toHaveText('Ниже ещё серверов: 3');
+  // название и заголовки столбцов не уехали вместе со строками
+  await expect(card(page, 'Нагрузка серверов').getByRole('heading')).toBeInViewport({ ratio: 1 });
+  await expect(card(page, 'Нагрузка серверов').getByRole('columnheader', { name: 'Память' })).toBeInViewport({ ratio: 0.9 });
+  await expect(loadRow(page, 'node-9')).toBeInViewport({ ratio: 1 });
+  const [row, bar] = [(await loadRow(page, 'node-9').boundingBox())!, (await below.boundingBox())!];
+  expect(row.y + row.height).toBeLessThanOrEqual(bar.y + 1);
+  await loadRow(page, 'node-12').scrollIntoViewIfNeeded();
+  await page.mouse.move(row.x + 40, row.y);
+  await page.mouse.wheel(0, 2000);
+  await expect(below).toHaveCount(0);
+  await expect(loadRow(page, 'node-12')).toBeInViewport({ ratio: 1 });
+});
+
+test('графики: пока история читается, об этом сказано; часы браузера спешат, линия не выходит за край', async ({ page }) => {
+  await login(page);
+  const point = (minutesAgo: number) => ({ at: new Date(Date.now() - minutesAgo * 60_000).toISOString(), cpu: 11, mem: 50, disk: 60 });
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')], () => ({ step_ms: 600_000, points: [1430, 1420, 1410, 20, 10].map(point) }));
+  await page.clock.setFixedTime(Date.now() + 15 * 60_000);
+  let answer = () => {};
+  const held = new Promise<void>((r) => { answer = r; });
+  await page.route(/\/api\/monitoring\/load\/main\?/, async (route) => { await held; await route.fallback(); });
+  await page.goto('/monitoring');
+  const cpu = card(page, 'История main').locator('figure').first();
+  await expect(cpu).toContainText('Загрузка');
+  await button(page, 'Таблицей').click();
+  await expect(card(page, 'История main')).toContainText('Загрузка');
+  await button(page, 'Графиками').click();
+  answer();
+  await expect(page.getByRole('slider', { name: 'Процессор, main' })).toHaveAttribute('aria-valuemax', '3');
+  await expect(cpu).not.toContainText('Загрузка');
+  expect(await cpu.locator('path').nth(2).getAttribute('d')).not.toContain('-');
+});
+
 test('нагрузка читается раз в 15 секунд и только пока вкладка видна', async ({ page }) => {
   await login(page);
   const asked = await showLoad(page, () => [loadOf('main'), loadOf('sub')]);

@@ -55,17 +55,18 @@ function useMonitoring(applied: Topology | null) {
 }
 type Source = ReturnType<typeof useMonitoring>;
 
+/** В applied есть хотя бы один сервер. */
 function ServerLoad({ s, applied }: { s: Source; applied: Topology }) {
   const [picked, setPicked] = useState<string | null>(null);
   const error = s.errorOf('load');
   const rows = s.data.load ? loadRows(applied, s.data.load.servers) : null;
   // сервер выбирается один раз: при новых замерах графики сами не переключаются
-  if (picked === null && (rows || error)) setPicked((rows && toWatch(rows)) ?? applied.servers[0]?.id ?? null);
-  const name = applied.servers.some((x) => x.id === picked) ? picked : applied.servers[0]?.id;
+  if (picked === null && (rows || error)) setPicked((rows && toWatch(rows)) ?? applied.servers[0]!.id);
+  const name = applied.servers.some((x) => x.id === picked) ? picked! : applied.servers[0]!.id;
   return (
     <>
-      <Loads rows={rows} instead={error || <Loading />} picked={name ?? ''} onPick={setPicked} />
-      {picked !== null && name && <LoadHistory name={name} now={rows?.find((x) => x.name === name) ?? null} />}
+      <Loads rows={rows} instead={error || <Loading />} picked={name} onPick={setPicked} />
+      {picked !== null && <LoadHistory name={name} now={rows?.find((x) => x.name === name) ?? null} />}
     </>
   );
 }
@@ -216,7 +217,7 @@ const Part = ({ id, title, hint, children }: { id: string; title: string; hint?:
 function LimitFields({ s, d, top }: { s: Source; d: SharedDraft; top: Topology }) {
   const v = limitsView(top, s.data.load?.servers ?? null);
   // причину и повтор показывает «Нагрузка серверов»; пока ничего не применено, её на экране нет
-  const error = !v.own && !d.applied && s.errorOf('load');
+  const error = !v.own && !d.applied?.servers.length && s.errorOf('load');
   const { limits } = v;
   return (
     <Part id="limits" title={t.limits}>
@@ -338,7 +339,9 @@ function Windows({ s, title }: { s: Source; title: RoleTitle }) {
 /** incident: номер сбоя из адреса /incidents/<номер>. */
 export function Monitoring({ incident }: { incident?: number }) {
   const d = useSharedDraft();
-  const s = useMonitoring(d.applied);
+  // без серверов показывать нечего, как и до первого применения
+  const applied = d.applied?.servers.length ? d.applied : null;
+  const s = useMonitoring(applied);
   const title = roleTitles(d.modules);
   const top = d.topology;
   // раздел из адреса (/monitoring#deadman): к нему прокручивают, когда панели над ним уже не сдвинутся
@@ -346,14 +349,14 @@ export function Monitoring({ incident }: { incident?: number }) {
   useEffect(() => { if (ready) document.getElementById(location.hash.slice(1))?.scrollIntoView(); }, [ready]);
   const windows = <Windows s={s} title={title} />;
   // один сервер: сбоев и сервисов мало, под ними осталась бы пустота
-  const few = (d.applied?.servers.length ?? 0) <= 1;
+  const few = (applied?.servers.length ?? 0) <= 1;
   const waiting = d.error ? <LoadError onRetry={() => void d.reload()}>{d.error}</LoadError> : <Loading />;
   return (
     <div className={c.page}>
       <VisuallyHidden component="h1">{text.nav.monitoring}</VisuallyHidden>
-      {(!top || d.applied) && <div className={c.column}>{d.applied ? <ServerLoad s={s} applied={d.applied} /> : <Panel title={t.load}>{waiting}</Panel>}</div>}
+      {(!top || applied) && <div className={c.column}>{applied ? <ServerLoad s={s} applied={applied} /> : <Panel title={t.load}>{waiting}</Panel>}</div>}
       <div className={c.column}>
-        <Incidents s={s} applied={d.applied} title={title} linked={incident} between={<>{top ? <Services s={s} applied={d.applied} title={title} /> : <Panel title={t.services}>{waiting}</Panel>}{few && windows}</>} />
+        <Incidents s={s} applied={applied} title={title} linked={incident} between={<>{top ? <Services s={s} applied={applied} title={title} /> : <Panel title={t.services}>{waiting}</Panel>}{few && windows}</>} />
       </div>
       <div className={c.column}>
         {!few && windows}

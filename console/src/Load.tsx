@@ -1,4 +1,4 @@
-import { useCallback, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, SegmentedControl, Table, Tooltip } from '@mantine/core';
 import { api, ApiError, usePollVisible } from './api.ts';
 import { Chart } from './Chart.tsx';
@@ -11,7 +11,8 @@ import c from './Load.module.css';
 
 const t = text.monitoring;
 const HISTORY_MS = 60_000;
-const percent = (v: number | null) => (v === null ? '—' : `${Math.round(v)}%`);
+/** Вниз: 74,9 % рядом с порогом 75 % не должны выглядеть как достигнутый порог. */
+const percent = (v: number | null) => (v === null ? '—' : `${Math.floor(v)}%`);
 
 const clock = (at: number, period: Period) => new Date(at).toLocaleString('ru-RU', { ...(period === 'hour' ? { second: '2-digit' } : { day: 'numeric', month: 'short' }), hour: '2-digit', minute: '2-digit' });
 
@@ -26,12 +27,38 @@ function Meter({ s, k }: { s: LoadServer; k: Metric }) {
   );
 }
 
+/** Высота .below. */
+const BELOW = 24;
+
+/** Сколько строк таблицы ниже видимой части. */
+function useBelow(ready: boolean) {
+  const box = useRef<HTMLDivElement>(null);
+  const [below, setBelow] = useState(0);
+  const count = useCallback(() => {
+    const at = box.current!.getBoundingClientRect().bottom;
+    const ends = [...box.current!.querySelectorAll('tbody tr')].map((r) => r.getBoundingClientRect().bottom);
+    const under = (edge: number) => ends.filter((y) => y > edge + 1).length;
+    setBelow(under(at) && under(at - BELOW)); // надпись сама закрывает низ списка
+  }, []);
+  useEffect(() => {
+    const seen = new ResizeObserver(count);
+    seen.observe(box.current!);
+    if (box.current!.firstElementChild) seen.observe(box.current!.firstElementChild);
+    return () => seen.disconnect();
+  }, [count, ready]);
+  return { box, below, count };
+}
+
 /** Нагрузка всех серверов; выбранный показан на графиках. rows null: на месте таблицы instead. */
 export function Loads({ rows, instead, picked, onPick }: { rows: LoadServer[] | null; instead: ReactNode; picked: string; onPick: (name: string) => void }) {
+  const ready = !!rows;
+  const { box, below, count } = useBelow(ready);
+  // выбранный самим экраном сервер мог оказаться ниже видимой части
+  useEffect(() => { box.current?.querySelector('[data-picked]')?.scrollIntoView({ block: 'nearest' }); }, [box, picked, ready]);
   return (
     <div className={c.loads}>
       <Panel title={t.load}>
-        {!rows ? instead : (
+        <div ref={box} className={c.list} onScroll={count}>{!rows ? instead : (
           <Table className={c.table} verticalSpacing={5} horizontalSpacing={8}>
             <Table.Thead><Table.Tr><Table.Th>{t.server}</Table.Th>{METRICS.map((k) => <Table.Th key={k}>{t.resource[k]}</Table.Th>)}<Table.Th>{t.condition}</Table.Th></Table.Tr></Table.Thead>
             <Table.Tbody>
@@ -51,7 +78,7 @@ export function Loads({ rows, instead, picked, onPick }: { rows: LoadServer[] | 
               })}
             </Table.Tbody>
           </Table>
-        )}
+        )}{below > 0 && <div className={c.below} aria-hidden>{t.below(below)}</div>}</div>
       </Panel>
     </div>
   );
@@ -81,6 +108,7 @@ function Measures({ name, period, now, asTable }: { name: string; period: Period
   usePollVisible(load, HISTORY_MS);
   if (err !== null) return err ? <LoadError onRetry={() => void load()}>{err}</LoadError> : <Notice kind="unknown">{t.noServer}</Notice>;
   const points = got?.points ?? [];
+  const empty = got ? t.noData : text.loading;
   const title = (k: Metric) => (k === 'disk' && now && now.disks.length > 1 ? t.fullestDisk : t.resource[k]);
   const limit = (k: Metric) => now?.limits?.[k].warning;
   if (asTable) return (
@@ -91,18 +119,21 @@ function Measures({ name, period, now, asTable }: { name: string; period: Period
           {points.toReversed().map((p) => <Table.Tr key={p.at}><Table.Td>{clock(Date.parse(p.at), period)}</Table.Td>{METRICS.map((k) => <Table.Td key={k}>{percent(p[k])}</Table.Td>)}</Table.Tr>)}
         </Table.Tbody>
       </Table>
-      {got && points.length === 0 && <Hint>{t.noData}</Hint>}
+      {points.length === 0 && <Hint>{empty}</Hint>}
     </div>
   );
   const to = got?.to ?? Date.now();
-  const times = points.map((p) => Date.parse(p.at));
+  const from = to - spanOf(period);
+  // часы браузера спешат: старые замеры вышли бы за левый край
+  const shown = points.filter((p) => Date.parse(p.at) >= from);
+  const times = shown.map((p) => Date.parse(p.at));
   return (
     <div className={c.charts} aria-busy={!got}>
       {METRICS.map((k) => (
         <figure key={k}>
           <figcaption><strong>{title(k)}</strong>{now && <Current s={now} k={k} />}</figcaption>
-          <Chart name={`${title(k)}, ${name}`} times={times} values={points.map((p) => p[k])} step={got?.step_ms ?? 0} from={to - spanOf(period)} to={to} limit={limit(k)} at={at} onAt={setAt}
-            say={(moment, v) => `${clock(moment, period)}: ${v === null ? t.day.none : percent(v)}`} empty={got ? t.noData : undefined} />
+          <Chart name={`${title(k)}, ${name}`} times={times} values={shown.map((p) => p[k])} step={got?.step_ms ?? 0} from={from} to={to} limit={limit(k)} at={at} onAt={setAt}
+            say={(moment, v) => `${clock(moment, period)}: ${v === null ? t.day.none : percent(v)}`} empty={empty} />
         </figure>
       ))}
       <div className={c.marks} aria-hidden>{marks(period, to).map((m, n, all) => <span key={n}>{n === all.length - 1 ? t.now : mark(m, period)}</span>)}</div>
