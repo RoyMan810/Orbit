@@ -153,6 +153,7 @@ describe('/api/modules: модули из репозитория', () => {
     cookie = await loginCookie(app);
     const m = (await send('GET', '/api/modules')).json() as { id: string; presets: { title: string; roles: string[] }[]; roles: { name: string; requires: string[] }[] }[];
     const role = (id: string, r: string) => m.find((x) => x.id === id)!.roles.find((x) => x.name === r)!;
+    expect((m as { id: string; updatable?: boolean }[]).filter((x) => ['remnawave', 'firewall-ufw'].includes(x.id)).map((x) => [x.id, x.updatable]).sort()).toEqual([['firewall-ufw', false], ['remnawave', true]]);
     expect(role('remnawave', 'panel')).toMatchObject({ has_backup: true, has_login: true, provides: ['remnawave.api'], requires: [] });
     expect(role('remnawave', 'node')).toMatchObject({ has_backup: false, has_login: false, requires: ['remnawave.api'] });
     expect(JSON.stringify(m)).not.toContain('ADMIN_PASSWORD');

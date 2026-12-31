@@ -11,6 +11,7 @@ const SERVER = '/servers/:server';
 const FIREWALL = '/servers/:server#firewall';
 export const CERTIFICATES = '/settings#certificates';
 export const MONITORING = '/settings#monitoring';
+export const MONITORING_PARAMS = '/settings#ports';
 const BACKUPS = '/backups';
 const CASCADES = '/cascades';
 const ADOPTED = 'servers.*.adopted.*';
@@ -18,7 +19,7 @@ const ADOPTED = 'servers.*.adopted.*';
 /** Ключ: путь поля по topology.schema.json (* вместо номера и ключа словаря). */
 export const FIELD_HOME: Record<string, string> = {
   version: AUTO,
-  'servers.*.id': '/servers',
+  'servers.*.id': SERVER,
   'servers.*.address': `${SERVER}#address`,
   'servers.*.roles.*': SERVER,
   'servers.*.ingress': `${SERVER}#sites`,
@@ -40,7 +41,7 @@ export const FIELD_HOME: Record<string, string> = {
   'modules.*.allow_latest': '/updates',
   'modules.*.config': SERVICE,
   'domains.*': SERVICE,
-  'links.*.id': AUTO,
+  'links.*.id': CASCADES,
   'links.*.kind': AUTO,
   'links.*.from': CASCADES,
   'links.*.to': CASCADES,
@@ -80,8 +81,8 @@ type Role = { name: string; placement?: string };
 /** Экран общих параметров модуля по свойствам манифеста; undefined: показать их негде. */
 export function moduleHome(m: { roles: Role[] }): string | undefined {
   if (m.roles.some((r) => r.name === 'ingress')) return CERTIFICATES;
-  if (m.roles.some((r) => r.name === 'monitoring')) return MONITORING;
+  if (m.roles.some((r) => r.name === 'monitoring')) return MONITORING_PARAMS;
   return m.roles.some((r) => !r.placement) ? FIELD_HOME['modules.*.config'] : undefined;
 }
-/** Параметры роли: в карточке сервиса; у ролей, которые Orbit ставит сам, карточки нет. */
-export const roleHome = (r: Role): string | undefined => (r.placement ? undefined : FIELD_HOME['servers.*.role_config.*']);
+/** Параметры роли: в карточке сервиса; у веб-сервера и ролей, которые Orbit ставит сам, карточки нет. */
+export const roleHome = (r: Role): string | undefined => (r.placement || r.name === 'ingress' ? undefined : FIELD_HOME['servers.*.role_config.*']);

@@ -37,8 +37,26 @@ describe('одно место на каждое поле', () => {
     expect(lost).toEqual([]);
   });
 
+  it('сертификаты: подписи и пояснения без имён из кода', () => {
+    const registry = loadModules(resolve(root, 'modules'));
+    for (const id of ['ingress-nginx', 'ingress-caddy']) {
+      const shown: string[] = [];
+      const walk = (n: unknown): void => {
+        if (!n || typeof n !== 'object') return;
+        const o = n as Record<string, unknown>;
+        for (const k of ['title', 'description']) if (typeof o[k] === 'string') shown.push(o[k] as string);
+        // значение списка без подписи показывается как есть
+        if (Array.isArray(o.enum)) shown.push(...(o.enum as string[]));
+        Object.values(o).forEach(walk);
+      };
+      walk(registry.configSchema(id));
+      expect(shown.filter((s) => /cert_mode|acme_|letsencrypt|^custom$|^acme$|Variable|certs\/|listen \[/.test(s))).toEqual([]);
+    }
+  });
+
   it('модуль без видимой карточки и без своего экрана места не имеет', () => {
     expect(moduleHome({ roles: [{ name: 'backup', placement: 'has-backup' }] })).toBeUndefined();
     expect(roleHome({ name: 'probe', placement: 'link-from' })).toBeUndefined();
+    expect(roleHome({ name: 'ingress' })).toBeUndefined();
   });
 });

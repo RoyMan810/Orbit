@@ -36,7 +36,7 @@ export interface Topology {
 }
 
 export interface ModuleRole { name: string; title: string; description?: string; optional: boolean; placement?: string; expose?: unknown; config_schema?: Record<string, unknown> | null; requires?: string[]; requires_role?: string; provides?: string[]; has_backup?: boolean; has_login?: boolean }
-export interface ModuleInfo { id: string; title: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null; presets?: { title: string; roles: string[] }[] }
+export interface ModuleInfo { /** Есть источники новых версий. */ updatable?: boolean; id: string; title: string; version: string; roles: ModuleRole[]; config_schema: Record<string, unknown> | null; presets?: { title: string; roles: string[] }[] }
 
 /** Ошибки поля: точное совпадение path; deep = и вложенные (servers[0] включает servers[0].roles[1]). */
 export function issuesAt(issues: Issue[], path: string, deep = false): Issue[] {
@@ -957,5 +957,6 @@ export function fieldHref(path: string, t: Topology, modules: ModuleInfo[]): str
   // путь может быть короче записи (backups.retention) или длиннее (элемент списка)
   const fits = (k: string) => k.split('.').every((p, i) => i >= segs.length || p === '*' || p === segs[i]);
   const home = section ? Object.entries(FIELD_HOME).find(([k, v]) => v.startsWith('/') && !v.includes(':') && fits(k))?.[1] : undefined;
-  return home ?? '/topology';
+  // поле без своей формы или незнакомое: экран раздела
+  return home ?? Object.entries(FIELD_HOME).find(([k, v]) => k.startsWith(`${section}.`) && v.startsWith('/') && !v.includes(':'))?.[1] ?? '/topology';
 }

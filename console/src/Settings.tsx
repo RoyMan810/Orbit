@@ -3,7 +3,7 @@ import { Button, Checkbox, Input, NumberInput, PasswordInput, TextInput } from '
 import { api, ApiError, saveFile } from './api.ts';
 import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { ExportSettings } from './Export.tsx';
-import { CERTIFICATES, moduleHome, MONITORING } from './fieldHome.ts';
+import { CERTIFICATES, moduleHome, MONITORING_PARAMS } from './fieldHome.ts';
 import { FieldIssues } from './Issues.tsx';
 import { effectivePoints, numOrUndef, patchMonitoring, setDeadman, telegramFormError, when, type ModuleInfo, type Topology, sourceRef } from './lib.ts';
 import { LinkButton, setKeyShown, useDirty } from './nav.tsx';
@@ -186,7 +186,7 @@ function Contents() {
   return (
     <nav className={c.toc} aria-label={t.toc}>
       <div><h2>{t.now}</h2>{links([['telegram', t.telegram], ['backup-key', k.title], ['secrets', text.secrets.title], ['export-git', text.export.title]])}</div>
-      <div><h2>{t.viaPlan}</h2>{links([['certificates', t.certificates], ['access', t.access], ['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep]])}</div>
+      <div><h2>{t.viaPlan}</h2>{links([['certificates', t.certificates], ['access', t.access], ['monitoring', t.monitoring], ['deadman', text.setup.deadmanStep], ['ports', t.ports]])}</div>
       <div>
         <h2>{t.about}</h2>
         {version === undefined ? text.loading : (
@@ -257,7 +257,6 @@ function Monitoring({ d, top }: { d: SharedDraft; top: Topology }) {
       </Row>
       <FieldIssues issues={d.issues} path="monitoring.interval_seconds" />
       <FieldIssues issues={d.issues} path="monitoring.thresholds" deep />
-      {d.modules.filter((x) => x.config_schema && top.modules[x.id] && moduleHome(x) === MONITORING).map((x) => <ModuleParams key={x.id} d={d} top={top} m={x} />)}
     </Section>
   );
 }
@@ -266,6 +265,8 @@ export function Settings() {
   const d = useSharedDraft();
   const [keyRevision, setKeyRevision] = useState(0);
   const top = d.topology;
+  // параметры мониторинга отдельным блоком: одним он вытягивает свой столбец вдвое
+  const probes = d.modules.filter((x) => x.config_schema && top?.modules[x.id] && moduleHome(x) === MONITORING_PARAMS);
   // части черновика: пока он не прочитан, на их месте одна загрузка или ошибка
   const draft = (id: string, node: (top: Topology) => ReactNode) => top && !d.error && <Part id={id}>{node(top)}</Part>;
   return (
@@ -280,6 +281,11 @@ export function Settings() {
           <Section title={text.setup.deadmanStep} hint={text.setup.deadmanHint}>
             <DeadmanField topology={top} onChange={d.setTopology} />
             <FieldIssues issues={d.issues} path="notifications" deep />
+          </Section>
+        ))}
+        {probes.length > 0 && draft('ports', (top) => (
+          <Section title={t.ports} hint={t.portsHint}>
+            {probes.map((x) => <ModuleParams key={x.id} d={d} top={top} m={x} />)}
           </Section>
         ))}
         {draft('access', (top) => <Access d={d} top={top} />)}

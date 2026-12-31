@@ -657,7 +657,10 @@ describe('fieldHref: поле ошибки плана ведёт на экран
     const own: ModuleInfo[] = [...mods, { id: 'b', title: 'b', version: '1', config_schema: null, roles: [role('backup', { placement: 'has-backup' })] },
       { id: 'w', title: 'w', version: '1', config_schema: null, roles: [role('monitoring')] }];
     expect(['modules.ingress-nginx.config.x', 'modules.ingress-nginx', 'modules.w.config.port', 'modules.b', 'modules.m.auto_update', 'modules.ingress-nginx.allow_latest', 'firewall.admin_allow_from[0]'].map((p) => fieldHref(p, t, own)))
-      .toEqual(['/settings#certificates', '/settings#certificates', '/settings#monitoring', '/backups', '/updates', '/updates', '/settings#access']);
+      .toEqual(['/settings#certificates', '/settings#certificates', '/settings#ports', '/backups', '/updates', '/updates', '/settings#access']);
+  });
+  it('имя каскада, имя сервера, поле без формы и неизвестное поле раздела: экран раздела', () => {
+    expect(['links[0].id', 'links[1].kind', 'backups.foo', 'servers[1].id'].map(at)).toEqual(['/cascades', '/cascades', '/backups', '/servers/n%201']);
   });
   it('файрвол на странице сервера, остального там нет: прежние экраны', () => {
     expect(['domains.lost', 'modules.zz', 'servers[7].address', ''].map(at)).toEqual(['/topology', '/modules', '/topology', '/topology']);

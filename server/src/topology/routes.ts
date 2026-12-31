@@ -164,6 +164,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
       })),
       config_schema: registry.configSchema(m.id) ?? null,
       presets: m.presets ?? [],
+      updatable: !!m.updates?.sources.length,
     })),
   );
 }

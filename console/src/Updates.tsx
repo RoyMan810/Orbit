@@ -4,7 +4,7 @@ import { api, ApiError, lostRun, usePoll } from './api.ts';
 import { useSharedDraft } from './draft.tsx';
 import { FieldIssues } from './Issues.tsx';
 import { Diff } from './Diff.tsx';
-import { numOrUndef, patchMaintenance, shortDigest, updateResultKey, when, type TModule, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
+import { numOrUndef, patchMaintenance, roleTitles, shortDigest, updateResultKey, when, type TModule, type UpdateImage, type UpdateModule, type UpdateRow } from './lib.ts';
 import { ControllerUpdates } from './ControllerUpdates.tsx';
 import { Link } from './nav.tsx';
 import { Danger, Panel } from './Operation.tsx';
@@ -201,6 +201,12 @@ function WindowEditor({ def }: { def: number }) {
   );
 }
 
+/** Название модуля из манифеста. */
+function useModuleTitle() {
+  const { modules } = useSharedDraft();
+  return (id: string) => modules.find((m) => m.id === id)?.title ?? id;
+}
+
 /** Автообновление и latest модуля в черновике. */
 function Policy({ id }: { id: string }) {
   const d = useSharedDraft();
@@ -219,19 +225,18 @@ function Policy({ id }: { id: string }) {
 /** Модули черновика, версий которых здесь нет: ещё не применены или не обновляются. */
 function OtherModules({ shown }: { shown: string[] }) {
   const { topology, modules } = useSharedDraft();
-  const ids = Object.keys(topology?.modules ?? {}).filter((id) => !shown.includes(id));
+  const title = useModuleTitle();
+  // модулю без источников версий автообновлять нечего
+  const ids = Object.keys(topology?.modules ?? {}).filter((id) => !shown.includes(id) && modules.find((m) => m.id === id)?.updatable);
   if (!ids.length) return null;
   return (
     <Section title={t.others} hint={t.othersHint}>
-      {ids.map((id) => {
-        const title = modules.find((m) => m.id === id)?.title ?? id;
-        return (
-          <div key={id} className={c.other} role="group" aria-label={title}>
-            <h3>{title}</h3>
-            <Policy id={id} />
-          </div>
-        );
-      })}
+      {ids.map((id) => (
+        <div key={id} className={c.other} role="group" aria-label={title(id)}>
+          <h3>{title(id)}</h3>
+          <Policy id={id} />
+        </div>
+      ))}
     </Section>
   );
 }
@@ -247,6 +252,9 @@ export function Updates() {
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [checks, setChecks] = useState(0);
+  const { modules } = useSharedDraft();
+  const title = useModuleTitle();
+  const roleTitle = roleTitles(modules);
   const load = useCallback(() => api<{ modules: UpdateModule[]; window_default: number }>('/api/updates').then((r) => { setMods(r.modules); setWinDef(r.window_default); }, (e: Error) => setErr(e.message)), []);
   useEffect(() => void load(), [load]);
   // сбой фонового опроса не оставляет на экране ошибку: следующий повторит
@@ -265,7 +273,7 @@ export function Updates() {
     void load();
   };
   const close = () => { setJob(null); void load(); };
-  if (!mods) return <Page title={text.nav.updates} intro={t.intro}>{err ? <LoadError onRetry={() => { setErr(null); void load(); }}>{err}</LoadError> : <Loading />}</Page>;
+  if (!mods) return <Page title={text.nav.updates} intro={t.intro} wide>{err ? <LoadError onRetry={() => { setErr(null); void load(); }}>{err}</LoadError> : <Loading />}</Page>;
   const pins = mods.flatMap((m) => m.roles.flatMap((r) => r.images.filter((i) => i.pin_id !== null).map((i) => ({ m, i }))));
   const imgRow = (m: UpdateModule, i: UpdateImage) => (
     <Table.Tr key={i.image}>
@@ -319,47 +327,48 @@ export function Updates() {
       {mods.flatMap((m) => m.pending.map((u) => <Decision key={u.id} m={m} u={u} onDone={() => void load()} />))}
       {job && <Flow key={`${job.kind}${job.module}${job.image}${job.kind === 'pin' ? job.stack : ''}`} job={job} onClose={close} />}
       <div className={c.columns}>
-      <div className={c.main}>
-      {mods.length === 0 && <Empty>{t.none}</Empty>}
-      {mods.map((m) => (
-        <Section key={m.module} title={t.module(m.module)} actions={m.updating && <Status kind="running">{text.backups.running}</Status>}>
-          <Policy id={m.module} />
-          {m.last_update && lastUpdate(m.last_update)}
-          {m.auto_refusal && <Notice kind="warn">{t.autoRefused(when(m.auto_refusal.at), m.auto_refusal.tag, m.auto_refusal.message)}</Notice>}
-          {m.roles.map((r) => (
-            <div key={r.role} className={c.sub}>
-              <h3>{r.role}{r.migrates_on_start && <Hint> ({t.migrates})</Hint>}</h3>
-              {r.auto_update_risk && <Notice kind="warn">{t.autoRisk}</Notice>}
-              <Table>
-                <Table.Thead><Table.Tr>{Object.entries(t.cols).map(([k, h]) => <Table.Th key={k} ta={k === 'actions' ? 'right' : undefined}>{h}</Table.Th>)}</Table.Tr></Table.Thead>
-                <Table.Tbody>{r.images.map((i) => imgRow(m, i))}</Table.Tbody>
-              </Table>
-              {r.images.map((i) => adoptedList(m, i))}
-            </div>
-          ))}
-        </Section>
-      ))}
-      <Section title={t.pins}>
-        {pins.length === 0 ? <Hint>{t.noPins}</Hint> : (
-          <Table>
-            <Table.Tbody>
-              {pins.map(({ m, i }) => (
-                <Table.Tr key={`${m.module}${i.image}`}>
-                  <Table.Td>{m.module} / {i.image}</Table.Td><Table.Td>{i.current_tag}</Table.Td>
-                  <Table.Td><div className={c.actions}><Button size="xs" leftSection={<Ic name="undo" />} disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'unpin', module: m.module, image: i.image, pinId: i.pin_id! })}>{t.unpin}</Button></div></Table.Td>
-                </Table.Tr>
+        <div className={c.main}>
+          {mods.length === 0 && <Empty>{t.none}</Empty>}
+          {mods.map((m) => (
+            <Section key={m.module} title={title(m.module)} actions={m.updating && <Status kind="running">{text.backups.running}</Status>}>
+              <Policy id={m.module} />
+              {m.last_update && lastUpdate(m.last_update)}
+              {m.auto_refusal && <Notice kind="warn">{t.autoRefused(when(m.auto_refusal.at), m.auto_refusal.tag, m.auto_refusal.message)}</Notice>}
+              {m.roles.map((r) => (
+                <div key={r.role} className={c.sub}>
+                  <h3>{roleTitle(r.role, m.module)}{r.migrates_on_start && <Hint> ({t.migrates})</Hint>}</h3>
+                  {r.auto_update_risk && <Notice kind="warn">{t.autoRisk}</Notice>}
+                  <Table>
+                    <Table.Thead><Table.Tr>{Object.entries(t.cols).map(([k, h]) => <Table.Th key={k} ta={k === 'actions' ? 'right' : undefined}>{h}</Table.Th>)}</Table.Tr></Table.Thead>
+                    <Table.Tbody>{r.images.map((i) => imgRow(m, i))}</Table.Tbody>
+                  </Table>
+                  {r.images.map((i) => adoptedList(m, i))}
+                </div>
               ))}
-            </Table.Tbody>
-          </Table>
-        )}
-      </Section>
+            </Section>
+          ))}
+        </div>
+        <div className={c.side}>
+          <WindowEditor def={winDef} />
+          <OtherModules shown={mods.map((m) => m.module)} />
+          <Section title={t.pins}>
+            {pins.length === 0 ? <Hint>{t.noPins}</Hint> : (
+              <Table>
+                <Table.Tbody>
+                  {pins.map(({ m, i }) => (
+                    <Table.Tr key={`${m.module}${i.image}`}>
+                      <Table.Td>{title(m.module)} / {i.image}</Table.Td><Table.Td>{i.current_tag}</Table.Td>
+                      <Table.Td><div className={c.actions}><Button size="xs" leftSection={<Ic name="undo" />} disabled={m.updating || job !== null} onClick={() => setJob({ kind: 'unpin', module: m.module, image: i.image, pinId: i.pin_id! })}>{t.unpin}</Button></div></Table.Td>
+                    </Table.Tr>
+                  ))}
+                </Table.Tbody>
+              </Table>
+            )}
+          </Section>
+        </div>
+      </div>
+      {/* длинный блок под сеткой: в столбце он оставлял соседний пустым */}
       <ControllerUpdates revision={checks} />
-      </div>
-      <div className={c.side}>
-        <WindowEditor def={winDef} />
-        <OtherModules shown={mods.map((m) => m.module)} />
-      </div>
-      </div>
     </Page>
   );
 }

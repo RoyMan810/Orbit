@@ -1300,6 +1300,11 @@ test('ненастроенный сервер убирается сразу, н�
 });
 
 test('общие параметры на своих экранах: каждая правка видна в полосе', async ({ page }) => {
+  // у фикстур нет источников версий, а галочки показываются только обновляемым модулям
+  await page.route('**/api/modules', async (route) => {
+    const list = (await (await route.fetch()).json()) as { id: string; updatable: boolean }[];
+    await route.fulfill({ json: list.map((m) => (m.id === 'test-panel' ? { ...m, updatable: true } : m)) });
+  });
   await login(page);
   // полоса называет отдельные правки только поверх применённого: при запуске этого теста отдельно сначала применяется черновик
   if (!((await (await page.request.get('/api/draft')).json()) as { applied: unknown }).applied) {
@@ -1348,4 +1353,36 @@ test('общие параметры на своих экранах: каждая
   await menu(page, 'Топология').click();
   await expect(panelField(page)).toBeVisible();
   await expect(page.getByLabel('Адреса администратора')).toHaveCount(0);
+});
+
+test('обновления и бэкапы: названия из манифестов, модуль без версий скрыт, выключение копий не теряет правки', async ({ page }) => {
+  await page.route('**/api/modules', async (route) => {
+    const list = (await (await route.fetch()).json()) as { id: string; title: string; updatable?: boolean; roles: { name: string; title: string }[] }[];
+    for (const m of list.filter((x) => x.id === 'test-panel')) { m.title = 'Тестовая панель'; m.updatable = true; m.roles[0].title = 'Панель (тест)'; }
+    for (const m of list.filter((x) => x.id === 'test-backup')) m.updatable = true;
+    await route.fulfill({ json: list });
+  });
+  const image = { adopted: [], image: 'example/panel', role: 'test-panel', current_tag: '1', current_digest: null, pin_id: 1, available_tag: null, available_digest: null, verified: false, checked_at: null, error: null, status: 'unknown' };
+  await page.route('**/api/updates', (route) => route.fulfill({ json: { window_default: 30, modules: [{ module: 'test-panel', auto_update: false, allow_latest: false, updating: false, auto_refusal: null, last_update: null, pending: [], roles: [{ role: 'test-panel', migrates_on_start: false, auto_update_risk: false, images: [image] }] }] } }));
+  await page.route('**/api/backups/warnings', (route) => route.fulfill({ json: { warnings: [{ code: 'no_telegram', message: 'Telegram не настроен' }] } }));
+  await login(page);
+  await menu(page, 'Обновления').click();
+  await expect(page.getByRole('heading', { name: 'Тестовая панель', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Панель (тест)', exact: true })).toBeVisible();
+  await expect(page.getByRole('main')).not.toContainText('Модуль test-panel');
+  await expect(page.getByRole('group', { name: 'test-sub' })).toHaveCount(0);
+
+  await menu(page, 'Бэкапы').click();
+  await expect(page.getByRole('link', { name: 'К настройкам Telegram' })).toHaveAttribute('href', '/settings#telegram');
+  const enable = page.getByRole('checkbox', { name: 'Делать бэкапы' });
+  await enable.check();
+  await menu(page, 'Обновления').click();
+  const auto = page.getByRole('group', { name: 'Бэкапы (тест)' }).getByRole('checkbox', { name: 'Автообновление' });
+  await auto.check();
+  await menu(page, 'Бэкапы').click();
+  await enable.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Выключить бэкапы' }).click();
+  await enable.check();
+  await menu(page, 'Обновления').click();
+  await expect(auto).toBeChecked();
 });
