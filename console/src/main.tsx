@@ -12,7 +12,7 @@ import { Servers } from './Servers.tsx';
 import { serverAt } from './server/state.ts';
 import { DraftProvider } from './draft.tsx';
 import { PlanDialog } from './PlanDialog.tsx';
-import { Incidents } from './Incidents.tsx';
+import { Monitoring } from './Monitoring.tsx';
 import { Cascades } from './Cascades.tsx';
 import { Settings } from './Settings.tsx';
 import { Backups } from './Backups.tsx';
@@ -31,7 +31,9 @@ import { cssVariables, theme } from './ui/theme.ts';
 import { Empty, Loading, LoadError, Notice, Page } from './ui/ui.tsx';
 
 function screenAt(path: string) {
-  if (/^\/incidents(\/\d+)?$/.test(path)) return <Incidents key={path} />;
+  // ссылка из Telegram: /incidents/<номер>
+  const incident = /^\/incidents\/(\d+)$/.exec(path)?.[1];
+  if (incident || path === '/monitoring') return <Monitoring key={path} incident={incident ? Number(incident) : undefined} />;
   if (path.startsWith('/rollback/')) return <Rollback key={path} id={path.slice('/rollback/'.length)} />;
   if (path === '/servers' || path.startsWith('/servers/')) return <Servers name={serverAt(path)} />;
   switch (path) {
@@ -98,9 +100,10 @@ function App() {
   );
 }
 
-/** Прежние адреса из закладок: этих экранов больше нет, их настройки на странице сервера и в «Настройках». */
-const MOVED: Record<string, string> = { '/topology': '/servers', '/modules': '/servers', '/firewall': '/servers', '/adopt': '/servers', '/welcome': '/' };
-if (Object.hasOwn(MOVED, location.pathname)) history.replaceState(null, '', MOVED[location.pathname]);
+/** Прежние адреса из закладок: этих экранов больше нет, их настройки на странице сервера, в «Мониторинге» и в «Настройках». */
+const MOVED: Record<string, string> = { '/topology': '/servers', '/modules': '/servers', '/firewall': '/servers', '/adopt': '/servers', '/welcome': '/', '/incidents': '/monitoring', '/settings#monitoring': '/monitoring#checks', '/settings#ports': '/monitoring#ports', '/settings#deadman': '/monitoring#deadman' };
+const from = location.pathname + (location.pathname === '/settings' ? location.hash : '');
+if (Object.hasOwn(MOVED, from)) history.replaceState(null, '', MOVED[from]);
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

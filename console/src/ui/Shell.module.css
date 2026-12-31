@@ -7,6 +7,7 @@
 .item[aria-current] { background: var(--sheet); font-weight: 600; }
 .item:focus-visible { outline-offset: -2px; }
 .mark { font-size: 12px; font-weight: 600; color: var(--fail); }
+.mark[data-load] { display: flex; align-items: center; gap: 2px; color: var(--warn); }
 .who { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 4px; color: var(--ink-2); }
 .who > span:first-child { margin-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .main { flex: 1; padding: 20px 20px 32px; min-width: 0; }

@@ -44,7 +44,7 @@ export function addService(t: Topology, modules: ModuleInfo[], serverId: string,
   return next;
 }
 
-/** Выключает модуль без сервисов. Параметры ingress и мониторинга живут в «Настройках» и остаются. */
+/** Выключает модуль без сервисов. Параметры ingress и мониторинга живут на своих экранах и остаются. */
 function disableUnused(t: Topology, m: ModuleInfo | undefined): Topology {
   if (!m || !t.modules[m.id]) return t;
   const used = t.servers.some((s) => m.roles.some((r) => s.roles.includes(r.name) && (r.name !== 'ingress' || `ingress-${s.ingress}` === m.id)));

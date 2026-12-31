@@ -37,6 +37,26 @@
         }
       }
     },
+    "limitPair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "warning",
+        "critical"
+      ],
+      "properties": {
+        "warning": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "critical": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      }
+    },
     "addrList": {
       "type": "array",
       "maxItems": 200,
@@ -474,6 +494,26 @@
         },
         "thresholds": {
           "$ref": "#/definitions/thresholds"
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cpu",
+            "mem",
+            "disk"
+          ],
+          "properties": {
+            "cpu": {
+              "$ref": "#/definitions/limitPair"
+            },
+            "mem": {
+              "$ref": "#/definitions/limitPair"
+            },
+            "disk": {
+              "$ref": "#/definitions/limitPair"
+            }
+          }
         }
       }
     },

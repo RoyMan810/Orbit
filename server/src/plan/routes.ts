@@ -20,6 +20,7 @@ import { readPins } from '../updates/pins.ts';
 import { collectServicePermissions } from './service-permissions.ts';
 import { collectRoleSecrets, readRegrant } from '../monitoring/role-secrets.ts';
 import { collectMonitoring, type MonitoringInfo } from '../monitoring/collect.ts';
+import { limitSteps } from '../monitoring/step.ts';
 import { readAdoptedPins, readAdoptedStacks, readDiscovered } from '../adoption/stacks.ts';
 import { buildPlan, fetchKomodoState, orbitStackNames, PlanError, type Plan } from './plan.ts';
 import { msg } from '../util.ts';
@@ -92,7 +93,7 @@ export function registerPlan(app: FastifyInstance, db: Db, registry: ModuleRegis
         const unreachable = Object.fromEntries(servers.filter((x) => x.info?.state !== 'Ok').flatMap((x) => [[x.name, x.info?.state ?? 'неизвестно'], [x.id, x.info?.state ?? 'неизвестно']]));
         const komodo = await fetchKomodoState(client, orbitStackNames(topology, applied, registry, [...orbitStacks, ...adoptedStacks.map((s) => s.stack)]));
         const volumes = await collectVolumes({ topology, registry, komodo, unreachable, client });
-        return buildPlan({ topology, applied, registry, unreachable, volumes, komodo, servers: servers.flatMap((x) => [x.name, x.id]), orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), unfinished: readUnfinished(db), firewall, monitoring, roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db) });
+        return buildPlan({ topology, applied, registry, unreachable, volumes, komodo, servers: servers.flatMap((x) => [x.name, x.id]), orbitStacks, adoptedStacks, adoptedPins: readAdoptedPins(db), discovered: readDiscovered(db), health: readHealth(db), unfinished: readUnfinished(db), firewall, monitoring, limits: limitSteps(topology, servers), roleSecrets, regrant: readRegrant(db), backupToken: await collectBackupToken({ db, client, registry, topology, secretsDir: opts.secretsDir }), servicePermissions: await collectServicePermissions(client), pins: readPins(db) });
       };
       const current = await plan();
       return { fail: undefined, topology, applied, client, plan, current, servers, monitoring: monitoring as MonitoringInfo | null | undefined };

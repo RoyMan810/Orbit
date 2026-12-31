@@ -334,7 +334,7 @@ function Settings({ onGone }: { onGone: (why: string) => Promise<void> }) {
           )}
           {diff.windows.length > 0 && (
             <Section order={3} title={t.windows}>
-              <ul className={css.list}>{diff.windows.map((w, i) => <li key={i}>{t.window(w.title, when(w.starts_at), w.duration_minutes, text.incidents.repeat[w.repeat], w.scope.join(', ') || text.incidents.wAll)}</li>)}</ul>
+              <ul className={css.list}>{diff.windows.map((w, i) => <li key={i}>{t.window(w.title, when(w.starts_at), w.duration_minutes, text.monitoring.repeat[w.repeat], w.scope.join(', ') || text.monitoring.wAll)}</li>)}</ul>
             </Section>
           )}
           {diff.windows_skipped.length > 0 && (

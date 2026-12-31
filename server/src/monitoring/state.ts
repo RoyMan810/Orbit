@@ -13,6 +13,22 @@ export interface LinkCheckState {
 }
 export interface LinkSummary { link: string; checks: LinkCheckState[] }
 
+export interface ObservedSpan { object: string; since: string; until: string }
+/** Пропуск короче трёх опросов отрезок не рвёт. */
+const GAP_INTERVALS = 3;
+const OBSERVED_MS = 15 * 86_400_000;
+
+/** Отмечает объекты, состояние которых в этом цикле известно. */
+export function noteObserved(db: Db, ctx: Ctx, objects: Iterable<string>): void {
+  const at = (ms: number) => new Date(ctx.now.getTime() - ms).toISOString();
+  const extend = db.prepare('UPDATE observed SET until = ?1 WHERE object = ?2 AND until >= ?3 AND since = (SELECT MAX(since) FROM observed WHERE object = ?2)');
+  const start = db.prepare('INSERT OR IGNORE INTO observed (object, since, until) VALUES (?, ?, ?)');
+  for (const o of new Set(objects)) if (!Number(extend.run(at(0), o, at(GAP_INTERVALS * ctx.defaults.interval_s * 1000)).changes)) start.run(o, at(0), at(0));
+  db.prepare('DELETE FROM observed WHERE until < ?').run(at(OBSERVED_MS));
+}
+
+export const observedSpans = (db: Db): ObservedSpan[] => db.prepare('SELECT object, since, until FROM observed ORDER BY object, since').all() as unknown as ObservedSpan[];
+
 /** Почему проба связи C2 не выполняется: связь -> причина от хука checks; пишет цикл мониторинга. */
 export const PROBE_SKIPPED = 'monitoring.probe_skipped';
 

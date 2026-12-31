@@ -4,7 +4,7 @@ import { api } from './api.ts';
 import { countUpdates, exportProblem, fieldHref, fmtDuration, incidentDuration, needsDecision, orbitReleaseView, r8Issues, roleTitles, when, type ExportView, type ImportView, type Incident, type Issue, type LinkSummary, type ModuleInfo, type OrbitState, type ServerDrift, type Topology, type UpdateModule } from './lib.ts';
 import { useSharedDraft } from './draft.tsx';
 import { Link } from './nav.tsx';
-import { failReasons, failures, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
+import { failReasons, failures, incidentText, isLoad, loadsOf, mapLinks, mapServers, objectName, verdict, type Check, type KServer } from './overview.ts';
 import { EventsCard } from './server/EventsCard.tsx';
 import { Panel } from './server/Panel.tsx';
 import { SystemMap } from './SystemMap.tsx';
@@ -101,13 +101,14 @@ export function Overview() {
   const drift = data.drift?.servers ?? [];
   const open = incidents ?? [];
   const todo: Todo[] = [
-    ...open.map((i): Todo => {
+    ...open.filter((i) => !isLoad(i.object)).map((i): Todo => {
       const skipped = i.object.startsWith('server:') ? links.filter((l) => l.status === 'skipped' && [l.from, l.to].includes(i.object.slice(7))).map((l) => l.id) : [];
       return { key: `i${i.id}`, level: 'fail', text: `${i.title} (${objectName(i.object, title)})`, sub: [i.message, skipped.length ? t.skippedLinks(skipped) : ''].filter(Boolean).join('. '), age: fmtDuration(incidentDuration(i, Date.now())), link: <Link href={`/incidents/${i.id}`}>{t.toIncident}</Link> };
     }),
     // отказ виден, а инцидента ещё нет: порог проверок не набран
     ...failures(servers, links, open, title).filter((x) => x.orphan).map((x): Todo => ({ key: x.object, level: 'fail', text: t.orphanFail(x.name), link: x.object.startsWith('link:') ? <Link href="/cascades">{text.nav.cascades}</Link> : <Link href="/servers">{text.drift.toServers}</Link> })),
     ...mods.filter(needsDecision).flatMap((m) => m.pending.map((u): Todo => ({ key: `u${m.module}${u.id}`, level: 'fail', icon: 'updates', text: `${m.module} (#${u.id}): ${w.needsDecision}`, link: <Link href="/updates">{w.toUpdates}</Link> }))),
+    ...loadsOf(open).map((i): Todo => ({ key: `i${i.id}`, level: 'warn', text: i.level === 'critical' ? t.urgent(incidentText(i)) : incidentText(i), age: fmtDuration(incidentDuration(i, Date.now())), link: <Link href={`/incidents/${i.id}`}>{t.toIncident}</Link> })),
     ...(importing ? [{ key: 'import', level: 'warn', text: text.import.overview, link: <Link href="/import">{text.export.toImport}</Link> } satisfies Todo] : []),
     ...(exportLine ? [{ key: 'export', level: 'warn', text: `${text.export.title}: ${exportLine}`, link: <Link href="/settings">{w.toSettings}</Link> } satisfies Todo] : []),
     ...(checks ?? []).filter((x) => x.observation_warning).map((x): Todo => ({ key: `c${x.id}`, level: 'warn', text: t.splitItem(x.title, x.signals.filter((s) => s.state === 'fail').map((s) => s.point)), sub: failReasons(data.monitoring?.links, x.id), link: x.object.startsWith('link:') && <Link href="/cascades">{w.toCascades}</Link> })),
@@ -171,7 +172,7 @@ export function Overview() {
   );
 }
 
-function VerdictIcon({ kind }: { kind: 'fail' | 'unknown' | 'ok' | 'none' }) {
+function VerdictIcon({ kind }: { kind: 'fail' | 'warn' | 'unknown' | 'ok' | 'none' }) {
   const I = icons[kind === 'none' ? 'info' : kind];
   return <I {...iconProps} size={40} />;
 }

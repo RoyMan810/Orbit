@@ -1,10 +1,11 @@
+import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from './app.ts';
 import { loadConfig } from './config.ts';
 import { openDb, type Db } from './db/index.ts';
 import { listJournal } from './journal.ts';
 import { KomodoError } from './komodo/client.ts';
-import { mapState } from './servers.ts';
+import { buildSetupCommand, mapState } from './servers.ts';
 import { komodoStub, loginCookie } from '../test/auth.ts';
 
 const config = {
@@ -45,10 +46,26 @@ describe('статусы', () => {
   });
 });
 
+describe('команда подключения', () => {
+  it('скрипт не скачался: команда кончается ошибкой, а не молчаливым успехом', () => {
+    const cmd = buildSetupCommand({ version: '2.4.0', coreAddress: 'https://pub.test', name: 'n1', privateKey: 'K' });
+    const run = (curl: string) => spawnSync('bash', ['-c', `docker() { :; }; systemctl() { :; }; python3() { cat >/dev/null; }; mv() { :; }; curl() { ${curl}; }; ${cmd}`]).status;
+    expect(run('return 28')).not.toBe(0);
+    expect(run('echo ok')).toBe(0);
+    // зависшее скачивание тоже кончается ошибкой
+    expect(cmd.match(/curl /g)).toHaveLength(2);
+    expect(cmd.match(/curl -fsSL --connect-timeout 15 --max-time 120 https:/g)).toHaveLength(2);
+  });
+});
+
 describe('GET /api/servers', () => {
   it('список со статусом', async () => {
     const res = await send('GET', '/api/servers');
     expect(res.json()).toEqual([{ id: 'i1', name: 'edge', status: 'online', version: 'v2.3.4', err: null }]);
+  });
+  it('сервер не в сети: объект ошибки Komodo отдаётся текстом', async () => {
+    api.listServers.mockResolvedValue([{ id: 'i1', name: 'edge', info: { state: 'NotOk', err: { error: 'Server i1 is not connected', trace: [] } } }]);
+    expect((await send('GET', '/api/servers')).json()).toEqual([{ id: 'i1', name: 'edge', status: 'offline', version: null, err: 'Server i1 is not connected' }]);
   });
   it('502, если Komodo не ответил', async () => {
     api.listServers.mockRejectedValue(new Error('timeout'));
@@ -63,13 +80,13 @@ describe('POST /api/servers', () => {
   it('команда с версией Core и ключом; журнал без ключа', async () => {
     const res = await send('POST', '/api/servers', { name: 'n1' });
     const { command, expiresAt } = res.json();
-    expect(command).toMatch(/^\{ command -v docker >\/dev\/null \|\| curl -fsSL https:\/\/get\.docker\.com \| sh; \} && \(for f in .*\) && curl -fsSL /);
+    expect(command).toMatch(/^\{ command -v docker >\/dev\/null \|\| \{ D=\$\(curl -fsSL --connect-timeout 15 --max-time 120 https:\/\/get\.docker\.com\) .*\(for f in .*\) && printf /);
     expect(command).toContain('--version v2.3.4');
     expect(command).toContain('komodo/v2.3.4/config/periphery.config.toml');
     expect(command).toContain('--core-address https://pub.test --connect-as n1 --onboarding-key ' + SECRET);
     // сервер прежнего контроллера: настройки агента и ключ старого Core отставляются до установки
     expect(command).toContain('/etc/komodo/keys/core.pub /etc/komodo/keys/core.pq;');
-    expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeLessThan(command.indexOf('setup-periphery.py'));
+    expect(command.indexOf('/etc/komodo/keys/core.pub')).toBeLessThan(command.indexOf('python3 -'));
     expect(expiresAt).toBeGreaterThan(Date.now());
     expect(api.createOnboardingKey.mock.calls[0][0].name).toBe('orbit-n1');
     const journal = JSON.stringify([listJournal(db), db.prepare('SELECT * FROM procedures').all()]);

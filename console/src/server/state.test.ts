@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ModuleInfo, ModuleRole, Topology, TServer } from '../lib.ts';
+import type { Incident, ModuleInfo, ModuleRole, Topology, TServer } from '../lib.ts';
 import type { MapServer } from '../overview.ts';
 import { addressNote, domainNote, emptyChoice, lateAddress, mergeServers, pickServer, removalOf, serverAt, serverEvents, serverState, sshIssue, serviceState, splitCards, unreachable, type ServerRow } from './state.ts';
 
@@ -40,6 +40,7 @@ it('serverAt: имя из адреса, испорченный адрес не �
 
 const seen = (services: [string, MapServer['status']][], status: MapServer['status'] = 'ok'): MapServer => ({ id: 'a', status, label: '', services: services.map(([role, s]) => ({ role, title: role, status: s, label: `(${s})` })) });
 
+const load = (server: string) => ({ object: `resource:${server}:mem`, state: 'open', level: 'warning' }) as Incident;
 describe('serverState', () => {
   const state = (link: 'online' | 'offline' | 'unknown' | 'disabled', configured: boolean, map?: MapServer) => serverState({ name: 'a', configured, link }, map).label;
   it('связь важнее сервисов, неизвестное не зелёное', () => {
@@ -50,6 +51,14 @@ describe('serverState', () => {
     expect(state('online', true, seen([['web', 'ok'], ['x', 'fail']]))).toBe('сбой');
     expect(state('online', true, seen([['web', 'unknown']]))).toBe('неизвестно');
     expect(serverState({ name: 'a', configured: true, link: 'online' }, seen([['web', 'ok'], ['x', 'disabled']]))).toEqual({ kind: 'ok', label: 'в порядке' });
+  });
+  it('высокая нагрузка: внимание, но отказ и неизвестность связи важнее', () => {
+    const loaded = (link: 'online' | 'offline' | 'unknown', s: MapServer['status']) => serverState({ name: 'a', configured: true, link }, seen([['web', s]]), [load('a')]).label;
+    expect(loaded('online', 'ok')).toBe('внимание');
+    expect(loaded('online', 'fail')).toBe('сбой');
+    expect(loaded('offline', 'ok')).toBe('недоступен');
+    expect(loaded('unknown', 'ok')).toBe('неизвестно');
+    expect(serverState({ name: 'a', configured: true, link: 'online' }, seen([['web', 'ok']]), [load('b'), { ...load('a'), state: 'closed' }]).label).toBe('в порядке');
   });
   it('ни один сервис не проверяется: видно только связь', () => expect(state('online', true, seen([['web', 'disabled']]))).toBe('в сети'));
 });
@@ -170,6 +179,11 @@ it('serverEvents: только этот сервер, новые сверху, �
   }, (r) => r);
   expect(events.map((e) => [e.key, e.status.kind])).toEqual([['i2', 'fail'], ['b7', 'unknown'], ['r5', 'disabled'], ['i1', 'disabled']]);
   expect(events[3].text).toContain('10 мин');
+});
+it('serverEvents: нагрузка не сбой и названа словами', () => {
+  const load = { id: 1, object: 'resource:n1:mem', state: 'open' as const, level: 'critical' as const, cause_check: '', title: 'Ресурс память: n1', message: 'занято 91%', started_at: '2026-01-01T00:00:00Z', opened_at: '2026-01-01T00:00:00Z', closed_at: null, parent_id: null, reopen_count: 0 };
+  const [e] = serverEvents('n1', { incidents: [load], backups: [], revisions: [] }, (r) => r);
+  expect(e).toMatchObject({ status: { kind: 'warn', label: 'срочно' }, text: 'Память n1 заполнена на 91%' });
 });
 it('serverEvents без имени: события всех серверов, у копии назван сервер', () => {
   const events = serverEvents(undefined, {

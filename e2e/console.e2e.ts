@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-// у пункта может быть отметка: «Сбои, открытых сбоев: 1»
+// у пункта может быть отметка: «Мониторинг, открытых сбоев: 1»
 const sections = (page: Page) => page.getByRole('navigation', { name: 'Разделы' });
 const menu = (page: Page, name: string) => sections(page).getByRole('link', { name: new RegExp(`^${name}( |$)`) });
 
@@ -536,17 +536,17 @@ test('вопрос об отмене говорит о секретах толь
   await expect(bar(page)).toHaveCount(0);
 });
 
-test('ссылка на поле того же экрана закрывает окно и прокручивает к разделу', async ({ page }) => {
+test('ссылка на поле другого экрана закрывает окно, открывает экран и прокручивает к разделу', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 300 });
   await login(page);
   await menu(page, 'Настройки').click();
-  await expect(page.locator('#deadman')).not.toBeInViewport();
+  await expect(page.locator('#deadman')).toHaveCount(0);
   await page.route('**/api/plan', (r) => r.fulfill({ status: 422, json: { issues: [{ rule: 'schema', severity: 'error', path: 'notifications.deadman_url', message: 'Адрес не подходит' }] } }));
   await page.locator('#access').getByLabel('Адреса администратора').fill('192.0.2.44');
   await button(page, REVIEW).click();
   await planWindow(page).getByRole('link', { name: 'Перейти к полю' }).click();
   await expect(planWindow(page)).toHaveCount(0);
-  await expect(page).toHaveURL(/\/settings#deadman$/);
+  await expect(page).toHaveURL(/\/monitoring#deadman$/);
   await expect(page.locator('#deadman')).toBeInViewport();
   await page.request.post('/api/draft/discard');
 });
@@ -682,7 +682,7 @@ test('экраны меню открываются без ошибок в кон
   page.on('pageerror', (e) => errors.push(`${page.url()}: ${e.message}`));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(`${page.url()}: ${m.text()} ${m.location().url}`); });
   const links = sections(page).getByRole('link');
-  await expect(links).toHaveText(['Обзор', 'Серверы', 'Каскады', /^Сбои/, 'Журнал', 'Обновления', 'Бэкапы', 'Настройки']);
+  await expect(links).toHaveText(['Обзор', 'Серверы', 'Каскады', /^Мониторинг/, 'Журнал', 'Обновления', 'Бэкапы', 'Настройки']);
   const count = await links.count();
   for (let i = 0; i < count; i++) {
     await links.nth(i).click();
@@ -694,13 +694,13 @@ test('экраны меню открываются без ошибок в кон
 
 test('прежние адреса из закладок открывают новые места', async ({ page }) => {
   await login(page);
-  for (const [old, now] of [['topology', 'servers'], ['modules', 'servers'], ['firewall', 'servers'], ['adopt', 'servers'], ['welcome', '']]) {
+  for (const [old, now] of [['topology', 'servers'], ['modules', 'servers'], ['firewall', 'servers'], ['adopt', 'servers'], ['welcome', ''], ['incidents', 'monitoring'], ['settings#monitoring', 'monitoring#checks'], ['settings#ports', 'monitoring#ports'], ['settings#deadman', 'monitoring#deadman']]) {
     await page.goto(`/${old}`);
     await expect(page).toHaveURL(new RegExp(`:\\d+/${now}$`));
-    await expect(menu(page, now ? 'Серверы' : 'Обзор')).toHaveAttribute('aria-current', 'page');
+    await expect(menu(page, now.startsWith('monitoring') ? 'Мониторинг' : now ? 'Серверы' : 'Обзор')).toHaveAttribute('aria-current', 'page');
     await expect(page.getByRole('main').getByRole('heading', { level: 1 })).toBeVisible();
   }
-  for (const [url, section] of [['/import', 'Настройки'], ['/rollback/1', 'Журнал'], ['/incidents/1', 'Сбои']]) {
+  for (const [url, section] of [['/import', 'Настройки'], ['/rollback/1', 'Журнал'], ['/incidents/1', 'Мониторинг']]) {
     await page.goto(url);
     await expect(menu(page, section)).toHaveAttribute('aria-current', 'page');
     await expect(page.getByText('Такой страницы нет')).toHaveCount(0);
@@ -729,7 +729,7 @@ test('меню сверху: на всех экранах доходит до н
   await login(page);
   for (const [width, height] of [[1920, 869], [1366, 768], [1280, 720]]) {
     await page.setViewportSize({ width, height });
-    for (const name of ['Обзор', 'Серверы', 'Каскады', 'Сбои', 'Журнал', 'Обновления', 'Бэкапы', 'Настройки']) {
+    for (const name of ['Обзор', 'Серверы', 'Каскады', 'Мониторинг', 'Журнал', 'Обновления', 'Бэкапы', 'Настройки']) {
       await menu(page, name).click();
       await expect(page.getByRole('main').getByRole('heading').first()).toBeVisible();
       await page.waitForLoadState('networkidle');
@@ -944,6 +944,21 @@ test('«Обзор» на 1280 px: столбец справа прокручи�
   await expect.poll(shade).toBe(0);
   // последняя панель видна целиком
   expect(await side.evaluate((s) => s.querySelector('section:last-of-type')!.getBoundingClientRect().bottom <= s.getBoundingClientRect().bottom + 1)).toBe(true);
+});
+
+test('«Обзор»: в списке дел отказ, затем «Срочно», затем «Предупредить»; пункт меню называет и сбои, и нагрузку', async ({ page }) => {
+  const at = new Date().toISOString();
+  const open = (id: number, object: string, title: string, more: object = {}) => ({ id, object, state: 'open', cause_check: '', title, message: '', started_at: at, opened_at: at, closed_at: null, parent_id: null, reopen_count: 0, ...more });
+  await page.route('**/api/incidents?state=open', (route) => route.fulfill({ json: [
+    open(3, 'resource:main:mem', '', { level: 'warning', message: 'занято 81%' }), open(2, 'resource:main:disk', '', { level: 'critical', message: 'занято 96% на /data' }), open(1, 'server:main', 'Сервер не отвечает'),
+  ] }));
+  await login(page);
+  await showMap(page, { main: ['Панель'] });
+  const items = card(page, 'Что сделать').getByRole('listitem');
+  await expect(items.nth(0)).toContainText('Сервер не отвечает');
+  await expect(items.nth(1)).toContainText('Срочно: Диск /data на main заполнен на 96%');
+  await expect(items.nth(2)).toContainText('Память main заполнена на 81%');
+  await expect(sections(page).getByLabel('открытых сбоев: 1, замечаний по нагрузке: 2')).toHaveText('3');
 });
 
 test('«Обзор»: одно изменение, один набор запросов событий; поглощённый сбой в «Событиях»; чужая правка черновика видна', async ({ page }) => {
@@ -1542,7 +1557,7 @@ test('правка вернула черновик к применённому, 
   await expect(button(page, 'Проверить серверы')).toHaveCount(0);
 });
 
-test('«Порты и проба» есть в разделах настроек, только когда есть сам блок', async ({ page }) => {
+test('«Порты и проба» есть в «Мониторинге», только когда есть параметры; в «Настройках» мониторинга нет', async ({ page }) => {
   let on = true;
   await page.route('**/api/modules', async (route) => {
     const mods = (await (await route.fetch()).json()) as { id: string }[];
@@ -1553,15 +1568,348 @@ test('«Порты и проба» есть в разделах настроек
     await route.fulfill({ json: { ...d, topology: { ...bare, servers: [], modules: on ? { 'test-monitoring': {} } : {} } } });
   });
   await login(page);
-  await page.goto('/settings');
-  const link = page.getByRole('navigation', { name: 'Разделы настроек' }).getByRole('link', { name: 'Порты и проба' });
-  await link.click();
-  await expect(page.getByRole('heading', { name: 'Порты и проба' })).toBeInViewport();
+  await page.goto('/monitoring');
+  await expect(page.getByRole('heading', { name: 'Порты и проба' })).toBeVisible();
   on = false;
+  await page.goto('/monitoring');
+  await expect(page.getByRole('heading', { name: 'Внешний контроль Orbit' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Порты и проба' })).toHaveCount(0);
   await page.goto('/settings');
   await expect(page.getByRole('heading', { name: 'Доступ' })).toBeVisible();
-  await expect(link).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'Порты и проба' })).toHaveCount(0);
+  for (const gone of ['Порты и проба', 'Внешний контроль Orbit', 'Мониторинг']) await expect(page.getByRole('main').getByRole('heading', { name: gone })).toHaveCount(0);
+});
+
+const LIMITS = { cpu: { warning: 90, critical: 99 }, mem: { warning: 75, critical: 95 }, disk: { warning: 75, critical: 95 } };
+const loadOf = (name: string, more: object = {}) => ({ name, limits: LIMITS, state: 'fresh', at: new Date().toISOString(), cpu: 12, mem: 41, disk: 34, disks: [{ mount: '/', percent: 34 }], ...more });
+const limitField = (page: Page, name: string) => page.locator('#limits').getByLabel(name, { exact: true });
+
+test('«Мониторинг»: действующие пороги показаны, правка одного записывает все шесть и уходит через полосу', async ({ page }) => {
+  await login(page);
+  await page.route('**/api/monitoring/load', (route) => route.fulfill({ json: { servers: [loadOf('main'), loadOf('sub', { limits: { ...LIMITS, mem: { warning: 60, critical: 80 } } })] } }));
+  await page.goto('/monitoring');
+  const memory = limitField(page, 'Память, %: Предупредить');
+  await expect(memory).toHaveValue('75');
+  await expect(page.locator('#limits')).toContainText('У серверов разные пороги, показаны пороги main');
+  await expect(page.locator('#limits')).not.toContainText('Если убрать пороги');
+  await expect(bar(page)).toHaveCount(0);
+  await memory.fill('70');
+  await expect(bar(page)).toBeVisible();
+  await expect(page.locator('#limits')).not.toContainText('разные пороги');
+  await limitField(page, 'Диск, %: Срочно').fill('70');
+  await button(page, REVIEW).click();
+  await planWindow(page).getByRole('link', { name: 'Перейти к полю' }).first().click();
+  await expect(page).toHaveURL(/\/monitoring#limits$/);
+  await expect(page.locator('#limits').getByRole('alert')).toContainText('порог «Срочно» не больше');
+  await limitField(page, 'Диск, %: Срочно').fill('96');
+  await button(page, REVIEW).click();
+  await expect(planWindow(page)).toBeVisible();
+  await expect.poll(async () => ((await (await page.request.get('/api/draft')).json()) as { topology: { monitoring?: { resources?: object } } }).topology.monitoring?.resources)
+    .toEqual({ ...LIMITS, mem: { warning: 70, critical: 95 }, disk: { warning: 75, critical: 96 } });
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#limits')).toContainText('Если убрать пороги');
+  await button(page, 'Убрать пороги из Orbit').click();
+  await expect(memory).toHaveValue('75');
+  await page.request.post('/api/draft/discard');
+});
+
+test('«Мониторинг»: Komodo не ответил, пороги не выдуманы', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => []);
+  await page.route('**/api/monitoring/load', (route) => route.fulfill({ status: 502, json: { message: 'Komodo не ответил, нагрузка серверов недоступна' } }));
+  await page.goto('/monitoring');
+  await expect(card(page, 'Нагрузка серверов').getByRole('alert')).toContainText('Komodo не ответил');
+  await expect(page.locator('#limits').getByRole('alert')).toContainText('Действующие пороги неизвестны');
+  await expect(limitField(page, 'Память, %: Предупредить')).toHaveCount(0);
+});
+
+/** Применены серверы main и sub; нагрузку и историю отдаёт тест. */
+async function showLoad(page: Page, load: () => object[], history: (name: string, period: string) => { step_ms: number; points: object[] } | null = () => ({ step_ms: 600_000, points: [] }), more: object = {}) {
+  await page.route('**/api/draft', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const d = (await (await route.fetch()).json()) as object;
+    const applied = { ...bare, servers: ['main', 'sub'].map((id) => ({ id, roles: [] })), modules: {}, ...more };
+    await route.fulfill({ json: { ...d, topology: applied, applied, issues: [] } });
+  });
+  const asked = { load: 0, history: [] as string[] };
+  await page.route('**/api/monitoring/load', (route) => { asked.load++; return route.fulfill({ json: { servers: load() } }); });
+  await page.route(/\/api\/monitoring\/load\/[^/]+\?period=/, (route) => {
+    const u = new URL(route.request().url());
+    const [name, period] = [u.pathname.split('/').pop()!, u.searchParams.get('period')!];
+    asked.history.push(`${name} ${period}`);
+    const h = history(name, period);
+    return h ? route.fulfill({ json: h }) : route.fulfill({ status: 404, json: { error: 'not_found', message: 'Такого сервера нет' } });
+  });
+  return asked;
+}
+const loadRow = (page: Page, name: string) => card(page, 'Нагрузка серверов').getByRole('row').filter({ has: page.getByRole('button', { name, exact: true }) });
+
+test('нагрузка: старый замер и отсутствующий сервер не зелёные, выше порога «внимание», открыт первый проблемный', async ({ page }) => {
+  await login(page);
+  let servers: object[] = [loadOf('main'), loadOf('sub', { mem: 81, disks: [{ mount: '/', percent: 34 }, { mount: '/boot/efi', percent: 3 }] })];
+  await showLoad(page, () => servers, (name) => (name === 'sub' ? { step_ms: 600_000, points: [] } : null));
+  await page.goto('/monitoring');
+  await expect(loadRow(page, 'main').locator('[data-kind=ok]')).toHaveText('в норме');
+  await expect(loadRow(page, 'sub').locator('[data-kind=warn]')).toHaveText('внимание');
+  await expect(card(page, 'История sub')).toContainText('81%, порог 75%');
+  await expect(card(page, 'История sub')).toContainText('Нет данных за этот период');
+  // остальные диски доступны и с клавиатуры
+  await loadRow(page, 'sub').locator('[tabindex="0"]').focus();
+  await expect(page.getByRole('tooltip')).toContainText('/boot/efi: 3%');
+  servers = [loadOf('sub', { state: 'stale', mem: 99 })];
+  await page.reload();
+  await expect(loadRow(page, 'main').locator('[data-kind]')).toHaveText('неизвестно');
+  await expect(loadRow(page, 'sub').locator('[data-kind]')).toHaveText('устарело');
+  await expect(card(page, 'История main').getByRole('alert')).toContainText('Komodo не знает этот сервер');
+});
+
+test('«Мониторинг»: в применённых настройках нет серверов, экран работает', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [], undefined, { servers: [] });
+  await page.goto('/monitoring');
+  await expect(card(page, 'Сервисы и каскады')).toContainText('Ещё ничего не развёрнуто');
+  await expect(card(page, 'Нагрузка серверов')).toHaveCount(0);
+  await expect(button(page, 'Начать обслуживание')).toBeVisible();
+});
+
+test('нагрузка: один сервер, между таблицей и графиками нет пустоты', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [loadOf('main')], undefined, { servers: [{ id: 'main', roles: [] }] });
+  await page.goto('/monitoring');
+  await expect(loadRow(page, 'main')).toBeVisible();
+  const [load, past] = [(await card(page, 'Нагрузка серверов').boundingBox())!, (await card(page, 'История main').boundingBox())!];
+  expect(past.y - load.y - load.height).toBeLessThan(20);
+});
+
+test('нагрузка: число не округлено до порога, пока он не достигнут', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [loadOf('main', { mem: 74.9 }), loadOf('sub', { mem: 75 })]);
+  await page.goto('/monitoring');
+  await expect(loadRow(page, 'main')).toContainText('74%');
+  await expect(loadRow(page, 'main')).toContainText('в норме');
+  await expect(loadRow(page, 'sub')).toContainText('75%');
+  await expect(loadRow(page, 'sub')).toContainText('внимание');
+});
+
+test('нагрузка: серверов много, сказано, сколько ниже, выбранный сам прокручен на вид', async ({ page }) => {
+  await login(page);
+  const names = Array.from({ length: 12 }, (_, n) => `node-${n + 1}`);
+  await showLoad(page, () => names.map((n) => loadOf(n, n === 'node-9' ? { mem: 81 } : {})), undefined, { servers: names.map((id) => ({ id, roles: [] })) });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto('/monitoring');
+  await expect(card(page, 'История node-9')).toBeVisible();
+  const below = page.getByText(/^Ниже ещё серверов: \d+$/);
+  await expect(below).toHaveText('Ниже ещё серверов: 3');
+  // название и заголовки столбцов не уехали вместе со строками
+  await expect(card(page, 'Нагрузка серверов').getByRole('heading')).toBeInViewport({ ratio: 1 });
+  await expect(card(page, 'Нагрузка серверов').getByRole('columnheader', { name: 'Память' })).toBeInViewport({ ratio: 0.9 });
+  await expect(loadRow(page, 'node-9')).toBeInViewport({ ratio: 1 });
+  const [row, bar] = [(await loadRow(page, 'node-9').boundingBox())!, (await below.boundingBox())!];
+  expect(row.y + row.height).toBeLessThanOrEqual(bar.y + 1);
+  await loadRow(page, 'node-12').scrollIntoViewIfNeeded();
+  await page.mouse.move(row.x + 40, row.y);
+  await page.mouse.wheel(0, 2000);
+  await expect(below).toHaveCount(0);
+  await expect(loadRow(page, 'node-12')).toBeInViewport({ ratio: 1 });
+});
+
+test('графики: пока история читается, об этом сказано; часы браузера спешат, линия не выходит за край', async ({ page }) => {
+  await login(page);
+  const point = (minutesAgo: number) => ({ at: new Date(Date.now() - minutesAgo * 60_000).toISOString(), cpu: 11, mem: 50, disk: 60 });
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')], () => ({ step_ms: 600_000, points: [1430, 1420, 1410, 20, 10].map(point) }));
+  await page.clock.setFixedTime(Date.now() + 15 * 60_000);
+  let answer = () => {};
+  const held = new Promise<void>((r) => { answer = r; });
+  await page.route(/\/api\/monitoring\/load\/main\?/, async (route) => { await held; await route.fallback(); });
+  await page.goto('/monitoring');
+  const cpu = card(page, 'История main').locator('figure').first();
+  await expect(cpu).toContainText('Загрузка');
+  await button(page, 'Таблицей').click();
+  await expect(card(page, 'История main')).toContainText('Загрузка');
+  await button(page, 'Графиками').click();
+  answer();
+  await expect(page.getByRole('slider', { name: 'Процессор, main' })).toHaveAttribute('aria-valuemax', '3');
+  await expect(cpu).not.toContainText('Загрузка');
+  expect(await cpu.locator('path').nth(2).getAttribute('d')).not.toContain('-');
+});
+
+test('нагрузка читается раз в 15 секунд и только пока вкладка видна', async ({ page }) => {
+  await login(page);
+  const asked = await showLoad(page, () => [loadOf('main'), loadOf('sub')]);
+  await page.clock.install();
+  await page.goto('/monitoring');
+  await expect(loadRow(page, 'main')).toBeVisible();
+  const before = asked.load;
+  await page.clock.runFor(15_000);
+  await expect.poll(() => asked.load).toBe(before + 1);
+  const show = (state: string) => page.evaluate((s) => { Object.defineProperty(document, 'visibilityState', { configurable: true, value: s }); document.dispatchEvent(new Event('visibilitychange')); }, state);
+  await show('hidden');
+  await page.clock.runFor(120_000);
+  expect(asked.load).toBe(before + 1);
+  await show('visible');
+  await expect.poll(() => asked.load).toBe(before + 2);
+});
+
+test('графики: пропуск это разрыв, значение видно под указателем и с клавиатуры, те же данные таблицей', async ({ page }) => {
+  await login(page);
+  const end = Date.now();
+  const point = (minutesAgo: number, cpu: number) => ({ at: new Date(end - minutesAgo * 60_000).toISOString(), cpu, mem: 50, disk: 60 });
+  const asked = await showLoad(page, () => [loadOf('main'), loadOf('sub')], (_, period) => ({ step_ms: 600_000, points: period === 'day' ? [point(720, 11), point(710, 22), point(20, 33), point(10, 44)] : [point(10, 77)] }));
+  await page.goto('/monitoring');
+  const cpu = page.getByRole('slider', { name: 'Процессор, main' });
+  await expect(cpu.locator('path').nth(2)).toHaveAttribute('d', /^M[^M]+M[^M]+$/);
+  const box = (await cpu.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2 - 20, box.y + 10);
+  await expect(cpu).toContainText(': 11%');
+  await expect(page.getByRole('slider', { name: 'Память, main' })).toContainText(': 50%');
+  await page.mouse.move(0, 0);
+  await expect(cpu).not.toContainText(': 11%');
+  await cpu.focus();
+  await expect(cpu).toHaveAttribute('aria-valuetext', /: 44%$/);
+  await cpu.press('ArrowLeft');
+  await expect(cpu).toHaveAttribute('aria-valuetext', /: 33%$/);
+  await cpu.press('Home');
+  await expect(cpu).toHaveAttribute('aria-valuetext', /: 11%$/);
+  await button(page, 'Таблицей').click();
+  await expect(card(page, 'История main').getByRole('row')).toHaveCount(5);
+  await expect(card(page, 'История main').getByRole('row').nth(1)).toContainText('44%');
+  await page.getByText('14 дней', { exact: true }).click();
+  await expect(card(page, 'История main').getByRole('row').nth(1)).toContainText('77%');
+  await button(page, 'sub').click();
+  await expect(card(page, 'История sub')).toBeVisible();
+  await expect.poll(() => asked.history).toEqual(['main day', 'main fortnight', 'sub fortnight']);
+});
+
+test('«Мониторинг»: на рабочих размерах главное видно без прокрутки, внешний контроль досягаем', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')]);
+  for (const [width, height] of [[1920, 869], [1366, 768], [1280, 720]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto('/monitoring');
+    await expect(loadRow(page, 'sub')).toBeInViewport({ ratio: 1 });
+    await expect(card(page, 'История main').locator('figure').nth(2)).toBeInViewport({ ratio: 1 });
+    await expect(button(page, 'Начать обслуживание')).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => [document.documentElement.scrollHeight <= innerHeight, document.documentElement.scrollWidth <= innerWidth])).toEqual([true, true]);
+    const outside = page.getByLabel('Адрес внешнего контроля (https)');
+    await outside.scrollIntoViewIfNeeded();
+    await expect(outside).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test('«Открытых сбоев нет» зелёное, только когда проверки известны; иначе то же, что на «Обзоре»', async ({ page }) => {
+  await login(page);
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')], undefined, { servers: [{ id: 'main', roles: ['panel'] }] });
+  await page.route('**/api/incidents?state=**', (route) => route.fulfill({ json: [] }));
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList('main') }));
+  let state = 'unknown';
+  await page.route('**/api/monitoring/state', (route) => route.fulfill({ json: { checks: [{ id: 'p', object: 'service:main:test-panel.panel', title: 'Панель', state, observation_warning: false, signals: [] }], links: [], observed: [] } }));
+  await page.goto('/');
+  await expect(page.getByText('Сбоев не видно, но данные есть не обо всём')).toBeVisible();
+  await page.goto('/monitoring');
+  await expect(card(page, 'Открытые сбои').locator('[data-kind=unknown]')).toHaveText('Сбоев не видно, но данные есть не обо всём');
+  await expect(card(page, 'Открытые сбои')).not.toContainText('Открытых сбоев нет');
+  state = 'ok';
+  await page.reload();
+  await expect(card(page, 'Открытые сбои').locator('[data-kind=ok]')).toHaveText('Открытых сбоев нет');
+  // источник не ответил: зелёного нет
+  await page.route('**/api/servers', (route) => route.fulfill({ status: 502, json: { message: 'Komodo не ответил' } }));
+  await page.reload();
+  await expect(card(page, 'Сервисы и каскады').getByRole('alert')).toBeVisible();
+  await expect(card(page, 'Открытые сбои').locator('[data-kind=unknown]')).toBeVisible();
+  await expect(card(page, 'Открытые сбои').locator('[data-kind=ok]')).toHaveCount(0);
+});
+
+test('каскады названы одинаково в списке, полосе и сбоях; два между теми же серверами различимы', async ({ page }) => {
+  await login(page);
+  const link = (id: string) => ({ id, kind: 'cascade', from: 'main', to: 'sub', outbound: 'vless', bridge_port: 10443, expected_exit_ip: '203.0.113.5' });
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')], undefined, { links: [link('one'), link('two')] });
+  const at = new Date().toISOString();
+  await page.route('**/api/incidents?state=open', (route) => route.fulfill({ json: [{ id: 1, object: 'link:one', state: 'open', cause_check: '', title: 'Трафик не проходит', message: '', started_at: at, opened_at: at, closed_at: null, parent_id: null, reopen_count: 0 }] }));
+  await page.goto('/monitoring');
+  await expect(card(page, 'Открытые сбои')).toContainText('Каскад one');
+  for (const name of ['Каскад one', 'Каскад two']) {
+    await expect(card(page, 'Сервисы и каскады').getByRole('link', { name, exact: true })).toHaveCount(1);
+    await expect(card(page, 'Прошлые сбои').getByText(name, { exact: true })).toHaveCount(1);
+  }
+  await expect(card(page, 'Сервисы и каскады')).toContainText('main › sub');
+});
+
+test('список объектов обслуживания не загрузился: начать нельзя, причина и повтор видны', async ({ page }) => {
+  await login(page);
+  let broken = true;
+  await page.route('**/api/maintenance/objects', (route) => (broken ? route.fulfill({ status: 500, json: { message: 'Список не прочитан' } }) : route.fulfill({ json: ['server:main'] })));
+  await page.goto('/monitoring');
+  const panel = card(page, 'Обслуживание');
+  await expect(panel.getByRole('alert')).toContainText('Список не прочитан');
+  await expect(button(page, 'Начать обслуживание')).toBeDisabled();
+  broken = false;
+  await panel.getByRole('button', { name: 'Повторить' }).click();
+  await expect(button(page, 'Начать обслуживание')).toBeEnabled();
+});
+
+test('прежняя закладка открывает «Мониторинг» на нужном разделе; редкие параметры свёрнуты', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await login(page);
+  await showLoad(page, () => [loadOf('main'), loadOf('sub')], undefined, { modules: { 'test-monitoring': {} } });
+  await page.route('**/api/modules', async (route) => {
+    const mods = (await (await route.fetch()).json()) as { id: string }[];
+    await route.fulfill({ json: mods.map((m) => (m.id === 'test-monitoring' ? { ...m, config_schema: { type: 'object', properties: { port: { type: 'integer', title: 'Порт' } } } } : m)) });
+  });
+  // пороги приходят позже остального и раздвигают панель
+  await page.route('**/api/monitoring/load', async (route) => { await new Promise((r) => setTimeout(r, 500)); await route.fulfill({ json: { servers: [loadOf('main'), loadOf('sub')] } }); });
+  for (const [old, id] of [['deadman', 'deadman'], ['monitoring', 'checks']]) {
+    await page.goto('about:blank');
+    await page.goto(`/settings#${old}`);
+    await expect(page.locator('#limits input').first()).toBeVisible();
+    await expect(page.locator(`#${id} h3`)).toBeInViewport({ ratio: 1 });
+  }
+  const rare = page.locator('#ports').getByRole('button', { name: 'Редкие параметры' });
+  await expect(rare).toHaveAttribute('aria-expanded', 'false');
+  await rare.click();
+  await expect(page.locator('#ports').getByLabel('Порт')).toBeVisible();
+});
+
+test('старая ссылка из Telegram открывает нужный сбой, даже если он не среди последних; удалённый назван', async ({ page }) => {
+  const at = (d: number) => new Date(Date.now() - d * 86_400_000).toISOString();
+  const inc = (id: number, days: number, more: object = {}) => ({ id, object: 'server:main', state: 'closed', cause_check: '', title: `Не отвечает ${id}`, message: '', started_at: at(days), opened_at: at(days), closed_at: at(days - 0.01), parent_id: null, reopen_count: 0, ...more });
+  await page.route('**/api/incidents?state=closed**', (route) => route.fulfill({ json: Array.from({ length: 30 }, (_, n) => inc(100 - n, n + 1)) }));
+  await page.route(/\/api\/incidents\/\d+$/, (route) => {
+    const id = Number(route.request().url().split('/').pop());
+    return id === 5 ? route.fulfill({ status: 404, json: { error: 'not_found' } }) : route.fulfill({ json: { incident: inc(id, id === 7 ? 200 : 100 - id + 1), signals: [{ check_id: 'x', point: 'main', role: 'cause', at: at(1), title: 'Проверка связи' }], absorbed: [] } });
+  });
+  await login(page);
+  for (const id of [100, 72, 7]) {
+    await page.goto(`/incidents/${id}`);
+    await expect(page.locator(`#incident-${id}`)).toBeInViewport();
+    await expect(page.locator(`#incident-${id}`)).toContainText('Проверка связи');
+    await expect(page.locator('[id^=incident-][data-open]')).toHaveCount(1);
+  }
+  await page.goto('/incidents/5');
+  await expect(card(page, 'Открытые сбои')).toContainText('Сбоя #5 нет');
+});
+
+test('обслуживание: объект выбирается по названию, уходит идентификатор; окно с пропавшим объектом видно и отменяется', async ({ page }) => {
+  await login(page);
+  let sent: { scope?: string[]; starts_at?: string } = {};
+  let list = [{ id: 1, title: 'Старое', starts_at: new Date().toISOString(), duration_minutes: 90, repeat: 'daily', scope: ['server:gone'] }];
+  await page.route('**/api/maintenance/objects', (route) => route.fulfill({ json: ['server:main', 'link:a-b'] }));
+  await page.route('**/api/maintenance/windows**', (route) => {
+    const r = route.request();
+    if (r.method() === 'POST') { sent = r.postDataJSON() as typeof sent; return route.fulfill({ status: 201, json: { id: 2 } }); }
+    if (r.method() === 'DELETE') { list = []; return route.fulfill({ json: { ok: true } }); }
+    return route.fulfill({ json: list });
+  });
+  await page.goto('/monitoring');
+  const panel = card(page, 'Обслуживание');
+  await expect(panel).toContainText('сервер gone (уже нет)');
+  await panel.getByRole('combobox', { name: 'Что обслуживаете' }).or(panel.getByRole('textbox', { name: 'Что обслуживаете' })).first().click();
+  await page.getByRole('option', { name: 'Каскад a-b' }).click();
+  await page.keyboard.press('Escape');
+  await button(page, 'Начать обслуживание').click();
+  await expect.poll(() => sent.scope).toEqual(['link:a-b']);
+  expect(Math.abs(Date.parse(sent.starts_at!) - Date.now())).toBeLessThan(60_000);
+  await panel.getByRole('button', { name: 'Отменить', exact: true }).click();
+  await button(page, 'Отменить обслуживание').click();
+  await expect(panel).not.toContainText('Старое');
 });
 
 const removeButton = (page: Page) => button(page, 'Убрать сервер');

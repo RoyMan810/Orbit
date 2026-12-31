@@ -7,21 +7,21 @@ import type { Config } from '../config.ts';
 import type { Db } from '../db/index.ts';
 import { hookRunOptions, runHook, type HookOutput, type RunOptions } from '../hooks/runner.ts';
 import { ctxFromDb } from '../incidents/routes.ts';
-import { forgetOk, pruneOrbit, reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
+import { forgetOk, monitoringState, pruneOrbit, reconcileGatus, reconcileKomodo, recordOrbit, recordOrbitUnknown, tick, type KomodoAlert, type StackInfo } from '../incidents/engine.ts';
 import { KomodoClient, type StackApi } from '../komodo/client.ts';
 import type { ModuleRegistry } from '../modules/registry.ts';
 import { buildContext, placedRoles } from '../render/context.ts';
 import { appliedTopology, type Topology } from '../topology/types.ts';
 import { isMasked, readRoleSecrets } from './role-secrets.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import { PROBE_SKIPPED } from './state.ts';
+import { noteObserved, PROBE_SKIPPED } from './state.ts';
 import { fetchStatuses, setPointStatuses } from './statuses.ts';
 import { msg } from '../util.ts';
 
 const FIRST_RUN_MS = 5_000;
 const MAX_ALERT_PAGES = 50;
 
-export type MonitorClient = Pick<KomodoClient, 'executeTerminal' | 'listStacks' | 'listAlerts'> & Pick<StackApi, 'getVariable'>;
+export type MonitorClient = Pick<KomodoClient, 'executeTerminal' | 'listStacks' | 'listAlerts' | 'listServers'> & Pick<StackApi, 'getVariable'>;
 interface Logger {
   warn(o: object, m: string): void;
   error(o: object, m: string): void;
@@ -76,6 +76,16 @@ async function stackStates(c: MonitorClient, o: MonitoringOptions): Promise<Stac
   } catch (e) {
     o.log.error({ err: msg(e) }, 'мониторинг: ListStacks недоступен');
     return null;
+  }
+}
+
+/** Серверы, за которыми Komodo следит: на связи или недоступны. Не ответил: никого. */
+async function watchedServers(c: MonitorClient, o: MonitoringOptions): Promise<Set<string>> {
+  try {
+    return new Set((await c.listServers()).filter((s) => s.info?.state === 'Ok' || s.info?.state === 'NotOk').map((s) => s.name));
+  } catch (e) {
+    o.log.error({ err: msg(e) }, 'мониторинг: ListServers недоступен');
+    return new Set();
   }
 }
 
@@ -151,8 +161,8 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
       setPointStatuses(f.point, f.statuses, now().getTime());
       reconcileGatus(o.db, ctxFromDb(o.db, o.registry, now()), f.point, f.statuses);
     }
-    // (б) Komodo
-    const [alerts, stacks] = [await openAlerts(client, o), await stackStates(client, o)];
+    // (б) Komodo; тревоги последними: пока читали бы остальное, их успел бы изменить вебхук
+    const [stacks, watched, alerts] = [await stackStates(client, o), await watchedServers(client, o), await openAlerts(client, o)];
     reconcileKomodo(o.db, ctxFromDb(o.db, o.registry, now()), alerts, stacks);
     // (в) хуки checks
     const hooks = await hookSignals(client, o, applied);
@@ -167,7 +177,13 @@ export async function monitorOnce(o: MonitoringOptions): Promise<void> {
     // чистка по полноте ответа хуков (secrets, status fail, исключение), а не по ok сигналов: сигнал в отказе остаётся в keep
     if (hooks.complete) pruneOrbit(o.db, ctxFromDb(o.db, o.registry, now()), new Set(hooks.signals.map((s) => s.id)));
     // (г)
-    tick(o.db, ctxFromDb(o.db, o.registry, now()));
+    const ctx = ctxFromDb(o.db, o.registry, now());
+    tick(o.db, ctx);
+    const checks = monitoringState(o.db, ctx).checks;
+    const unknown = checks.filter((c) => c.state === 'unknown').map((c) => c.object);
+    // о недоступном сервере сообщает Komodo, но за отключённым не следит и тревоги по нему закрывает; если о сервисе сервера данных нет, то и о дне сервера сказать нечего
+    const servers = alerts ? applied.servers.map((s) => s.id).filter((id) => watched.has(id) && !unknown.some((x) => x === `server:${id}` || x.startsWith(`service:${id}:`))) : [];
+    noteObserved(o.db, ctx, [...servers.map((id) => `server:${id}`), ...checks.map((c) => c.object).filter((x) => x.startsWith('link:') && !unknown.includes(x))]);
   } catch (e) {
     o.log.error({ err: msg(e) }, 'мониторинг: сбой цикла');
   }

@@ -23,6 +23,8 @@
 .verdict[data-kind='ok'] > svg { color: var(--ok); }
 .verdict[data-kind='fail'] { background: var(--fail-soft); }
 .verdict[data-kind='fail'] > svg { color: var(--fail); }
+.verdict[data-kind='warn'] { background: var(--warn-soft); }
+.verdict[data-kind='warn'] > svg { color: var(--warn); }
 .verdict[data-kind='unknown'] > svg { color: var(--unknown); }
 .verdict[data-kind='none'] > svg { color: var(--action); }
 .when { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; color: var(--ink-2); }

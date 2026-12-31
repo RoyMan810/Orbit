@@ -4,10 +4,10 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Db } from '../db/index.ts';
 import { addRevision } from '../journal.ts';
 import { getSetting, setSetting } from '../setup/index.ts';
-import type { ModuleRegistry } from '../modules/registry.ts';
+import { moduleNames, type ModuleRegistry } from '../modules/registry.ts';
 import { effectiveRoles, placedRoles } from '../render/context.ts';
 import { adoptedStackName, appliedTopology, isAdopted, type Topology } from '../topology/types.ts';
-import { linksState } from '../monitoring/state.ts';
+import { linksState, observedSpans } from '../monitoring/state.ts';
 import { komodoDedupKey, monitoringState, recordGatus, recordKomodo, type Ctx, type KomodoAlert } from './engine.ts';
 
 const HOOK_BODY_LIMIT = 64 * 1024;
@@ -74,6 +74,13 @@ export function objectsOf(t: Topology, registry: ModuleRegistry): Set<string> {
     ...t.links.map((l) => `link:${l.id}`),
     ...placedRoles(t, registry).flatMap((p) => (p.moduleId && p.role.stack ? [`service:${p.server.id}:${p.moduleId}.${p.name}`] : [])),
   ]);
+}
+
+/** Объект окна обслуживания словами, как в списке консоли. */
+function scopeName(object: string, registry: ModuleRegistry): string {
+  const [kind, id = object, role = ''] = object.split(':');
+  if (kind === 'service') return `${moduleNames(registry)[role] ?? 'сервис'} на ${id}`;
+  return `${kind === 'link' ? 'каскад' : 'сервер'} ${id}`;
 }
 
 /** Терпимый разбор: тело Gatus бывает невалидным JSON (П4). */
@@ -164,8 +171,10 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
 
   app.get('/api/monitoring/state', async () => {
     const ctx = ctxFromDb(db, registry, now());
-    return { ...monitoringState(db, ctx), links: linksState(db, ctx) };
+    return { ...monitoringState(db, ctx), links: linksState(db, ctx), observed: observedSpans(db) };
   });
+
+  app.get('/api/maintenance/objects', async () => [...scopeObjects(db, registry)]);
 
   app.get('/api/maintenance/windows', async () =>
     (db.prepare('SELECT * FROM maintenance_windows ORDER BY id').all() as { scope: string }[]).map((w) => ({ ...w, scope: JSON.parse(w.scope) as string[] })));
@@ -181,7 +190,7 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
     if (!Array.isArray(scope) || scope.some((x) => typeof x !== 'string' || !x)) return reply.code(400).send({ error: 'bad_scope', message: 'Объекты окна: список непустых строк.' });
     const known = scopeObjects(db, registry);
     const unknown = scope.find((x) => !known.has(x));
-    if (unknown) return reply.code(400).send({ error: 'unknown_scope', message: `Неизвестный объект окна: ${unknown}. Допустимы server:<id>, link:<id>, service:<сервер>:<модуль>.<роль> из применённых настроек.` });
+    if (unknown) return reply.code(400).send({ error: 'unknown_scope', message: `Объекта «${scopeName(unknown, registry)}» больше нет. Обновите страницу и выберите другой.` });
     const startsAt = new Date(b.starts_at).toISOString();
     const r = db.prepare('INSERT INTO maintenance_windows (title, starts_at, duration_minutes, repeat, scope, created_at, admin) VALUES (?, ?, ?, ?, ?, ?, 1)')
       .run(String(b.title ?? ''), startsAt, dur!, repeat, JSON.stringify(scope), now().toISOString());

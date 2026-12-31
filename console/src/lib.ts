@@ -20,7 +20,9 @@ export interface TServer { id: string; address?: string; roles: string[]; ingres
 export interface TModule { auto_update?: boolean; allow_latest?: boolean; config?: Record<string, unknown> }
 export interface TLink { id: string; kind: 'cascade'; from: string; to: string; outbound: 'vless' | 'hysteria2'; bridge_port: number; expected_exit_ip: string; thresholds?: Thresholds; service_user?: string }
 export interface Thresholds { failure?: number; success?: number }
-export interface TMonitoring { points?: string[]; interval_seconds?: number; thresholds?: Thresholds }
+export interface Limit { warning: number; critical: number }
+export interface Limits { cpu: Limit; mem: Limit; disk: Limit }
+export interface TMonitoring { points?: string[]; interval_seconds?: number; thresholds?: Thresholds; resources?: Limits }
 export interface Topology {
   version: 1;
   servers: TServer[];
@@ -369,22 +371,21 @@ export function fmtDuration(ms: number): string {
   return h % 24 ? `${d} ${u.d} ${h % 24} ${u.h}` : `${d} ${u.d}`;
 }
 
-export interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; message: string; started_at: string; opened_at: string; closed_at: string | null; parent_id: number | null; reopen_count: number }
+export interface Incident { id: number; object: string; state: 'open' | 'closed' | 'absorbed'; cause_check: string; title: string; message: string; started_at: string; opened_at: string; closed_at: string | null; parent_id: number | null; reopen_count: number; level?: 'warning' | 'critical' | null }
 /** Длительность инцидента: для открытого и поглощённого до now, для закрытого до closed_at. */
 export function incidentDuration(i: Pick<Incident, 'started_at' | 'closed_at'>, now: number): number {
   return (i.closed_at ? Date.parse(i.closed_at) : now) - Date.parse(i.started_at);
 }
 
 export interface MaintenanceWindow { id: number; title: string; starts_at: string; duration_minutes: number; repeat: 'none' | 'daily' | 'weekly'; scope: string[] }
-export interface WindowForm { title: string; starts_at: string; duration: string; repeat: string; scope: string }
-/** Форма окна в тело POST: starts_at из datetime-local (локальное время) в ISO; null, если поле не заполнено или значения вне допустимых. */
-export function normalizeWindow(f: WindowForm): { title: string; starts_at: string; duration_minutes: number; repeat: 'none' | 'daily' | 'weekly'; scope: string[] } | null {
-  const at = Date.parse(f.starts_at);
+export interface WindowForm { title: string; starts_at: string; duration: string; repeat: string; scope: string[] }
+/** Форма окна в тело POST: starts_at из datetime-local (местное время) в ISO, пустое это сейчас; null, если значения вне допустимых. */
+export function normalizeWindow(f: WindowForm, now = Date.now()): { title: string; starts_at: string; duration_minutes: number; repeat: 'none' | 'daily' | 'weekly'; scope: string[] } | null {
+  const at = f.starts_at ? Date.parse(f.starts_at) : now;
   const dur = Number(f.duration);
-  if (!f.starts_at || Number.isNaN(at) || !Number.isInteger(dur) || dur < 1 || dur > 10080) return null;
+  if (Number.isNaN(at) || !Number.isInteger(dur) || dur < 1 || dur > 10080) return null;
   if (f.repeat !== 'none' && f.repeat !== 'daily' && f.repeat !== 'weekly') return null;
-  const scope = f.scope.split(/[\s,]+/).filter(Boolean); // пусто = «всё»
-  return { title: f.title.trim(), starts_at: new Date(at).toISOString(), duration_minutes: dur, repeat: f.repeat, scope };
+  return { title: f.title.trim(), starts_at: new Date(at).toISOString(), duration_minutes: dur, repeat: f.repeat, scope: f.scope }; // пустой scope: всё
 }
 
 export type LinkState = 'ok' | 'fail' | 'skipped' | 'unknown';

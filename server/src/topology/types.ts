@@ -84,6 +84,11 @@ export interface ClosePort {
   allow_from?: string[];
 }
 
+interface LimitPair { warning: number; critical: number }
+/** Пороги тревог о нагрузке, проценты: «Предупредить» и «Срочно». */
+export interface Limits { cpu: LimitPair; mem: LimitPair; disk: LimitPair }
+export const LOAD_METRICS = [['cpu', 'Процессор'], ['mem', 'Память'], ['disk', 'Диск']] as const;
+
 export interface Topology {
   version: 1;
   servers: TopologyServer[];
@@ -102,7 +107,13 @@ export interface Topology {
     telegram?: boolean;
   };
   maintenance?: { update_window_minutes?: number };
-  monitoring?: { points?: string[]; interval_seconds?: number; thresholds?: { failure?: number; success?: number } };
+  monitoring?: {
+    points?: string[];
+    interval_seconds?: number;
+    thresholds?: { failure?: number; success?: number };
+    /** Одни на все серверы; не заданы: Orbit не меняет пороги в Komodo. */
+    resources?: Limits;
+  };
   notifications?: {
     deadman_url?: string | null;
   };

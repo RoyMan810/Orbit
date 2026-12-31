@@ -65,7 +65,7 @@ const createOnboardingKey = async ({ name }: { name: string }) => {
   return { private_key: 'example-key', created: { public_key: `pub-${name}` } };
 };
 const listServers = async () => [...(await fake.listServers()), ...[...joined].filter(([, at]) => at <= Date.now()).map(([name]) => ({ id: `id-${name}`, name, info: { state: 'Ok' } }))];
-const api = { ...fake, executeTerminal, createOnboardingKey, listServers, getVersion: async () => ({ version: '2.4.0' }), listOnboardingKeys: async () => [] };
+const api = { ...fake, executeTerminal, createOnboardingKey, listServers, getVersion: async () => ({ version: '2.4.0' }), getHistoricalServerStats: async () => ({ stats: [], next_page: null }), listOnboardingKeys: async () => [] };
 // всегда второй шаг входа (без TOTP Orbit не пускает); пользователь обязан быть включённым администратором
 const komodo = {
   loginLocalUser: async () => ({ type: 'totp' as const, cookie: 'komodo-cookie' }),

@@ -10,8 +10,9 @@ export const SERVICE = '/servers/:server#service-:role';
 const SERVER = '/servers/:server';
 const FIREWALL = '/servers/:server#firewall';
 export const CERTIFICATES = '/settings#certificates';
-export const MONITORING = '/settings#monitoring';
-export const MONITORING_PARAMS = '/settings#ports';
+const LIMITS = '/monitoring#limits';
+const CHECKS = '/monitoring#checks';
+export const MONITORING_PARAMS = '/monitoring#ports';
 const BACKUPS = '/backups';
 const CASCADES = '/cascades';
 const ADOPTED = 'servers.*.adopted.*';
@@ -69,11 +70,17 @@ export const FIELD_HOME: Record<string, string> = {
   'backups.local_dir': BACKUPS,
   'backups.telegram': BACKUPS,
   'maintenance.update_window_minutes': '/updates',
-  'monitoring.points.*': MONITORING,
-  'monitoring.interval_seconds': MONITORING,
-  'monitoring.thresholds.failure': MONITORING,
-  'monitoring.thresholds.success': MONITORING,
-  'notifications.deadman_url': '/settings#deadman',
+  'monitoring.points.*': CHECKS,
+  'monitoring.interval_seconds': CHECKS,
+  'monitoring.thresholds.failure': CHECKS,
+  'monitoring.thresholds.success': CHECKS,
+  'monitoring.resources.cpu.warning': LIMITS,
+  'monitoring.resources.cpu.critical': LIMITS,
+  'monitoring.resources.mem.warning': LIMITS,
+  'monitoring.resources.mem.critical': LIMITS,
+  'monitoring.resources.disk.warning': LIMITS,
+  'monitoring.resources.disk.critical': LIMITS,
+  'notifications.deadman_url': '/monitoring#deadman',
 };
 
 type Role = { name: string; placement?: string };
