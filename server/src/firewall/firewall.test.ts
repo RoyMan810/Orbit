@@ -137,7 +137,7 @@ describe('шаг firewall.apply в плане', () => {
   it('порт sshd не совпал или не прочитан, пустой ssh_from: предупреждение без шага, остальной план строится', () => {
     const inactive = parseObserved(fixture('ubuntu-24.04-inactive'));
     const why = (p: ReturnType<typeof plan>) => { expect(fwStep(p)).toBeUndefined(); expect(p.steps.length).toBeGreaterThan(0); return p.warnings!.join(); };
-    expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [2222] } }) }))).toMatch(/в Orbit 22, а sshd слушает 2222; порты должны совпадать/);
+    expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [2222] } }) }))).toMatch(/в Orbit 22, а sshd слушает 2222\. UFW не изменён\. Другой порт задаётся только импортом файла конфигурации/);
     expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [] } }) }))).toMatch(/не прочитан/);
     expect(why(plan({ main: info({ state: inactive, desired: [{ ...ssh, from: 'x;y' }] }) }))).toMatch(/недопустимое значение \(источник x;y\)/);
     expect(fwStep(plan({ main: info({ state: { ...inactive, sshd_ports: [2222, 22] } }) }))).toBeDefined();

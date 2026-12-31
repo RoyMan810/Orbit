@@ -68,7 +68,7 @@ export function Servers({ name }: { name?: string }) {
   }, [name, ready, picked, states]);
 
   // сервер убрали: страница открывает другой; пока открыт план, на ней виден его итог
-  const [gone, setGone] = useState<string | null>(null);
+  const [gone, setGone] = useState<{ id: string; disconnected: boolean } | null>(null);
   const last = useRef<string>(undefined);
   useEffect(() => {
     if (!name || !ready) return;
@@ -120,11 +120,11 @@ export function Servers({ name }: { name?: string }) {
       </nav>
       {error && <LoadError onRetry={() => void load()}>{t.listFailed} {error}</LoadError>}
       {live?.error && !error && <LoadError onRetry={() => void loadLive()}>{t.checksFailed}: {live.error}</LoadError>}
-      {gone && <Notice kind="ok" title={t.drop.done(gone)} action={<Button onClick={() => setGone(null)}>{text.plan.close}</Button>}>{t.drop.doneHint}</Notice>}
+      {gone && <Notice kind="ok" title={t.drop.done(gone.id)} action={<Button onClick={() => setGone(null)}>{text.plan.close}</Button>}>{gone.disconnected && t.drop.doneHint}</Notice>}
       {/* пока открыт мастер, новый сервер читает только он: параллельные чтения обрывают друг друга */}
       {open ? open.name !== wizard?.id && (
         <ServerPage key={open.name} row={open} info={rows?.find((r) => r.name === open.name)} map={maps.find((m) => m.id === open.name)} incidents={live?.incidents} found={ended?.id === open.name ? ended.found : undefined}
-          inKomodo={error || !rows ? null : rows.some((r) => r.name === open.name)} onStale={() => void load()} onGone={(id) => { setGone(id); void load(); }} />
+          inKomodo={error || !rows ? null : rows.some((r) => r.name === open.name)} onStale={() => void load()} onGone={(id, disconnected) => { setGone({ id, disconnected }); void load(); }} />
       )
         : !ready ? <Loading />
           : name ? <Page title={error ? t.maybeName(name) : t.unknownName(name)}><Empty>{error ? t.maybeHint : t.unknownHint}</Empty></Page>

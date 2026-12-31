@@ -82,7 +82,7 @@ describe('discover', () => {
   });
   it('нет observed или нет orbit:end: fail', () => {
     expect(discover({} as HookInput).status).toBe('fail');
-    expect(discover({ observed: fx('debian-13-mixed-rules').replace('### orbit:end', '') } as HookInput)).toMatchObject({ status: 'fail', message: expect.stringContaining('orbit:end') });
+    expect(discover({ observed: fx('debian-13-mixed-rules').replace('### orbit:end', '') } as HookInput)).toMatchObject({ status: 'fail', message: 'Ответ сервера пришёл не полностью, прочитайте ещё раз\nнет «### orbit:end»' });
     expect(discover({ observed: fx('ubuntu-24.04-inactive') } as HookInput)).toMatchObject({ status: 'ok', firewall_state: { installed: true } });
   });
   it('ufw ответил ошибкой: состояние не прочитано, а не «правил нет»', () => {

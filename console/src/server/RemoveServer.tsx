@@ -14,7 +14,7 @@ import c from './server.module.css';
 
 const t = text.server.drop;
 
-export interface RemoveProps { row: ListedServer; info?: ServerRow; /** Есть ли запись в Komodo; null: список не прочитан */ inKomodo: boolean | null; /** Сервер убран без плана */ onGone: (id: string) => void; /** Перечитать список серверов */ onStale: () => void }
+export interface RemoveProps { row: ListedServer; info?: ServerRow; /** Есть ли запись в Komodo; null: список не прочитан */ inKomodo: boolean | null; /** Сервер убран без плана; disconnected: он был подключён, а не только стоял в черновике */ onGone: (id: string, disconnected: boolean) => void; /** Перечитать список серверов */ onStale: () => void }
 
 /** Кнопка для шапки и то, что показывается под ней. На сервере Orbit нет ни того, ни другого. */
 export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: RemoveProps) {
@@ -36,11 +36,12 @@ export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: Remove
   useEffect(() => { latest.current = can; });
   if ([topology, applied].some((x) => x?.servers.some((s) => s.id === id && s.roles.includes('controller')))) return { button: null, status: null };
 
+  /** false: черновик не сохранился, сервер в нём остался. Причину показывает полоса изменений. */
   const dropDraft = async () => {
     const x = now.current;
-    if (!x.topology!.servers.some((s) => s.id === id)) return;
+    if (!x.topology!.servers.some((s) => s.id === id)) return true;
     x.setTopology(removeServer(x.topology!, x.modules, id));
-    await x.save();
+    return (await x.save()) === 'saved';
   };
   const toPlan = () => {
     const x = now.current;
@@ -69,8 +70,8 @@ export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: Remove
       setSince(null);
     }
     now.current.run.dismiss(); // итог сорванного удаления в полосе звал бы убрать этот сервер ещё раз
-    await (forget ? now.current.reload() : dropDraft());
-    onGone(id);
+    if (forget) await now.current.reload();
+    if (forget || await dropDraft()) onGone(id, true); else onStale();
   };
 
   const start = async () => {
@@ -99,7 +100,7 @@ export function useRemoveServer({ row, info, inKomodo, onGone, onStale }: Remove
     // спрашивали о другом действии: пусть прочитает новый вопрос
     if (!('how' in latest.current) || latest.current.how !== how) return;
     if (how === 'plan') toPlan();
-    else if (how === 'draft') { await dropDraft(); onGone(id); } else await disconnect(how === 'forget');
+    else if (how === 'draft') { if (await dropDraft()) onGone(id, false); } else await disconnect(how === 'forget');
   };
 
   return {

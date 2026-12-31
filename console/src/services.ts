@@ -24,12 +24,19 @@ function withIngress(t: Topology, modules: ModuleInfo[], serverId: string, type:
   return enable(patchServer(place(t, modules, serverId, 'ingress'), serverId, (s) => ({ ...s, ingress: type })), ingressModule(modules, type)?.id);
 }
 
-export function addService(t: Topology, modules: ModuleInfo[], serverId: string, role: string): Topology {
+/** applied: сервер, у которого убрали последний сайт, получает прежний веб-сервер с его параметрами, а не nginx. */
+export function addService(t: Topology, modules: ModuleInfo[], serverId: string, role: string, applied?: Topology | null): Topology {
   const info = roleInfo(modules, role);
   let next = serverOf(t, serverId) ? t : { ...t, servers: [...t.servers, { id: serverId, roles: [] }] };
   next = enable(place(next, modules, serverId, role), ownerOf(modules, role)?.id);
   const { ingress } = serverOf(next, serverId)!;
-  if (info?.expose && ingress !== EXTERNAL_INGRESS) next = withIngress(next, modules, serverId, ingress ?? 'nginx');
+  if (info?.expose && ingress !== EXTERNAL_INGRESS) {
+    const was = serverOf(applied ?? t, serverId)?.ingress;
+    const type = ingress ?? (was && was !== EXTERNAL_INGRESS ? was : 'nginx');
+    const own = `ingress-${type}`;
+    if (!next.modules[own] && applied?.modules[own]) next = { ...next, modules: { ...next.modules, [own]: applied.modules[own] } };
+    next = withIngress(next, modules, serverId, type);
+  }
   if (info?.has_backup) next = enable(next, modules.find((m) => m.roles.some((r) => r.placement === 'has-backup'))?.id);
   const controller = next.servers.find((s) => s.roles.includes('controller'));
   const monitoring = ownerOf(modules, 'monitoring');
@@ -109,9 +116,9 @@ export function restoreAdopted(t: Topology, applied: Topology, modules: ModuleIn
     const config = was?.role_config?.[role];
     if (config) next.servers = next.servers.map((s) => (s.id === serverId ? { ...s, role_config: { ...s.role_config, [role]: config } } : s));
   }
-  // removeService убирает веб-сервер с последним сайтом, а чужой меняет на nginx. shortcut: nginx, выбранный до снятия вручную, от этого не отличить, он тоже сменится; понадобится различать: хранить черновик до снятия
+  // removeService убирает веб-сервер с последним сайтом, а чужой, выбранный в черновике, меняет на nginx. shortcut: nginx, выбранный до снятия вручную, от этого не отличить, он тоже сменится; понадобится различать: хранить черновик до снятия
   const web = serverOf(t, serverId)?.ingress;
-  if (was?.ingress && (!web || (web === 'nginx' && was.ingress === EXTERNAL_INGRESS))) {
+  if (was?.ingress && was.ingress !== web && (!web || web === 'nginx')) {
     const own = `ingress-${was.ingress}`;
     const had = applied.modules[own] ? { [own]: applied.modules[own], ...next.modules } : next.modules;
     next = setIngress({ ...next, modules: had }, modules, serverId, was.ingress);
@@ -204,7 +211,7 @@ export function unavailable(t: Topology, modules: ModuleInfo[], serverId: string
   return null;
 }
 
-export const addServices = (t: Topology, modules: ModuleInfo[], serverId: string, roles: string[]): Topology => roles.reduce((acc, r) => addService(acc, modules, serverId, r), t);
+export const addServices = (t: Topology, modules: ModuleInfo[], serverId: string, roles: string[], applied?: Topology | null): Topology => roles.reduce((acc, r) => addService(acc, modules, serverId, r, applied), t);
 
 /** Выбор без тех сервисов, которым не хватает снятого: остальные выбранные считаются уже добавленными. */
 export function prunePicked(t: Topology, modules: ModuleInfo[], serverId: string, picked: string[]): string[] {

@@ -12,7 +12,7 @@ import { removedServer } from './services.ts';
 import { text } from './text.ts';
 import { ask, isAsking, useFocusBack } from './ui/dialog.tsx';
 import { LongTask } from './ui/LongTask.tsx';
-import { Empty, Ic, Notice } from './ui/ui.tsx';
+import { Empty, ErrorText, Ic, Notice } from './ui/ui.tsx';
 import c from './Plan.module.css';
 
 const t = text.plan;
@@ -152,7 +152,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
         {phase === 'lost' && !run?.note && <Notice kind="unknown" title={t.lostTitle} action={reconcile}>{t.lost}</Notice>}
         {phase === 'lost' && run?.note && !busy && reconcile}
         {refusal && <Notice kind="warn" title={t.notStarted}>{refusal}</Notice>}
-        {!!run?.warnings?.length && <Notice kind="warn"><ul>{run.warnings.map((w) => <li key={w}>{w}</li>)}</ul></Notice>}
+        {!!run?.warnings?.length && <Notice kind="warn"><ul>{run.warnings.map((w) => <li key={w}><ErrorText>{w}</ErrorText></li>)}</ul></Notice>}
         {run && succeeded && <ReadyServices run={run} />}
         {run && <Progress run={run} />}
         {problem && building === null && <Notice kind="fail" title={t.notBuilt} action={saved !== 'rejected' && phase !== 'lost' && refresh}><span className={c.lines}>{problem}</span></Notice>}
@@ -162,7 +162,7 @@ function PlanWindow({ removeServer: asked }: { removeServer?: string }) {
         {/* во время применения показан ход, прежний план рядом только путал бы */}
         {plan && phase !== 'running' && (
           <>
-            {!!plan.warnings?.length && <Notice kind="warn" title={text.warning}><ul>{plan.warnings.map((w, i) => <li key={i}>{w}</li>)}</ul></Notice>}
+            {!!plan.warnings?.length && <Notice kind="warn" title={text.warning}><ul>{plan.warnings.map((w, i) => <li key={i}><ErrorText>{w}</ErrorText></li>)}</ul></Notice>}
             <DomainWarnings plan={plan} />
             {steps.length > 0 ? <PlanSteps steps={steps} actions={<>{applyButton}{refresh}</>} />
               : building === null && <Empty action={removeServer ? applyButton : refresh}>{removeServer ? t.removeOnly(removeServer) : t.empty}</Empty>}

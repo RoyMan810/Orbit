@@ -587,6 +587,15 @@ describe('changeSummary', () => {
   const applied = topo([{ id: 'node-main', roles: ['controller'] }, { id: 'node-de', roles: ['node'] }], { modules: { remnawave: {} } });
   const diff = (t: Topology) => changeSummary(applied, t, modules);
 
+  it('порядок сервисов отличием не считается, лишний и недостающий считаются', () => {
+    const [a, b, less] = [['panel', 'node', 'ingress'], ['ingress', 'panel', 'node'], ['panel', 'node']].map((roles) => topo([{ id: 'main', roles }]));
+    expect(draftDiffers(a, b)).toBe(false);
+    expect(changeSummary(a, b, modules)).toEqual([]);
+    expect(draftDiffers(less, a)).toBe(true);
+    expect(a.servers[0].roles).toEqual(['panel', 'node', 'ingress']);
+    // остальные списки, как и прежде, с порядком
+    expect(draftDiffers({ ...a, firewall: { admin_allow_from: ['1.1.1.1', '2.2.2.2'] } }, { ...a, firewall: { admin_allow_from: ['2.2.2.2', '1.1.1.1'] } })).toBe(true);
+  });
   it('без отличий пусто, порядок ключей не важен', () => {
     expect(diff(structuredClone(applied))).toEqual([]);
     expect(diff(Object.fromEntries(Object.entries(applied).reverse()) as Topology)).toEqual([]);
@@ -619,9 +628,12 @@ describe('changeSummary', () => {
 
 describe('draftDiffers', () => {
   const a: Topology = { version: 1, servers: [{ id: 'm', roles: ['x', 'y'] }], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
-  it('порядок ключей не важен, порядок в списках важен', () => {
+  it('порядок ключей и сервисов не важен, порядок в других списках важен', () => {
     expect(draftDiffers(Object.fromEntries(Object.entries(a).reverse()) as Topology, a)).toBe(false);
-    expect(draftDiffers({ ...a, servers: [{ id: 'm', roles: ['y', 'x'] }] }, a)).toBe(true);
+    expect(draftDiffers({ ...a, servers: [{ id: 'm', roles: ['y', 'x'] }] }, a)).toBe(false);
+    expect(draftDiffers({ ...a, servers: [{ id: 'm', roles: ['y'] }] }, a)).toBe(true);
+    const two = [{ id: 'm', roles: ['x', 'y'] }, { id: 'n', roles: [] }];
+    expect(draftDiffers({ ...a, servers: two }, { ...a, servers: two.toReversed() })).toBe(true);
   });
   it('ничего не применялось: пустой черновик не изменение', () => {
     expect(draftDiffers(a, null)).toBe(true);

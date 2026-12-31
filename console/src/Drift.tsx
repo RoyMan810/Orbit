@@ -7,7 +7,7 @@ import { Link } from './nav.tsx';
 import { text } from './text.ts';
 import type { Question } from './ui/dialog.tsx';
 import { LongTask } from './ui/LongTask.tsx';
-import { Hint, Ic, Loading, LoadError, Notice, Row, Section, Status } from './ui/ui.tsx';
+import { ErrorText, Hint, Ic, Loading, LoadError, Notice, Row, Section, Status } from './ui/ui.tsx';
 import { Flow } from './Updates.tsx';
 import c from './Adopt.module.css';
 
@@ -56,7 +56,7 @@ export function Drift({ server, draft, change }: { server: string; draft: Topolo
             <Status kind={!s.at ? 'unknown' : s.error ? 'stale' : s.items.length ? 'warn' : 'ok'}>{!s.at ? t.never : s.error ? t.stale : s.items.length ? t.count(s.items.length) : t.none}</Status>
             {s.at && <Hint>{t.asOf(when(s.at))}</Hint>}
           </div>
-          {s.error && <Notice kind="unknown">{t.failed(when(s.error.at), s.error.message)}</Notice>}
+          {s.error && <Notice kind="unknown"><ErrorText>{t.failed(when(s.error.at), s.error.message)}</ErrorText></Notice>}
           {s.items.length > 0 && (
             <ul className={c.items}>
               {s.items.map((i) => (

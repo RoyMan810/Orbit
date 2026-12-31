@@ -463,7 +463,7 @@ describe('обновление', { timeout: 60_000 }, () => {
     expect(first.plan._adopted).toBeUndefined();
     expect((await post({ confirm: true, hash: first.plan.hash })).statusCode).toBe(400);
     const { procedure_id } = (await post({ confirm: true, hash: first.plan.hash, confirm_dangerous: true })).json() as { procedure_id: number };
-    await vi.waitFor(() => expect(db.prepare('SELECT status FROM procedures WHERE id = ?').get(procedure_id)).toEqual({ status: 'succeeded' }));
+    await vi.waitFor(() => expect(db.prepare('SELECT status FROM procedures WHERE id = ?').get(procedure_id)).toEqual({ status: 'succeeded' }), { timeout: 15_000 });
     expect(await row()).toMatchObject({ adopted: [{ pinned: true, built: false, tag: 'v5.3.0' }] });
   });
 

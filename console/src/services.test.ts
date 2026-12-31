@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adoptRoles, type ModuleInfo, type ModuleRole, type Topology, type TServer } from './lib.ts';
+import { adoptRoles, draftDiffers, type ModuleInfo, type ModuleRole, type Topology, type TServer } from './lib.ts';
 import { addService, autoChanges, autoRoles, ownsModuleConfig, primaryFields, prunePicked, readoptDiffers, removalLosses, removedServer, removeServer, removeService, restoreAdopted, setAddress, setIngress, unavailable, unusedDomains } from './services.ts';
 
 const r = (name: string, title: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title, optional: false, ...p });
@@ -35,6 +35,18 @@ describe('addService', () => {
     const t = add(topo([{ id: 'n1', roles: [] }]), 'subscription-page');
     expect(srv(t, 'n1')).toEqual({ id: 'n1', roles: ['ingress', 'subscription-page'], ingress: 'nginx' });
     expect(Object.keys(t.modules).sort()).toEqual(['ingress-nginx', 'remnawave']);
+  });
+  it.each([['caddy', { config: { acme_email: 'a@b.c' } }], ['caddy', { auto_update: true }], ['nginx', { auto_update: true }]])('убрали последний сайт и добавили снова: веб-сервер прежний (%s, %o)', (type, params) => {
+    const t = topo([{ id: 'n1', roles: ['panel', 'node', 'ingress'], ingress: type }], { modules: { [`ingress-${type}`]: params, remnawave: {}, backup: {} } });
+    const off = remove(t, 'panel');
+    expect(srv(off, 'n1').ingress).toBeUndefined();
+    const back = addService(off, modules, 'n1', 'panel', t);
+    expect(back.modules).toEqual(t.modules);
+    expect(draftDiffers(back, t)).toBe(false);
+  });
+  it('в применённом чужой веб-сервер, а принятых установок уже нет: ставится nginx', () => {
+    const t = topo([{ id: 'n1', roles: ['panel'], ingress: 'external' }]);
+    expect(srv(addService(topo([{ id: 'n1', roles: [] }]), modules, 'n1', 'panel', t), 'n1').ingress).toBe('nginx');
   });
   it('внешний ingress и caddy не меняются', () => {
     const ext = add(topo([{ id: 'n1', roles: [], ingress: 'external' }]), 'panel');
@@ -235,6 +247,14 @@ describe('снять принятую установку и вернуть', () 
     expect(back(more, t).modules['ingress-nginx']).toEqual({});
     expect(srv(back(more, t), 'n2')).toEqual(srv(more, 'n2'));
   });
+  it('применён Caddy, в черновике сменён на чужой: снятие ставит nginx, отмена возвращает Caddy', () => {
+    const t = mixed();
+    Object.assign(srv(t, 'n1'), { ingress: 'caddy', roles: ['ingress', 'panel', 'node', 'subscription-page'] });
+    t.modules['ingress-caddy'] = { auto_update: true };
+    const off = remove(setIngress(t, modules, 'n1', 'external'), 'panel');
+    expect(srv(off, 'n1').ingress).toBe('nginx');
+    expect(back(off, t)).toEqual(t);
+  });
   it('правки до снятия целы: другой веб-сервер и новый сервис', () => {
     const t = mixed();
     const caddy = setIngress(remove(t, 'panel'), modules, 'n1', 'caddy');
@@ -288,6 +308,11 @@ describe('removedServer: кого убирает черновик', () => {
     expect(of(draft, [undefined, 'n1'])).toBe('n1');
     expect(of(draft, [undefined])).toBeUndefined();
     expect(of(draft, ['n2'])).toBeUndefined();
+  });
+  it('порядок сервисов у соседа не мешает узнать удаление, как и на сервере', () => {
+    const draft = removeServer(applied, modules, 'n1');
+    draft.servers = draft.servers.map((s) => ({ ...s, roles: s.roles.toReversed() }));
+    expect(of(draft, ['n1'])).toBe('n1');
   });
   it('сервер снова в черновике, есть другие правки, убраны двое: никого', () => {
     const draft = removeServer(applied, modules, 'n1');

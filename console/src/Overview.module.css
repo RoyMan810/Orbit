@@ -10,8 +10,9 @@
 .map > section { flex: 1; min-height: 0; position: relative; }
 .side { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; }
 .side > * { flex: none; margin: 0; }
-/* не помещается: прокручивается последняя панель, а не обрезается столбец */
-.side > :last-child { flex: 0 1 auto; min-height: 140px; overflow-y: auto; }
+/* прокручивается столбец целиком; тень внизу видна, пока ниже что-то есть, места не занимает (12px: gap) */
+.side::after { content: ""; flex: none; position: sticky; bottom: 0; z-index: 1; height: 36px; margin-top: -48px; pointer-events: none; opacity: 0; background: linear-gradient(transparent, var(--sheet)); animation: fade linear both; animation-timeline: scroll(nearest); animation-range: calc(100% - 36px) 100%; }
+@keyframes fade { from { opacity: 1; } to { opacity: 0; } }
 .page[data-low] .side > :last-child { flex-grow: 1; }
 .verdict { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border-radius: 6px; background: var(--unknown-soft); }
 .verdict > svg { flex: none; width: 30px; height: 30px; }

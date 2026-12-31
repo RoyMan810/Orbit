@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-// у пункта может быть отметка: «Сбои, открытых инцидентов: 1»
+// у пункта может быть отметка: «Сбои, открытых сбоев: 1»
 const sections = (page: Page) => page.getByRole('navigation', { name: 'Разделы' });
 const menu = (page: Page, name: string) => sections(page).getByRole('link', { name: new RegExp(`^${name}( |$)`) });
 
@@ -929,6 +929,23 @@ test('«Обзор»: два сервера, «События» под схем�
   expect((await seen()).length).toBeLessThanOrEqual(3);
 });
 
+test('«Обзор» на 1280 px: столбец справа прокручивается один, и видно, что ниже есть ещё', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await login(page);
+  await page.route('**/api/backups/warnings', (route) => route.fulfill({ json: { warnings: Array.from({ length: 12 }, (_, i) => ({ code: 'x', message: `Что-то не так с копией номер ${i}` })) } }));
+  await page.route('**/api/adoption/drift', (route) => route.fulfill({ json: { servers: [{ server: 'main', at: new Date().toISOString(), error: null, items: [], risks: [] }] } }));
+  await showMap(page, TEN, { links: TEN_LINKS });
+  const side = card(page, 'Принятые установки: расхождения и риски').locator('..');
+  await expect(side).toHaveCount(1);
+  expect(await side.evaluate((s) => [s, ...s.querySelectorAll('*')].filter((e) => /auto|scroll/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight).length)).toBe(1);
+  const shade = () => side.evaluate((s) => Number(getComputedStyle(s, '::after').opacity));
+  await expect.poll(shade).toBe(1);
+  await side.evaluate((s) => s.scrollTo(0, s.scrollHeight));
+  await expect.poll(shade).toBe(0);
+  // последняя панель видна целиком
+  expect(await side.evaluate((s) => s.querySelector('section:last-of-type')!.getBoundingClientRect().bottom <= s.getBoundingClientRect().bottom + 1)).toBe(true);
+});
+
 test('«Обзор»: одно изменение, один набор запросов событий; поглощённый сбой в «Событиях»; чужая правка черновика видна', async ({ page }) => {
   await login(page);
   await page.clock.install();
@@ -1154,6 +1171,14 @@ test('сервис с прежним доменом переехал на дру
   await login(page);
   await page.goto('/plan');
   await expect(planWindow(page).getByRole('alert').filter({ hasText: 'main: ' })).toContainText('198.51.100.9');
+});
+
+test('у сервера сменили адрес: его домены проверяются, хотя сами прежние', async ({ page }) => {
+  await page.route('**/api/domain/check', (route) => route.fulfill({ json: { state: 'other', found: ['198.51.100.9'] } }));
+  await fakeInstall(page, { before: (t) => ({ ...t, servers: t.servers.map((s) => ({ ...s, address: '192.0.2.77' })) }) });
+  await login(page);
+  await page.goto('/plan');
+  await expect(planWindow(page).getByRole('alert').filter({ hasText: 'main: ' }).first()).toContainText('198.51.100.9');
 });
 
 const serverList = (...names: string[]) => names.map((name) => ({ id: `id-${name}`, name, status: 'online', version: '2.4.0', err: null }));
@@ -1432,6 +1457,53 @@ test('снять принятую установку: вопрос называ�
   await page.reload();
   await button(page, 'Отменить снятие').click();
   await expect(q).toContainText('Веб-сервер nginx, который сейчас в черновике этого сервера, сменится на чужой');
+});
+
+test('ответ сервера обрезан: сказано словами, технический текст свёрнут', async ({ page }) => {
+  await draftIs(page, { ...bare, servers: [{ id: 'a', roles: [] }] }, null);
+  const cut = 'Ответ сервера пришёл не полностью, прочитайте ещё раз';
+  await page.route('**/api/firewall?**', (route) => route.fulfill({ json: { servers: [{ ...firewallOf('a', false), observed: null, observed_error: `${cut}\nнет «### orbit:end»` }] } }));
+  await login(page);
+  await page.goto('/servers/a');
+  const fw = card(page, 'Файрвол');
+  await expect(fw.getByText(cut)).toBeVisible();
+  await expect(fw.getByText('orbit:end')).toBeHidden();
+  await fw.getByText('Подробности').click();
+  await expect(fw.getByText('orbit:end')).toBeVisible();
+});
+
+test('сервер только в черновике: убран без слов об агенте; черновик не сохранился: «убран» не сказано', async ({ page }) => {
+  const one = { ...bare, servers: [{ id: 'main', roles: [] }] };
+  await draftIs(page, { ...one, servers: [...one.servers, { id: 'plan-only', roles: [] }] }, one);
+  await page.route('**/api/servers', (route) => route.fulfill({ json: serverList('main') }));
+  let fail = true;
+  await page.route('**/api/draft?**', (route) => (fail ? route.fulfill({ status: 500, json: { message: 'диск заполнен' } }) : route.fulfill({ json: { topology: one, updated_at: new Date().toISOString(), issues: [] } })));
+  await login(page);
+  const drop = async () => {
+    await page.goto('/servers/plan-only');
+    await removeButton(page).click();
+    await typeName(page, 'plan-only', 'Убрать сервер');
+  };
+  await drop();
+  await expect(bar(page)).toContainText('диск заполнен');
+  await expect(page.getByText('Сервер plan-only убран')).toHaveCount(0);
+  fail = false;
+  await drop();
+  await expect(page.getByText('Сервер plan-only убран')).toBeVisible();
+  await expect(page.getByText('Агент Komodo на нём остаётся')).toHaveCount(0);
+});
+
+test('сервер Orbit на 1920 px: «Ставит Orbit» справа; файрвол под управлением высокий, тогда слева', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 869 });
+  await login(page);
+  const x = async (name: string) => (await card(page, name).boundingBox())!.x;
+  for (const manage of [false, true]) {
+    const t = { ...bare, modules: { 'test-backup': {} }, servers: [{ id: 'ctl', roles: ['controller'] }], firewall: { admin_allow_from: [], per_server: { ctl: { manage } } } };
+    await draftIs(page, t, t);
+    await page.goto('/servers/ctl');
+    await expect(card(page, 'Ставит Orbit')).toBeVisible();
+    expect(await x('Ставит Orbit')).toBe(await x(manage ? 'Сайты' : 'Файрвол'));
+  }
 });
 
 test('снять отметку «Принять» после правки домена: сначала вопрос, отказ оставляет введённое', async ({ page }) => {

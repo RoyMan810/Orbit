@@ -34,7 +34,7 @@ export function ServicePicker({ server, value, onChange, presets }: { server: st
   const { topology, modules, applied } = useSharedDraft();
   const has = topology!.servers.find((s) => s.id === server)?.roles ?? [];
   const list = modules.flatMap((m) => m.roles.filter((r) => !r.placement && r.name !== 'ingress' && !has.includes(r.name)).map((r) => ({ m, r })));
-  const next = addServices(topology!, modules, server, value);
+  const next = addServices(topology!, modules, server, value, applied);
   const why = (r: ModuleRole, at = next) => unavailable(at, modules, server, r.name) ?? (primaryFields(r.config_schema ?? null).length ? notYetApplied(r, modules, at, applied) : null);
   const sets = presets ? modules.flatMap((m) => m.presets ?? []) : [];
   const [set, setSet] = useState<string>();

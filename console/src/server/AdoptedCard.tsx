@@ -11,7 +11,7 @@ import { readoptDiffers, removeService, restoreAdopted } from '../services.ts';
 import { text } from '../text.ts';
 import { ask, type Question } from '../ui/dialog.tsx';
 import { LongTask } from '../ui/LongTask.tsx';
-import { Facts, Hint, Ic, Loading, LoadError, Notice, Row, Status, type StatusKind } from '../ui/ui.tsx';
+import { ErrorText, Facts, Hint, Ic, Loading, LoadError, Notice, Row, Status, type StatusKind } from '../ui/ui.tsx';
 import { Panel } from './Panel.tsx';
 import { RemovalDetails } from './ServiceCard.tsx';
 import c from '../Adopt.module.css';
@@ -74,7 +74,7 @@ function ServerFacts({ f }: { f: Found }) {
       <Facts items={[
         [t.web, f.ingress.listeners.map((l) => `${l.port} ${l.container ?? l.process}`).join(', ') || t.nothing],
         [t.published, f.published.map((p) => `${p.port}/${p.proto} (${p.container})`).join(', ') || t.nothing],
-        [t.ufw, error || !state ? <span role="alert"><Status kind="unknown">{t.ufwUnknown}</Status>{error && <div>{error}</div>}</span>
+        [t.ufw, error || !state ? <span role="alert"><Status kind="unknown">{t.ufwUnknown}</Status>{error && <div><ErrorText>{error}</ErrorText></div>}</span>
           : state.enabled ? <details><summary>{t.ufwOn(state.rules.length)}</summary>{state.rules.map((r, i) => <div key={i}><code>{r.raw}</code></div>)}</details> : t.ufwOff],
         ...(f.ingress.sites.length > 0 ? [[t.sites, <details><summary>{f.ingress.sites.length}</summary>{f.ingress.sites.map((s, i) => <div key={i}>{s.server_names.join(', ') || '—'} → {s.proxy.join(', ') || s.root || '—'}</div>)}</details>] as [string, ReactNode]] : []),
       ]} />
@@ -141,7 +141,7 @@ export function AdoptPanel({ id, found, withServer, onRead, onClose }: { id: str
     <Panel title={t.title} actions={<div className={side.right}><Row><Button leftSection={<Ic name="refresh" />} disabled={task !== null} onClick={() => void discover()}>{t.discover}</Button><Button onClick={onClose}>{t.close}</Button></Row></div>}>
       <Hint>{t.intro}</Hint>
       {task && <LongTask key={task.at} title={task.title} startedAt={task.at} stays="screen" />}
-      {err && <Notice kind="fail" title={err.title}>{err.text}</Notice>}
+      {err && <Notice kind="fail" title={err.title}><ErrorText>{err.text}</ErrorText></Notice>}
       {f && <>
         {!f.projects.length && !f.static_installs.length && <p>{t.nothingFound}</p>}
         <ul className={c.found}>
@@ -232,7 +232,7 @@ export function AdoptedCard({ id: server, reads }: { id: string; /** Сколь�
   const keep = (a: AdoptedEntry) => {
     const next = restoreAdopted(topology, d.applied!, modules, server, a);
     const web = (x: Topology) => x.servers.find((s) => s.id === server)?.ingress;
-    return change(next, planQuestion(t.askKeep, a.project, t.askKeep.undo, web(topology) && web(topology) !== web(next) && <p>{t.askKeep.web}</p>));
+    return change(next, planQuestion(t.askKeep, a.project, t.askKeep.undo, web(topology) && web(topology) !== web(next) && <p>{t.askKeep.web(modules.find((m) => m.id === `ingress-${web(next)}`)?.title)}</p>));
   };
   // действует то, что применено; черновик показывается рядом как ожидающее изменение
   const list = (x: Topology | null) => x?.servers.find((s) => s.id === server)?.adopted ?? [];

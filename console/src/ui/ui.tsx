@@ -60,6 +60,12 @@ export function Notice({ kind, title, children, action, quiet }: { kind: 'ok' | 
   );
 }
 
+/** Ошибка словами; строки после первой технические и свёрнуты. */
+export function ErrorText({ children }: { children: string }) {
+  const [head, ...raw] = children.split('\n');
+  return <>{head}{raw.length > 0 && <details><summary>{t.details}</summary><code>{raw.join('\n')}</code></details>}</>;
+}
+
 export const Loading = ({ children = text.loading }: { children?: ReactNode }) => <p className={c.loading} role="status"><Loader size={18} color="action" />{children}</p>;
 
 /** Пусто: что здесь будет и что сделать. */

@@ -10,7 +10,7 @@ import { Panel } from './server/Panel.tsx';
 import { SystemMap } from './SystemMap.tsx';
 import { text } from './text.ts';
 import { icons, iconProps, type IconName } from './ui/icons.ts';
-import { Ic, Loading, Notice, Status } from './ui/ui.tsx';
+import { ErrorText, Ic, Loading, Notice, Status } from './ui/ui.tsx';
 import c from './Overview.module.css';
 
 const t = text.overview;
@@ -111,7 +111,7 @@ export function Overview() {
     ...(importing ? [{ key: 'import', level: 'warn', text: text.import.overview, link: <Link href="/import">{text.export.toImport}</Link> } satisfies Todo] : []),
     ...(exportLine ? [{ key: 'export', level: 'warn', text: `${text.export.title}: ${exportLine}`, link: <Link href="/settings">{w.toSettings}</Link> } satisfies Todo] : []),
     ...(checks ?? []).filter((x) => x.observation_warning).map((x): Todo => ({ key: `c${x.id}`, level: 'warn', text: t.splitItem(x.title, x.signals.filter((s) => s.state === 'fail').map((s) => s.point)), sub: failReasons(data.monitoring?.links, x.id), link: x.object.startsWith('link:') && <Link href="/cascades">{w.toCascades}</Link> })),
-    ...drift.filter((d) => d.error || d.items.length > 0).map((d): Todo => ({ key: `d${d.server}`, level: 'warn', text: d.error ? `${d.server}: ${text.drift.failed(when(d.error.at), d.error.message)}` : `${d.server}: ${text.drift.count(d.items.length)}`, link: <Link href="/servers">{text.drift.toServers}</Link> })),
+    ...drift.filter((d) => d.error || d.items.length > 0).map((d): Todo => ({ key: `d${d.server}`, level: 'warn', text: d.error ? <ErrorText>{`${d.server}: ${text.drift.failed(when(d.error.at), d.error.message)}`}</ErrorText> : `${d.server}: ${text.drift.count(d.items.length)}`, link: <Link href="/servers">{text.drift.toServers}</Link> })),
     ...(data.warns?.warnings ?? []).map((x, n): Todo => ({ key: `b${n}`, level: 'warn', icon: 'backups', text: x.message, link: x.code === 'no_key' || x.code === 'no_telegram' ? <Link href="/settings">{w.toSettings}</Link> : <Link href="/backups">{w.toBackups}</Link> })),
     ...(data.draft ? r8Issues(data.draft.issues) : []).map((i, n): Todo => ({ key: `r${n}`, level: 'warn', text: i.server ? `${i.server}: ${i.message}` : i.message, sub: i.hint, link: <Link href={fieldHref(i.path, data.draft!.topology, data.mods ?? [])}>{text.toField}</Link> })),
     ...(avail ? [{ key: 'upd', level: 'info', icon: 'updates', text: w.updatesAvail(avail), link: <Link href="/updates">{w.toUpdates}</Link> } satisfies Todo] : []),

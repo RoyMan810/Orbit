@@ -56,6 +56,8 @@ export interface Inventory {
 
 const SECTIONS = ['docker', 'projects', 'containers', 'env', 'images', 'files', 'dotenv', 'git', 'listen', 'web', 'static', 'end'] as const;
 type Section = (typeof SECTIONS)[number];
+/** Первая строка для человека, вторую консоль прячет под «Подробности» (ErrorText). */
+const cut = (raw: string) => new Error(`Ответ сервера пришёл не полностью, прочитайте ещё раз\n${raw}`);
 
 function split(raw: string): Record<Section, string[]> {
   const out = {} as Record<Section, string[]>;
@@ -64,7 +66,7 @@ function split(raw: string): Record<Section, string[]> {
   for (const line of raw.split(/\r?\n/)) {
     if (line.startsWith('### orbit:')) {
       const name = line.slice('### orbit:'.length).trim() as Section;
-      if (name !== SECTIONS[next]) throw new Error(`неожиданная секция ${name}`);
+      if (name !== SECTIONS[next]) throw cut(`неожиданная секция ${name}`);
       next++;
       cur = out[name] = [];
     } else if (line !== '') {
@@ -73,7 +75,7 @@ function split(raw: string): Record<Section, string[]> {
       cur?.push(line);
     }
   }
-  if (next !== SECTIONS.length) throw new Error('вывод обрезан: нет ### orbit:end');
+  if (next !== SECTIONS.length) throw cut('нет «### orbit:end»');
   return out;
 }
 

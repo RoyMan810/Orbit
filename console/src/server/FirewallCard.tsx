@@ -8,7 +8,7 @@ import { checkVerdict, dockerPortRows, fmtFrom, fmtPort, fwPerServer, isPlannedA
 import { text } from '../text.ts';
 import { Lines } from '../ui/Lines.tsx';
 import { LongTask } from '../ui/LongTask.tsx';
-import { Hint, Ic, LoadError, Notice, Row, Status, type StatusKind } from '../ui/ui.tsx';
+import { ErrorText, Hint, Ic, LoadError, Notice, Row, Status, type StatusKind } from '../ui/ui.tsx';
 import { Panel } from './Panel.tsx';
 import { sshIssue } from './state.ts';
 import c from './server.module.css';
@@ -175,9 +175,9 @@ export function FirewallCard({ id, online, withServer }: { id: string; online: b
       {task && <LongTask key={task.at} title={task.check ? t.checking(id) : t.reading(id)} startedAt={task.at} stays="screen" />}
       {!online && <Notice kind="unknown">{t.offline}</Notice>}
       {err && online && <LoadError onRetry={() => load(false)}>{err}</LoadError>}
-      {online && s?.observed_error && <Notice kind="fail" title={t.readError} action={<Button leftSection={<Ic name="refresh" />} disabled={task !== null} onClick={() => load(false)}>{text.ui.retry}</Button>}>{s.observed_error}</Notice>}
+      {online && s?.observed_error && <Notice kind="fail" title={t.readError} action={<Button leftSection={<Ic name="refresh" />} disabled={task !== null} onClick={() => load(false)}>{text.ui.retry}</Button>}><ErrorText>{s.observed_error}</ErrorText></Notice>}
       {o?.rollback_armed && <Notice kind="fail">{t.rollbackArmed}</Notice>}
-      {online && !!s?.warnings.length && <Notice kind="warn" title={text.warning}><ul>{s.warnings.map((w, n) => <li key={n}>{w}</li>)}</ul></Notice>}
+      {online && !!s?.warnings.length && <Notice kind="warn" title={text.warning}><ul>{s.warnings.map((w, n) => <li key={n}><ErrorText>{w}</ErrorText></li>)}</ul></Notice>}
       {online && !!s?.drift.length && <Notice kind="warn" title={t.drift}><ul>{s.drift.map((w, n) => <li key={n}>{w}</li>)}</ul></Notice>}
       {o?.enabled && o.defaults && <Hint>{t.policies(...([o.defaults.incoming, o.defaults.outgoing, o.defaults.routed].map((x) => t.policy[x] ?? x) as [string, string, string]))}. {t.ipv6}: {o.ipv6 === null ? t.unknown : o.ipv6 ? t.yes : t.no}.</Hint>}
       {!manage && o && !o.enabled && <Hint>{t.noLimits}</Hint>}

@@ -810,15 +810,17 @@ export function watchStep(watch: UpdateWatch, res: { state: WatchState } | { sta
   return { next: 'wait', watch: { ...watch, procedureId: id }, lost: false };
 }
 
-const sameJson = (a: unknown, b: unknown): boolean => {
+/** Равенство без оглядки на порядок ключей; порядок в списках важен. */
+export const sameJson = (a: unknown, b: unknown): boolean => {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
   const [x, y] = [a as Record<string, unknown>, b as Record<string, unknown>];
   return [...new Set([...Object.keys(x), ...Object.keys(y)])].every((k) => sameJson(x[k], y[k]));
 };
 const NOTHING: Topology = { version: 1, servers: [], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
-/** Черновик отличается от другой топологии: порядок ключей не важен, порядок в списках важен. null: ничего ещё не применялось. */
-export const draftDiffers = (draft: Topology, applied: Topology | null): boolean => !sameJson(draft, applied ?? NOTHING);
+const byRole = (t: Topology): Topology => ({ ...t, servers: t.servers.map((s) => ({ ...s, roles: s.roles.toSorted() })) });
+/** Черновик отличается от другой топологии: порядок ключей и сервисов на сервере не важен (как comparable в server/src/removal.ts), в остальных списках важен. null: ничего ещё не применялось. */
+export const draftDiffers = (draft: Topology, applied: Topology | null): boolean => !sameJson(byRole(draft), byRole(applied ?? NOTHING));
 
 /** Что изменено относительно применённого, по строке на изменение: названия из манифестов, без ключей и ролей из кода. */
 export function changeSummary(applied: Topology | null, t: Topology, modules: ModuleInfo[]): string[] {

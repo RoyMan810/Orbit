@@ -107,13 +107,14 @@ async function checkNewDomain({ domain, server, address }: NewDomain): Promise<D
   }
 }
 
-/** Новые, изменённые и переехавшие домены: указывают ли они на свой сервер. Только предупреждает, применить можно. plan: перестроенный план проверяет заново. */
+/** Новые, изменённые и переехавшие домены, а также домены серверов со сменённым адресом: указывают ли они на свой сервер. Только предупреждает, применить можно. plan: перестроенный план проверяет заново. */
 export function DomainWarnings({ plan }: { plan: object }) {
   const { topology, applied, modules } = useSharedDraft();
   const hostOf = (t: Topology, key: string) => t.servers.find((x) => x.roles.some((r) => (key === 'controller' || key === 'komodo' ? r === 'controller' : domainKeysOf(ownerOf(modules, r), r).includes(key))));
   const domains = Object.entries(topology?.domains ?? {}).flatMap(([key, domain]): NewDomain[] => {
     const s = hostOf(topology!, key);
-    const same = applied?.domains[key] === domain && hostOf(applied, key)?.id === s?.id;
+    const was = applied && hostOf(applied, key);
+    const same = applied?.domains[key] === domain && was?.id === s?.id && was?.address === s?.address;
     return domain && s && !same ? [{ domain, server: s.id, address: s.address }] : [];
   });
   const of = JSON.stringify(domains);

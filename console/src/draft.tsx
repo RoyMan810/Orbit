@@ -1,7 +1,7 @@
 // Один черновик на всю консоль: правки, сохранение, чужие изменения и ход применения. Полоса и окно плана только показывают это состояние.
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { api, ApiError, saveDraft, type DraftReply } from './api.ts';
-import { draftDiffers, type Issue, type ModuleInfo, type Topology } from './lib.ts';
+import { draftDiffers, sameJson, type Issue, type ModuleInfo, type Topology } from './lib.ts';
 import { navigate, PLAN, setDirty } from './nav.tsx';
 import { useApplyRun } from './Procedure.tsx';
 
@@ -124,7 +124,7 @@ function useDraftState() {
     if (!t) return 'failed';
     setStatus(null);
     try {
-      if (!draftDiffers(t, old)) return (await refresh()) ? 'saved' : 'changed';
+      if (sameJson(t, old)) return (await refresh()) ? 'saved' : 'changed';
       adopt(await saveDraft(t, base));
       return 'saved';
     } catch (e) {
@@ -181,7 +181,8 @@ function useDraftState() {
   const openPlan = useCallback((opts?: { removeServer?: string; restore?: boolean }) => navigate(PLAN, opts), []);
   const run = useApplyRun(refresh);
 
-  const stale = topology !== null && (checked === null || draftDiffers(topology, checked));
+  // точно, вместе с порядком сервисов: пути замечаний указывают на номер в списке
+  const stale = topology !== null && (checked === null || !sameJson(topology, checked));
   return useMemo(
     () => ({ topology, setTopology, saved, modules, issues, stale, error, status, dirty, applied, updatedAt, changed, busy, run, validate, save, replace, reload, discard, openPlan }),
     [topology, setTopology, saved, modules, issues, stale, error, status, dirty, applied, updatedAt, changed, busy, run, validate, save, replace, reload, discard, openPlan],

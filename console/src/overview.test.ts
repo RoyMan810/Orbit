@@ -137,9 +137,9 @@ describe('связи сервисов', () => {
 });
 
 describe('вид схемы', () => {
-  const view = (applied: Topology | null, draft: Topology, o: { rows?: KServer[] | null; checks?: Check[] } = {}) => {
+  const view = (applied: Topology | null, draft: Topology, o: { rows?: KServer[] | null; checks?: Check[]; incidents?: Incident[] } = {}) => {
     const rows = o.rows === undefined ? online(...draft.servers.map((s) => s.id)) : o.rows;
-    return mapView({ applied, draft, rows, modules: MODULES, servers: applied ? mapServers(applied, rows, o.checks ?? [], []) : [], links: applied ? mapLinks(applied, null, o.checks ?? [], []) : [] });
+    return mapView({ applied, draft, rows, modules: MODULES, servers: applied ? mapServers(applied, rows, o.checks ?? [], o.incidents ?? []) : [], links: applied ? mapLinks(applied, null, o.checks ?? [], []) : [] });
   };
   const live = topo({ ctl: ['controller'], main: ['panel', 'ingress'], ru: ['node'], de: ['node'], fi: ['node'] }, [link('ru-de', 'ru', 'de')]);
   it('столбцы: управление, входы и ноды, каскады, выходы', () => {
@@ -174,6 +174,10 @@ describe('вид схемы', () => {
   it('недоступный уходящий сервер: сказано и то и другое', () => {
     const v = view(live, topo({ main: ['panel'] }), { rows: [{ id: '1', name: 'fi', status: 'offline' }] });
     expect(v.servers.find((s) => s.id === 'fi')).toMatchObject({ change: 'leaving', status: 'fail', label: 'недоступен, убирается' });
+  });
+  it('сбой уходящего сервера, о котором сказал Orbit, виден и при живом агенте', () => {
+    const v = view(live, topo({ main: ['panel'] }), { rows: online('main', 'fi'), incidents: [incident('server:fi')] });
+    expect(v.servers.find((s) => s.id === 'fi')).toMatchObject({ change: 'leaving', status: 'fail', label: expect.stringMatching(/, убирается$/) });
   });
   it('домен сменили в черновике: виден действующий и отметка об изменении', () => {
     const [a, b] = ['old.example.com', 'new.example.com'].map((site) => ({ ...topo({ main: ['panel', 'node'] }), domains: { site } }));

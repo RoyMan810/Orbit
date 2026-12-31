@@ -40,7 +40,9 @@ export function mapView({ applied, draft, rows, servers, links, modules }: { app
       return { ...(change === 'leaving' ? leaving(live) : live), domain: (change === 'new' ? draft : applied)!.domains[keys[0]], href: serverHref(id, will.includes(role) ? `service-${role}` : undefined), change };
     });
     const own = serverState(row, map);
-    const state = map && !row.leaving ? map : own.kind === 'fail' && row.leaving ? leaving({ status: own.kind, label: own.label }) : { status: own.kind, label: own.label };
+    const live = { status: own.kind, label: own.label };
+    // уходящий без сбоя: у него своя подпись; сбой виден, кто бы о нём ни сказал
+    const state = map && !row.leaving ? map : !row.leaving ? live : own.kind === 'fail' ? leaving(live) : map?.status === 'fail' ? leaving({ status: map.status, label: map.label }) : live;
     return {
       id, status: state.status, label: state.label, services, change: row.configured || row.leaving ? changeOf(!!find(applied, id), row.configured) : undefined,
       aux: (map?.services ?? []).filter((s) => !roles.includes(s.role) && (s.role === 'ingress' || (s.status !== 'ok' && s.status !== 'disabled'))),

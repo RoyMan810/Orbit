@@ -55,7 +55,7 @@ export function ServerPage({ map, incidents, found, ...removal }: RemoveProps & 
   }, [read, busy, applied, topology, id, setTopology]);
 
   const fill = (next: Topology) => (read?.public && read.address && !next.servers.find((x) => x.id === id)?.address ? setAddress(next, id, read.address) : next);
-  const plan = (roles: string[]) => fill(addServices(topology, d.modules, id, roles));
+  const plan = (roles: string[]) => fill(addServices(topology, d.modules, id, roles, applied));
   /** Файрвол и принятие возможны и до первого сервиса: тогда сервер встаёт в черновик вместе с ними. */
   const withServer = (t: Topology) => (t.servers.some((x) => x.id === id) ? t : fill({ ...t, servers: [...t.servers, { id, roles: [] }] }));
   const add = (roles: string[]) => {
@@ -74,11 +74,13 @@ export function ServerPage({ map, incidents, found, ...removal }: RemoveProps & 
   const left = !few ? splitCards(services.map((r) => cardWeight(topology, d.modules, id, r))) : services.length;
   const note = read ? addressNote(s?.address ?? '', read) : null;
   const issue = (path: string, deep?: boolean) => <FieldIssues issues={d.issues} path={`servers[${at}]${path}`} deep={deep} />;
-  // файрвол под управлением высокий: события встают в другой столбец. По применённому, чтобы они не прыгали от галочки
+  // файрвол под управлением высокий: служебное и события встают в другой столбец. По применённому, чтобы они не прыгали от галочки
   const eventsLeft = few && !!applied && !!fwPerServer(applied, id).manage;
   const events = <EventsCard id={id} open={incidents} />;
   // веб-сервер мог остаться один, например после импорта: выключают его здесь же
-  const side = (services.length > 0 || s?.ingress) && <><Sites s={s!} at={at} map={map} /><Auto id={id} map={map} /></>;
+  const own = services.length > 0 || !!s?.ingress;
+  const sites = own && <Sites s={s!} at={at} map={map} />;
+  const auto = own && <Auto id={id} map={map} />;
   return (
     // после правки поля прежние замечания перепроверяются при уходе с него
     <div className={c.body} onBlur={() => { if (d.issues.length && d.stale) void d.validate(topology); }}>
@@ -111,7 +113,7 @@ export function ServerPage({ map, incidents, found, ...removal }: RemoveProps & 
       {adopting && !row.leaving && <AdoptPanel id={id} found={first} withServer={withServer} onRead={() => setReads((n) => n + 1)} onClose={() => setAdopting(false)} />}
 
       {row.leaving ? <Panel title={t.leavingTitle}><p>{t.leavingHint}</p></Panel> : (
-        // мало сервисов: служебное встаёт под ними, а рядом файрвол и события
+        // мало сервисов: сайты встают под ними, а рядом файрвол, служебное и события
         <div className={few ? `${c.columns} ${c.even}` : c.columns}>
           <div className={c.cards}>
             {services.length === 0 ? (
@@ -127,13 +129,13 @@ export function ServerPage({ map, incidents, found, ...removal }: RemoveProps & 
               </div>
             )}
             <AdoptedCard id={id} reads={reads} />
-            {few && side}
-            {eventsLeft && events}
+            {few && sites}
+            {eventsLeft && <>{auto}{events}</>}
           </div>
           <aside className={c.cards}>
             <FirewallCard id={id} online={online} withServer={withServer} />
-            {!few && side}
-            {!eventsLeft && events}
+            {!few && sites}
+            {!eventsLeft && <>{auto}{events}</>}
           </aside>
         </div>
       )}

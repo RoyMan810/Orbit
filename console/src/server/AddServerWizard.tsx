@@ -11,7 +11,7 @@ import { addServices, autoChanges, ownsModuleConfig } from '../services.ts';
 import { text } from '../text.ts';
 import { ask, isAsking, useFocusBack } from '../ui/dialog.tsx';
 import { LongTask } from '../ui/LongTask.tsx';
-import { CopyBlock, Hint, Ic, LoadError, Notice, Row } from '../ui/ui.tsx';
+import { CopyBlock, ErrorText, Hint, Ic, LoadError, Notice, Row } from '../ui/ui.tsx';
 import { ServicePicker } from './AddService.tsx';
 import { discoverServer, type Found } from './AdoptedCard.tsx';
 import { Ssh } from './FirewallCard.tsx';
@@ -201,7 +201,7 @@ function Choose({ id, onEnd, onLater }: { id: string; onEnd: OnEnd; onLater: () 
       {fresh.length > 0
         ? <Notice kind="info" title={`${t.found}: ${fresh.join(', ')}`} action={<Button variant="filled" leftSection={<Ic name="fetch" />} onClick={() => void onEnd({ id, found })}>{t.toAdopt}</Button>}>{t.foundHint}</Notice>
         : <p role="status"><Hint>{t.connected} {unread === null && t.nothingFound}</Hint></p>}
-      {unread !== null && <Notice kind="unknown" title={t.notRead} action={again(text.ui.retry)}>{unread}</Notice>}
+      {unread !== null && <Notice kind="unknown" title={t.notRead} action={again(text.ui.retry)}><ErrorText>{unread}</ErrorText></Notice>}
       {task}
       <ServicePicker server={id} value={choice.picked} onChange={(roles) => setChoice((x) => ({ ...x, picked: roles }))} presets />
       <div className={c.services}>{picked.map((role) => {

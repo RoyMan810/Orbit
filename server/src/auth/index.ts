@@ -44,7 +44,6 @@ declare module 'fastify' {
   }
 }
 
-/** Открытые без сессии маршруты (шаблоны Fastify, не сырой URL: путь раскодируется роутером). */
 /** Адрес клиента, если с него можно ходить по интернету: для «разрешить SSH только мой адрес». Петлевой и частный дают null. */
 function publicAddress(ip: string): string | null {
   // та же проверка частных сетей, что у адреса сервера: она принимает строку таблицы маршрутов
@@ -52,6 +51,7 @@ function publicAddress(ip: string): string | null {
   return found?.public ? found.address : null;
 }
 
+/** Открытые без сессии маршруты (шаблоны Fastify, не сырой URL: путь раскодируется роутером). */
 const PUBLIC_ROUTES = new Set(['/api/health', '/api/auth/login', '/api/auth/totp', '/api/auth/logout', '/api/auth/me']);
 /** Одноразовые ссылки бэкапов: без сессии, но только по действующему токену из пути (server/src/backup/tokens.ts). */
 const TOKEN_ROUTES = new Set(['/api/backup/key/:token', '/api/backup/upload/:token', '/api/backup/transfer/:token', '/api/backup/download/:token']);
