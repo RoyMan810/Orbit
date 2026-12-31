@@ -47,7 +47,7 @@ export const checkScript = (main: string, set: Record<string, string>): string =
 
 function target(d: Pick<UpdateDeps, 'registry'>, t: Topology | null, stack: string): { install: AdoptedInstall; module: string; params: EnvParam[] } {
   const a = adoptedStacks(t).find((x) => x.stack === stack);
-  if (!a) throw new UpdateRefusal('not_found', `Принятой установки ${stack} в применённой топологии нет.`);
+  if (!a) throw new UpdateRefusal('not_found', `Принятой установки ${stack} в применённых настройках нет.`);
   const found = a.roles.flatMap((role) => {
     const module = d.registry.roleOwner(role)?.module;
     const params = module?.detect?.roles[role]?.env ?? [];

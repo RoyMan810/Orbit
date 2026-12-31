@@ -35,7 +35,7 @@ export function Journal() {
   const [error, setError] = useState<string | null>(null);
   const d = useSharedDraft();
   // план бывает и без правок (после восстановления, смены секрета, сбоя); пока видна полоса, его открывает она
-  const canCheck = d.topology && d.applied && !draftDiffers(d.topology, d.applied) && !d.changed && !d.run.state && !d.status;
+  const canCheck = d.topology && d.applied && !draftDiffers(d.topology, d.applied) && !d.changed && !d.dirty && !d.run.state && !d.status;
 
   const load = useCallback(() => {
     setError(null);

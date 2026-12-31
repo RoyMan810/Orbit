@@ -109,7 +109,7 @@ export function recordRefusal(db: Db, server: string, level: Level, author: stri
  */
 export function startBackup(d: BackupDeps, server: string, level: Level, author: string, extra: { pre?: string[]; scope?: 'service' | 'controller'; locked?: boolean; protect?: string } = {}): { id: number; done: Promise<void> } {
   const t = appliedTopology(d.db);
-  if (!t) throw new BackupError('топология ещё не применена');
+  if (!t) throw new BackupError('план ещё ни разу не применяли');
   // у контроллера образ km зависит от фактической версии Core (узнаётся асинхронно в execute): здесь только проверка состава
   const built = buildJob(d.db, t, d.registry, server, level, { ...extra, kmImage: extra.scope === 'controller' ? 'pending' : undefined });
   // locked: замок сервера уже у вызывающей процедуры (восстановление держит его от переноса до health)

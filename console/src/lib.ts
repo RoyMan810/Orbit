@@ -215,19 +215,6 @@ export const replaceAdopted = (t: Topology, serverId: string, entry: AdoptedEntr
 export const setLevel = (t: Topology, serverId: string, project: string, level: AdoptedEntry['level']): Topology => ({
   ...t, servers: t.servers.map((s) => (s.id === serverId ? { ...s, adopted: s.adopted?.map((a) => (a.project === project ? { ...a, level } : a)) } : s)),
 });
-/** Возвращает в черновик принятый проект, снятие которого ещё не применено: запись, параметры ролей и модулей, домены. */
-export function restoreAdopted(t: Topology, applied: Topology, modules: ModuleInfo[], serverId: string, entry: AdoptedEntry): Topology {
-  const next = adoptRoles(t, modules, serverId, { entry }, {});
-  const was = applied.servers.find((s) => s.id === serverId);
-  for (const role of Object.keys(entry.roles)) {
-    const m = ownerOf(modules, role);
-    if (m && !t.modules[m.id] && applied.modules[m.id]) next.modules[m.id] = applied.modules[m.id];
-    for (const k of domainKeysOf(m, role)) if (!next.domains[k] && applied.domains[k]) next.domains = { ...next.domains, [k]: applied.domains[k] };
-    const config = was?.role_config?.[role];
-    if (config) next.servers = next.servers.map((s) => (s.id === serverId ? { ...s, role_config: { ...s.role_config, [role]: config } } : s));
-  }
-  return next;
-}
 export interface DiscoveredProject { name: string; status: 'recognized' | 'partial' | 'unrecognized'; notes: string[] }
 /** Почему «Управление» недоступно; null: доступно. */
 export function manageRefusal(a: AdoptedEntry, found: DiscoveredProject | undefined): string | null {

@@ -4,7 +4,7 @@ import { Button, TextInput, Title } from '@mantine/core';
 import { api, ApiError } from '../api.ts';
 import { useSharedDraft } from '../draft.tsx';
 import { changeDraft, FieldIssues } from '../Issues.tsx';
-import { adoptedProject, domainKeysOf, EXTERNAL_INGRESS, ownerOf, roleTitles, setDomain, type TServer } from '../lib.ts';
+import { adoptedProject, domainKeysOf, EXTERNAL_INGRESS, ownerOf, roleTitles, setDomain, type ModuleInfo, type Topology, type TServer } from '../lib.ts';
 import { LoginInfo } from '../LoginInfo.tsx';
 import { Link } from '../nav.tsx';
 import type { MapServer } from '../overview.ts';
@@ -17,6 +17,18 @@ import { domainNote, isIp, serviceState, type DomainReply } from './state.ts';
 import c from './server.module.css';
 
 const t = text.server;
+
+/** Последствия снятия сервисов roles: что уйдёт, что Orbit поставит взамен, какие порты заняты. Общее для сервиса и принятой установки. */
+export function RemovalDetails({ modules, before, after, id, roles }: { modules: ModuleInfo[]; before: Topology; after: Topology; id: string; roles: string[] }) {
+  const r = t.remove;
+  const list = (title: string, items: string[]) => items.length > 0 && <><p>{title}</p><ul className={c.lines}>{items.map((i) => <li key={i}>{i}</li>)}</ul></>;
+  const at = (x: Topology) => x.servers.find((s) => s.id === id)!;
+  return <>
+    {list(r.lost, removalLosses(before, after, modules, id, roles))}
+    {list(r.auto, autoChanges(before, after, modules, []))}
+    {at(before).ingress === EXTERNAL_INGRESS && at(after).roles.includes('ingress') && <p>{r.ports}</p>}
+  </>;
+}
 
 export function ServiceCard({ server: s, at, role, map }: { server: TServer; at: number; role: string; map?: MapServer }) {
   const d = useSharedDraft();
@@ -40,16 +52,17 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
   const remove = async () => {
     const next = removeService(topology, d.modules, s.id, role);
     const r = t.remove;
-    const list = (title: string, items: string[]) => items.length > 0 && <><p>{title}</p><ul className={c.lines}>{items.map((i) => <li key={i}>{i}</li>)}</ul></>;
     const what = <>
-      {list(r.lost, removalLosses(topology, next, d.modules, s.id, role))}
-      {list(r.auto, autoChanges(topology, next, d.modules, []))}
+      <RemovalDetails modules={d.modules} before={topology} after={next} id={s.id} roles={[role]} />
       <p>{adopted ? r.adopted : live ? r.stop : r.never}</p>
-      {s.ingress === EXTERNAL_INGRESS && next.servers[at].roles.includes('ingress') && <p>{r.ports}</p>}
     </>;
     if (await ask({ title: r.ask(title, s.id), what, undo: r.undo, ok: r.ok, danger: true })) changeDraft(now.current, removeService(now.current.topology!, now.current.modules, s.id, role));
   };
 
+  // домен с ошибкой виден в поле, второй раз не показывается
+  const fixed: [string, string][] = [];
+  if (!wrong.includes('controller')) fixed.push([t.orbitDomain, topology.domains.controller ?? t.sites.noDomain]);
+  if (topology.domains.komodo && !wrong.includes('komodo')) fixed.push([t.komodoDomain, topology.domains.komodo]);
   return (
     <section id={`service-${role}`} className={c.panel} aria-label={title}>
       <div className={c.cardHead}>
@@ -61,7 +74,7 @@ export function ServiceCard({ server: s, at, role, map }: { server: TServer; at:
       {adopted && <Hint>{text.adopt.adoptedAs(adopted)}</Hint>}
       {issue(`servers[${at}].roles[${s.roles.indexOf(role)}]`)}
       {role === 'controller' && <div className={c.pair}>
-        <Facts items={[[t.orbitDomain, topology.domains.controller ?? t.sites.noDomain], ...(topology.domains.komodo ? [[t.komodoDomain, topology.domains.komodo] as [string, string]] : [])]} />
+        {fixed.length > 0 && <Facts items={fixed} />}
         {!wrong.length && <Hint>{t.domainsFixed}</Hint>}
         {(['controller', 'komodo'] as const).map((k) => (
           <Fragment key={k}>

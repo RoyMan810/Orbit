@@ -431,7 +431,9 @@ export function validateTopology(t: Topology, registry: ModuleRegistry, installe
   }
   for (const [d, keys] of byDomain) {
     if (keys.length > 1) {
-      add('R6', `domains.${keys[1]}`, 'Один домен задан двум сайтам.', `${d}: ${keys.map(siteTitle).join(' и ')}. Каждому сайту нужен свой домен, измените один.`);
+      // домены установки менять нельзя: ошибка встаёт у того сайта, чей домен можно исправить
+      const own = keys.filter((k) => k !== 'controller' && k !== 'komodo');
+      add('R6', `domains.${own.at(-1) ?? keys[1]}`, 'Один домен задан двум сайтам.', `${d}: ${keys.map(siteTitle).join(' и ')}. Каждому сайту нужен свой домен, измените один.`);
     }
   }
   const reported = new Set<string>();

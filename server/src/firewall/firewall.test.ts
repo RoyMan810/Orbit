@@ -137,7 +137,7 @@ describe('шаг firewall.apply в плане', () => {
   it('порт sshd не совпал или не прочитан, пустой ssh_from: предупреждение без шага, остальной план строится', () => {
     const inactive = parseObserved(fixture('ubuntu-24.04-inactive'));
     const why = (p: ReturnType<typeof plan>) => { expect(fwStep(p)).toBeUndefined(); expect(p.steps.length).toBeGreaterThan(0); return p.warnings!.join(); };
-    expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [2222] } }) }))).toMatch(/в топологии 22, а sshd слушает 2222; исправьте топологию/);
+    expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [2222] } }) }))).toMatch(/в Orbit 22, а sshd слушает 2222; порты должны совпадать/);
     expect(why(plan({ main: info({ state: { ...inactive, sshd_ports: [] } }) }))).toMatch(/не прочитан/);
     expect(why(plan({ main: info({ state: inactive, desired: [{ ...ssh, from: 'x;y' }] }) }))).toMatch(/недопустимое значение \(источник x;y\)/);
     expect(fwStep(plan({ main: info({ state: { ...inactive, sshd_ports: [2222, 22] } }) }))).toBeDefined();
@@ -266,7 +266,7 @@ describe('применение firewall.apply', () => {
     expect(r.log.map((x) => x.kind).slice(0, 2)).toEqual(['apply', 'confirm']);
     expect(r.log[0].command).toContain('nsenter'); // main = контроллер
     expect(r.events).toContainEqual(expect.objectContaining({ state: 'start', message: 'UFW включён, подтверждаю связь…' }));
-    expect(readChecks(r.db).main).toMatchObject({ status: 'not-checked', reason: 'в топологии нет роли monitoring' });
+    expect(readChecks(r.db).main).toMatchObject({ status: 'not-checked', reason: 'ни на одном сервере нет мониторинга' });
   });
   it('начало действия правил для проверки снаружи пишется после применения с запасом 30 с', async () => {
     const before = Date.now();

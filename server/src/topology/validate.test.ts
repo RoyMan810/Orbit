@@ -255,6 +255,14 @@ describe('validateTopology: ingress, модули, домены, порты', ()
     delete t.modules['test-panel'];
     expect(check(t).some((i) => i.rule === 'R1' && i.message.includes('не включён'))).toBe(true);
   });
+  it('R6: один домен у двух сайтов: ошибка у сервиса, а не у домена Orbit', () => {
+    const at = (domains: Record<string, string>) => { const t = singleServer(); t.domains = domains; return check(t).filter((x) => x.message.startsWith('Один домен задан')).map((x) => x.path); };
+    const same = 'orbit.example.com';
+    // домен сервиса записан раньше домена Orbit и позже него
+    expect(at({ panel: same, controller: same })).toEqual(['domains.panel']);
+    expect(at({ controller: same, panel: same })).toEqual(['domains.panel']);
+    expect(at({ panel: same, subscription: same })).toEqual(['domains.subscription']);
+  });
   it('R6: один domain_key на двух серверах', () => {
     const t = twoServers();
     t.servers[2].roles = ['test-panel'];

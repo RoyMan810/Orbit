@@ -765,9 +765,11 @@ test('домен без сервиса: видно и убирается в «С
   await login(page);
   await openMain(page);
   const sites = card(page, 'Сайты');
-  await expect(sites).toContainText('Домен old.example.com не используется');
+  await expect(sites).toContainText('Домен old.example.com не относится ни к одному сервису Orbit');
+  await expect(sites).toContainText('может отключить проверку каскада');
   await button(page, 'Убрать домен old.example.com').click();
   await expect(sites).not.toContainText('old.example.com');
+  await expect(sites).not.toContainText('проверку каскада');
 });
 
 test('схема на Обзоре: много проверок каскада не выходят за карточку', async ({ page }) => {
@@ -1394,7 +1396,94 @@ test('принятие на странице сервера: найти, отм�
   await button(page, 'Проверить доступ').click();
   await expect(page.getByText('токен не подходит')).toBeVisible();
   await expect(page.getByText('Сначала исправьте причину')).toBeVisible();
+  // терять нечего: без вопроса
   await page.getByRole('checkbox', { name: 'Принять legacy' }).uncheck();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+/** Черновик и применённое заданы тестом целиком, на сервере Orbit ничего не меняется. */
+const draftIs = (page: Page, topology: object, applied: object | null) => page.route('**/api/draft', async (route) => {
+  if (route.request().method() !== 'GET') return route.continue();
+  const d = (await (await route.fetch()).json()) as object;
+  await route.fulfill({ json: { ...d, topology, applied, issues: [] } });
+});
+const bare = { version: 1, modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] } };
+const legacy = { project: 'legacy', run_directory: '/opt/legacy', files: ['docker-compose.yml'], level: 'observe', roles: { 'test-panel': { service: 'panel', containers: ['legacy-panel'] } } };
+
+test('снять принятую установку: вопрос называет потери, замену веб-сервера и занятые порты', async ({ page }) => {
+  const applied = { ...bare, servers: [{ id: 'a', roles: ['test-panel', 'test-sub'], ingress: 'external', adopted: [legacy], role_config: { 'test-panel': { title: 'x' } } }], modules: { 'test-panel': {}, 'test-sub': {} }, domains: { panel: 'legacy.example.com', subscription: 'sub.example.com' } };
+  await draftIs(page, applied, applied);
+  await page.route('**/api/adoption', (route) => route.fulfill({ json: { applied, secrets: [], servers: {} } }));
+  await login(page);
+  await page.goto('/servers/a');
+  await button(page, 'Снять с управления').click();
+  const q = page.getByRole('dialog');
+  await expect(q).toContainText('Из настроек уйдут:');
+  await expect(q).toContainText('и параметры этого сервиса');
+  await expect(q).toContainText('Домен legacy.example.com');
+  await expect(q).toContainText('Вместо этого Orbit сделает сам:');
+  await expect(q).toContainText('занимает порты 80 и 443');
+  await expect(q).toContainText('Orbit перестанет следить за установкой');
+  await q.getByRole('button', { name: 'Отмена' }).click();
+  await expect(bar(page)).toHaveCount(0);
+});
+
+test('снять отметку «Принять» после правки домена: сначала вопрос, отказ оставляет введённое', async ({ page }) => {
+  await draftIs(page, { ...bare, servers: [{ id: 'a', roles: [] }] }, null);
+  await page.route('**/api/adoption', (route) => route.fulfill({ json: { applied: null, secrets: [], servers: {} } }));
+  await page.route('**/api/adoption/discover', (route) => route.fulfill({ json: { servers: [{ server: 'a', projects: [{ project: 'legacy', run_directory: '/opt/legacy', status: 'recognized', reasons: [], containers: ['legacy-panel'], roles: [{ role: 'test-panel', version: '1.0', differences: [] }], state: 'new', entry: legacy, refusal: null, domains: { 'test-panel': ['found.example.com'] } }], static_installs: [], published: [], ingress: { listeners: [], sites: [] }, firewall: { state: null, error: null } }] } }));
+  await login(page);
+  await page.goto('/servers/a');
+  await button(page, 'Принять существующую установку').first().click();
+  const take = page.getByRole('checkbox', { name: 'Принять legacy' });
+  await take.check();
+  const domain = card(page, 'test-panel').getByLabel('Домен');
+  await expect(domain).toHaveValue('found.example.com');
+  await domain.fill('mine.example.com');
+  await take.click();
+  const q = page.getByRole('dialog');
+  await expect(q).toContainText('Домен mine.example.com');
+  await q.getByRole('button', { name: 'Отмена' }).click();
+  await expect(take).toBeChecked();
+  await expect(domain).toHaveValue('mine.example.com');
+  await take.click();
+  await q.getByRole('button', { name: 'Снять отметку' }).click();
+  await expect(take).not.toBeChecked();
+  await expect(card(page, 'test-panel')).toHaveCount(0);
+});
+
+test('правка вернула черновик к применённому, но не сохранена: план открывает полоса, в «Журнале» второй кнопки нет', async ({ page }) => {
+  const at = (address: string) => ({ ...bare, servers: [{ id: 'a', address, roles: [] }] });
+  await draftIs(page, at('203.0.113.10'), at('203.0.113.9'));
+  await login(page);
+  await page.goto('/servers/a');
+  await page.getByLabel('IP-адрес сервера').fill('203.0.113.9');
+  await menu(page, 'Журнал').click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Журнал' })).toBeVisible();
+  await expect(bar(page)).toBeVisible();
+  await expect(button(page, 'Проверить серверы')).toHaveCount(0);
+});
+
+test('«Порты и проба» есть в разделах настроек, только когда есть сам блок', async ({ page }) => {
+  let on = true;
+  await page.route('**/api/modules', async (route) => {
+    const mods = (await (await route.fetch()).json()) as { id: string }[];
+    await route.fulfill({ json: mods.map((m) => (m.id === 'test-monitoring' ? { ...m, config_schema: { type: 'object', properties: { port: { type: 'integer', title: 'Порт' } } } } : m)) });
+  });
+  await page.route('**/api/draft', async (route) => {
+    const d = (await (await route.fetch()).json()) as object;
+    await route.fulfill({ json: { ...d, topology: { ...bare, servers: [], modules: on ? { 'test-monitoring': {} } : {} } } });
+  });
+  await login(page);
+  await page.goto('/settings');
+  const link = page.getByRole('navigation', { name: 'Разделы настроек' }).getByRole('link', { name: 'Порты и проба' });
+  await link.click();
+  await expect(page.getByRole('heading', { name: 'Порты и проба' })).toBeInViewport();
+  on = false;
+  await page.goto('/settings');
+  await expect(page.getByRole('heading', { name: 'Доступ' })).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Порты и проба' })).toHaveCount(0);
 });
 
 const removeButton = (page: Page) => button(page, 'Убрать сервер');
@@ -2176,6 +2265,27 @@ for (const status of ['offline', 'disabled', 'unknown']) test(`мастер: и�
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('old');
 });
 
+test('мастер закрыт, пока открыт вопрос о прежнем сервере: согласие ключ не создаёт', async ({ page }) => {
+  const now = await serversOf(page, { main: 'online', old: 'offline' });
+  await openWizard(page, 'old');
+  await reconnect(page, 'old').getByRole('button', { name: 'Отмена' }).click();
+  // Esc сразу после ответа ещё относится к вопросу
+  await expect(async () => { await page.keyboard.press('Escape'); await expect(wizard(page)).toHaveCount(0, { timeout: 200 }); }).toPass();
+  // переходы внутри консоли: «назад» не перезагружает страницу и не закрывает вопрос
+  await menu(page, 'Обзор').click();
+  await menu(page, 'Серверы').click();
+  await button(page, 'Добавить сервер').click();
+  await wizard(page).getByLabel('Имя сервера').fill('old');
+  await button(page, 'Получить команду').click();
+  await expect(reconnect(page, 'old')).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(wizard(page)).toHaveCount(0);
+  await reconnect(page, 'old').getByRole('button', { name: 'Подключить заново' }).click();
+  await page.waitForTimeout(500);
+  expect(now.posts).toEqual([]);
+});
+
 test('мастер: имя есть только в применённом: тоже вопрос', async ({ page }) => {
   const now = await serversOf(page, { main: 'online' });
   await page.route('**/api/draft', async (route) => {
@@ -2339,6 +2449,8 @@ test('домен Orbit с ошибкой можно исправить, без �
   await expect(orbit.getByRole('textbox')).toHaveCount(0);
   path = 'domains.controller';
   await page.reload();
+  // домен виден один раз: в поле
+  await expect(orbit.getByText('Домен Orbit', { exact: true })).toHaveCount(1);
   await orbit.getByRole('textbox', { name: 'Домен Orbit' }).fill('orbit2.example.com');
   await expect(orbit).toContainText('Домен установки изменён.');
   await expect(bar(page)).toBeVisible();

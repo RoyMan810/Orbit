@@ -182,6 +182,7 @@ function Sites({ s, at, map }: { s: TServer; at: number; map?: MapServer }) {
           );
         })}
       </ul>
+      {unused.length > 0 && <Hint>{x.unusedHint}</Hint>}
       <Select label={x.kind} allowDeselect={false} data={options} value={s.ingress ?? ''} onChange={(v) => changeDraft(d, setIngress(d.topology!, d.modules, s.id, v || undefined))} />
       <FieldIssues issues={d.issues} path={`servers[${at}].ingress`} />
       {own >= 0 && <><FieldIssues issues={d.issues} path={`servers[${at}].roles[${own}]`} /><Row><Status kind={state.kind}>{state.label}</Status><Link href={CERTIFICATES}>{x.params}</Link></Row></>}

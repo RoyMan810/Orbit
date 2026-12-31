@@ -50,7 +50,7 @@ function refusalOf(check: typeof validEntry, value: Record<string, unknown>): st
   const e = check.errors![0];
   const at = e.instancePath.split('/').slice(1);
   const bad = at.reduce<unknown>((v, k) => (v as Record<string, unknown> | undefined)?.[k], value);
-  return `Orbit не может записать в топологию ${at.join('.') || 'проект'}${typeof bad === 'string' ? ` («${bad}»)` : ''}: ${e.keyword === 'pattern' ? 'пробелы, кириллица и другие особые символы в путях и именах не поддерживаются, compose-файлы должны лежать в каталоге проекта' : ajvText(e)}`;
+  return `Orbit не может записать в настройки ${at.join('.') || 'проект'}${typeof bad === 'string' ? ` («${bad}»)` : ''}: ${e.keyword === 'pattern' ? 'пробелы, кириллица и другие особые символы в путях и именах не поддерживаются, compose-файлы должны лежать в каталоге проекта' : ajvText(e)}`;
 }
 
 function entryOf(p: ProjectResult): AdoptedProject {

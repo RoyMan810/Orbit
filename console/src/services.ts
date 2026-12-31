@@ -1,5 +1,5 @@
 // Добавление и удаление сервиса: чистые функции над черновиком по манифестам (ADR 0011, «Что Orbit делает сам»).
-import { configPlace, domainKeysOf, draftDiffers, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
+import { adoptRoles, configPlace, domainKeysOf, draftDiffers, EXTERNAL_INGRESS, linksOfServer, omit, ownerOf, roleTitles, patchMonitoring, setRole, type AdoptedEntry, type ModuleInfo, type ModuleRole, type TModule, type Topology, type TServer } from './lib.ts';
 import { text } from './text.ts';
 
 const roleInfo = (modules: ModuleInfo[], role: string): ModuleRole | undefined => ownerOf(modules, role)?.roles.find((r) => r.name === role);
@@ -81,6 +81,43 @@ export function setIngress(t: Topology, modules: ModuleInfo[], serverId: string,
   return disableUnused(next, ingressModule(modules, old));
 }
 
+/** Роли и принятые установки сервера в том же порядке, что в was; новые в конце. */
+function ordered(t: Topology, was: Topology, serverId: string): Topology {
+  const old = serverOf(was, serverId);
+  const like = <T>(list: T[], before: T[], key: (x: T) => unknown): T[] => {
+    const at = (x: T) => { const i = before.findIndex((y) => key(y) === key(x)); return i < 0 ? before.length : i; };
+    return list.toSorted((a, b) => at(a) - at(b));
+  };
+  return !old ? t : patchServer(t, serverId, (s) => ({
+    ...s, roles: like(s.roles, old.roles, (r) => r),
+    ...(s.adopted && { adopted: like(s.adopted, old.adopted ?? [], (a) => a.project) }),
+    ...(s.adopted_static && { adopted_static: like(s.adopted_static, old.adopted_static ?? [], (a) => a.role) }),
+  }));
+}
+
+/** Повторное принятие (again) не вернёт прежний черновик: снятие отметки потеряло бы введённое или сменило веб-сервер. */
+export const readoptDiffers = (before: Topology, again: Topology, serverId: string): boolean => draftDiffers(ordered(again, before, serverId), before);
+
+/** Возвращает в черновик принятый проект, снятие которого ещё не применено: запись, веб-сервер, параметры ролей и модулей, домены. */
+export function restoreAdopted(t: Topology, applied: Topology, modules: ModuleInfo[], serverId: string, entry: AdoptedEntry): Topology {
+  let next = adoptRoles(t, modules, serverId, { entry }, {});
+  const was = serverOf(applied, serverId);
+  for (const role of Object.keys(entry.roles)) {
+    const m = ownerOf(modules, role);
+    if (m && !t.modules[m.id] && applied.modules[m.id]) next.modules[m.id] = applied.modules[m.id];
+    for (const k of domainKeysOf(m, role)) if (!next.domains[k] && applied.domains[k]) next.domains = { ...next.domains, [k]: applied.domains[k] };
+    const config = was?.role_config?.[role];
+    if (config) next.servers = next.servers.map((s) => (s.id === serverId ? { ...s, role_config: { ...s.role_config, [role]: config } } : s));
+  }
+  // nginx вместо чужого веб-сервера ставит removeService. shortcut: выбранный до снятия вручную от него не отличить, он тоже сменится на прежний; понадобится различать: хранить черновик до снятия
+  if (was?.ingress === EXTERNAL_INGRESS && [undefined, 'nginx'].includes(serverOf(next, serverId)!.ingress)) {
+    const { modules: had } = next;
+    next = setIngress(next, modules, serverId, EXTERNAL_INGRESS);
+    next.modules = Object.fromEntries(Object.entries(had).filter(([k]) => next.modules[k] || applied.modules[k]));
+  }
+  return ordered(next, applied, serverId);
+}
+
 /** Адрес сервера; пустой убирает поле. */
 export const setAddress = (t: Topology, serverId: string, address: string): Topology =>
   patchServer(t, serverId, (s) => ({ ...(omit(s, 'address') as unknown as TServer), ...(address.trim() ? { address: address.trim() } : {}) }));
@@ -88,15 +125,15 @@ export const setAddress = (t: Topology, serverId: string, address: string): Topo
 /** Есть ли на сервере сайты: без них веб-сервер не нужен. Сайты контроллера объявлены в ядре, а не в манифестах. */
 export const hasSites = (modules: ModuleInfo[], s: TServer): boolean => s.roles.some((r) => r === 'controller' || roleInfo(modules, r)?.expose);
 
-/** Что уйдёт вместе с сервисом: по разнице черновиков, как и «Orbit сделает сам». */
-export function removalLosses(before: Topology, after: Topology, modules: ModuleInfo[], serverId: string, role: string): string[] {
+/** Что уйдёт вместе с сервисами roles: по разнице черновиков, как и «Orbit сделает сам». */
+export function removalLosses(before: Topology, after: Topology, modules: ModuleInfo[], serverId: string, roles: string[]): string[] {
   const x = text.services.lost;
   const title = roleTitles(modules);
   const [was, now] = [serverOf(before, serverId)!, serverOf(after, serverId)!];
   const filled = (o: object | undefined) => Object.keys(o ?? {}).length > 0;
   const gone = was.roles.filter((r) => !now.roles.includes(r) && r !== 'ingress');
   return [
-    ...[role, ...gone.filter((r) => r !== role)].map((r) => (r === role ? `«${title(r)}»` : x.dependent(title(r), title(role))) + (filled(was.role_config?.[r]) ? x.params : '')),
+    ...[...roles, ...gone.filter((r) => !roles.includes(r))].map((r) => (roles.includes(r) ? `«${title(r)}»` : x.dependent(title(r), title(roleInfo(modules, r)!.requires_role!))) + (filled(was.role_config?.[r]) ? x.params : '')),
     ...(was.roles.includes('ingress') && !now.roles.includes('ingress') ? [x.ingress(title('ingress', `ingress-${was.ingress}`))] : []),
     ...Object.keys(before.domains).filter((k) => !(k in after.domains)).map((k) => x.domain(before.domains[k])),
     ...modules.filter((m) => filled(before.modules[m.id]?.config) && !after.modules[m.id]).map((m) => x.module(m.title)),

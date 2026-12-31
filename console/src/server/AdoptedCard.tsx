@@ -5,14 +5,15 @@ import { AdoptedEnv } from '../AdoptedEnv.tsx';
 import { api } from '../api.ts';
 import { useSharedDraft } from '../draft.tsx';
 import { Drift } from '../Drift.tsx';
-import { adoptRoles, manageRefusal, ownerOf, restoreAdopted, roleTaken, roleTitles, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Topology } from '../lib.ts';
+import { adoptRoles, manageRefusal, ownerOf, roleTaken, roleTitles, setLevel, type AdoptedEntry, type DiscoveredProject, type FirewallState, type Topology } from '../lib.ts';
 import { Link } from '../nav.tsx';
-import { removeService } from '../services.ts';
+import { readoptDiffers, removeService, restoreAdopted } from '../services.ts';
 import { text } from '../text.ts';
 import { ask, type Question } from '../ui/dialog.tsx';
 import { LongTask } from '../ui/LongTask.tsx';
 import { Facts, Hint, Ic, Loading, LoadError, Notice, Row, Status, type StatusKind } from '../ui/ui.tsx';
 import { Panel } from './Panel.tsx';
+import { RemovalDetails } from './ServiceCard.tsx';
 import c from '../Adopt.module.css';
 import side from './server.module.css';
 
@@ -113,7 +114,19 @@ export function AdoptPanel({ id, found, withServer, onRead, onClose }: { id: str
   const draft = top.servers.find((s) => s.id === id);
   const title = roleTitles(d.modules);
   const edit = (next: Topology) => { setChecks(null); d.setTopology(next); };
-  const drop = (roles: string[]) => edit(roles.reduce((x, r) => removeService(x, d.modules, id, r), top));
+  // пока вопрос открыт, черновик может измениться: например, подставится прочитанный адрес
+  const now = useRef(top);
+  useEffect(() => { now.current = top; });
+  const drop = async (name: string, what: Parameters<typeof adoptRoles>[3], domains: Record<string, string[]>) => {
+    const roles = 'entry' in what ? Object.keys(what.entry.roles) : [what.static.role];
+    const without = (x: Topology) => roles.reduce((acc, r) => removeService(acc, d.modules, id, r), x);
+    const next = without(top);
+    const q = t.askRelease;
+    // отметка вернёт всё как было: спрашивать не о чем
+    if (readoptDiffers(top, adoptRoles(next, d.modules, id, what, domains), id)
+      && !(await ask({ title: q.title(name), what: <><RemovalDetails modules={d.modules} before={top} after={next} id={id} roles={roles} /><p>{q.what}</p></>, undo: q.undoNew, ok: q.drop }))) return;
+    edit(without(now.current));
+  };
   const saveAndCheck = () => during(t.checking, t.checkFailed, async () => {
     // проверка доступа идёт по сохранённому черновику; чужую правку и сбой записи показывает полоса
     const saved = await d.save();
@@ -148,7 +161,7 @@ export function AdoptPanel({ id, found, withServer, onRead, onClose }: { id: str
                 </div>
                 {p.state === 'new' && entry && !taken && (
                   <Checkbox label={t.take} aria-label={`${t.take} ${name}`} checked={!!draft?.adopted?.some((a) => a.project === entry.project)}
-                    onChange={(e) => (e.target.checked ? edit(adoptRoles(withServer(top), d.modules, id, { entry }, p.domains)) : drop(Object.keys(entry.roles)))} />
+                    onChange={(e) => (e.target.checked ? edit(adoptRoles(withServer(top), d.modules, id, { entry }, p.domains)) : void drop(name, { entry }, p.domains))} />
                 )}
               </li>
             );
@@ -164,7 +177,7 @@ export function AdoptPanel({ id, found, withServer, onRead, onClose }: { id: str
                 </div>
                 {x.state === 'new' && !x.refusal && !taken && (
                   <Checkbox label={t.take} aria-label={`${t.take} ${title(x.role)}`} checked={!!draft?.adopted_static?.some((a) => a.role === x.role && a.root === x.root)}
-                    onChange={(e) => (e.target.checked ? edit(adoptRoles(withServer(top), d.modules, id, { static: { role: x.role, root: x.root } }, { [x.role]: x.domains })) : drop([x.role]))} />
+                    onChange={(e) => (e.target.checked ? edit(adoptRoles(withServer(top), d.modules, id, { static: { role: x.role, root: x.root } }, { [x.role]: x.domains })) : void drop(title(x.role), { static: { role: x.role, root: x.root } }, { [x.role]: x.domains }))} />
                 )}
               </li>
             );
@@ -190,7 +203,7 @@ export function AdoptPanel({ id, found, withServer, onRead, onClose }: { id: str
 const stackOf = (server: string, project: string) => `${server}-adopted-${project}`;
 
 /** Вопрос перед записью в черновик: у всех действий с установкой одно продолжение. */
-const planQuestion = (q: { title: (p: string) => string; what: string }, project: string, undo: string): Question => ({ title: q.title(project), what: <>{q.what} {t.askPlan}</>, undo, ok: t.askOk });
+const planQuestion = (q: { title: (p: string) => string; what: string }, project: string, undo: string, details?: ReactNode): Question => ({ title: q.title(project), what: <>{details}<p>{q.what} {t.askPlan}</p></>, undo, ok: t.askOk });
 
 /** Принятые установки сервера. Каждое действие правит черновик и открывает план. */
 export function AdoptedCard({ id: server, reads }: { id: string; /** Сколько раз сервер прочитали на этой странице: прочитанное записано и меняет строки */ reads: number }) {
@@ -210,6 +223,11 @@ export function AdoptedCard({ id: server, reads }: { id: string; /** Сколь�
     if (!(await ask(question))) return;
     d.setTopology(next);
     d.openPlan();
+  };
+  const release = (a: AdoptedEntry, applied: boolean) => {
+    const roles = Object.keys(a.roles);
+    const next = roles.reduce((x, r) => removeService(x, modules, server, r), topology);
+    return change(next, planQuestion(t.askRelease, a.project, applied ? t.askRelease.undo : t.askRelease.undoNew, <RemovalDetails modules={modules} before={topology} after={next} id={server} roles={roles} />));
   };
   // действует то, что применено; черновик показывается рядом как ожидающее изменение
   const list = (x: Topology | null) => x?.servers.find((s) => s.id === server)?.adopted ?? [];
@@ -239,7 +257,7 @@ export function AdoptedCard({ id: server, reads }: { id: string; /** Сколь�
                 {draft.level === 'observe'
                   ? <Button disabled={!!refusal} onClick={() => void change(setLevel(topology, server, a.project, 'manage'), planQuestion(t.askManage, a.project, t.askManage.undo))}>{t.manage}</Button>
                   : <Button onClick={() => void change(setLevel(topology, server, a.project, 'observe'), planQuestion(t.askObserve, a.project, t.askObserve.undo))}>{t.observe}</Button>}
-                <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void change(Object.keys(a.roles).reduce((x, r) => removeService(x, modules, server, r), topology), planQuestion(t.askRelease, a.project, applied ? t.askRelease.undo : t.askRelease.undoNew))}>{t.release}</Button>
+                <Button variant="subtle" color="fail" leftSection={<Ic name="remove" />} onClick={() => void release(a, applied)}>{t.release}</Button>
                 {draft.level === 'observe' && refusal && <Hint>{refusal}</Hint>}
               </>}
             </Row>

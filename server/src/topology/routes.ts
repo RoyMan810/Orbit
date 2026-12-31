@@ -88,7 +88,7 @@ export function registerTopology(app: FastifyInstance, config: Config, db: Db, r
   app.post<{ Params: { id: string } }>('/api/revisions/:id/candidate', async (request, reply) => {
     const row = db.prepare('SELECT topology, versions FROM revisions WHERE id = ?').get(Number(request.params.id)) as { topology: string | null; versions: string | null } | undefined;
     if (!row) return reply.code(404).send({ error: 'not_found', message: 'Такой ревизии нет' });
-    if (!row.topology || !row.versions) return reply.code(409).send({ error: 'no_snapshot', message: 'У ревизии нет снимка топологии: откатиться к ней нельзя' });
+    if (!row.topology || !row.versions) return reply.code(409).send({ error: 'no_snapshot', message: 'У ревизии нет снимка настроек: откатиться к ней нельзя' });
     let variables: string[];
     try {
       variables = (await makeClient(request.session!.jwt).listVariables()).map((v) => v.name);

@@ -211,7 +211,7 @@ export async function listSecrets(d: SecretsDeps): Promise<SecretItem[]> {
   for (const [id, r] of Object.entries(records)) {
     const names = Object.keys(r.ids).map((x) => tokenLabel(r.ids, x));
     if (t && names.length && !specs.some((x) => x.id === id)) {
-      out.push({ id, title: `Токены ${id}`, what: 'Токены роли, убранной из топологии', used_by: 'никто', method: 'procedure', rotated_at: at[id] ?? null, available: false, reason: 'Роли больше нет: удалите токены в панели вручную', pending: `Остались в панели: ${names.join(', ')}` });
+      out.push({ id, title: `Токены ${id}`, what: 'Токены сервиса, которого больше нет в настройках Orbit', used_by: 'никто', method: 'procedure', rotated_at: at[id] ?? null, available: false, reason: 'Роли больше нет: удалите токены в панели вручную', pending: `Остались в панели: ${names.join(', ')}` });
     }
   }
   const current = (await readServiceKey(d))?.key;

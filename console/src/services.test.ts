@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ModuleInfo, ModuleRole, Topology, TServer } from './lib.ts';
-import { addService, autoChanges, autoRoles, ownsModuleConfig, primaryFields, prunePicked, removalLosses, removedServer, removeServer, removeService, setAddress, setIngress, unavailable, unusedDomains } from './services.ts';
+import { adoptRoles, type ModuleInfo, type ModuleRole, type Topology, type TServer } from './lib.ts';
+import { addService, autoChanges, autoRoles, ownsModuleConfig, primaryFields, prunePicked, readoptDiffers, removalLosses, removedServer, removeServer, removeService, restoreAdopted, setAddress, setIngress, unavailable, unusedDomains } from './services.ts';
 
 const r = (name: string, title: string, p: Partial<ModuleRole> = {}): ModuleRole => ({ name, title, optional: false, ...p });
 const m = (id: string, title: string, roles: ModuleRole[]): ModuleInfo => ({ id, title, version: '1', roles, config_schema: null });
@@ -183,7 +183,7 @@ describe('setIngress', () => {
 });
 
 describe('removalLosses', () => {
-  const lost = (t: Topology, role: string, id = 'n1') => removalLosses(t, remove(t, role, id), modules, id, role);
+  const lost = (t: Topology, role: string, id = 'n1') => removalLosses(t, remove(t, role, id), modules, id, [role]);
   it('сервис, домен, параметры и nginx последнего сайта', () => {
     const t: Topology = { ...add(topo([{ id: 'n1', roles: [] }]), 'panel'), domains: { panel: 'p.x' } };
     srv(t, 'n1').role_config = { panel: { k: 1 } };
@@ -193,6 +193,61 @@ describe('removalLosses', () => {
   it('зависимые сервисы и точка наблюдения; домена и параметров нет: о них ни слова', () => {
     const t = topo([ctl(), { id: 'n1', roles: ['ingress', 'monitoring', 'monitoring-ui'], ingress: 'nginx' }], { modules: base().modules, monitoring: { points: ['n1'] } });
     expect(lost(t, 'monitoring')).toEqual(['«Мониторинг Gatus»', '«Веб-страница Gatus»: без «Мониторинг Gatus» не работает', '«Веб-сервер nginx»: других сайтов на сервере нет', 'Проверки с этого сервера']);
+  });
+});
+
+describe('снять принятую установку и вернуть', () => {
+  const entry = (project: string, ...roles: string[]) => ({ project, run_directory: `/opt/${project}`, files: ['c.yml'], level: 'observe' as const, roles: Object.fromEntries(roles.map((x) => [x, { containers: [x] }])) });
+  // чужой веб-сервер, принятая панель и страница подписки от Orbit
+  const mixed = (): Topology => topo([ctl(), { id: 'n1', roles: ['panel', 'node', 'subscription-page'], ingress: 'external', adopted: [entry('rw', 'panel')], role_config: { panel: { k: 1 } } }],
+    { modules: { ...base().modules, 'ingress-nginx': {}, remnawave: { config: { a: 1 } }, backup: {} }, domains: { panel: 'p.x', subscription: 's.x' } });
+  const back = (draft: Topology, applied: Topology) => restoreAdopted(draft, applied, modules, 'n1', srv(applied, 'n1').adopted![0]);
+  it('смешанный сервер возвращается к применённому: чужой веб-сервер, порядок, параметры, домен', () => {
+    const t = mixed();
+    const off = remove(t, 'panel');
+    expect(srv(off, 'n1')).toMatchObject({ ingress: 'nginx', roles: ['ingress', 'node', 'subscription-page'] });
+    expect(back(off, t)).toEqual(t);
+    // две установки: порядок записей тоже прежний, чужой веб-сервер держит вторая
+    const two = mixed();
+    srv(two, 'n1').adopted!.push(entry('nd', 'node'));
+    expect(back(remove(two, 'panel'), two)).toEqual(two);
+  });
+  it('модуль веб-сервера, поставленный снятием, уходит; нужный другому серверу остаётся', () => {
+    const t = mixed();
+    t.servers = [srv(t, 'n1')];
+    delete t.modules['ingress-nginx'];
+    const off = remove(t, 'panel');
+    expect(off.modules['ingress-nginx']).toEqual({});
+    expect(back(off, t)).toEqual(t);
+    const more = add(off, 'monitoring-ui', 'n2');
+    expect(back(more, t).modules['ingress-nginx']).toEqual({});
+    expect(srv(back(more, t), 'n2')).toEqual(srv(more, 'n2'));
+  });
+  it('правки до снятия целы: другой веб-сервер и новый сервис', () => {
+    const t = mixed();
+    const caddy = setIngress(remove(t, 'panel'), modules, 'n1', 'caddy');
+    expect(srv(back(caddy, t), 'n1').ingress).toBe('caddy');
+    const less = remove(remove(t, 'subscription-page'), 'panel');
+    expect(srv(back(less, t), 'n1')).toMatchObject({ roles: ['panel', 'node'], ingress: 'external' });
+  });
+  it('потери называются по всем сервисам установки', () => {
+    const t = mixed();
+    const off = remove(remove(t, 'panel'), 'node');
+    expect(removalLosses(t, off, modules, 'n1', ['panel', 'node'])).toEqual(['«Панель Remnawave» и параметры этого сервиса', '«Нода Remnawave»', 'Домен p.x']);
+    expect(autoChanges(t, off, modules, [])).toEqual(['Добавит «Веб-сервер nginx» на сервере n1']);
+  });
+  it('снятие отметки «Принять» спрашивает, только когда новая отметка не вернёт то же самое', () => {
+    const what = { entry: entry('rw', 'panel') };
+    const found = { panel: ['p.x'] };
+    const take = (t: Topology) => adoptRoles(t, modules, 'n1', what, found);
+    const loses = (t: Topology) => readoptDiffers(t, take(remove(t, 'panel')), 'n1');
+    const t = take(topo([{ id: 'n1', roles: [] }]));
+    expect(loses(t)).toBe(false);
+    // вторая отметка меняет только порядок
+    expect(loses(adoptRoles(t, modules, 'n1', { entry: entry('nd', 'node') }, {}))).toBe(false);
+    expect(loses({ ...t, domains: { panel: 'other.x' } })).toBe(true);
+    expect(loses({ ...t, servers: [{ ...srv(t, 'n1'), role_config: { panel: { k: 1 } } }] })).toBe(true);
+    expect(loses(add(t, 'subscription-page'))).toBe(true);
   });
 });
 

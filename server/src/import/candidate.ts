@@ -377,10 +377,10 @@ export async function buildImportCandidate(input: { file: Topology; draft: Topol
   const lacking = choices.cert_mode === 'file' && !wasCustom ? uncertified(topology, registry) : [];
   if (lacking.length) {
     const id = `ingress-${controllerOf(topology)!.ingress}`;
-    errors.push({ rule: 'schema', severity: 'error', path: `modules.${id}.config.custom_certs`, message: `При своих сертификатах у доменов ${lacking.join(', ')} их нет: вход в Orbit и Komodo пропадёт.`, hint: `Выберите нынешний способ (cert_mode: current). Свои сертификаты этих доменов вводятся в форме модуля ${id} (custom_certs) после импорта, вместе со сменой способа.` });
+    errors.push({ rule: 'schema', severity: 'error', path: `modules.${id}.config.custom_certs`, message: `При своих сертификатах у доменов ${lacking.join(', ')} их нет: вход в Orbit и Komodo пропадёт.`, hint: `Выберите нынешний способ (cert_mode: current). Свои сертификаты этих доменов вводятся в «Настройках», раздел «Сертификаты», после импорта, вместе со сменой способа.` });
   }
   const gone = applied ? replacedByImport(applied, topology) : [];
-  if (gone.length) warnings.push(`Относительно применённой топологии будет удалено или заменено: ${gone.join(', ')}.`);
+  if (gone.length) warnings.push(`Относительно применённых настроек будет удалено или заменено: ${gone.join(', ')}.`);
   // при заданном списке адресов ingress откроет Orbit и всем серверам топологии: незнакомые адреса называются до применения
   const known = new Set((applied ?? draft).servers.map((s) => s.address));
   const fresh = [...new Set(topology.servers.flatMap((s) => (s.address && !known.has(s.address) ? [s.address] : [])))];

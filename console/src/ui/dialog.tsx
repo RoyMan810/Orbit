@@ -59,7 +59,7 @@ function Dialog({ q, onAnswer }: { q: Open; onAnswer: (yes: boolean) => void }) 
     <Modal opened onClose={() => onAnswer(false)} title={q.title} closeButtonProps={{ 'aria-label': t.close }} transitionProps={{ duration: 0 }}>
       <form onSubmit={(e) => { e.preventDefault(); if (ready) onAnswer(true); }}>
         <h3 className={c.h}>{t.what}</h3>
-        <div>{q.what}</div>
+        <div className={c.what}>{q.what}</div>
         <h3 className={c.h}>{t.undo}</h3>
         <div>{q.undo}</div>
         {q.typed && <TextInput mt="md" data-autofocus label={q.typed.label} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" />}

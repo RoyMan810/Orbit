@@ -107,7 +107,7 @@ export function firewallStep(t: Topology, server: string, f: FirewallInfo, keep:
   const skip = (why: string) => ({ warnings: [...warnings, `шаг файрвола сервера ${server} пропущен: ${why}`] });
   if (!ssh_from.length) return skip('не заданы источники SSH, после включения UFW доступ пропадёт');
   if (!s.sshd_ports.includes(ssh_port)) {
-    return skip(`порт SSH в топологии ${ssh_port}, а sshd ${s.sshd_ports.length ? `слушает ${s.sshd_ports.join(', ')}` : 'не прочитан (порт sshd не определён)'}; исправьте топологию`);
+    return skip(`порт SSH в Orbit ${ssh_port}, а sshd ${s.sshd_ports.length ? `слушает ${s.sshd_ports.join(', ')}` : 'не прочитан (порт sshd не определён)'}; порты должны совпадать`);
   }
   // в ufw действует первое совпавшее правило, а новые встают в конец: наше разрешение после чужого запрета не сработает.
   // Запрет с ключом нужного правила не помеха: ufw заменит его действие на месте

@@ -181,7 +181,7 @@ export function registerIncidents(app: FastifyInstance, db: Db, registry: Module
     if (!Array.isArray(scope) || scope.some((x) => typeof x !== 'string' || !x)) return reply.code(400).send({ error: 'bad_scope', message: 'Объекты окна: список непустых строк.' });
     const known = scopeObjects(db, registry);
     const unknown = scope.find((x) => !known.has(x));
-    if (unknown) return reply.code(400).send({ error: 'unknown_scope', message: `Неизвестный объект окна: ${unknown}. Допустимы server:<id>, link:<id>, service:<сервер>:<модуль>.<роль> из применённой топологии.` });
+    if (unknown) return reply.code(400).send({ error: 'unknown_scope', message: `Неизвестный объект окна: ${unknown}. Допустимы server:<id>, link:<id>, service:<сервер>:<модуль>.<роль> из применённых настроек.` });
     const startsAt = new Date(b.starts_at).toISOString();
     const r = db.prepare('INSERT INTO maintenance_windows (title, starts_at, duration_minutes, repeat, scope, created_at, admin) VALUES (?, ?, ?, ?, ?, ?, 1)')
       .run(String(b.title ?? ''), startsAt, dur!, repeat, JSON.stringify(scope), now().toISOString());

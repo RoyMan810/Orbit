@@ -238,7 +238,7 @@ function returnedByHand(db: Db, module: string, image: string, digest: string): 
 
 /** Версия, которую закрепит запрос stack: та же, что работает; у собранного на сервере образа опубликованный образ этой версии. */
 async function pinTarget(d: UpdateDeps, req: UpdateRequest, i: LiveInstall | undefined): Promise<{ tag: string; digest: string }> {
-  if (!i) throw new UpdateRefusal('no_stacks', `Принятого стека ${req.stack} с образом ${req.image} в применённой топологии нет.`);
+  if (!i) throw new UpdateRefusal('no_stacks', `Принятого стека ${req.stack} с образом ${req.image} в применённых настройках нет.`);
   if (i.refusal) throw new UpdateRefusal('adopted', `Закрепить версию нельзя: ${i.refusal}.`);
   if (i.pin) throw new UpdateRefusal('already_pinned', `Версия ${i.pin.tag} уже закреплена.`);
   const v = versionToPin(d.registry, req.module, req.image, i);

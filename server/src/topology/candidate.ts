@@ -209,6 +209,6 @@ export function buildCandidate(input: CandidateInput): Candidate {
     diff({ stack }, (b ?? a).image, a, b);
   }
 
-  if (input.applied && !isDeepStrictEqual(draft, input.applied)) warnings.push('Черновик отличается от применённой топологии, эти правки будут потеряны');
+  if (input.applied && !isDeepStrictEqual(draft, input.applied)) warnings.push('Черновик отличается от применённых настроек, эти правки будут потеряны');
   return { topology: out, errors, secrets, versions, warnings };
 }

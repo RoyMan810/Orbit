@@ -171,7 +171,7 @@ function projectDrift(db: Db, registry: ModuleRegistry, a: ReturnType<typeof ado
     const next = { ...entry, files: own(entry.files), level: a.entry.level };
     const text = structure({ ...a.entry, files: own(a.entry.files) }, next);
     if (text) add('structure', `изменился состав проекта: ${text}`, 'draft', null, next);
-  } else add('entry', `проект больше нельзя записать в топологию: ${seen.refusal ?? seen.notes.join('; ')}`, null);
+  } else add('entry', `проект больше нельзя записать в настройки: ${seen.refusal ?? seen.notes.join('; ')}`, null);
 
   const main = Object.values(a.entry.roles)[0]?.containers[0];
   // проверка старше закрепления о нём ещё не знает
