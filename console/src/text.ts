@@ -309,6 +309,9 @@ export const text = {
     expect: { open: 'открыт', closed: 'закрыт' },
   },
   monitoring: {
+    load: 'Нагрузка серверов', server: 'Сервер', condition: 'Состояние', normal: 'в норме', stale: 'устарело', unknown: 'неизвестно', threshold: (n: number) => `порог ${n}%`,
+    history: (id: string) => `История ${id}`, period: 'Период', periods: { hour: 'Час', day: 'Сутки', fortnight: '14 дней' }, asTable: 'Таблицей', asChart: 'Графиками', time: 'Время', now: 'сейчас',
+    fullestDisk: 'Диск, самый заполненный', noData: 'Нет данных за этот период', noServer: 'Истории нет: Komodo не знает этот сервер. Проверьте подключение на странице сервера.',
     services: 'Сервисы и каскады', link: (from: string, to: string) => `${from} › ${to}`,
     open: 'Открытые сбои', past: 'Прошлые сбои', lastDays: 'Последние 14 дней, справа сегодня', noneOpen: 'Открытых сбоев нет', noneClosed: 'Прошлых сбоев нет.', more: (n: number) => `Показать ещё ${n}`,
     notFound: (id: number) => `Сбоя #${id} нет: возможно, данные Orbit восстановлены из более ранней копии.`,

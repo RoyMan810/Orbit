@@ -75,6 +75,17 @@ export function usePoll(active: boolean, load: () => unknown) {
   }, [active, load]);
 }
 
+/** Читает сразу и дальше раз в ms, пока вкладка видна; вернулись на вкладку: читает сразу. again: прочитать заново при смене. */
+export function usePollVisible(load: () => unknown, ms: number, again?: unknown) {
+  useEffect(() => {
+    const tick = () => { if (document.visibilityState === 'visible') void load(); };
+    tick();
+    const timer = setInterval(tick, ms);
+    document.addEventListener('visibilitychange', tick);
+    return () => { clearInterval(timer); document.removeEventListener('visibilitychange', tick); };
+  }, [load, ms, again]);
+}
+
 /** Черновик, как его отдаёт сервер (секреты как маркеры). updated_at: по нему видно, что его сменили в другой вкладке. */
 export interface DraftReply { topology: Topology; issues: Issue[]; updated_at: string | null }
 

@@ -1,6 +1,8 @@
 /* экран занимает окно целиком, прокручиваются столбцы; в низком окне прокручивается сам экран */
 :global(main):has(> .page) { flex: 1 1 0px; min-height: 560px; display: flex; flex-direction: column; padding: 16px 20px; }
-.page { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; }
+.page { position: relative; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, .95fr); gap: 14px; }
+/* ничего не применено: столбца нагрузки ещё нет */
+.page:has(> .column:nth-of-type(2):last-of-type) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .column { display: flex; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; }
 .column > * { flex: none; }
 .column > :last-child { flex-grow: 1; }
@@ -9,16 +11,25 @@
 .rows li > div, .incidents li > div { min-width: 0; overflow-wrap: anywhere; }
 .rows li > div > span, .incidents li > div > span { display: block; }
 .rows li:last-child, .incidents > li:last-child { border-bottom: 0; }
+/* места много: строки растут, но не выше 62 px, под короткими списками не остаётся пустоты */
+.column > section:has(> .grow) { flex-grow: 1; }
+.grow { flex: 1; display: flex; flex-direction: column; }
+.grow > li:not([data-why]) { flex: 1 0 auto; max-height: 62px; }
 .rows .sub { padding-left: 14px; }
 .incidents > li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 14px; padding: 8px 0; border-bottom: 1px solid var(--rule); scroll-margin: 12px; }
 .incidents > li > :nth-child(4) { grid-column: 1 / -1; }
+@media (max-width: 1500px) {
+  .incidents > li { grid-template-columns: minmax(0, 1fr) auto; }
+  .incidents > li > :first-child { grid-row: span 2; }
+  .incidents > li > button { justify-self: end; }
+}
 .detail { padding: 8px 12px 10px; border-radius: 6px; background: var(--panel); }
 .detail h3 { margin: 4px 0; font: 700 15px/20px var(--font-head); }
 .detail li { padding: 2px 0; }
-.days { display: grid; gap: 6px; }
-.days li { display: grid; grid-template-columns: minmax(90px, 150px) minmax(0, 1fr); gap: 12px; align-items: center; }
+.days { display: flex; flex-direction: column; gap: 6px; }
+.days li { display: grid; grid-template-columns: minmax(90px, 150px) minmax(0, 1fr); gap: 12px; align-items: center; min-height: 20px; }
 .days li > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.strip { display: grid; grid-template-columns: repeat(14, 1fr); gap: 3px; height: 16px; }
+.strip { display: grid; grid-template-columns: repeat(14, 1fr); gap: 3px; height: 100%; min-height: 16px; max-height: 40px; padding: 2px 0; }
 .strip i, .legend i { border-radius: 2px; background: var(--ok); }
 .strip i[data-state='warn'], .legend i[data-state='warn'] { background: var(--warn); }
 .strip i[data-state='fail'], .legend i[data-state='fail'] { background: var(--fail); }
@@ -32,7 +43,7 @@
 .page .part > * { margin-block: 0; }
 .part + .part { padding-top: 12px; border-top: 1px solid var(--rule); }
 .part h3 { font: 700 15px/20px var(--font-head); margin: 0; }
-.limits { display: grid; grid-template-columns: minmax(0, 1fr) 104px 104px; gap: 6px 10px; align-items: center; }
+.limits { display: grid; grid-template-columns: minmax(0, 1fr) 100px 100px; gap: 6px 10px; align-items: center; }
 .fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px 12px; align-items: end; }
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-bottom: 12px; }
 .wide { grid-column: 1 / -1; }

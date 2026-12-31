@@ -1,9 +1,33 @@
 // Чистая логика экрана «Мониторинг»: пороги нагрузки, полоса сбоев за 14 дней, объекты обслуживания.
 import { patchMonitoring, sameJson, type Incident, type Limits, type RoleTitle, type Topology } from './lib.ts';
 import { isLoad, objectName } from './overview.ts';
+import { text } from './text.ts';
+import type { StatusKind } from './ui/ui.tsx';
 
-/** Сервер из GET /api/monitoring/load. limits: пороги, которые сейчас действуют в Komodo. */
-export interface LoadServer { name: string; limits: Limits | null }
+export const METRICS = ['cpu', 'mem', 'disk'] as const;
+export type Metric = (typeof METRICS)[number];
+/** Сервер из GET /api/monitoring/load. limits: пороги, которые сейчас действуют в Komodo. disk: самый заполненный из disks. */
+export type LoadServer = { name: string; limits: Limits | null; state: 'fresh' | 'stale' | 'unknown'; at: string | null; disks: { mount: string; percent: number }[] } & Record<Metric, number | null>;
+
+/** Нагрузка применённых серверов. Кого Komodo не назвал, о том ничего не известно. */
+export const loadRows = (t: Topology, live: LoadServer[]): LoadServer[] =>
+  t.servers.map((s) => live.find((l) => l.name === s.id) ?? { name: s.id, limits: null, state: 'unknown', at: null, cpu: null, mem: null, disk: null, disks: [] });
+
+const reached = (s: LoadServer, k: Metric, level: 'warning' | 'critical') => s.state === 'fresh' && s[k] !== null && s.limits !== null && s[k] >= s.limits[k][level];
+export const overLimit = (s: LoadServer, k: Metric): boolean => reached(s, k, 'warning');
+
+/** «В норме» только когда свежи все три значения и известны пороги. */
+export function loadState(s: LoadServer): { kind: StatusKind; label: string } {
+  const t = text.monitoring;
+  if (s.state === 'stale') return { kind: 'stale', label: t.stale };
+  if (METRICS.some((k) => reached(s, k, 'critical'))) return { kind: 'warn', label: t.urgent };
+  if (METRICS.some((k) => overLimit(s, k))) return { kind: 'warn', label: t.attention };
+  if (s.state === 'unknown' || !s.limits || METRICS.some((k) => s[k] === null)) return { kind: 'unknown', label: t.unknown };
+  return { kind: 'ok', label: t.normal };
+}
+
+/** Чьи графики открыть сначала: сервер выше порога, иначе первый. */
+export const toWatch = (rows: LoadServer[]): string | undefined => (rows.find((s) => METRICS.some((k) => overLimit(s, k))) ?? rows[0])?.name;
 
 /** Какие пороги показать. own: заданы в Orbit. from: чьи действующие показаны. unknown: серверы, пороги которых не прочитаны. */
 export interface LimitsView { limits: Limits | null; own: boolean; from?: string; differ: boolean; unknown: string[] }

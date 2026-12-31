@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Button, Checkbox, Input, MultiSelect, NumberInput, Select, TextInput, VisuallyHidden } from '@mantine/core';
-import { api, ApiError } from './api.ts';
+import { api, ApiError, usePollVisible } from './api.ts';
 import { useSharedDraft, type SharedDraft } from './draft.tsx';
 import { moduleHome, MONITORING_PARAMS } from './fieldHome.ts';
 import { FieldIssues } from './Issues.tsx';
 import { effectivePoints, fmtDuration, incidentDuration, normalizeWindow, numOrUndef, patchMonitoring, roleTitles, serverHref, setDeadman, when, type Incident, type LinkSummary, type MaintenanceWindow, type RoleTitle, type Topology, type WindowForm } from './lib.ts';
-import { capital, dayStrip, dropLimits, limitsView, objectOptions, setLimit, type LoadServer, type ObservedSpan } from './monitoring.ts';
+import { LoadHistory, Loads } from './Load.tsx';
+import { capital, dayStrip, dropLimits, limitsView, loadRows, METRICS, objectOptions, setLimit, toWatch, type LoadServer, type ObservedSpan } from './monitoring.ts';
 import { Link, LinkButton } from './nav.tsx';
 import { failReasons, incidentText, isLoad, mapLinks, mapServers, objectName, openState, signalName, unreadLoad, type Check, type KServer } from './overview.ts';
 import { Panel } from './server/Panel.tsx';
@@ -17,6 +18,8 @@ import c from './Monitoring.module.css';
 
 const t = text.monitoring;
 const REFRESH_MS = 60_000;
+/** Чаще Komodo серверы не опрашивает. */
+const LOAD_MS = 15_000;
 /** Столько закрытых сбоев сервер отдаёт за раз. */
 const CLOSED_MAX = 500;
 const PAST_SHOWN = 20;
@@ -29,21 +32,18 @@ const SOURCES: { [K in keyof Data]: string } = {
   open: '/api/incidents?state=open', closed: `/api/incidents?state=closed&limit=${CLOSED_MAX}`, state: '/api/monitoring/state',
   servers: '/api/servers', load: '/api/monitoring/load', windows: '/api/maintenance/windows', objects: '/api/maintenance/objects',
 };
-const KEYS = Object.keys(SOURCES) as (keyof Data)[];
+const KEYS = (Object.keys(SOURCES) as (keyof Data)[]).filter((k) => k !== 'load');
 
 /** Источники экрана. Сбой источника убирает его данные: старые не выдаются за свежие. */
 function useMonitoring(applied: Topology | null) {
   const [data, setData] = useState<Partial<Data>>({});
   const [failed, setFailed] = useState<Partial<Record<keyof Data, string>>>({});
-  const load = useCallback((keys: (keyof Data)[] = KEYS) => Promise.all(keys.map((k) => api<never>(SOURCES[k]).then(
+  const load = useCallback((keys: (keyof Data)[]) => Promise.all(keys.map((k) => api<never>(SOURCES[k]).then(
     (v) => { setData((d) => ({ ...d, [k]: v })); setFailed((f) => ({ ...f, [k]: undefined })); },
     (e: Error) => { setData((d) => ({ ...d, [k]: undefined })); setFailed((f) => ({ ...f, [k]: e.message })); },
   ))), []);
-  useEffect(() => {
-    void load();
-    const timer = setInterval(() => void load(), REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [load, applied]);
+  usePollVisible(useCallback(() => load(KEYS), [load]), REFRESH_MS, applied);
+  usePollVisible(useCallback(() => load(['load']), [load]), LOAD_MS, applied);
   /** Ошибки источников одним сообщением с повтором; null: всё пришло. */
   const errorOf = (...keys: (keyof Data)[]) => {
     const bad = keys.filter((k) => failed[k]);
@@ -53,19 +53,34 @@ function useMonitoring(applied: Topology | null) {
 }
 type Source = ReturnType<typeof useMonitoring>;
 
+function ServerLoad({ s, applied }: { s: Source; applied: Topology }) {
+  const [picked, setPicked] = useState<string | null>(null);
+  const error = s.errorOf('load');
+  const rows = s.data.load ? loadRows(applied, s.data.load.servers) : null;
+  // сервер выбирается один раз: при новых замерах графики сами не переключаются
+  if (picked === null && (rows || error)) setPicked((rows && toWatch(rows)) ?? applied.servers[0]?.id ?? null);
+  const name = applied.servers.some((x) => x.id === picked) ? picked : applied.servers[0]?.id;
+  return (
+    <>
+      <Loads rows={rows} instead={error || <Loading />} picked={name ?? ''} onPick={setPicked} />
+      {picked !== null && name && <LoadHistory name={name} now={rows?.find((x) => x.name === name) ?? null} />}
+    </>
+  );
+}
+
 function Services({ s, applied, title }: { s: Source; applied: Topology | null; title: RoleTitle }) {
   const { state, servers, open } = s.data;
   const error = s.errorOf('state', 'servers');
   const checks = state?.checks ?? null;
   const why = (objects: (object: string) => boolean) => (checks ?? []).filter((x) => objects(x.object) && (x.state === 'fail' || x.observation_warning)).map((x) => [x.title, failReasons(state?.links, x.id)].filter(Boolean).join(': '));
   const row = (key: string, name: ReactNode, kind: Parameters<typeof Status>[0]['kind'], label: string, reasons: string[]) => (
-    <li key={key}><div>{name}{reasons.map((r) => <Hint key={r}>{r}</Hint>)}</div><Status kind={kind}>{label}</Status></li>
+    <li key={key} data-why={reasons.length > 0 || undefined}><div>{name}{reasons.map((r) => <Hint key={r}>{r}</Hint>)}</div><Status kind={kind}>{label}</Status></li>
   );
   return (
     <Panel title={t.services}>
       {error}
       {!applied ? <Empty action={<LinkButton href="/servers">{text.nav.servers}</LinkButton>}>{text.overview.nothingTitle}</Empty> : !error && (!state || !servers) ? <Loading /> : (
-        <ul className={c.rows}>
+        <ul className={`${c.rows} ${c.grow}`}>
           {mapServers(applied, servers ?? null, checks, open ?? [], title).flatMap((x) => [
             row(x.id, <strong><Link href={serverHref(x.id)}>{x.id}</Link></strong>, x.status, x.label, why((o) => o === `server:${x.id}`)),
             ...x.services.map((r) => row(`${x.id} ${r.role}`, <span className={c.sub}>{r.title}</span>, r.status, r.label, why((o) => o.startsWith(`service:${x.id}:`) && o.endsWith(`.${r.role}`)))),
@@ -103,7 +118,7 @@ function Details({ i, title }: { i: Incident; title: RoleTitle }) {
 }
 
 /** linked: сбой, на который ведёт ссылка из Telegram, «Обзора» или событий сервера. */
-function Incidents({ s, applied, title, linked }: { s: Source; applied: Topology | null; title: RoleTitle; linked?: number }) {
+function Incidents({ s, applied, title, linked, between }: { s: Source; applied: Topology | null; title: RoleTitle; linked?: number; /** Между открытыми и прошлыми. */ between: ReactNode }) {
   const { open, closed, state } = s.data;
   const [shown, setShown] = useState<number | null>(linked ?? null);
   const [more, setMore] = useState(false);
@@ -149,12 +164,13 @@ function Incidents({ s, applied, title, linked }: { s: Source; applied: Topology
         {s.errorOf('open')}
         {open ? open.length ? <ul className={c.incidents}>{open.map(item)}</ul> : <Status kind="ok">{t.noneOpen}</Status> : !s.errorOf('open') && <Loading />}
       </Panel>
+      {between}
       <Panel title={t.past}>
         {s.errorOf('closed', 'state')}
         {strips && open && closed && state && (
           <>
             <Hint>{t.lastDays}</Hint>
-            <ul className={c.days}>
+            <ul className={`${c.days} ${c.grow}`}>
               {strips.map((x) => {
                 const days = dayStrip(x.id, all, state.observed, now, from);
                 const count = (k: 'fail' | 'warn' | 'none') => days.filter((d) => d.state === k).length;
@@ -176,7 +192,6 @@ function Incidents({ s, applied, title, linked }: { s: Source; applied: Topology
   );
 }
 
-const ROWS = ['cpu', 'mem', 'disk'] as const;
 const LEVELS = ['warning', 'critical'] as const;
 
 /** Часть панели, на которую ведёт ссылка от замечания. */
@@ -186,18 +201,19 @@ const Part = ({ id, title, hint, children }: { id: string; title: string; hint?:
 
 function LimitFields({ s, d, top }: { s: Source; d: SharedDraft; top: Topology }) {
   const v = limitsView(top, s.data.load?.servers ?? null);
-  const error = !v.own && s.errorOf('load');
+  // причину и повтор показывает «Нагрузка серверов»; пока ничего не применено, её на экране нет
+  const error = !v.own && !d.applied && s.errorOf('load');
   const { limits } = v;
   return (
     <Part id="limits" title={t.limits}>
       {error}
-      {!limits && !error && (s.data.load ? <Notice kind="unknown">{t.limitsNone}</Notice> : <Loading />)}
+      {!limits && !error && (s.data.load || s.errorOf('load') ? <Notice kind="unknown">{t.limitsNone}</Notice> : <Loading />)}
       {v.differ && <Notice kind="warn" quiet>{t.limitsDiffer(v.from!)}</Notice>}
       {limits && v.unknown.length > 0 && <Notice kind="unknown" quiet>{t.limitsUnknown(v.unknown.join(', '))}</Notice>}
       {limits && (
         <div className={c.limits}>
           <span /><span aria-hidden>{t.level.warning}</span><span aria-hidden>{t.level.critical}</span>
-          {ROWS.map((k) => [
+          {METRICS.map((k) => [
             <span key={k} aria-hidden>{t.resource[k]}, %</span>,
             ...LEVELS.map((l) => <NumberInput key={k + l} aria-label={`${t.resource[k]}, %: ${t.level[l]}`} allowNegative={false} allowDecimal={false} value={limits[k][l] ?? ''} onChange={(x) => { const n = numOrUndef(String(x)); if (n !== limits[k][l]) d.setTopology(setLimit(top, limits, k, l, n)); }} />),
           ])}
@@ -244,11 +260,11 @@ function Rules({ s, d, top }: { s: Source; d: SharedDraft; top: Topology }) {
     <Panel title={t.rules}>
       <LimitFields s={s} d={d} top={top} />
       <CheckFields d={d} top={top} />
-      {probes.length > 0 && <Part id="ports" title={t.ports}>{probes.map((x) => <ModuleParams key={x.id} d={d} top={top} m={x} folded />)}</Part>}
       <Part id="deadman" title={t.deadmanTitle}>
         <TextInput label={t.deadman} description={t.deadmanHint} placeholder="https://" value={top.notifications?.deadman_url ?? ''} onChange={(e) => d.setTopology(setDeadman(top, e.target.value))} />
         <FieldIssues issues={d.issues} path="notifications" deep />
       </Part>
+      {probes.length > 0 && <Part id="ports" title={t.ports}>{probes.map((x) => <ModuleParams key={x.id} d={d} top={top} m={x} folded />)}</Part>}
     </Panel>
   );
 }
@@ -312,16 +328,21 @@ export function Monitoring({ incident }: { incident?: number }) {
   const s = useMonitoring(d.applied);
   const title = roleTitles(d.modules);
   const top = d.topology;
+  const windows = <Windows s={s} title={title} />;
+  // один сервер: сбоев и сервисов мало, под ними осталась бы пустота
+  const few = (d.applied?.servers.length ?? 0) <= 1;
   const waiting = d.error ? <LoadError onRetry={() => void d.reload()}>{d.error}</LoadError> : <Loading />;
   return (
     <div className={c.page}>
       <VisuallyHidden component="h1">{text.nav.monitoring}</VisuallyHidden>
+      {(!top || d.applied) && <div className={c.column}>{d.applied ? <ServerLoad s={s} applied={d.applied} /> : <Panel title={t.load}>{waiting}</Panel>}</div>}
       <div className={c.column}>
-        {top ? <Services s={s} applied={d.applied} title={title} /> : <Panel title={t.services}>{waiting}</Panel>}
-        <Windows s={s} title={title} />
+        <Incidents s={s} applied={d.applied} title={title} linked={incident} between={<>{top ? <Services s={s} applied={d.applied} title={title} /> : <Panel title={t.services}>{waiting}</Panel>}{few && windows}</>} />
       </div>
-      <div className={c.column}><Incidents s={s} applied={d.applied} title={title} linked={incident} /></div>
-      <div className={c.column}>{top ? <Rules s={s} d={d} top={top} /> : <Panel title={t.rules}>{waiting}</Panel>}</div>
+      <div className={c.column}>
+        {!few && windows}
+        {top ? <Rules s={s} d={d} top={top} /> : <Panel title={t.rules}>{waiting}</Panel>}
+      </div>
     </div>
   );
 }

@@ -1,11 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import type { Incident, Limits, Topology } from './lib.ts';
-import { dayStrip, dropLimits, limitsView, objectOptions, setLimit } from './monitoring.ts';
+import { dayStrip, dropLimits, limitsView, loadRows, loadState, objectOptions, overLimit, setLimit, toWatch, type LoadServer } from './monitoring.ts';
 
 const DEFAULTS: Limits = { cpu: { warning: 90, critical: 99 }, mem: { warning: 75, critical: 95 }, disk: { warning: 75, critical: 95 } };
 const other: Limits = { ...DEFAULTS, mem: { warning: 60, critical: 80 } };
 const topo = (more: object = {}) => ({ version: 1, servers: [{ id: 'a', roles: [] }, { id: 'b', roles: [] }], modules: {}, domains: {}, links: [], firewall: { admin_allow_from: [] }, ...more }) as Topology;
-const live = (a: Limits | null, b: Limits | null) => [{ name: 'чужой', limits: other }, { name: 'a', limits: a }, { name: 'b', limits: b }];
+const server = (name: string, more: Partial<LoadServer> = {}): LoadServer => ({ name, limits: DEFAULTS, state: 'fresh', at: '2026-12-31T09:00:00Z', cpu: 10, mem: 20, disk: 30, disks: [{ mount: '/', percent: 30 }], ...more });
+const live = (a: Limits | null, b: Limits | null) => [server('чужой', { limits: other }), server('a', { limits: a }), server('b', { limits: b })];
+
+describe('нагрузка серверов', () => {
+  it('сервер из настроек, которого нет в ответе, неизвестен; чужие серверы не показаны', () => {
+    const rows = loadRows(topo(), [server('чужой'), server('b')]);
+    expect(rows.map((r) => [r.name, loadState(r).kind])).toEqual([['a', 'unknown'], ['b', 'ok']]);
+  });
+  it('порог достигнут: внимание, «Срочно» названо, но это не отказ', () => {
+    expect(loadState(server('a', { mem: 75 }))).toEqual({ kind: 'warn', label: 'внимание' });
+    expect(loadState(server('a', { mem: 80, disk: 95 }))).toEqual({ kind: 'warn', label: 'срочно' });
+    expect(loadState(server('a', { mem: 74.9 }))).toEqual({ kind: 'ok', label: 'в норме' });
+  });
+  it('не зелёные: устаревший замер, нет замера, неизвестны пороги или одно из значений', () => {
+    expect(loadState(server('a', { state: 'stale' })).kind).toBe('stale');
+    expect(loadState(server('a', { state: 'stale', mem: 99 })).kind).toBe('stale');
+    expect(overLimit(server('a', { state: 'stale', mem: 99 }), 'mem')).toBe(false);
+    for (const more of [{ state: 'unknown' as const }, { limits: null }, { disk: null }]) expect(loadState(server('a', more)).kind).toBe('unknown');
+    expect(loadState(server('a', { disk: null, mem: 80 })).kind).toBe('warn');
+  });
+  it('сначала открыт сервер выше порога, иначе первый', () => {
+    expect(toWatch([server('a'), server('b', { cpu: 95 })])).toBe('b');
+    expect(toWatch([server('a'), server('b')])).toBe('a');
+  });
+});
 
 describe('пороги нагрузки', () => {
   it('не заданы в Orbit: показаны действующие', () => {
