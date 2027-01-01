@@ -17,7 +17,7 @@
     "@rjsf/core": "6.11",
     "@rjsf/mantine": "6.11",
     "@rjsf/utils": "6.11",
-    "@tabler/icons-react": "^3.62.0",
+    "@tabler/icons-react": "^3.63.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
